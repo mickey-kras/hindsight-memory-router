@@ -1,8 +1,8 @@
 MIT License
 
-Copyright (c) 2026 Mikhail Krasilnikov (src/router/, src/plugin.ts)
-Copyright (c) Vectorize (src/upstream/, forked from vectorize-io/hindsight
-tag integrations/openclaw/v0.11.1, path hindsight-integrations/openclaw)
+Copyright (c) 2026 Mikhail Krasilnikov (src/shared/, src/coding-agents/, src/plugin.ts)
+Copyright (c) 2025 Vectorize AI, Inc. (src/upstream/, forked from vectorize-io/hindsight
+OpenClaw v0.11.1 and coding-agents v0.5.1; see upstream provenance files)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
