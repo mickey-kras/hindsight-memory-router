@@ -140,6 +140,8 @@ async def capture_blocked_content(
                 "source": source,
                 "kind": "blocked_content",
                 "sourceContentSha256": exception_key,
+                # One reviewable item per exact content and context. A repeat refreshes it.
+                **({"dedupeKey": f"blocked-content:{exception_key}"} if exception_key else {}),
                 "reviewBanks": review_banks,
                 "reason": reason,
                 "bankId": bank_id,

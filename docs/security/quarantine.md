@@ -116,10 +116,21 @@ Thus, a client can tell a blocked response from a bank without matching memories
 If the router blocks a reflect response or a different response from the provider, it returns `502`.
 The error code is `hindsight_unsafe_response`.
 
+The recall scans do not read the values that Hindsight generates as content.
+These values are version 4 UUIDs in the identifier fields of results, entities, chunks, and source facts.
+In the combined scan, they are also the recall scores that the gateway certified and the non-integer numbers in `trace`.
+The scan keeps the field count and the length of each identifier.
+Fact text, context, metadata, tags, entity names, and map keys keep the full scan.
+A value in a different form or in a different position also keeps the full scan.
+Thus, a card number in text stays blocked, also when it has the form of a score or of an identifier.
+
 For each finding, the router writes the `recall_aggregate_blocked` event to the log.
 The event contains the `reason` and the `detector` of the finding, but never the content.
 Use the event to find a false positive without decrypting the capture.
-Each blocked recall writes a security event and a capture. The quarantine limits for rate and capacity apply to these writes.
+The first block of a recall writes a security event and a capture.
+A repeat of the same request with the same response refreshes these two items and increases `requarantine_count`.
+It adds no pending item, and it uses the limit for requarantine operations instead of the write rate limit of the writer.
+The quarantine limits for rate and capacity apply to new items.
 If a limit stops a write, the `error_kind` field of the event is `rate-limit` or `capacity`.
 
 Approval verifies the exact decrypted object and records a hash-only exception for a false positive.
@@ -134,6 +145,7 @@ A source-memory change requires a separate explicit review.
 Older captures without a verified exception context remain classification-only.
 
 Exceptions expire with the original quarantine item and support explicit revocation and normal cleanup.
+If the router blocks the same content after its exception expired, the item returns to `pending` with new evidence.
 Unavailable exception state cannot grant access.
 Oversized or credential-bearing content cannot receive an exception.
 
@@ -154,6 +166,8 @@ If two retain or recall quarantine requests are the same, they share one pending
 
 A repeated request refreshes the item, increases `requarantine_count`, and records `requarantined`.
 Repeats return `409` while the matching item is under review.
+A `blocked_content` item with an exception context uses that context as its identity, so an exact repeat refreshes the item.
+A capture without an exception context keeps a random identity.
 Security-event identities preserve exact producer keys. Their scope includes the writer or principal, the bank, the source, and the reason.
 The database can store at most 64 distinct security-event items, including reviewed and expired items.
 

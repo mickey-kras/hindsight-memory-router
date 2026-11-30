@@ -253,6 +253,7 @@ class QuarantineStore:
             "security_event",
             "retain_request",
             "recall_request",
+            "blocked_content",
         }:
             return item_exists
         if (
@@ -319,6 +320,8 @@ class QuarantineStore:
             return _deduped_id("security", input_["dedupeKey"])
         if input_["kind"] in {"retain_request", "recall_request"} and input_.get("dedupeKey"):
             return _deduped_id("request", input_["dedupeKey"])
+        if input_["kind"] == "blocked_content" and input_.get("dedupeKey"):
+            return _deduped_id("blocked", input_["dedupeKey"])
         if (
             input_["kind"] == "recalled_memory"
             and input_.get("sourceBank") is not None

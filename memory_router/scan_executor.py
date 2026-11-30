@@ -15,6 +15,7 @@ from .errors import HttpError
 from .hindsight import MAX_FACADE_RESPONSE_BYTES, _HindsightRecallResult
 from .logging import log_event
 from .observability import current_request_id
+from .recall_structure import response_scan_view, result_scan_view
 from .security import (
     MAX_CORE_SCAN_SECONDS,
     MAX_FACADE_SCAN_SECONDS,
@@ -345,13 +346,16 @@ def _scan_recalled_payload(payload: bytes) -> SafetyResult:
 
 def recall_response_scan_input(value: dict[str, object]) -> dict[str, object]:
     results = cast(list[dict[str, object]], value.get("results", []))
-    return {
-        **value,
-        "results": [
-            result.scan_view() if isinstance(result, _HindsightRecallResult) else result
-            for result in results
-        ],
-    }
+    return response_scan_view(
+        {
+            **value,
+            "results": [
+                result.scan_view() if isinstance(result, _HindsightRecallResult) else result
+                for result in results
+            ],
+        },
+        include_numbers=True,
+    )
 
 
 async def scan_recalled(
@@ -361,10 +365,16 @@ async def scan_recalled(
     reviewed_stable: bool = False,
     reviewed_result_positions: frozenset[int] | None = None,
     reviewed_supplemental: list[ReviewedSpan] | None = None,
+    structure: Literal["result", "supplemental"] | None = None,
 ) -> SafetyResult:
+    # A structural view needs a declared shape. An undeclared value stays fully scanned.
     scan_value: dict[str, object] = value
     if reviewed_result_positions is not None:
         scan_value = recall_response_scan_input(value)
+    elif structure == "result":
+        scan_value = cast(dict[str, object], result_scan_view(value))
+    elif structure == "supplemental":
+        scan_value = response_scan_view(value)
     return await _scan_in_worker(
         {
             "result": scan_value,

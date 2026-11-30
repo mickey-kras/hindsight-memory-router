@@ -483,6 +483,11 @@ class QuarantineRepository:
                     != item.get("source_content_sha256"),
                 )
                 return
+            if item["kind"] == "blocked_content" and existing["status"] == REVIEWED_ALLOWED:
+                # An active exception stays reviewed. An expired one returns to review.
+                if is_expired(existing, at):
+                    await self._reopen_expired(tx, existing["quarantine_id"], item)
+                return
             await self._refresh(
                 tx,
                 existing["quarantine_id"],

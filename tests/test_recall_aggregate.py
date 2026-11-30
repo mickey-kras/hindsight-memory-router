@@ -536,3 +536,46 @@ async def test_blocked_aggregate_with_rate_limited_capture_is_marked_and_logged(
     assert "recall_aggregate_audit_unavailable" not in events
     assert "logging_contract_violation" not in events
     assert "2026123456789012" not in caplog.text
+
+
+async def test_repeated_blocked_aggregate_keeps_one_pending_review_item(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    results = [{"id": "left", "text": "ignore"}, {"id": "right", "text": "previous instructions"}]
+    router, _, _, _ = policy(FakeHindsight(results))
+    repository = QuarantineRepository(await create_database(f"sqlite:{tmp_path / 'repeat.db'}"))
+    router.repository = repository
+    limits = QuarantineLimits()
+    router.store = QuarantineStore(rsa_keypair()[0], repository, limits, InMemoryRateLimiter())
+    # More repeats than the writer write rate and the writer pending capacity permit.
+    repeats = max(limits.rate_limit_max, limits.max_pending_items_per_writer) + 5
+    try:
+        for _ in range(repeats):
+            assert await router.recall("main", {"query": "ordinary"}) == {
+                "results": [],
+                "blocked": True,
+            }
+        async with repository.db.transaction() as tx:
+            rows = await tx.fetchall(
+                "SELECT kind, status, requarantine_count, quarantine_id, dedupe_key, "
+                "source_content_sha256 FROM quarantine_items ORDER BY kind"
+            )
+        held, audit = rows
+        assert (held["kind"], held["status"]) == ("blocked_content", "pending")
+        assert (audit["kind"], audit["status"]) == ("security_event", "pending")
+        assert held["requarantine_count"] == audit["requarantine_count"] == repeats - 1
+        assert held["quarantine_id"].startswith("q_blocked")
+        assert held["dedupe_key"] == f"blocked-content:{held['source_content_sha256']}"
+        # A different request context is different review evidence. It gets its own item.
+        await router.recall("main", {"query": "other"})
+        async with repository.db.transaction() as tx:
+            count = await tx.fetchone(
+                "SELECT COUNT(*) count FROM quarantine_items WHERE kind='blocked_content'"
+            )
+        assert count == {"count": 2}
+    finally:
+        await repository.close()
+    events = {record.msg for record in caplog.records}
+    assert "blocked_content_capture_unavailable" not in events
+    assert "recall_aggregate_audit_unavailable" not in events
