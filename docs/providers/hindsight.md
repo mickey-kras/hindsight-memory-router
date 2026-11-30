@@ -51,7 +51,7 @@ Set `HINDSIGHT_REQUIRE_SECURE_TRANSPORT=true` to make HTTPS mandatory for every 
   The combined native recall response uses the batches and budgets of the facade response scan.
   The fixed Hindsight key names, generated identifiers, and certified scores use no content field.
   If the combined response exceeds a budget, the router blocks it with a `span-limit` finding.
-  Each batch of the combined response starts with the last 512 bytes, and at most 32 fields, of the previous batch. Thus, the scan finds text that crosses a batch boundary.
+  Each batch of the combined response starts with up to 512 bytes of each field group of the previous batch. Thus, the scan finds text that crosses a batch boundary.
 - A request worker, capacity, hard timeout, or shutdown failure returns `503 request_scan_unavailable`. A read-response worker, capacity, or scan-limit failure returns `503 facade_scan_unavailable`. Both include `Retry-After: 1`. After a successful upstream facade write, a response-scan failure returns `502 hindsight_response_scan_unavailable` without `Retry-After`. Operational scanner failures do not quarantine content. Request scanner findings keep their existing behavior: block or quarantine.
 - Native retain acknowledgments must be JSON objects and pass the same bounded full-response scan, including numeric leaf spellings. The router keeps safe synchronous and asynchronous acknowledgments, operation IDs, usage, and additive fields.
 - The router removes unknown query parameters before scanning.

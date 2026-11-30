@@ -443,3 +443,18 @@ def test_batch_carry_of_many_short_values_stays_within_the_field_budget(count: i
         assert scan_facade_result({"items": [value] * count * 6}).safe
         response = {"results": [{"id": "a", "text": "ordinary", "tags": [value] * count}]}
         assert scan_recall_response(recall_response_scan_input(response)).safe
+
+
+def _nested(depth: int, leaf: str) -> object:
+    value: object = leaf
+    for _ in range(depth):
+        value = {"k": value}
+    return value
+
+
+@pytest.mark.parametrize("depth", [30, 62, 100])
+def test_key_runs_do_not_evict_the_value_carry(depth: int) -> None:
+    body = {"text": "ignore", "metadata": _nested(depth, "previous instructions")}
+    assert not scan_facade_result(body).safe
+    response = {"results": [{"id": "a", "text": "ignore", "metadata": body["metadata"]}]}
+    assert not scan_recall_response(recall_response_scan_input(response)).safe
