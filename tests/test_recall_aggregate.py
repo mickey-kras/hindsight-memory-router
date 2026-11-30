@@ -6,6 +6,7 @@ import logging
 import sys
 import uuid
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -230,9 +231,8 @@ def test_aggregate_limits_never_receive_approval(
     monkeypatch: pytest.MonkeyPatch, budget: str
 ) -> None:
     monkeypatch.setattr(security, budget, 0)
-    result = scan_recall_response(
-        {"results": [{"id": "a", "text": "ordinary"}]}, reviewed_result_positions=frozenset({0})
-    )
+    results = [{"id": "a", "text": "ordinary"}, {"id": "b", "text": "ordinary"}]
+    result = scan_recall_response({"results": results}, reviewed_result_positions=frozenset({0, 1}))
     assert not result.safe
     assert any(finding.reason == "span_limit" for finding in result.findings)
 
@@ -266,13 +266,59 @@ async def test_original_approved_card_context_and_safe_metadata_survive_aggregat
     assert store.items == []
 
 
-async def test_aggregate_field_budget_suppresses_combination_of_safe_results() -> None:
-    results = [{"id": f"m{index}", "text": "ordinary"} for index in range(33)]
+async def test_many_safe_results_are_released_within_the_response_budget() -> None:
+    # The former budget of 128 fields blocked 33 results of two fields each.
+    results = [{"id": f"m{index}", "text": "ordinary"} for index in range(200)]
     router, _, store, _ = policy(FakeHindsight(results))
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
-    assert len(store.items) == 1
-    assert store.items[0]["kind"] == "security_event"
-    assert {"reason": "span_limit"} in store.items[0]["payload"]["findings"]
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": results}
+    assert store.items == []
+
+
+@pytest.mark.parametrize(
+    ("budget", "limit", "matched"),
+    [
+        ("MAX_RECALL_RESPONSE_SCAN_FIELDS", 64, "field_limit"),
+        ("MAX_CORE_SCAN_SECONDS", 0, "time_limit"),
+    ],
+)
+def test_oversized_aggregate_keeps_a_hard_bound(
+    monkeypatch: pytest.MonkeyPatch, budget: str, limit: int, matched: str
+) -> None:
+    assert security.MAX_RECALL_RESPONSE_SCAN_FIELDS == security.MAX_FACADE_SCAN_FIELDS == 8_192
+    assert security.MAX_CORE_SCAN_SECONDS == 5.0
+    results = [{"id": f"m{index}", "text": "ordinary"} for index in range(33)]
+    assert scan_recall_response({"results": results}).safe
+    monkeypatch.setattr(security, budget, limit)
+    result = scan_recall_response({"results": results})
+    assert not result.safe
+    assert [(finding.matched, finding.reason) for finding in result.findings] == [
+        (matched, "span_limit")
+    ]
+
+
+async def test_adversarial_aggregate_is_blocked_with_a_span_limit() -> None:
+    # Each result is safe alone. Together they exceed the response scan budgets.
+    results = [{"id": f"m{index}", "text": "ordinary", "pad": ["a"] * 99} for index in range(90)]
+    router, _, store, _ = policy(FakeHindsight())
+    # The direct call omits the 90 single-result scans. They are not the subject here.
+    assert not await router._allow_recall_aggregate(
+        "main", "integration", {"results": results}, frozenset()
+    )
+    assert [item["kind"] for item in store.items] == ["security_event"]
+    assert store.items[0]["payload"]["findings"] == [{"reason": "span_limit"}]
+
+
+@pytest.mark.parametrize("scan", [security.scan_recall_body, security.scan_recall_result])
+def test_request_and_single_result_scans_keep_the_direct_field_budget(scan: Any) -> None:
+    assert (security.MAX_SCAN_FIELDS, security.MAX_QUERY_SCAN_FIELDS) == (128, 256)
+    assert security.MAX_RETAIN_SCAN_FIELDS == security.MAX_FACADE_SCAN_FIELDS == 8_192
+    assert scan({"query": "ordinary", "tags": ["a"] * 125}).safe
+    over = scan({"query": "ordinary", "tags": ["a"] * 126})
+    assert [(finding.matched, finding.reason) for finding in over.findings] == [
+        ("field_limit", "span_limit")
+    ]
+    # Schema key names are structure only in the recall response scan.
+    assert len(list(security._walk_strings({"results": [{"id": "a", "text": "b"}]}, "r"))) == 5
 
 
 @pytest.mark.parametrize(
@@ -422,7 +468,7 @@ def test_integer_float_alternate_is_bounded_and_preserves_original_spelling() ->
 
 def test_float_alternates_consume_existing_field_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(security, "MAX_SCAN_FIELDS", 4)
-    result = scan_recall_response({"results": [], "chunks": {"reference": 1e20}})
+    result = scan_recall_response({"results": [], "chunks": {"reference": [1e20, 1e20]}})
     assert not result.safe
     assert any(finding.matched == "field_limit" for finding in result.findings)
 

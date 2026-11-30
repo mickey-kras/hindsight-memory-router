@@ -15,6 +15,7 @@ from . import (
 )
 from .facade_routes import facade_route
 from .openclaw_contracts import facade_response_scan_input
+from .recall_structure import StructuralKey, response_keys_view
 from .scan_windows import bounded_skip_fragments
 from .security_base64 import MAX_BASE64_DECODED_BYTES as MAX_BASE64_DECODED_BYTES
 from .security_base64 import MAX_BASE64_SPANS as MAX_BASE64_SPANS
@@ -63,6 +64,7 @@ FACADE_SCAN_CARRY_VALUES = MAX_SPLIT_BASE64_SKIPS + 2
 MAX_FACADE_SCAN_FIELDS = 8_192
 MAX_FACADE_SCAN_SECONDS = 30.0
 MAX_RETAIN_SCAN_FIELDS = MAX_FACADE_SCAN_FIELDS
+MAX_RECALL_RESPONSE_SCAN_FIELDS = MAX_FACADE_SCAN_FIELDS
 MAX_QUERY_SCAN_FIELDS = 256
 MAX_QUERY_ROLLING_WINDOWS = 32_768
 MAX_QUERY_SKIP_WINDOWS = 32_768
@@ -141,17 +143,16 @@ def scan_recall_response(
     marked = security_provenance.mark_reviewed_response(
         response, reviewed_result_positions, reviewed_supplemental
     )
-    fields = (
-        (
-            key,
-            value
-            if isinstance(value, security_provenance.ReviewedText)
-            else security_provenance.ReviewedText(value),
-            is_key,
-        )
-        for key, value, is_key in _walk_strings(marked, "recalled_response", include_numbers=True)
+    walked = _walk_strings(response_keys_view(marked), "recalled_response", include_numbers=True)
+    # The combined response uses the bounded batches and field budget of the facade scan.
+    return _scan_batched_fields(
+        ((key, security_provenance.as_reviewed(value), is_key) for key, value, is_key in walked),
+        operation="read",
+        max_fields=MAX_RECALL_RESPONSE_SCAN_FIELDS,
+        field_limit_match="field_limit",
+        deadline_seconds=MAX_CORE_SCAN_SECONDS,
+        time_limit_match="time_limit",
     )
-    return _scan_fields(fields, operation="read", deadline=time.monotonic() + MAX_CORE_SCAN_SECONDS)
 
 
 def scan_facade_result(
@@ -560,6 +561,8 @@ def _walk_strings(
             current, current_path, current_is_key = next(stack[-1])
         except StopIteration:
             stack.pop()
+            continue
+        if current_is_key and isinstance(current, StructuralKey):
             continue
         if isinstance(current, _ReviewedNumber):
             yield from (

@@ -28,6 +28,10 @@ class ReviewedText(str):
         return instance
 
 
+def as_reviewed(value: str) -> ReviewedText:
+    return value if isinstance(value, ReviewedText) else ReviewedText(value)
+
+
 def occurrence_origin(value: str) -> int:
     if not isinstance(value, ReviewedText):
         return 0

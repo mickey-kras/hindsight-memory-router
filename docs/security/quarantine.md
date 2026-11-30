@@ -119,7 +119,8 @@ The error code is `hindsight_unsafe_response`.
 The recall scans do not read the values that Hindsight generates as content.
 These values are version 4 UUIDs in the identifier fields of results, entities, chunks, and source facts.
 In the combined scan, they are also the recall scores that the gateway certified and the non-integer numbers in `trace`.
-The scan keeps the field count and the length of each identifier.
+These values and the fixed Hindsight key names use no field of the scan budget.
+The combined scan permits 8,192 content fields in five seconds. It blocks a larger response with a `span-limit` finding.
 Fact text, context, metadata, tags, entity names, and map keys keep the full scan.
 A value in a different form or in a different position also keeps the full scan.
 Thus, a card number in text stays blocked, also when it has the form of a score or of an identifier.

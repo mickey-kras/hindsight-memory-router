@@ -1,7 +1,8 @@
-"""Scan views for the values that Hindsight generates in a recall response.
+"""Scan views for the structure that Hindsight generates in a recall response.
 
 Only fixed schema positions qualify, and only when the value has the exact
-generated form. Free text, map keys and unknown positions stay fully scanned.
+generated form. Structure is not content, so it uses no scan field. Free text,
+map keys and unknown positions stay fully scanned.
 """
 
 from __future__ import annotations
@@ -16,16 +17,9 @@ _MAX_NEUTRAL_TRACE_FLOAT = 10**12
 _MAX_TRACE_DEPTH = 64
 
 
-def _neutral(value: str) -> str:
-    # Keep the field and byte budgets. The placeholder has no digit and matches no rule.
-    # Like the identifier, it stays in the Base64 alphabet, so split-Base64 reassembly
-    # still counts it as a field to skip. It decodes to invalid UTF-8, so a join that
-    # contains it is never a candidate.
-    return "x" * len(value)
-
-
 def _identifier(value: object) -> object:
-    return _neutral(value) if isinstance(value, str) and _generated_uuid(value) else value
+    # A null value yields no scan field.
+    return None if isinstance(value, str) and _generated_uuid(value) else value
 
 
 def _chunk_identifier(value: object) -> object:
@@ -34,7 +28,7 @@ def _chunk_identifier(value: object) -> object:
     if not isinstance(value, str):
         return value
     if _generated_uuid(value):
-        return _neutral(value)
+        return None
     parts = value.rsplit("_", 2)
     if (
         len(parts) != 3
@@ -42,7 +36,10 @@ def _chunk_identifier(value: object) -> object:
         or not _generated_uuid(parts[1])
     ):
         return value
-    return f"{parts[0]}_{_neutral(parts[1])}_{parts[2]}"
+    # The bank and index stay content. The placeholder has no digit and matches no rule.
+    # It stays in the Base64 alphabet and decodes to invalid UTF-8, so split-Base64
+    # reassembly never joins the bank and index parts across it.
+    return f"{parts[0]}_{'x' * len(parts[1])}_{parts[2]}"
 
 
 def _with_changes(value: dict[str, object], changes: dict[str, object]) -> dict[str, object]:
@@ -82,8 +79,7 @@ def _trace_view(value: object, depth: int = 0) -> object:
             and not value.is_integer()
             and abs(value) < _MAX_NEUTRAL_TRACE_FLOAT
         )
-        # One empty field keeps the accounting of the one numeric spelling.
-        return "" if neutral else value
+        return None if neutral else value
     if depth >= _MAX_TRACE_DEPTH:
         return value
     if isinstance(value, dict):
@@ -99,8 +95,7 @@ def response_scan_view(
     """Neutralize generated identifiers of a recall response.
 
     The same view applies to one supplemental entry wrapped in its field name.
-    Trace scores change only for a scan that reads numbers. A scan that skips
-    numbers must not gain fields.
+    Trace scores change only for a scan that reads numbers.
     """
     changes: dict[str, object] = {}
     results = response.get("results")
@@ -124,3 +119,86 @@ def response_scan_view(
     if include_numbers and isinstance(response.get("trace"), dict):
         changes["trace"] = _trace_view(response["trace"])
     return _with_changes(response, changes)
+
+
+class StructuralKey(str):
+    """A fixed schema key name. The recall response scan does not read it as content."""
+
+
+_RESPONSE_KEYS = frozenset(
+    {"results", "entities", "chunks", "source_facts", "trace", "partial", "failed_banks"}
+)
+_SCORE_KEYS = frozenset({"final", "reranker", "semantic", "keyword"})
+_RESULT_KEYS = frozenset(
+    {
+        "id",
+        "text",
+        "type",
+        "entities",
+        "context",
+        "occurred_start",
+        "occurred_end",
+        "mentioned_at",
+        "document_id",
+        "metadata",
+        "chunk_id",
+        "tags",
+        "source_fact_ids",
+        "proof_count",
+        "scores",
+        "attachments",
+    }
+)
+_ENTITY_KEYS = frozenset({"entity_id", "canonical_name", "observations"})
+_OBSERVATION_KEYS = frozenset({"text", "mentioned_at"})
+_CHUNK_KEYS = frozenset({"id", "text", "chunk_index", "truncated", "attachments"})
+
+
+def _structural_keys(value: object, names: frozenset[str]) -> object:
+    # Only the key object changes. A key outside the fixed schema stays content.
+    if not isinstance(value, dict):
+        return value
+    return {
+        StructuralKey(key) if isinstance(key, str) and key in names else key: entry
+        for key, entry in value.items()
+    }
+
+
+def _result_keys_view(result: object) -> object:
+    view = _structural_keys(result, _RESULT_KEYS)
+    if isinstance(view, dict) and "scores" in view:
+        view["scores"] = _structural_keys(view["scores"], _SCORE_KEYS)
+    return view
+
+
+def _entity_keys_view(entity: object) -> object:
+    view = _structural_keys(entity, _ENTITY_KEYS)
+    if isinstance(view, dict):
+        observations = view.get("observations")
+        if isinstance(observations, list):
+            view["observations"] = [
+                _structural_keys(entry, _OBSERVATION_KEYS) for entry in observations
+            ]
+    return view
+
+
+def response_keys_view(response: dict[str, object]) -> dict[str, object]:
+    """Mark the fixed Hindsight key names of a recall response as structure.
+
+    Map keys, metadata keys, trace keys and unknown keys keep the full scan.
+    """
+    view = dict(response)
+    results = view.get("results")
+    if isinstance(results, list):
+        view["results"] = [_result_keys_view(result) for result in results]
+    maps = (
+        ("entities", _entity_keys_view),
+        ("chunks", lambda entry: _structural_keys(entry, _CHUNK_KEYS)),
+        ("source_facts", _result_keys_view),
+    )
+    for field, entry_view in maps:
+        entries = view.get(field)
+        if isinstance(entries, dict):
+            view[field] = {key: entry_view(entry) for key, entry in entries.items()}
+    structural = _structural_keys(view, _RESPONSE_KEYS)
+    return structural if isinstance(structural, dict) else view
