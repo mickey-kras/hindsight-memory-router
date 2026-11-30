@@ -144,12 +144,8 @@ def scan_recall_response(
     marked = security_provenance.mark_reviewed_response(
         response, reviewed_result_positions, reviewed_supplemental
     )
-    walked = _walk_strings(
-        response_keys_view(marked),
-        "recalled_response",
-        include_numbers=True,
-        integral_fractions=True,
-    )
+    view = response_keys_view(marked)
+    walked = _walk_strings(view, "recalled_response", include_numbers=True, integral_fractions=True)
     # The combined response uses the bounded batches and budgets of the facade response scan.
     return _scan_batched_fields(
         mask_recall_identifiers(
@@ -160,6 +156,7 @@ def scan_recall_response(
         field_limit_match="field_limit",
         deadline_seconds=MAX_FACADE_SCAN_SECONDS,
         time_limit_match="time_limit",
+        carry_window_bytes=MAX_SPLIT_WINDOW_BYTES,
     )
 
 
@@ -228,6 +225,7 @@ def _scan_batched_fields(  # NOSONAR
     field_limit_match: str,
     deadline_seconds: float | None = None,
     time_limit_match: str | None = None,
+    carry_window_bytes: int = 0,
 ) -> SafetyResult:
     combined = SafetyResult()
     fields = iter(source)
@@ -288,7 +286,7 @@ def _scan_batched_fields(  # NOSONAR
         ):
             return combined
         carry = security_windows.reassembly_carry(
-            canonicalized, FACADE_SCAN_CARRY_VALUES, FACADE_SCAN_BATCH_FIELDS
+            canonicalized, FACADE_SCAN_CARRY_VALUES, FACADE_SCAN_BATCH_FIELDS, carry_window_bytes
         )
 
 

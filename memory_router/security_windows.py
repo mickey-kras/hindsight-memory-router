@@ -110,7 +110,7 @@ def _bounded_utf8_suffix(data: bytes) -> str:
 
 
 def reassembly_carry(
-    fields: list[tuple[str, str, bool]], group_count: int, max_fields: int
+    fields: list[tuple[str, str, bool]], group_count: int, max_fields: int, window_bytes: int = 0
 ) -> list[tuple[str, str, bool]]:
     selected: set[int] = set()
     for group in (None, False, True):
@@ -118,9 +118,9 @@ def reassembly_carry(
             index for index, entry in enumerate(fields) if group is None or entry[2] is group
         ]
         selected.update(matches[-group_count:])
-        # Keep one full split window of each group, so small fields cannot push the
-        # start of a split instruction out of the next batch.
-        remaining = MAX_SPLIT_WINDOW_BYTES
+        # Optionally keep one full split window of each group, so small fields cannot
+        # push the start of a split instruction out of the next batch.
+        remaining = window_bytes
         for index in reversed(matches):
             if remaining <= 0:
                 break
