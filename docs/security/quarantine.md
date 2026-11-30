@@ -120,6 +120,7 @@ For each finding, the router writes the `recall_aggregate_blocked` event to the 
 The event contains the `reason` and the `detector` of the finding, but never the content.
 Use the event to find a false positive without decrypting the capture.
 Each blocked recall writes a security event and a capture. The quarantine limits for rate and capacity apply to these writes.
+A repeated block of the same content refreshes the same two items. The repeat does not use more of the writer limits.
 If a limit stops a write, the `error_kind` field of the event is `rate-limit` or `capacity`.
 
 Approval verifies the exact decrypted object and records a hash-only exception for a false positive.
@@ -153,6 +154,9 @@ It excludes bodies, credentials, query values, and unbounded paths.
 If two retain or recall quarantine requests are the same, they share one pending item. The dedupe key covers request kind, writer, policy target, and canonical JSON payload. Object key order and JSON formatting do not matter. String content must be exact.
 
 A repeated request refreshes the item, increases `requarantine_count`, and records `requarantined`.
+A `blocked_content` item that can receive an exception uses the exception key as its dedupe key.
+Thus, the same blocked content in the same context shares one item.
+Classification-only captures do not have a dedupe key.
 Repeats return `409` while the matching item is under review.
 Security-event identities preserve exact producer keys. Their scope includes the writer or principal, the bank, the source, and the reason.
 The database can store at most 64 distinct security-event items, including reviewed and expired items.

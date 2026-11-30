@@ -19,9 +19,12 @@ logger = logging.getLogger(__name__)
 
 def log_blocked_aggregate(writer_id: str, scan: SafetyResult) -> None:
     # The logging contract keeps only vocabulary values, never matched content.
-    for reason, detector in dict.fromkeys(
-        (finding.reason, finding.detector or finding.matched) for finding in scan.findings
-    ):
+    findings = list(
+        dict.fromkeys(
+            (finding.reason, finding.detector or finding.matched) for finding in scan.findings
+        )
+    )
+    for reason, detector in findings:
         log_event(
             logger,
             "warning",
@@ -140,6 +143,8 @@ async def capture_blocked_content(
                 "source": source,
                 "kind": "blocked_content",
                 "sourceContentSha256": exception_key,
+                # One reviewable item per exact decision; repeats refresh it.
+                **({"dedupeKey": f"blocked-content:{exception_key}"} if exception_key else {}),
                 "reviewBanks": review_banks,
                 "reason": reason,
                 "bankId": bank_id,

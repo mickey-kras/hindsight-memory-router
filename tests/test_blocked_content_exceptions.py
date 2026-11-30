@@ -361,7 +361,15 @@ async def test_trace_overwrite_does_not_inherit_previous_source_approval(
 async def test_revocation_removes_duplicate_pending_reviews(configured: Configured) -> None:
     router, admin, private = configured
     router.hindsight.response = aggregate_response()
+    put = router.store.put
+
+    async def legacy_put(input_: dict[str, object]) -> dict[str, str]:
+        # Items stored before blocked-content deduplication have no dedupe key.
+        return await put({key: value for key, value in input_.items() if key != "dedupeKey"})
+
+    router.store.put = legacy_put  # type: ignore[method-assign]
     await router.recall("main", {"query": "ordinary"})
+    router.store.put = put  # type: ignore[method-assign]
     await router.recall("main", {"query": "ordinary"})
     identity = await approve(router, admin, private, "recalled_suspicious_aggregate")
     older = await pending(router, "recalled_suspicious_aggregate")
