@@ -110,7 +110,7 @@ def _bounded_utf8_suffix(data: bytes) -> str:
 
 
 def reassembly_carry(
-    fields: list[tuple[str, str, bool]], group_count: int
+    fields: list[tuple[str, str, bool]], group_count: int, max_fields: int
 ) -> list[tuple[str, str, bool]]:
     selected: set[int] = set()
     for group in (None, False, True):
@@ -126,4 +126,7 @@ def reassembly_carry(
                 break
             selected.add(index)
             remaining -= len(fields[index][1].encode()) + 1
-    return [entry for index, entry in enumerate(fields) if index in selected]
+    # Bound the carry by count too: many tiny fields must not exceed the field and
+    # window budgets of one scan call that holds the carry and the next batch.
+    kept = sorted(selected)[-max_fields:]
+    return [fields[index] for index in kept]

@@ -287,7 +287,9 @@ def _scan_batched_fields(  # NOSONAR
             finding.matched == time_limit_match for finding in batch_result.findings
         ):
             return combined
-        carry = security_windows.reassembly_carry(canonicalized, FACADE_SCAN_CARRY_VALUES)
+        carry = security_windows.reassembly_carry(
+            canonicalized, FACADE_SCAN_CARRY_VALUES, FACADE_SCAN_BATCH_FIELDS
+        )
 
 
 def scan_query_values(query: Iterable[tuple[str, str]]) -> SafetyResult:  # NOSONAR

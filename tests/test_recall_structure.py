@@ -435,3 +435,11 @@ def test_split_instruction_survives_recall_scan_batch_boundaries() -> None:
         if scan_recall_response(recall_response_scan_input(response)).safe:
             missed.append(padding)
     assert missed == []
+
+
+@pytest.mark.parametrize("count", [100, 160])
+def test_batch_carry_of_many_short_values_stays_within_the_field_budget(count: int) -> None:
+    for value in ("a", ""):
+        assert scan_facade_result({"items": [value] * count * 6}).safe
+        response = {"results": [{"id": "a", "text": "ordinary", "tags": [value] * count}]}
+        assert scan_recall_response(recall_response_scan_input(response)).safe
