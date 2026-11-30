@@ -15,6 +15,7 @@ from . import (
 )
 from .facade_routes import facade_route
 from .openclaw_contracts import facade_response_scan_input
+from .recall_identifiers import mask_recall_identifiers
 from .scan_windows import bounded_skip_fragments
 from .security_base64 import MAX_BASE64_DECODED_BYTES as MAX_BASE64_DECODED_BYTES
 from .security_base64 import MAX_BASE64_SPANS as MAX_BASE64_SPANS
@@ -123,7 +124,7 @@ def scan_recall_body(body: dict[str, Any]) -> SafetyResult:
 
 def scan_recall_result(result: dict[str, Any], *, reviewed_stable: bool = False) -> SafetyResult:
     return _scan_fields(
-        _walk_strings(result, "recalled_memory"),
+        mask_recall_identifiers(_walk_strings(result, "recalled_memory")),
         operation="read",
         reviewed_fields=frozenset({"recalled_memory.id", "recalled_memory.text"})
         if reviewed_stable
@@ -141,7 +142,7 @@ def scan_recall_response(
     marked = security_provenance.mark_reviewed_response(
         response, reviewed_result_positions, reviewed_supplemental
     )
-    fields = (
+    fields = mask_recall_identifiers(
         (
             key,
             value
@@ -149,7 +150,9 @@ def scan_recall_response(
             else security_provenance.ReviewedText(value),
             is_key,
         )
-        for key, value, is_key in _walk_strings(marked, "recalled_response", include_numbers=True)
+        for key, value, is_key in _walk_strings(
+            marked, "recalled_response", include_numbers=True, integral_fractions=True
+        )
     )
     return _scan_fields(fields, operation="read", deadline=time.monotonic() + MAX_CORE_SCAN_SECONDS)
 
@@ -553,6 +556,7 @@ def _walk_strings(
     is_key: bool = False,
     include_numbers: bool = False,
     isolated_numbers: bool = False,
+    integral_fractions: bool = False,
 ) -> Iterator[tuple[str, str, bool]]:
     stack: list[Iterator[tuple[Any, str, bool]]] = [iter(((value, path, is_key),))]
     while stack:
@@ -568,14 +572,14 @@ def _walk_strings(
                     security_provenance.ReviewedText(spelling, current.origin),
                     current_is_key,
                 )
-                for spelling in _numeric_spellings(current.value)
+                for spelling in _numeric_spellings(current.value, integral_fractions)
             )
         elif isinstance(current, str):
             yield current_path, current, current_is_key
         elif (
             include_numbers and isinstance(current, (int, float)) and not isinstance(current, bool)
         ):
-            for spelling in _numeric_spellings(current):
+            for spelling in _numeric_spellings(current, integral_fractions):
                 yield current_path, spelling, current_is_key
         elif (
             isolated_numbers and isinstance(current, (int, float)) and not isinstance(current, bool)
@@ -592,7 +596,11 @@ def _isolated_numeric_spelling(value: int | float) -> _IsolatedNumber:
     return _IsolatedNumber(str(int(value)) if integral else "")
 
 
-def _numeric_spellings(value: int | float) -> Iterator[str]:
+def _numeric_spellings(value: int | float, integral_fractions: bool = False) -> Iterator[str]:
+    if integral_fractions and isinstance(value, float) and not value.is_integer():
+        # Recall scores are fractions: scan the integral part, not the decimal digits.
+        yield str(int(value)) if math.isfinite(value) else str(value)
+        return
     original = str(value)
     yield original
     if isinstance(value, float) and math.isfinite(value) and value.is_integer():

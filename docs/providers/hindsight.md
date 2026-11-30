@@ -49,6 +49,9 @@ Set `HINDSIGHT_REQUIRE_SECURE_TRANSPORT=true` to make HTTPS mandatory for every 
 - A request worker, capacity, hard timeout, or shutdown failure returns `503 request_scan_unavailable`. A read-response worker, capacity, or scan-limit failure returns `503 facade_scan_unavailable`. Both include `Retry-After: 1`. After a successful upstream facade write, a response-scan failure returns `502 hindsight_response_scan_unavailable` without `Retry-After`. Operational scanner failures do not quarantine content. Request scanner findings keep their existing behavior: block or quarantine.
 - Native retain acknowledgments must be JSON objects and pass the same bounded full-response scan, including numeric leaf spellings. The router keeps safe synchronous and asynchronous acknowledgments, operation IDs, usage, and additive fields.
 - The router removes unknown query parameters before scanning.
+- Recall scans do not use the digits after the decimal point of a number as a card number. Hindsight scores and trace values are fractions. The scan examines the integer part of each number.
+- Recall scans also mask the digits of UUID identifiers before the card-number check. Other text in the same field stays in the scan.
+- These two rules apply only to recall results and supplemental fields. Retain content and facade responses use the full numeric and identifier scan.
 
 The router denies and quarantines these routes: webhooks, file transfer, import, export, metrics, provider-credential LLM health probes, cross-writer listings, and deprecated upstream routes.
 
