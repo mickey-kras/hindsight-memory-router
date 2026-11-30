@@ -48,7 +48,7 @@ from .security_models import (
     _QueryWindowContext,
     _WindowScanContext,
 )
-from .security_provenance import _ReviewedKey, _ReviewedNumber
+from .security_provenance import ReviewedText, _ReviewedKey, _ReviewedNumber
 from .security_rules import MAX_NON_ASCII_CODEPOINTS as MAX_NON_ASCII_CODEPOINTS
 from .security_rules import MAX_SCAN_FIELD_BYTES as MAX_SCAN_FIELD_BYTES
 from .security_windows import MAX_SPLIT_WINDOW_BYTES as MAX_SPLIT_WINDOW_BYTES
@@ -732,7 +732,9 @@ def _scan_direct_fields(  # NOSONAR
                         if isinstance(raw, security_provenance.ReviewedText)
                         else reviewed_origins.get(key, 0)
                     )
-                canonical = security_provenance.ReviewedText(canonical, trusted)
+                # A reviewed key keeps its marker, so batch carry does not reset its trust.
+                marker = _ReviewedKey if isinstance(raw, _ReviewedKey) else ReviewedText
+                canonical = marker(canonical, trusted)
             # Numeric fields consume the source/batch field budgets and receive
             # direct scans, but must not evict text from reassembly carry.
             if not isinstance(raw, _IsolatedNumber):
