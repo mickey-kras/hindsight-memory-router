@@ -8,8 +8,14 @@ import pytest
 import pytest_asyncio
 
 from memory_router.hindsight import HindsightGateway
-from memory_router.scan_executor import scan_recalled
-from memory_router.security import scan_content, scan_recall_response, scan_recall_result
+from memory_router.recall_structure import response_keys_view
+from memory_router.scan_executor import recall_response_scan_input, scan_recalled
+from memory_router.security import (
+    _walk_strings,
+    scan_content,
+    scan_recall_response,
+    scan_recall_result,
+)
 from tests.fakes import FakeHindsight
 from tests.integration.recall_diagnostics import production_summary, upstream_summary
 from tests.test_policy import policy
@@ -131,20 +137,23 @@ async def test_nullable_optional_scores_and_unbounded_ranking_scores(
     assert response == wire
 
 
-@pytest.mark.parametrize(("score", "allowed_count"), [(0.5, 9), (0.0, 7)])
-async def test_certified_score_values_still_consume_scan_field_budget(
-    gateway: HindsightGateway, score: float, allowed_count: int
+@pytest.mark.parametrize("score", [0.5, 0.0, 1])
+async def test_certified_score_values_use_no_scan_fields(
+    gateway: HindsightGateway, score: float
 ) -> None:
     scores = dict.fromkeys(("final", "semantic", "keyword", "reranker"), score)
     result = {"id": "a", "text": "ordinary", "scores": scores}
-    serve(gateway, {"results": [result] * (allowed_count + 1)})
+    serve(gateway, {"results": [result] * 3})
     response = await gateway.recall("main", {"query": "ordinary"})
-    scan = await scan_recalled(response, reviewed_result_positions=frozenset())
-    assert not scan.safe
-    assert any(finding.matched == "field_limit" for finding in scan.findings)
-    response["results"].pop()
-    below_limit = await scan_recalled(response, reviewed_result_positions=frozenset())
-    assert all(finding.matched != "field_limit" for finding in below_limit.findings)
+
+    def fields(value: dict[str, object]) -> int:
+        return sum(1 for _ in _walk_strings(response_keys_view(value), "r", include_numbers=True))
+
+    # Certified scores are structure. Scores without provenance stay content.
+    assert fields(recall_response_scan_input(response)) == 6
+    copied = json.loads(json.dumps(response))
+    assert fields(recall_response_scan_input(copied)) >= 18
+    assert (await scan_recalled(response, reviewed_result_positions=frozenset())).safe
 
 
 async def test_backend_scores_cannot_extend_neighboring_numeric_content(

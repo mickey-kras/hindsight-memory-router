@@ -107,3 +107,27 @@ def _bounded_utf8_suffix(data: bytes) -> str:
         except UnicodeDecodeError as exc:
             suffix = suffix[exc.start + 1 :]
     return ""
+
+
+def reassembly_carry(
+    fields: list[tuple[str, str, bool]], group_count: int, max_fields: int, window_bytes: int = 0
+) -> list[tuple[str, str, bool]]:
+    groups = (None, False, True)
+    # Each group keeps its own state, so one group cannot evict another group's carry.
+    # The extensions of all groups fit max_fields together with the fixed carry.
+    extra = max(0, max_fields // len(groups) - group_count)
+    selected: set[int] = set()
+    for group in groups:
+        matches = [
+            index for index, entry in enumerate(fields) if group is None or entry[2] is group
+        ]
+        selected.update(matches[-group_count:])
+        # Optionally keep one split window of each group, so small fields cannot
+        # push the start of a split instruction out of the next batch.
+        remaining = window_bytes
+        for index in reversed(matches[-(group_count + extra) :]):
+            if remaining <= 0:
+                break
+            selected.add(index)
+            remaining -= len(fields[index][1].encode()) + 1
+    return [entry for index, entry in enumerate(fields) if index in selected]

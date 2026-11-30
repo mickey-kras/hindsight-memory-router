@@ -116,6 +116,21 @@ Thus, a client can tell a blocked response from a bank without matching memories
 If the router blocks a reflect response or a different response from the provider, it returns `502`.
 The error code is `hindsight_unsafe_response`.
 
+The recall scans do not read the values that Hindsight generates as content.
+These values are version 4 UUIDs in the identifier fields of results, entities, chunks, and source facts.
+In the combined scan, they are also the certified recall scores and the non-integer numbers in `trace`.
+These values and the fixed Hindsight key names use no field of the scan budget.
+
+Fact text, context, metadata, tags, entity names, and map keys keep the full scan.
+A value in a different form or in a different position also keeps the full scan.
+Thus, a card number in text stays blocked, also when it has the form of a score.
+A recall scan does not read the digits of a UUID-shaped value as a card number in any position.
+
+The combined scan permits 8,192 content fields in 30 seconds.
+These are the budgets of the facade response scan.
+If the response exceeds a budget, the router blocks it with a `span-limit` finding.
+The `detector` field of the log event is then `field_limit` or `time_limit`.
+
 For each finding, the router writes the `recall_aggregate_blocked` event to the log.
 The event contains the `reason` and the `detector` of the finding, but never the content.
 Use the event to find a false positive without decrypting the capture.
@@ -136,6 +151,7 @@ A source-memory change requires a separate explicit review.
 Older captures without a verified exception context remain classification-only.
 
 Exceptions expire with the original quarantine item and support explicit revocation and normal cleanup.
+If the router blocks the same content after its exception expired, the item returns to `pending` with new evidence.
 Unavailable exception state cannot grant access.
 Oversized or credential-bearing content cannot receive an exception.
 
@@ -160,6 +176,7 @@ Thus, the same blocked content in the same context shares one item.
 Classification-only captures do not have a dedupe key.
 
 Repeats return `409` while the matching item is under review.
+
 Security-event identities preserve exact producer keys. Their scope includes the writer or principal, the bank, the source, and the reason.
 The database can store at most 64 distinct security-event items, including reviewed and expired items.
 

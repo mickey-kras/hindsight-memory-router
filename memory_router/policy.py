@@ -559,7 +559,7 @@ class RouterPolicy:
         positions = (
             [(field, str(entry_key)) for entry_key in value] if key is None else [(field, key)]
         )
-        scan = await scan_recalled(evidence, writer_id=writer_id)
+        scan = await scan_recalled(evidence, writer_id=writer_id, structure="supplemental")
         if scan.safe:
             if reviewed_supplemental is not None:
                 _drop_replaced_groups(reviewed_supplemental, positions)
@@ -707,7 +707,7 @@ class RouterPolicy:
             return await self._allow_reviewed_recalled(
                 writer_id, source, bank_id, result, digest, state, invalidated=invalidated
             )
-        scan = await scan_recalled(result, writer_id=writer_id)
+        scan = await scan_recalled(result, writer_id=writer_id, structure="result")
         if state and state.status in REVIEWABLE_STATUSES:
             if state.source_content_sha256 == digest:
                 return False
@@ -734,14 +734,16 @@ class RouterPolicy:
         invalidated: set[MemoryIdentity] | None = None,
     ) -> bool:
         if state.source_content_sha256 == digest:
-            scan = await scan_recalled(result, writer_id=writer_id, reviewed_stable=True)
+            scan = await scan_recalled(
+                result, writer_id=writer_id, reviewed_stable=True, structure="result"
+            )
             if scan.safe:
                 return True
             await self._quarantine_recalled(
                 writer_id, source, bank_id, result, digest, scan, invalidated=invalidated
             )
             return False
-        scan = await scan_recalled(result, writer_id=writer_id)
+        scan = await scan_recalled(result, writer_id=writer_id, structure="result")
         await self._quarantine_recalled(
             writer_id, source, bank_id, result, digest, scan, invalidated=invalidated
         )
@@ -784,7 +786,7 @@ class RouterPolicy:
         self, writer_id: str, source: str, bank_id: str, result: dict[str, Any]
     ) -> None:
         digest = _recalled_audit_digest(result)
-        scan = await scan_recalled(result, writer_id=writer_id)
+        scan = await scan_recalled(result, writer_id=writer_id, structure="result")
         memory_id = str(result.get("id", "unknown"))
         await self.quarantine_security_event(
             {

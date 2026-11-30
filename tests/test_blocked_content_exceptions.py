@@ -236,7 +236,7 @@ async def test_openclaw_exact_approval_and_changed_operation(
     )
 
 
-@pytest.mark.parametrize("action", ["reject", "expire", "cleanup", "unavailable"])
+@pytest.mark.parametrize("action", ["reject", "expire", "sweep", "cleanup", "unavailable"])
 async def test_exception_denials_and_cleanup(
     configured: Configured, action: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -249,12 +249,15 @@ async def test_exception_denials_and_cleanup(
         assert result["exception_active"] is False
     else:
         identity = await approve(router, admin, private, "recalled_suspicious_aggregate")
-        if action == "expire":
+        if action in {"expire", "sweep"}:
             async with router.repository.db.transaction() as tx:
                 await tx.execute(
                     "UPDATE quarantine_items SET expires_at=? WHERE quarantine_id=?",
                     ("2000-01-01T00:00:00.000Z", identity),
                 )
+            if action == "sweep":
+                assert await sweep_expired(router.repository, iso_now()) == 1
+                assert await router.repository.get(identity) is None
         elif action == "cleanup":
             preview = await preview_cleanup(
                 router.repository, "all", ["recalled_suspicious_aggregate"], None
@@ -283,8 +286,14 @@ async def test_exception_denials_and_cleanup(
             return
     assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     if action == "expire":
-        assert await sweep_expired(router.repository, iso_now()) == 1
-        assert await router.repository.get(identity) is None
+        # The same block returns the expired exception to review. It adds no second item.
+        reopened = await pending(router, "recalled_suspicious_aggregate")
+        assert reopened["quarantine_id"] == identity
+        assert reopened["encrypted"] is not None and reopened["expires_at"] is None
+        assert await sweep_expired(router.repository, iso_now()) == 0
+        async with router.repository.db.transaction() as tx:
+            rows = await tx.fetchall("SELECT 1 FROM quarantine_items WHERE kind='blocked_content'")
+        assert len(rows) == 1
 
 
 async def test_duplicate_approval_and_revoke_are_serialized(configured: Configured) -> None:
@@ -358,22 +367,27 @@ async def test_trace_overwrite_does_not_inherit_previous_source_approval(
     assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
 
 
-async def test_revocation_removes_duplicate_pending_reviews(configured: Configured) -> None:
+async def test_revocation_removes_duplicate_pending_reviews(
+    configured: Configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
     router, admin, private = configured
     router.hindsight.response = aggregate_response()
-    put = router.store.put
+    # An item from before stable identities has a random id and no dedupe key.
+    store = router.quarantine_security_event
 
-    async def legacy_put(input_: dict[str, object]) -> dict[str, str]:
-        # Items stored before blocked-content deduplication have no dedupe key.
-        return await put({key: value for key, value in input_.items() if key != "dedupeKey"})
+    async def legacy_store(values: dict[str, object]) -> dict[str, str]:
+        if values["kind"] == "blocked_content":
+            values = {key: value for key, value in values.items() if key != "dedupeKey"}
+        return await store(values)
 
-    router.store.put = legacy_put  # type: ignore[method-assign]
+    monkeypatch.setattr(router, "quarantine_security_event", legacy_store)
     await router.recall("main", {"query": "ordinary"})
-    router.store.put = put  # type: ignore[method-assign]
+    legacy = (await pending(router, "recalled_suspicious_aggregate"))["quarantine_id"]
+    monkeypatch.setattr(router, "quarantine_security_event", store)
     await router.recall("main", {"query": "ordinary"})
     identity = await approve(router, admin, private, "recalled_suspicious_aggregate")
     older = await pending(router, "recalled_suspicious_aggregate")
-    assert older["quarantine_id"] != identity
+    assert older["quarantine_id"] == legacy != identity
     await admin.revoke(identity, ACTOR)
     async with router.repository.db.transaction() as tx:
         rows = await tx.fetchall(
@@ -386,3 +400,26 @@ async def test_revocation_removes_duplicate_pending_reviews(configured: Configur
             {"decrypted": decrypt_envelope(older["encrypted"], private)},
             ACTOR,
         )
+
+
+async def test_repeated_capture_keeps_an_active_exception(
+    configured: Configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router, admin, private = configured
+    response = aggregate_response()
+    router.hindsight.response = response
+    await router.recall("main", {"query": "ordinary"})
+    identity = await approve(router, admin, private, "recalled_suspicious_aggregate")
+    # A failed exception lookup blocks the response. The capture must not reopen the approval.
+    with monkeypatch.context() as patch:
+        patch.setattr(router, "blocked_content_allowed", AsyncMock(return_value=False))
+        assert await router.recall("main", {"query": "ordinary"}) == {
+            "results": [],
+            "blocked": True,
+        }
+    async with router.repository.db.transaction() as tx:
+        rows = await tx.fetchall(
+            "SELECT quarantine_id, status FROM quarantine_items WHERE kind='blocked_content'"
+        )
+    assert rows == [{"quarantine_id": identity, "status": "reviewed_allowed"}]
+    assert await router.recall("main", {"query": "ordinary"}) == response

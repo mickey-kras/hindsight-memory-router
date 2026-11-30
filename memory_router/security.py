@@ -16,6 +16,7 @@ from . import (
 from .facade_routes import facade_route
 from .openclaw_contracts import facade_response_scan_input
 from .recall_identifiers import mask_recall_identifiers
+from .recall_structure import StructuralKey, response_keys_view
 from .scan_windows import bounded_skip_fragments
 from .security_base64 import MAX_BASE64_DECODED_BYTES as MAX_BASE64_DECODED_BYTES
 from .security_base64 import MAX_BASE64_SPANS as MAX_BASE64_SPANS
@@ -47,7 +48,7 @@ from .security_models import (
     _QueryWindowContext,
     _WindowScanContext,
 )
-from .security_provenance import _ReviewedKey, _ReviewedNumber
+from .security_provenance import ReviewedText, _ReviewedKey, _ReviewedNumber
 from .security_rules import MAX_NON_ASCII_CODEPOINTS as MAX_NON_ASCII_CODEPOINTS
 from .security_rules import MAX_SCAN_FIELD_BYTES as MAX_SCAN_FIELD_BYTES
 from .security_windows import MAX_SPLIT_WINDOW_BYTES as MAX_SPLIT_WINDOW_BYTES
@@ -64,6 +65,7 @@ FACADE_SCAN_CARRY_VALUES = MAX_SPLIT_BASE64_SKIPS + 2
 MAX_FACADE_SCAN_FIELDS = 8_192
 MAX_FACADE_SCAN_SECONDS = 30.0
 MAX_RETAIN_SCAN_FIELDS = MAX_FACADE_SCAN_FIELDS
+MAX_RECALL_RESPONSE_SCAN_FIELDS = MAX_FACADE_SCAN_FIELDS
 MAX_QUERY_SCAN_FIELDS = 256
 MAX_QUERY_ROLLING_WINDOWS = 32_768
 MAX_QUERY_SKIP_WINDOWS = 32_768
@@ -142,19 +144,20 @@ def scan_recall_response(
     marked = security_provenance.mark_reviewed_response(
         response, reviewed_result_positions, reviewed_supplemental
     )
-    fields = mask_recall_identifiers(
-        (
-            key,
-            value
-            if isinstance(value, security_provenance.ReviewedText)
-            else security_provenance.ReviewedText(value),
-            is_key,
-        )
-        for key, value, is_key in _walk_strings(
-            marked, "recalled_response", include_numbers=True, integral_fractions=True
-        )
+    view = response_keys_view(marked)
+    walked = _walk_strings(view, "recalled_response", include_numbers=True, integral_fractions=True)
+    # The combined response uses the bounded batches and budgets of the facade response scan.
+    return _scan_batched_fields(
+        mask_recall_identifiers(
+            (key, security_provenance.as_reviewed(value), is_key) for key, value, is_key in walked
+        ),
+        operation="read",
+        max_fields=MAX_RECALL_RESPONSE_SCAN_FIELDS,
+        field_limit_match="field_limit",
+        deadline_seconds=MAX_FACADE_SCAN_SECONDS,
+        time_limit_match="time_limit",
+        carry_window_bytes=MAX_SPLIT_WINDOW_BYTES,
     )
-    return _scan_fields(fields, operation="read", deadline=time.monotonic() + MAX_CORE_SCAN_SECONDS)
 
 
 def scan_facade_result(
@@ -222,6 +225,7 @@ def _scan_batched_fields(  # NOSONAR
     field_limit_match: str,
     deadline_seconds: float | None = None,
     time_limit_match: str | None = None,
+    carry_window_bytes: int = 0,
 ) -> SafetyResult:
     combined = SafetyResult()
     fields = iter(source)
@@ -281,17 +285,9 @@ def _scan_batched_fields(  # NOSONAR
             finding.matched == time_limit_match for finding in batch_result.findings
         ):
             return combined
-        carry = _reassembly_carry(canonicalized, FACADE_SCAN_CARRY_VALUES)
-
-
-def _reassembly_carry(
-    fields: list[tuple[str, str, bool]], group_count: int
-) -> list[tuple[str, str, bool]]:
-    selected = set(range(max(0, len(fields) - group_count), len(fields)))
-    for is_key in (False, True):
-        matches = [index for index, entry in enumerate(fields) if entry[2] is is_key]
-        selected.update(matches[-group_count:])
-    return [entry for index, entry in enumerate(fields) if index in selected]
+        carry = security_windows.reassembly_carry(
+            canonicalized, FACADE_SCAN_CARRY_VALUES, FACADE_SCAN_BATCH_FIELDS, carry_window_bytes
+        )
 
 
 def scan_query_values(query: Iterable[tuple[str, str]]) -> SafetyResult:  # NOSONAR
@@ -565,6 +561,8 @@ def _walk_strings(
         except StopIteration:
             stack.pop()
             continue
+        if current_is_key and isinstance(current, StructuralKey):
+            continue
         if isinstance(current, _ReviewedNumber):
             yield from (
                 (
@@ -734,7 +732,9 @@ def _scan_direct_fields(  # NOSONAR
                         if isinstance(raw, security_provenance.ReviewedText)
                         else reviewed_origins.get(key, 0)
                     )
-                canonical = security_provenance.ReviewedText(canonical, trusted)
+                # A reviewed key keeps its marker, so batch carry does not reset its trust.
+                marker = _ReviewedKey if isinstance(raw, _ReviewedKey) else ReviewedText
+                canonical = marker(canonical, trusted)
             # Numeric fields consume the source/batch field budgets and receive
             # direct scans, but must not evict text from reassembly carry.
             if not isinstance(raw, _IsolatedNumber):

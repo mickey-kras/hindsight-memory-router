@@ -191,14 +191,8 @@ class _HindsightRecallResult(dict[str, object]):
             for key, value in self._scores.items()
         ):
             return self
-        # Preserve numeric leaf accounting, including integer-valued float spellings.
-        neutral: dict[str, object] = {}
-        for key, value in self._scores.items():
-            if isinstance(value, float):
-                neutral[key] = ["", ""] if value.is_integer() else ""
-            else:
-                neutral[key] = "" if isinstance(value, int) else None
-        return {**self, "scores": neutral}
+        # Certified scores are structure, not content. A null value yields no scan field.
+        return {**self, "scores": dict.fromkeys(self._scores)}
 
 
 def recall_score_certification(
