@@ -34,6 +34,9 @@ _RULE_PUNCTUATION = re.compile(r"(?!\s)[\W_]")
 
 
 _CARD_NUMBER = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
+# A date range such as "2024-01-15 2024-02-01" has 16 digits with separators.
+# Only plausible calendar dates qualify, so 4111-11-11 1111-1111 stays a card.
+_ISO_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?![\d-])")
 
 
 _CARD_CONTEXT = re.compile(r"\b(?:card|credit|debit|visa|mastercard|amex|discover|pan)\b", re.I)
@@ -553,7 +556,8 @@ def _keep_sensitive_detection(value: str, hits: tuple[str, ...]) -> bool:
     non_card_hits = [hit for hit in hits if not _CARD_NUMBER.fullmatch(hit.strip())]
     if non_card_hits:
         return True
-    for match in card_matches:
+    masked = _ISO_DATE.sub(lambda match: "\x00" * len(match.group(0)), value)
+    for match in _CARD_NUMBER.finditer(masked):
         digits = re.sub(r"\D", "", match.group(0))
         context = value[
             max(0, match.start() - _CARD_CONTEXT_RADIUS) : min(

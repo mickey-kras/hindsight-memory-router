@@ -25,7 +25,9 @@ from .logging_contract import (
 _JSON_RENDERER = structlog.processors.JSONRenderer(sort_keys=True)
 _MEMORY_ROUTER_EVENT = object()
 LOG_THROTTLE_INTERVAL_SECONDS = 60.0
-type _ThrottleKey = tuple[str, str, str] | tuple[str, str, str, str]
+type _ThrottleKey = (
+    tuple[str, str, str] | tuple[str, str, str, str] | tuple[str, str, str, str, str]
+)
 _last_emitted: dict[_ThrottleKey, float] = {}
 _suppressed: dict[_ThrottleKey, int] = {}
 _write_failures = 0
@@ -376,6 +378,8 @@ def _admit_event(event: str, fields: dict[str, Any]) -> bool:
     )
     if event == "quarantine_sweeper_failed" and "maintenance_phase" in fields:
         key = (*key, fields["maintenance_phase"])
+    if event == "recall_aggregate_blocked":
+        key = (*key, str(fields.get("reason", "")), str(fields.get("detector", "")))
     now = time.monotonic()
     last_emitted = _last_emitted.get(key)
     if last_emitted is not None and now - last_emitted < LOG_THROTTLE_INTERVAL_SECONDS:

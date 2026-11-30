@@ -111,6 +111,17 @@ The item uses the same size, capacity, rate, retention, and cleanup limits as ot
 The encrypted `ordered_payload_json` preserves the original field order for review and counts toward these limits.
 A failed admission does not change the block or reveal content in the caller response or logs.
 
+If the router blocks the combined recall response, it returns HTTP `200`, an empty `results` list, and `"blocked": true`.
+Thus, a client can tell a blocked response from a bank without matching memories.
+If the router blocks a reflect response or a different response from the provider, it returns `502`.
+The error code is `hindsight_unsafe_response`.
+
+For each finding, the router writes the `recall_aggregate_blocked` event to the log.
+The event contains the `reason` and the `detector` of the finding, but never the content.
+Use the event to find a false positive without decrypting the capture.
+Each blocked recall writes a security event and a capture. The quarantine limits for rate and capacity apply to these writes.
+If a limit stops a write, the `error_kind` field of the event is `rate-limit` or `capacity`.
+
 Approval verifies the exact decrypted object and records a hash-only exception for a false positive.
 The exception binds the full content to the principal, operation, authorized banks, source identities, and policy.
 A later call must match this context and pass all other checks.

@@ -93,7 +93,7 @@ async def test_exact_aggregate_approval_survives_new_policy_instance_and_revocat
     router, admin, private = configured
     response = aggregate_response()
     router.hindsight.response = response
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     before = list(router.hindsight.recall_calls)
     identity = await approve(router, admin, private, "recalled_suspicious_aggregate")
     assert router.hindsight.recall_calls == before
@@ -110,7 +110,7 @@ async def test_exact_aggregate_approval_survives_new_policy_instance_and_revocat
     assert vars(records[0])["operation"] == "quarantine_review"
     assert vars(records[0])["quarantine_id"] == identity
     assert vars(records[0])["admin_token_scope"] == ACTOR.token_scope
-    assert await fresh.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await fresh.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
 
 
 @pytest.mark.parametrize(
@@ -140,7 +140,10 @@ async def test_aggregate_exception_requires_current_exact_security_context(
     }
     token = AUTHORIZATION_CONTEXT.set(auth)
     try:
-        assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+        assert await router.recall("main", {"query": "ordinary"}) == {
+            "results": [],
+            "blocked": True,
+        }
         await approve(router, admin, private, "recalled_suspicious_aggregate")
         writer = "main"
         request = {"query": "ordinary"}
@@ -172,7 +175,7 @@ async def test_aggregate_exception_requires_current_exact_security_context(
         else:
             auth["banks"] = {"main": {"accessPolicy": {"allowedPrincipals": ["main"]}}}
         result = await router.recall(writer, request)
-        assert result == {"results": []}
+        assert result == {"results": [], "blocked": True}
     finally:
         AUTHORIZATION_CONTEXT.reset(token)
 
@@ -239,7 +242,7 @@ async def test_exception_denials_and_cleanup(
 ) -> None:
     router, admin, private = configured
     router.hindsight.response = aggregate_response()
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     if action == "reject":
         item = await pending(router, "recalled_suspicious_aggregate")
         result = await admin.reject(item["quarantine_id"], ACTOR)
@@ -278,7 +281,7 @@ async def test_exception_denials_and_cleanup(
             )
             monkeypatch.setattr(router.repository.db, "transaction", original)
             return
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     if action == "expire":
         assert await sweep_expired(router.repository, iso_now()) == 1
         assert await router.repository.get(identity) is None
@@ -336,7 +339,7 @@ async def test_two_supplemental_approvals_do_not_approve_a_new_join(configured: 
     assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "chunks": {}}
     await approve(router, admin, private, "recalled_suspicious_supplemental")
     await approve(router, admin, private, "recalled_suspicious_supplemental")
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     assert await pending(router, "recalled_suspicious_aggregate")
 
 
@@ -352,7 +355,7 @@ async def test_trace_overwrite_does_not_inherit_previous_source_approval(
     router.hindsight.recall = AsyncMock(side_effect=deepcopy(responses * 2))
     await router.recall("main", {"query": "ordinary"})
     await approve(router, admin, private, "recalled_suspicious_supplemental")
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
 
 
 async def test_revocation_removes_duplicate_pending_reviews(configured: Configured) -> None:

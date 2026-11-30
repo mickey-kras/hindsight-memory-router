@@ -1,15 +1,39 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from .blocked_exceptions import AUTHORIZATION_CONTEXT, ordered_content_digest, ordered_content_json
 from .canonical import canonical_json, sha256_hex
+from .logging import log_event
+from .observability import current_request_id
 from .review_capture import contains_credentials
 from .security_models import SafetyResult
 
 if TYPE_CHECKING:
     from .policy import RouterPolicy
+
+logger = logging.getLogger(__name__)
+
+
+def log_blocked_aggregate(writer_id: str, scan: SafetyResult) -> None:
+    # The logging contract keeps only vocabulary values, never matched content.
+    for reason, detector in dict.fromkeys(
+        (finding.reason, finding.detector or finding.matched) for finding in scan.findings
+    ):
+        log_event(
+            logger,
+            "warning",
+            "recall_aggregate_blocked",
+            request_id=current_request_id(),
+            operation="recall",
+            outcome="degraded",
+            route_class="memory",
+            writer_id=writer_id,
+            reason=reason,
+            detector=detector,
+        )
 
 
 def blocked_content_key(
@@ -133,6 +157,5 @@ async def capture_blocked_content(
         )
     except Exception as exc:
         policy._log_degradation(
-            "blocked_content_capture_unavailable",
-            {"writer_id": writer_id, "reason": reason, "error_type": type(exc).__name__},
+            "blocked_content_capture_unavailable", {"writer_id": writer_id, "reason": reason}, exc
         )
