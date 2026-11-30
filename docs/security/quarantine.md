@@ -118,19 +118,26 @@ The error code is `hindsight_unsafe_response`.
 
 The recall scans do not read the values that Hindsight generates as content.
 These values are version 4 UUIDs in the identifier fields of results, entities, chunks, and source facts.
-In the combined scan, they are also the recall scores that the gateway certified and the non-integer numbers in `trace`.
+In the combined scan, they are also the certified recall scores and the non-integer numbers in `trace`.
 These values and the fixed Hindsight key names use no field of the scan budget.
-The combined scan permits 8,192 content fields in five seconds. It blocks a larger response with a `span-limit` finding.
+
 Fact text, context, metadata, tags, entity names, and map keys keep the full scan.
 A value in a different form or in a different position also keeps the full scan.
 Thus, a card number in text stays blocked, also when it has the form of a score or of an identifier.
 
+The combined scan permits 8,192 content fields in 30 seconds.
+These are the budgets of the facade response scan.
+If the response exceeds a budget, the router blocks it with a `span-limit` finding.
+The `detector` field of the log event is then `field_limit` or `time_limit`.
+
 For each finding, the router writes the `recall_aggregate_blocked` event to the log.
 The event contains the `reason` and the `detector` of the finding, but never the content.
 Use the event to find a false positive without decrypting the capture.
+
 The first block of a recall writes a security event and a capture.
 A repeat of the same request with the same response refreshes these two items and increases `requarantine_count`.
-It adds no pending item, and it uses the limit for requarantine operations instead of the write rate limit of the writer.
+The repeat adds no pending item.
+It uses the limit for requarantine operations instead of the write rate limit of the writer.
 The quarantine limits for rate and capacity apply to new items.
 If a limit stops a write, the `error_kind` field of the event is `rate-limit` or `capacity`.
 
@@ -167,8 +174,11 @@ If two retain or recall quarantine requests are the same, they share one pending
 
 A repeated request refreshes the item, increases `requarantine_count`, and records `requarantined`.
 Repeats return `409` while the matching item is under review.
-A `blocked_content` item with an exception context uses that context as its identity, so an exact repeat refreshes the item.
+
+A `blocked_content` item with an exception context uses that context as its identity.
+Thus, an exact repeat refreshes the item.
 A capture without an exception context keeps a random identity.
+
 Security-event identities preserve exact producer keys. Their scope includes the writer or principal, the bank, the source, and the reason.
 The database can store at most 64 distinct security-event items, including reviewed and expired items.
 

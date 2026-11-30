@@ -144,13 +144,13 @@ def scan_recall_response(
         response, reviewed_result_positions, reviewed_supplemental
     )
     walked = _walk_strings(response_keys_view(marked), "recalled_response", include_numbers=True)
-    # The combined response uses the bounded batches and field budget of the facade scan.
+    # The combined response uses the bounded batches and budgets of the facade response scan.
     return _scan_batched_fields(
         ((key, security_provenance.as_reviewed(value), is_key) for key, value, is_key in walked),
         operation="read",
         max_fields=MAX_RECALL_RESPONSE_SCAN_FIELDS,
         field_limit_match="field_limit",
-        deadline_seconds=MAX_CORE_SCAN_SECONDS,
+        deadline_seconds=MAX_FACADE_SCAN_SECONDS,
         time_limit_match="time_limit",
     )
 

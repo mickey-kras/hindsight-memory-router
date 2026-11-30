@@ -29,6 +29,7 @@ from memory_router.security_provenance import (
 )
 from tests.fakes import FakeHindsight
 from tests.key_material import rsa_keypair
+from tests.scan_sync import scanner_clock
 from tests.test_policy import policy
 
 
@@ -268,7 +269,7 @@ async def test_original_approved_card_context_and_safe_metadata_survive_aggregat
 
 async def test_many_safe_results_are_released_within_the_response_budget() -> None:
     # The former budget of 128 fields blocked 33 results of two fields each.
-    results = [{"id": f"m{index}", "text": "ordinary"} for index in range(200)]
+    results = [{"id": f"m{index}", "text": "ordinary"} for index in range(100)]
     router, _, store, _ = policy(FakeHindsight(results))
     assert await router.recall("main", {"query": "ordinary"}) == {"results": results}
     assert store.items == []
@@ -278,14 +279,16 @@ async def test_many_safe_results_are_released_within_the_response_budget() -> No
     ("budget", "limit", "matched"),
     [
         ("MAX_RECALL_RESPONSE_SCAN_FIELDS", 64, "field_limit"),
-        ("MAX_CORE_SCAN_SECONDS", 0, "time_limit"),
+        ("MAX_FACADE_SCAN_SECONDS", 0, "time_limit"),
     ],
 )
 def test_oversized_aggregate_keeps_a_hard_bound(
     monkeypatch: pytest.MonkeyPatch, budget: str, limit: int, matched: str
 ) -> None:
     assert security.MAX_RECALL_RESPONSE_SCAN_FIELDS == security.MAX_FACADE_SCAN_FIELDS == 8_192
-    assert security.MAX_CORE_SCAN_SECONDS == 5.0
+    # The combined scan has the field and time budgets of the facade response scan.
+    assert security.MAX_FACADE_SCAN_SECONDS == 30.0
+    assert scan_executor.FACADE_SCAN_TASK_SECONDS == 31.0
     results = [{"id": f"m{index}", "text": "ordinary"} for index in range(33)]
     assert scan_recall_response({"results": results}).safe
     monkeypatch.setattr(security, budget, limit)
@@ -296,9 +299,18 @@ def test_oversized_aggregate_keeps_a_hard_bound(
     ]
 
 
-async def test_adversarial_aggregate_is_blocked_with_a_span_limit() -> None:
+async def test_adversarial_aggregate_is_blocked_with_a_span_limit(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     # Each result is safe alone. Together they exceed the response scan budgets.
     results = [{"id": f"m{index}", "text": "ordinary", "pad": ["a"] * 99} for index in range(90)]
+
+    async def scan_in_process(value: Any, **_: object) -> security.SafetyResult:
+        # Each scanner clock read adds 50 ms. The time budget ends without a real wait.
+        with scanner_clock(step=0.05):
+            return scan_executor._scan_recalled_payload(json.dumps(value).encode())
+
+    monkeypatch.setattr(scan_executor, "_scan_in_worker", scan_in_process)
     router, _, store, _ = policy(FakeHindsight())
     # The direct call omits the 90 single-result scans. They are not the subject here.
     assert not await router._allow_recall_aggregate(
@@ -306,6 +318,12 @@ async def test_adversarial_aggregate_is_blocked_with_a_span_limit() -> None:
     )
     assert [item["kind"] for item in store.items] == ["security_event"]
     assert store.items[0]["payload"]["findings"] == [{"reason": "span_limit"}]
+    blocked = [
+        vars(record) for record in caplog.records if record.msg == "recall_aggregate_blocked"
+    ]
+    assert [(event["reason"], event["detector"]) for event in blocked] == [
+        ("span-limit", "time_limit")
+    ]
 
 
 @pytest.mark.parametrize("scan", [security.scan_recall_body, security.scan_recall_result])

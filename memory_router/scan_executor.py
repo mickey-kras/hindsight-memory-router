@@ -375,6 +375,9 @@ async def scan_recalled(
         scan_value = cast(dict[str, object], result_scan_view(value))
     elif structure == "supplemental":
         scan_value = response_scan_view(value)
+    # The combined response has the time budget of the facade response scan.
+    combined = reviewed_result_positions is not None
+    task_seconds = FACADE_SCAN_TASK_SECONDS if combined else CORE_SCAN_TASK_SECONDS
     return await _scan_in_worker(
         {
             "result": scan_value,
@@ -387,7 +390,7 @@ async def scan_recalled(
             else None,
         },
         kind="recall",
-        task_seconds=CORE_SCAN_TASK_SECONDS,
-        wait_seconds=CORE_SCAN_TASK_SECONDS + 1.0,
+        task_seconds=task_seconds,
+        wait_seconds=task_seconds + 1.0,
         writer_id=writer_id,
     )

@@ -10,7 +10,7 @@ import httpx
 import pytest
 import pytest_asyncio
 
-from memory_router import scan_executor, security_base64
+from memory_router import security_base64
 from memory_router.hindsight import HindsightGateway
 from memory_router.recall_structure import (
     StructuralKey,
@@ -21,7 +21,6 @@ from memory_router.recall_structure import (
 from memory_router.scan_executor import recall_response_scan_input, scan_recalled
 from memory_router.security import _walk_strings, scan_facade_result, scan_recall_response
 from tests.fakes import FakeHindsight
-from tests.scan_sync import scanner_clock
 from tests.test_policy import policy
 
 # The digit groups 52461144-8494-4188 are a Luhn-valid 16-digit run.
@@ -368,35 +367,16 @@ def numbered_response(count: int) -> dict[str, Any]:
     return {"results": results, "entities": realistic_response()["entities"]}
 
 
-@pytest.mark.parametrize("count", [4, 10])
+@pytest.mark.parametrize("count", [4, 10, 50])
 async def test_realistic_recall_sizes_are_released(gateway: HindsightGateway, count: int) -> None:
     wire = numbered_response(count)
-    released, stored = await recall(gateway, wire)
-    assert json.loads(json.dumps(released)) == wire
-    assert not stored
-
-
-@pytest.mark.parametrize("count", [4, 10, 50])
-async def test_realistic_recall_sizes_pass_the_worker_scan(
-    gateway: HindsightGateway, count: int
-) -> None:
-    serve(gateway, numbered_response(count))
-    response = await gateway.recall("main", {"query": "ordinary"})
-    fields = len(content_fields(response))
+    fields = len(content_fields(deepcopy(wire))) - 4 * count
     assert fields == 8 * count + 2
     # Fifty results are more content than the former budget of 128 fields.
     assert count < 50 or fields > 128
-    payload = json.dumps(
-        {
-            "result": recall_response_scan_input(response),
-            "reviewed_stable": False,
-            "reviewed_supplemental": None,
-            "reviewed_result_positions": [],
-        }
-    ).encode()
-    # The frozen scanner clock keeps the result independent of the speed of the host.
-    with scanner_clock():
-        assert scan_executor._scan_recalled_payload(payload).safe
+    released, stored = await recall(gateway, wire)
+    assert json.loads(json.dumps(released)) == wire
+    assert not stored
 
 
 def test_structural_view_keeps_unqualified_values_and_number_free_scans() -> None:
