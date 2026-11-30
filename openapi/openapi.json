@@ -1848,6 +1848,11 @@
             "type": "integer",
             "minimum": 1,
             "description": "Number of banks that failed during fan-out. This field is present only with partial."
+          },
+          "blocked": {
+            "type": "boolean",
+            "const": true,
+            "description": "The router blocked the combined response after the scan found unsafe content across the recalled results. The results list is empty. An administrator can review the captured content in the quarantine queue. This field is absent when the router did not block the response."
           }
         },
         "additionalProperties": true

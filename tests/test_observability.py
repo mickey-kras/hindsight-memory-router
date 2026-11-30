@@ -16,6 +16,7 @@ from pytest_httpx import HTTPXMock
 import memory_router.app as app_module
 from memory_router import probes, probes_http
 from memory_router.auth import AuthFailureAuditor
+from memory_router.errors import HttpError
 from memory_router.hindsight import HindsightGateway, HindsightGatewayError
 from memory_router.logging import (
     LOG_THROTTLE_INTERVAL_SECONDS,
@@ -847,6 +848,35 @@ def test_log_degradation_maps_code_and_preserves_writer(
     record = caplog.records[-1]
     assert record.error_kind == expected  # type: ignore[attr-defined]
     assert record.writer_id == "writer-1"  # type: ignore[attr-defined]
+
+
+def test_detector_field_keeps_only_scanner_vocabulary() -> None:
+    assert sanitize_fields({"detector": "sensitive_data"})["detector"] == "sensitive_data"
+    assert sanitize_fields({"detector": "split_base64_limit"})["detector"] == "split_base64_limit"
+    assert "detector" not in sanitize_fields({"detector": "4111111111111111"})
+    assert sanitize_fields({"reason": "secret_like"})["reason"] == "secret-like"
+
+
+def test_log_degradation_records_exception_type_and_http_code(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    RouterPolicy._log_degradation(
+        "blocked_content_capture_unavailable",
+        {"writer_id": "writer-1"},
+        HttpError(429, "quarantine_rate_limited", "private detail"),
+    )
+    RouterPolicy._log_degradation(
+        "recall_aggregate_audit_unavailable", {"writer_id": "writer-1"}, KeyError("private")
+    )
+
+    limited, unexpected = (vars(record) for record in caplog.records[-2:])
+    assert (limited["error_kind"], limited["http_status"], limited["error_fingerprint"]) == (
+        "rate-limit",
+        429,
+        "HttpError",
+    )
+    assert (unexpected["error_kind"], unexpected["error_fingerprint"]) == ("unexpected", "KeyError")
+    assert "private" not in caplog.text
 
 
 @pytest.mark.parametrize(

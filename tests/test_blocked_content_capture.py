@@ -31,7 +31,10 @@ async def test_aggregate_review_preserves_exact_join_and_bank_provenance(tmp_pat
     router.repository = repository
     router.store = QuarantineStore(public, repository, QuarantineLimits(), InMemoryRateLimiter())
     try:
-        assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+        assert await router.recall("main", {"query": "ordinary"}) == {
+            "results": [],
+            "blocked": True,
+        }
         async with database.transaction() as tx:
             rows = await tx.fetchall("SELECT quarantine_id FROM quarantine_items")
         assert len(rows) == 2

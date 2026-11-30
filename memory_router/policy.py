@@ -273,8 +273,10 @@ class RouterPolicy:
                 ],
             },
         ):
+            # Distinguish a blocked response from a bank with no matching memories.
             return {
                 "results": [],
+                "blocked": True,
                 **({"partial": True, "failed_banks": failed_banks} if failed_banks else {}),
             }
         return combined
@@ -313,6 +315,7 @@ class RouterPolicy:
             writer_id, source, "recalled_suspicious_aggregate", bank_id, payload, scan
         ):
             return True
+        blocked_review.log_blocked_aggregate(writer_id, scan)
         try:
             await self.quarantine_security_event(
                 {
@@ -338,8 +341,7 @@ class RouterPolicy:
             )
         except Exception as exc:
             self._log_degradation(
-                "recall_aggregate_audit_unavailable",
-                {"writer_id": writer_id, "error_type": type(exc).__name__},
+                "recall_aggregate_audit_unavailable", {"writer_id": writer_id}, exc
             )
         await self.capture_blocked_content(
             writer_id,
@@ -604,12 +606,8 @@ class RouterPolicy:
         except Exception as exc:
             self._log_degradation(
                 "recall_supplemental_audit_unavailable",
-                {
-                    "writer_id": writer_id,
-                    "bank_id": bank_id,
-                    "field": field,
-                    "error_type": type(exc).__name__,
-                },
+                {"writer_id": writer_id, "bank_id": bank_id, "field": field},
+                exc,
             )
         await self.capture_blocked_content(
             writer_id,
@@ -976,7 +974,7 @@ class RouterPolicy:
             return row is not None
         except Exception as exc:
             self._log_degradation(
-                "blocked_content_capture_unavailable", {"error_type": type(exc).__name__}
+                "blocked_content_capture_unavailable", {"writer_id": writer_id}, exc
             )
             return False
 
@@ -1008,10 +1006,16 @@ class RouterPolicy:
         return error.status in {507, 429} or error.status == expected_status
 
     @staticmethod
-    def _log_degradation(event: str, details: dict[str, Any]) -> None:
+    def _log_degradation(
+        event: str, details: dict[str, Any], error: Exception | None = None
+    ) -> None:
+        if isinstance(error, HttpError):
+            details = {**details, "status": error.status, "code": error.code}
         raw_error_kind = (
-            details.get("error_kind") or details.get("error_type") or details.get("code")
+            details.get("error_kind") or details.get("code") or details.get("error_type")
         )
+        if raw_error_kind is None and error is not None:
+            raw_error_kind = "unexpected"
         _, error_kind = _QUARANTINE_ERRORS.get(str(raw_error_kind), (None, raw_error_kind))
         log_event(
             logger,
@@ -1026,6 +1030,7 @@ class RouterPolicy:
             error_kind=error_kind,
             upstream_status=details.get("upstream_status"),
             http_status=details.get("status") if isinstance(details.get("status"), int) else None,
+            error_fingerprint=type(error).__name__ if error is not None else None,
             outcome="degraded",
             route_class="memory",
             writer_id=details.get("writer_id"),

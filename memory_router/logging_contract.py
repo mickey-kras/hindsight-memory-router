@@ -40,6 +40,7 @@ SAFE_FIELDS = frozenset(
         "action",
         "admin_token_scope",
         "quarantine_id",
+        "detector",
     }
 )
 OUTPUT_FIELDS = frozenset({"event", "level", "timestamp", "logger", *SAFE_FIELDS})
@@ -74,6 +75,7 @@ EVENTS = frozenset(
         "quarantine_sweeper_failed",
         "quarantine_write_unavailable",
         "recall_aggregate_audit_unavailable",
+        "recall_aggregate_blocked",
         "blocked_content_capture_unavailable",
         "recall_supplemental_audit_unavailable",
         "readiness_orchestration_failed",
@@ -172,6 +174,46 @@ REASONS = frozenset(
         "server-running",
         "server-stopping",
         "unregistered-event",
+        # Scanner finding reasons for blocked recall aggregates.
+        "confusable-unicode",
+        "encoded-payload",
+        "excessive-autonomy",
+        "invisible-unicode",
+        "permission-rewrite",
+        "prompt-injection",
+        "secret-like",
+        "span-limit",
+        "split-instruction",
+        "tool-abuse",
+    }
+)
+# Scanner detector names and fixed limit labels. Matched content is never a value.
+DETECTORS = frozenset(
+    {
+        "confusable_unicode",
+        "confusable_variant_limit",
+        "decoded_size_limit",
+        "excessive_autonomy",
+        "facade_field_limit",
+        "facade_time_limit",
+        "field_limit",
+        "field_size_limit",
+        "invalid_base64",
+        "invalid_query_json",
+        "invalid_query_unicode",
+        "invalid_utf8",
+        "invisible_unicode",
+        "privilege_escalation",
+        "prompt_injection",
+        "query_field_limit",
+        "sensitive_data",
+        "span_limit",
+        "split_base64_limit",
+        "time_limit",
+        "tool_abuse",
+        "unicode_size_limit",
+        "unsafe_base64",
+        "window_limit",
     }
 )
 RESERVED_FIELDS = frozenset({"event", "level", "timestamp", "logger"})
@@ -310,6 +352,7 @@ def _sanitize_vocabularies(fields: dict[str, Any]) -> None:
         reason = safe_text(fields["reason"], fallback="runtime-other", limit=128).replace("_", "-")
         fields["reason"] = reason if reason in REASONS else "runtime-other"
     for field, vocabulary in (
+        ("detector", DETECTORS),
         ("decision", DECISIONS),
         ("action", ADMIN_ACTIONS),
         ("admin_token_scope", ADMIN_TOKEN_SCOPES),

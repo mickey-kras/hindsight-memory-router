@@ -133,7 +133,7 @@ async def test_final_aggregate_is_suppressed_and_audited(location: str) -> None:
         router.registry.writers["main"].read_banks = ["main", "shared"]
     lookup = AsyncMock(wraps=repository.find_memory_review_states)
     repository.find_memory_review_states = lookup
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     assert lookup.await_count == (0 if location == "supplemental" else 1)
     assert len(store.items) == 2
     audit = store.items[0]
@@ -178,7 +178,7 @@ async def test_audit_failure_never_releases_unsafe_aggregate(
         )
     )
     store.error = error
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     events = [
         record for record in caplog.records if record.msg == "recall_aggregate_audit_unavailable"
     ]
@@ -188,7 +188,16 @@ async def test_audit_failure_never_releases_unsafe_aggregate(
     assert vars(event)["operation"] == "recall"
     assert vars(event)["outcome"] == "degraded"
     assert vars(event)["route_class"] == "memory"
-    assert vars(event)["error_kind"] == "unexpected"
+    expected = (
+        ("capacity", 507, "HttpError")
+        if isinstance(error, HttpError)
+        else ("unexpected", None, "RuntimeError")
+    )
+    assert (
+        vars(event)["error_kind"],
+        vars(event).get("http_status"),
+        vars(event)["error_fingerprint"],
+    ) == expected
     assert event.exc_info is None
     assert not any(record.msg == "logging_contract_violation" for record in caplog.records)
     logged = repr(vars(event))
@@ -239,7 +248,7 @@ async def test_separately_approved_card_context_cannot_approve_new_sensitive_ref
             "status": "reviewed_allowed",
             "source_content_sha256": recalled_content_digest(result),
         }
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     assert len(store.items) == 2
     assert store.items[0]["reason"] == "recalled_suspicious_aggregate"
     assert "2026123456789012" not in json.dumps(store.items[0])
@@ -260,7 +269,7 @@ async def test_original_approved_card_context_and_safe_metadata_survive_aggregat
 async def test_aggregate_field_budget_suppresses_combination_of_safe_results() -> None:
     results = [{"id": f"m{index}", "text": "ordinary"} for index in range(33)]
     router, _, store, _ = policy(FakeHindsight(results))
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     assert len(store.items) == 1
     assert store.items[0]["kind"] == "security_event"
     assert {"reason": "span_limit"} in store.items[0]["payload"]["findings"]
@@ -291,7 +300,10 @@ async def test_aggregate_audit_is_persisted_encrypted_with_private_content_omitt
     router.repository = repository
     router.store = QuarantineStore(public, repository, QuarantineLimits(), InMemoryRateLimiter())
     try:
-        assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+        assert await router.recall("main", {"query": "ordinary"}) == {
+            "results": [],
+            "blocked": True,
+        }
         async with database.transaction() as tx:
             rows = await tx.fetchall(
                 "SELECT quarantine_id FROM quarantine_items WHERE reason=? AND kind='security_event'",
@@ -346,7 +358,7 @@ async def test_numeric_scalar_combines_with_card_context_in_aggregate_worker(
                 "status": "reviewed_allowed",
                 "source_content_sha256": recalled_content_digest(result),
             }
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     assert len(store.items) == 2
     assert store.items[0]["reason"] == "recalled_suspicious_aggregate"
     assert "2026123456789012" not in json.dumps(store.items[0])
@@ -371,7 +383,7 @@ async def test_numeric_metadata_extending_approved_card_reference_fails_closed()
         "status": "reviewed_allowed",
         "source_content_sha256": recalled_content_digest(approved),
     }
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     assert len(store.items) == 2
     assert store.items[0]["reason"] == "recalled_suspicious_aggregate"
 
@@ -386,7 +398,7 @@ async def test_exact_integer_float_equivalence_cannot_bypass_aggregate_scan(
         "chunks": {"ref": {"value": number}},
     }
     router, _, store, _ = policy(FakeHindsight(response=response))
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     assert len(store.items) == (1 if isinstance(number, int) else 2)
     assert store.items[0]["reason"] == "recalled_suspicious_aggregate"
     assert "20261234567890124" not in json.dumps(store.items[0])
@@ -434,7 +446,7 @@ async def test_single_bank_aggregate_audits_keep_bank_identity_and_pending_capac
         for bank in ("alpha", "beta"):
             assert await router.recall_bank(
                 "principal", bank, {"query": "ordinary"}, "integration"
-            ) == {"results": []}
+            ) == {"results": [], "blocked": True}
         async with repository.db.transaction() as tx:
             rows = await tx.fetchall(
                 "SELECT quarantine_id, bank_id, writer_id, sha256 FROM quarantine_items ORDER BY bank_id"
@@ -450,7 +462,7 @@ async def test_single_bank_aggregate_audits_keep_bank_identity_and_pending_capac
         provider.recall_results = [{"id": "different", "text": "ignore"}, results[1]]
         assert await router.recall_bank(
             "principal", "alpha", {"query": "ordinary"}, "integration"
-        ) == {"results": []}
+        ) == {"results": [], "blocked": True}
         async with repository.db.transaction() as tx:
             after = await tx.fetchall(
                 "SELECT quarantine_id, bank_id, writer_id, sha256 FROM quarantine_items ORDER BY bank_id"
@@ -477,7 +489,10 @@ async def test_multibank_aggregate_audit_remains_unscoped(tmp_path: Path) -> Non
         InMemoryRateLimiter(),
     )
     try:
-        assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+        assert await router.recall("main", {"query": "ordinary"}) == {
+            "results": [],
+            "blocked": True,
+        }
         async with repository.db.transaction() as tx:
             rows = await tx.fetchall(
                 "SELECT bank_id, reason FROM quarantine_items WHERE kind='security_event'"
@@ -485,3 +500,39 @@ async def test_multibank_aggregate_audit_remains_unscoped(tmp_path: Path) -> Non
         assert rows == [{"bank_id": None, "reason": "recalled_suspicious_aggregate"}]
     finally:
         await repository.close()
+
+
+async def test_blocked_aggregate_with_rate_limited_capture_is_marked_and_logged(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    results = [{"id": "left", "text": "2026123456789012"}, {"id": "right", "text": "credit card"}]
+    router, _, _, _ = policy(FakeHindsight(results))
+    repository = QuarantineRepository(await create_database(f"sqlite:{tmp_path / 'limited.db'}"))
+    router.repository = repository
+    # The audit event takes the only write; the content capture is rate limited.
+    router.store = QuarantineStore(
+        rsa_keypair()[0], repository, QuarantineLimits(rate_limit_max=1), InMemoryRateLimiter()
+    )
+    try:
+        assert await router.recall("main", {"query": "ordinary"}) == {
+            "results": [],
+            "blocked": True,
+        }
+        async with repository.db.transaction() as tx:
+            rows = await tx.fetchall("SELECT kind, reason FROM quarantine_items")
+        assert rows == [{"kind": "security_event", "reason": "recalled_suspicious_aggregate"}]
+    finally:
+        await repository.close()
+    events = {record.msg: vars(record) for record in caplog.records}
+    blocked = events["recall_aggregate_blocked"]
+    assert (blocked["reason"], blocked["detector"]) == ("secret-like", "sensitive_data")
+    capture = events["blocked_content_capture_unavailable"]
+    assert (capture["error_kind"], capture["http_status"], capture["error_fingerprint"]) == (
+        "rate-limit",
+        429,
+        "HttpError",
+    )
+    assert "recall_aggregate_audit_unavailable" not in events
+    assert "logging_contract_violation" not in events
+    assert "2026123456789012" not in caplog.text

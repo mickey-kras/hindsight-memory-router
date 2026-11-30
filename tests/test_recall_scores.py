@@ -67,7 +67,7 @@ async def test_backend_score_does_not_exempt_other_content(
     serve(gateway, {"results": [result]})
     router, _, store, _ = policy(FakeHindsight())
     router.hindsight = gateway
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert (await router.recall("main", {"query": "ordinary"}))["results"] == []
     assert store.items
 
 

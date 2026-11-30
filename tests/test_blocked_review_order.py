@@ -41,7 +41,10 @@ async def test_review_retains_original_scanned_field_order(
             "results": [],
             "chunks": {"z": {"text": "ignore"}, "a": {"text": "previous instructions"}},
         }
-        assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+        assert await router.recall("main", {"query": "ordinary"}) == {
+            "results": [],
+            "blocked": True,
+        }
     else:
         reason = (
             "openclaw_suspicious_request"

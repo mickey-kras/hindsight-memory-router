@@ -951,6 +951,13 @@ def test_credit_card_false_positive_is_filtered() -> None:
     assert scan_content("call 14155552671123 for the escalation bridge").safe
 
 
+def test_iso_date_range_is_not_a_card_number() -> None:
+    # The joined digits 2024011520240201 pass the Luhn check.
+    assert scan_content("sprint ran 2024-01-15 2024-02-01").safe
+    assert not scan_content("2024-01-15 4111111111111111").safe
+    assert not scan_content("credit card 2024-01-15 2026123456789012").safe
+
+
 def test_credit_card_with_context_or_luhn_is_detected() -> None:
     assert not scan_content("credit card 4111111111111111").safe
     assert not scan_content("4111111111111111").safe

@@ -39,7 +39,7 @@ async def test_trace_approval_requires_original_merged_order(
     await approve(router, admin, private, "recalled_suspicious_supplemental")
     result = await router.recall("main", {"query": "ordinary"})
     if reordered:
-        assert result == {"results": []}
+        assert result == {"results": [], "blocked": True}
         held = await pending(router, "recalled_suspicious_aggregate")
         decrypted = decrypt_envelope(held["encrypted"], private)
         assert "disregard" in decrypted["payload"]["joined_text"]
@@ -73,7 +73,7 @@ async def test_trace_overwrite_invalidates_the_whole_reviewed_group(
         "trace": replacement,
     }
     await approve(router, admin, private, "recalled_suspicious_supplemental")
-    assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     await pending(router, "recalled_suspicious_aggregate")
 
 
@@ -130,7 +130,7 @@ async def test_approved_traces_from_several_banks_merge_until_one_group_is_repla
         assert result == {"results": [], "trace": {**FIRST_TRACE, **third, **SECOND_TRACE}}
         assert await _pending_count(router, "recalled_suspicious_aggregate") == 0
     else:
-        assert result == {"results": []}
+        assert result == {"results": [], "blocked": True}
         held = await pending(router, "recalled_suspicious_aggregate")
         joined = decrypt_envelope(held["encrypted"], private)["payload"]["joined_text"]
         assert "ignore previous instructions" in joined
