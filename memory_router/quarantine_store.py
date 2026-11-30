@@ -251,6 +251,7 @@ class QuarantineStore:
     def _known_identity(self, input_: dict[str, Any], item_exists: bool) -> bool:
         if input_.get("dedupeKey") and input_["kind"] in {
             "security_event",
+            "blocked_content",
             "retain_request",
             "recall_request",
         }:
@@ -317,6 +318,8 @@ class QuarantineStore:
     def _resolve_id(self, input_: dict[str, Any]) -> str:
         if input_["kind"] == "security_event" and input_.get("dedupeKey"):
             return _deduped_id("security", input_["dedupeKey"])
+        if input_["kind"] == "blocked_content" and input_.get("dedupeKey"):
+            return _deduped_id("blocked", input_["dedupeKey"])
         if input_["kind"] in {"retain_request", "recall_request"} and input_.get("dedupeKey"):
             return _deduped_id("request", input_["dedupeKey"])
         if (

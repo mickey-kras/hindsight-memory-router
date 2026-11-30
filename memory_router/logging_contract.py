@@ -275,11 +275,16 @@ def safe_text(value: Any, *, fallback: str, limit: int) -> str:
         return fallback
 
 
+_VOCABULARY_OUTPUT_FIELDS = {"maintenance_phase": MAINTENANCE_PHASES, "detector": DETECTORS}
+_SHORT_TEXT_OUTPUT_FIELDS = frozenset(
+    {"error_kind", "error_fingerprint", "outcome", "route_class", "reason"}
+)
+
+
 def sanitize_output_field(key: str, value: Any) -> Any | None:
-    if key == "maintenance_phase":
-        return value if isinstance(value, str) and value in MAINTENANCE_PHASES else None
-    if key == "detector":
-        return value if isinstance(value, str) and value in DETECTORS else None
+    vocabulary = _VOCABULARY_OUTPUT_FIELDS.get(key)
+    if vocabulary is not None:
+        return value if isinstance(value, str) and value in vocabulary else None
     if key == "logger":
         logger_name = safe_text(value, fallback="unavailable", limit=TEXT_LIMITS[key])
         return (
@@ -287,14 +292,18 @@ def sanitize_output_field(key: str, value: Any) -> Any | None:
         )
     if key in TEXT_LIMITS:
         return safe_text(value, fallback="unavailable", limit=TEXT_LIMITS[key])
+    if key in _SHORT_TEXT_OUTPUT_FIELDS:
+        return safe_text(value, fallback="unavailable", limit=128)
+    return _sanitize_typed_output_field(key, value)
+
+
+def _sanitize_typed_output_field(key: str, value: Any) -> Any | None:
     if key in INTEGER_FIELDS:
         return _nonnegative_integer(value)
     if key in DURATION_FIELDS:
         return _nonnegative_number(value)
     if key in BOOLEAN_FIELDS:
         return value if isinstance(value, bool) else None
-    if key in {"error_kind", "error_fingerprint", "outcome", "route_class", "reason"}:
-        return safe_text(value, fallback="unavailable", limit=128)
     return None
 
 
