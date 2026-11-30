@@ -35,7 +35,8 @@ _RULE_PUNCTUATION = re.compile(r"(?!\s)[\W_]")
 
 _CARD_NUMBER = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
 # A date range such as "2024-01-15 2024-02-01" has 16 digits with separators.
-_ISO_DATE = re.compile(r"(?<!\d)\d{4}-\d{2}-\d{2}(?!\d)")
+# Only plausible calendar dates qualify, so 4111-11-11 1111-1111 stays a card.
+_ISO_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?![\d-])")
 
 
 _CARD_CONTEXT = re.compile(r"\b(?:card|credit|debit|visa|mastercard|amex|discover|pan)\b", re.I)

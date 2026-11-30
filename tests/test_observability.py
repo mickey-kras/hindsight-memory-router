@@ -857,6 +857,17 @@ def test_detector_field_keeps_only_scanner_vocabulary() -> None:
     assert sanitize_fields({"reason": "secret_like"})["reason"] == "secret-like"
 
 
+def test_rendered_json_keeps_detector_vocabulary_only() -> None:
+    from memory_router.logging import _render_safe_json  # noqa: PLC0415 - final output path
+
+    def render(detector: str) -> dict[str, object]:
+        event = {"event": "recall_aggregate_blocked", "level": "warning", "detector": detector}
+        return json.loads(_render_safe_json(None, "warning", event))
+
+    assert render("sensitive_data")["detector"] == "sensitive_data"
+    assert "detector" not in render("4111111111111111")
+
+
 def test_log_degradation_records_exception_type_and_http_code(
     caplog: pytest.LogCaptureFixture,
 ) -> None:

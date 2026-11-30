@@ -278,6 +278,8 @@ def safe_text(value: Any, *, fallback: str, limit: int) -> str:
 def sanitize_output_field(key: str, value: Any) -> Any | None:
     if key == "maintenance_phase":
         return value if isinstance(value, str) and value in MAINTENANCE_PHASES else None
+    if key == "detector":
+        return value if isinstance(value, str) and value in DETECTORS else None
     if key == "logger":
         logger_name = safe_text(value, fallback="unavailable", limit=TEXT_LIMITS[key])
         return (
