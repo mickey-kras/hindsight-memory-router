@@ -267,6 +267,8 @@ async def test_recall_scans_mask_uuid_digit_groups(result: dict[str, object]) ->
         f"{_CARD_UUID} 4111111111111111",
         "41111111-1111-1111-1111",
         "41111111-1111-1111-1111-11111111111",
+        "credit card 4111111111111111-abcd-4abc-8abc-abcdefabcdef",
+        f"{_CARD_UUID}-1",
     ],
 )
 def test_uuid_masking_keeps_card_numbers_outside_identifiers(text: str) -> None:

@@ -7,7 +7,11 @@ from .security_provenance import ReviewedText
 
 # Hindsight returns UUID identifiers in recall responses. Their digit groups,
 # alone or joined with neighboring fields, can form Luhn-valid card numbers.
-_UUID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
+# Boundaries keep a UUID shape inside a longer token, such as a card number
+# followed by UUID-like groups, from masking that token's digits.
+_UUID = re.compile(
+    r"(?<![0-9A-Fa-f-])[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}(?![0-9A-Fa-f-])"
+)
 _DIGIT = re.compile(r"\d")
 
 
