@@ -15,6 +15,7 @@ from . import (
 )
 from .facade_routes import facade_route
 from .openclaw_contracts import facade_response_scan_input
+from .recall_identifiers import mask_recall_identifiers
 from .recall_structure import StructuralKey, response_keys_view
 from .scan_windows import bounded_skip_fragments
 from .security_base64 import MAX_BASE64_DECODED_BYTES as MAX_BASE64_DECODED_BYTES
@@ -125,7 +126,7 @@ def scan_recall_body(body: dict[str, Any]) -> SafetyResult:
 
 def scan_recall_result(result: dict[str, Any], *, reviewed_stable: bool = False) -> SafetyResult:
     return _scan_fields(
-        _walk_strings(result, "recalled_memory"),
+        mask_recall_identifiers(_walk_strings(result, "recalled_memory")),
         operation="read",
         reviewed_fields=frozenset({"recalled_memory.id", "recalled_memory.text"})
         if reviewed_stable
@@ -143,10 +144,17 @@ def scan_recall_response(
     marked = security_provenance.mark_reviewed_response(
         response, reviewed_result_positions, reviewed_supplemental
     )
-    walked = _walk_strings(response_keys_view(marked), "recalled_response", include_numbers=True)
+    walked = _walk_strings(
+        response_keys_view(marked),
+        "recalled_response",
+        include_numbers=True,
+        integral_fractions=True,
+    )
     # The combined response uses the bounded batches and budgets of the facade response scan.
     return _scan_batched_fields(
-        ((key, security_provenance.as_reviewed(value), is_key) for key, value, is_key in walked),
+        mask_recall_identifiers(
+            (key, security_provenance.as_reviewed(value), is_key) for key, value, is_key in walked
+        ),
         operation="read",
         max_fields=MAX_RECALL_RESPONSE_SCAN_FIELDS,
         field_limit_match="field_limit",
@@ -279,17 +287,7 @@ def _scan_batched_fields(  # NOSONAR
             finding.matched == time_limit_match for finding in batch_result.findings
         ):
             return combined
-        carry = _reassembly_carry(canonicalized, FACADE_SCAN_CARRY_VALUES)
-
-
-def _reassembly_carry(
-    fields: list[tuple[str, str, bool]], group_count: int
-) -> list[tuple[str, str, bool]]:
-    selected = set(range(max(0, len(fields) - group_count), len(fields)))
-    for is_key in (False, True):
-        matches = [index for index, entry in enumerate(fields) if entry[2] is is_key]
-        selected.update(matches[-group_count:])
-    return [entry for index, entry in enumerate(fields) if index in selected]
+        carry = security_windows.reassembly_carry(canonicalized, FACADE_SCAN_CARRY_VALUES)
 
 
 def scan_query_values(query: Iterable[tuple[str, str]]) -> SafetyResult:  # NOSONAR
@@ -554,6 +552,7 @@ def _walk_strings(
     is_key: bool = False,
     include_numbers: bool = False,
     isolated_numbers: bool = False,
+    integral_fractions: bool = False,
 ) -> Iterator[tuple[str, str, bool]]:
     stack: list[Iterator[tuple[Any, str, bool]]] = [iter(((value, path, is_key),))]
     while stack:
@@ -571,14 +570,14 @@ def _walk_strings(
                     security_provenance.ReviewedText(spelling, current.origin),
                     current_is_key,
                 )
-                for spelling in _numeric_spellings(current.value)
+                for spelling in _numeric_spellings(current.value, integral_fractions)
             )
         elif isinstance(current, str):
             yield current_path, current, current_is_key
         elif (
             include_numbers and isinstance(current, (int, float)) and not isinstance(current, bool)
         ):
-            for spelling in _numeric_spellings(current):
+            for spelling in _numeric_spellings(current, integral_fractions):
                 yield current_path, spelling, current_is_key
         elif (
             isolated_numbers and isinstance(current, (int, float)) and not isinstance(current, bool)
@@ -595,7 +594,11 @@ def _isolated_numeric_spelling(value: int | float) -> _IsolatedNumber:
     return _IsolatedNumber(str(int(value)) if integral else "")
 
 
-def _numeric_spellings(value: int | float) -> Iterator[str]:
+def _numeric_spellings(value: int | float, integral_fractions: bool = False) -> Iterator[str]:
+    if integral_fractions and isinstance(value, float) and not value.is_integer():
+        # Recall scores are fractions: scan the integral part, not the decimal digits.
+        yield str(int(value)) if math.isfinite(value) else str(value)
+        return
     original = str(value)
     yield original
     if isinstance(value, float) and math.isfinite(value) and value.is_integer():

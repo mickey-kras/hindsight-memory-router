@@ -123,7 +123,8 @@ These values and the fixed Hindsight key names use no field of the scan budget.
 
 Fact text, context, metadata, tags, entity names, and map keys keep the full scan.
 A value in a different form or in a different position also keeps the full scan.
-Thus, a card number in text stays blocked, also when it has the form of a score or of an identifier.
+Thus, a card number in text stays blocked, also when it has the form of a score.
+A recall scan does not read the digits of a UUID-shaped value as a card number in any position.
 
 The combined scan permits 8,192 content fields in 30 seconds.
 These are the budgets of the facade response scan.
@@ -175,10 +176,6 @@ Thus, the same blocked content in the same context shares one item.
 Classification-only captures do not have a dedupe key.
 
 Repeats return `409` while the matching item is under review.
-
-A `blocked_content` item with an exception context uses that context as its identity.
-Thus, an exact repeat refreshes the item.
-A capture without an exception context keeps a random identity.
 
 Security-event identities preserve exact producer keys. Their scope includes the writer or principal, the bank, the source, and the reason.
 The database can store at most 64 distinct security-event items, including reviewed and expired items.

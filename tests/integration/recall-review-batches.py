@@ -369,18 +369,18 @@ async def verify_batches(url: str) -> None:
 
 
 async def verify_score_certification() -> None:
-    scores: dict[str, float] = {
-        "final": 0.5956395172012323,
-        "reranker": 0.25146369743096875,
-    }
+    # Fraction digits are never card numbers; an integral card-shaped score
+    # still needs certified provenance.
+    assert scan_recall_response(
+        {"results": [], "value": [0.5956395172012323, 0.25146369743096875]}
+    ).safe
+    scores: dict[str, float] = {"final": 4111111111111111, "reranker": 0.25146369743096875}
     result: dict[str, object] = {
         "id": "score-fixture",
         "text": "ordinary seeded marker",
         "scores": scores,
     }
     wire: dict[str, object] = {"results": [result]}
-    for score in scores.values():
-        assert scan_recall_response({"results": [], "value": score}).safe
     assert scan_recall_result(result).safe
     raw = scan_recall_response(wire)
     assert not raw.safe and any(f.detector == "sensitive_data" for f in raw.findings)

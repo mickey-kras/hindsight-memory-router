@@ -84,7 +84,7 @@ def test_recall_probe_waits_for_async_retain_only_until_its_deadline(
 
 def test_recall_diagnostics_report_counts_without_private_values() -> None:
     summary = recall_diagnostics.upstream_summary(
-        {"results": [{"id": "PRIVATE-ID", "text": "PRIVATE-MARKER", "score": 0.4111111111111111}]},
+        {"results": [{"id": "PRIVATE-ID", "text": "PRIVATE-MARKER", "score": 4111111111111111}]},
         "PRIVATE-MARKER",
     )
     assert summary["result_count"] == summary["marker_result_count"] == 1
@@ -113,6 +113,7 @@ def test_score_diagnostics_identify_structural_field_without_mutating_response()
                 "scores": {
                     "final": 0.5,
                     "reranker": 0.4111111111111111,
+                    "keyword": 4111111111111111,
                     "HIDDEN-FIELD": "ordinary",
                 },
             }
@@ -123,9 +124,11 @@ def test_score_diagnostics_identify_structural_field_without_mutating_response()
     assert summary["score_fields"] == [
         {"path": "results[].weight", "type": "float", "safe": True, "detectors": {}},
         {"path": "results[].scores.final", "type": "float", "safe": True, "detectors": {}},
+        # Fraction digits are not scanned as card numbers; integral values are.
+        {"path": "results[].scores.reranker", "type": "float", "safe": True, "detectors": {}},
         {
-            "path": "results[].scores.reranker",
-            "type": "float",
+            "path": "results[].scores.keyword",
+            "type": "integer",
             "safe": False,
             "detectors": {"sensitive_data": 1},
         },
@@ -144,7 +147,7 @@ def test_score_diagnostics_remain_bounded_and_keep_unknown_fields() -> None:
     assert len(summary["score_fields"]) == 20
     assert summary["score_fields_truncated"]
     summary = recall_diagnostics.score_diagnostics(
-        {"results": [{"scores": {"final": 0.5, "HIDDEN-FIELD": 0.4111111111111111}}]}
+        {"results": [{"scores": {"final": 0.5, "HIDDEN-FIELD": 4111111111111111}}]}
     )
     assert summary["diagnostic_without_known_score_fields_safe"] is False
     assert summary["diagnostic_without_known_score_fields_detectors"] == {"sensitive_data": 1}

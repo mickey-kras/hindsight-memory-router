@@ -10,12 +10,19 @@ import pytest_asyncio
 from memory_router.hindsight import HindsightGateway
 from memory_router.recall_structure import response_keys_view
 from memory_router.scan_executor import recall_response_scan_input, scan_recalled
-from memory_router.security import _walk_strings, scan_content, scan_recall_response
+from memory_router.security import (
+    _walk_strings,
+    scan_content,
+    scan_recall_response,
+    scan_recall_result,
+)
 from tests.fakes import FakeHindsight
 from tests.integration.recall_diagnostics import production_summary, upstream_summary
 from tests.test_policy import policy
 
 _CARD_FRACTION = 0.4111111111111111
+# Integral score values are still scanned, so they probe score provenance.
+_CARD_SCORE = 4111111111111111
 
 
 @pytest_asyncio.fixture
@@ -33,13 +40,22 @@ def serve(gateway: HindsightGateway, response: dict[str, object]) -> None:
 
 
 @pytest.mark.parametrize("field", ["final", "reranker", "semantic", "keyword"])
+@pytest.mark.parametrize("path", ["scores", "trace", "weight"])
+def test_fraction_digits_are_not_card_numbers(field: str, path: str) -> None:
+    value: object = {field: _CARD_FRACTION} if path != "weight" else _CARD_FRACTION
+    response = {"results": [{"id": "a", "text": "ordinary", path: value}]}
+    assert scan_recall_response(response).safe
+    assert scan_recall_response({"results": [], path: [_CARD_FRACTION, 0.5956395172012323]}).safe
+    assert not scan_recall_response({"results": [], path: 4111111111111111.5}).safe
+    assert not scan_content(str(_CARD_FRACTION)).safe
+
+
+@pytest.mark.parametrize("field", ["final", "keyword"])
 async def test_backend_score_survives_adapter_policy_and_worker_unchanged(
     gateway: HindsightGateway, field: str
 ) -> None:
     response = {
-        "results": [
-            {"id": "a", "text": "ordinary", "scores": {"final": 0.5, field: _CARD_FRACTION}}
-        ]
+        "results": [{"id": "a", "text": "ordinary", "scores": {"final": 0.5, field: _CARD_SCORE}}]
     }
     assert not scan_recall_response(response).safe
     serve(gateway, response)
@@ -53,18 +69,18 @@ async def test_backend_score_survives_adapter_policy_and_worker_unchanged(
 @pytest.mark.parametrize(
     "extra",
     [
-        {"metadata": {"scores": {"final": _CARD_FRACTION}}},
-        {"metadata": {"scores.final": _CARD_FRACTION}},
-        {"scores.final": _CARD_FRACTION},
-        {"weight": _CARD_FRACTION},
-        {"score": _CARD_FRACTION},
+        {"metadata": {"scores": {"final": _CARD_SCORE}}},
+        {"metadata": {"scores.final": _CARD_SCORE}},
+        {"scores.final": _CARD_SCORE},
+        {"weight": _CARD_SCORE},
+        {"score": _CARD_SCORE},
         {"text": "4111111111111111"},
     ],
 )
 async def test_backend_score_does_not_exempt_other_content(
     gateway: HindsightGateway, extra: dict[str, object]
 ) -> None:
-    result = {"id": "a", "text": "ordinary", "scores": {"final": _CARD_FRACTION}, **extra}
+    result = {"id": "a", "text": "ordinary", "scores": {"final": _CARD_SCORE}, **extra}
     serve(gateway, {"results": [result]})
     router, _, store, _ = policy(FakeHindsight())
     router.hindsight = gateway
@@ -75,14 +91,14 @@ async def test_backend_score_does_not_exempt_other_content(
 @pytest.mark.parametrize(
     "scores",
     [
-        {"semantic": _CARD_FRACTION},
-        {"final": True, "semantic": _CARD_FRACTION},
-        {"final": None, "semantic": _CARD_FRACTION},
-        {"final": -1, "semantic": _CARD_FRACTION},
-        {"final": _CARD_FRACTION, "semantic": 2},
+        {"keyword": _CARD_SCORE},
+        {"final": True, "keyword": _CARD_SCORE},
+        {"final": None, "keyword": _CARD_SCORE},
+        {"final": -1, "keyword": _CARD_SCORE},
+        {"final": _CARD_SCORE, "semantic": 2},
         {"final": 0.5, "semantic": "4111111111111111"},
-        {"final": 0.5, "semantic": {"value": _CARD_FRACTION}},
-        {"final": _CARD_FRACTION, "unknown": 0},
+        {"final": 0.5, "semantic": {"value": _CARD_SCORE}},
+        {"final": _CARD_SCORE, "unknown": 0},
     ],
 )
 async def test_invalid_or_unknown_score_object_remains_untrusted(
@@ -96,7 +112,7 @@ async def test_invalid_or_unknown_score_object_remains_untrusted(
 async def test_score_provenance_cannot_be_forged_copied_or_mutated(
     gateway: HindsightGateway,
 ) -> None:
-    wire = {"results": [{"id": "a", "text": "ordinary", "scores": {"final": _CARD_FRACTION}}]}
+    wire = {"results": [{"id": "a", "text": "ordinary", "scores": {"final": _CARD_SCORE}}]}
     serve(gateway, wire)
     response = await gateway.recall("main", {"query": "ordinary"})
     result = response["results"][0]
@@ -105,7 +121,7 @@ async def test_score_provenance_cannot_be_forged_copied_or_mutated(
         assert not (await scan_recalled(untrusted, reviewed_result_positions=frozenset())).safe
     nested = {"results": [{"id": "b", "text": "ordinary", "metadata": result}]}
     assert not (await scan_recalled(nested, reviewed_result_positions=frozenset())).safe
-    result["scores"]["final"] = 4111111111111111
+    result["scores"]["final"] = 5555555555554444
     assert not (await scan_recalled(response, reviewed_result_positions=frozenset())).safe
     assert not scan_content("4111111111111111").safe
 
@@ -149,9 +165,9 @@ async def test_backend_scores_cannot_extend_neighboring_numeric_content(
                 "id": "a",
                 "text": "credit card",
                 "metadata": {"reference": 202612345678},
-                "scores": {"final": _CARD_FRACTION, "semantic": 0.5},
+                "scores": {"final": _CARD_SCORE, "semantic": 0.5},
             },
-            {"id": "b", "text": "ordinary", "scores": {"final": _CARD_FRACTION}},
+            {"id": "b", "text": "ordinary", "scores": {"final": _CARD_SCORE}},
         ]
     }
     serve(gateway, wire)
@@ -159,7 +175,7 @@ async def test_backend_scores_cannot_extend_neighboring_numeric_content(
     assert (await scan_recalled(response, reviewed_result_positions=frozenset())).safe
 
 
-async def test_raw_numeric_aggregate_rejection_is_not_a_production_score_rejection(
+async def test_realistic_scores_are_safe_before_and_after_certification(
     gateway: HindsightGateway,
 ) -> None:
     scores: dict[str, float] = {
@@ -175,8 +191,8 @@ async def test_raw_numeric_aggregate_rejection_is_not_a_production_score_rejecti
     response = await gateway.recall("main", {"query": "ordinary"})
     raw = upstream_summary(response, "PRIVATE-MARKER")
     assert raw["unsafe_entry_count"] == 0
-    assert raw["raw_aggregate_safe"] is False
-    assert raw["raw_aggregate_detectors"] == {"sensitive_data": 1}
+    assert raw["raw_aggregate_safe"] is True
+    assert raw["raw_aggregate_detectors"] == {}
     production = await production_summary(response)
     assert production == {
         "capture": "fresh_upstream_response",
@@ -204,7 +220,7 @@ async def test_production_diagnostics_preserve_untrusted_score_and_content_detec
             {
                 "id": "PRIVATE-ID",
                 "text": "ordinary",
-                "scores": {"final": 0.5956395172012323, "reranker": 0.25146369743096875},
+                "scores": {"final": _CARD_SCORE, "reranker": 0.25146369743096875},
             }
         ]
     }
@@ -233,3 +249,42 @@ async def test_production_diagnostics_preserve_untrusted_score_and_content_detec
     router, _, store, _ = policy(FakeHindsight())
     assert not await router._allow_recall_aggregate("main", "integration", response, frozenset())
     assert store.items[0]["payload"]["score_certification"] == {status: 1}
+
+
+_CARD_UUID = "40000000-0001-4789-8aaa-aaaaaaaaaaaa"
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"id": _CARD_UUID, "text": "ordinary"},
+        {"id": "a", "text": "ordinary", "document_id": _CARD_UUID.upper()},
+        {"id": "a", "text": f"see {_CARD_UUID} for the card"},
+        {"id": "a", "chunk_id": "chunk_0", "document_id": _CARD_UUID},
+    ],
+)
+async def test_recall_scans_mask_uuid_digit_groups(result: dict[str, object]) -> None:
+    assert scan_recall_result(result).safe
+    assert scan_recall_response({"results": [result]}).safe
+    assert (await scan_recalled({"results": [result]}, reviewed_result_positions=frozenset())).safe
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "4111 1111 1111 1111",
+        f"{_CARD_UUID} 4111111111111111",
+        "41111111-1111-1111-1111",
+        "41111111-1111-1111-1111-11111111111",
+        "credit card 4111111111111111-abcd-4abc-8abc-abcdefabcdef",
+        f"{_CARD_UUID}-1",
+    ],
+)
+def test_uuid_masking_keeps_card_numbers_outside_identifiers(text: str) -> None:
+    result = {"id": _CARD_UUID, "text": text}
+    assert not scan_recall_result(result).safe
+    assert not scan_recall_response({"results": [result]}).safe
+
+
+def test_uuid_masking_is_limited_to_recall_scans() -> None:
+    assert not scan_content(_CARD_UUID).safe
