@@ -1,0 +1,13 @@
+{
+  "schema": 2,
+  "version": "0.1.24",
+  "base": "fc332da482ca658e11463a424c7c471c76d8d00d",
+  "preparation_run": 46566315007,
+  "hindsight": {
+    "version": "1.3.0",
+    "sha": "937886199e0e3443f41f4d8180a16b12cc95c547",
+    "image": "ghcr.io/vectorize-io/hindsight:1.3.0@sha256:469ca4b49bf3863ec383cc0c509483bb58180def7c6ae0e6a592dc27369c9ff5"
+  },
+  "packages": [],
+  "publication_run": 46566315007
+}
