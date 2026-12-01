@@ -165,10 +165,9 @@ def scan_facade_result(
 ) -> SafetyResult:
     """Scan facade responses in bounded batches.
 
-    Field and time budgets fail closed. Base64 state spans batches. General
-    instruction reassembly is bounded and does not skip arbitrary fields.
+    Field and time budgets fail closed. Base64 state and a bounded split window
+    of each field group carry across batches, without skipping arbitrary fields.
     """
-
     deadline = time.monotonic() + MAX_FACADE_SCAN_SECONDS
     combined = SafetyResult()
     scanned = (
@@ -203,6 +202,7 @@ def scan_facade_result(
             field_limit_match="facade_field_limit",
             deadline_seconds=max(0.0, deadline - time.monotonic()),
             time_limit_match="facade_time_limit",
+            carry_window_bytes=MAX_SPLIT_WINDOW_BYTES,
         )
     )
     security_rules._deadline_reached(combined, deadline, "facade_time_limit")
