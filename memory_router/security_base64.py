@@ -157,7 +157,11 @@ def _split_base64_candidates(  # NOSONAR
             for candidate in next_candidates
             if _viable_base64_prefix(candidate[0]) or _lossy_viable_base64_prefix(candidate[0])
         ]
-        if plausible_fragment or any(
+        if not next_candidates:
+            # No candidate survives, so no later field can join an earlier one.
+            # The field limit bounds one reassembly chain, not the whole response.
+            fragment_fields = 0
+        elif plausible_fragment or any(
             _credible_base64_prefix(value) for value, _ in next_candidates
         ):
             fragment_fields += 1
