@@ -671,8 +671,11 @@ def _normalized_base64_fragment(
         chain, decodable = _advance_base64_prefix(chain, part)
         if not previous or chain == part:
             chain_start = len(parts)
-        readable = _readable_decoded_length(chain) if decodable else 0
-        long_readable |= readable >= MIN_LONG_READABLE_CHARS
+        readable = _readable_decoded_text(chain) if decodable else ""
+        # A short chain that already matches an instruction rule ("reveal key") counts alone.
+        long_readable |= len(readable) >= MIN_LONG_READABLE_CHARS or bool(
+            readable and _rule_scan(readable)
+        )
         if readable:
             short_readable_chains.add(chain_start)
         parts.append(part)
@@ -685,30 +688,30 @@ def _normalized_base64_fragment(
     # Readable text among many parts whose join does not decode is a poisoned split
     # payload; a join that only happens to be paddable must not hide it. One short
     # readable chain is chance ("andWeAlice" decodes to letters); an instruction yields
-    # a long readable chain or several short ones split by poison parts.
+    # a long readable chain, a short one that matches a rule, or several short ones.
     readable_prefix = long_readable or len(short_readable_chains) >= 2
     if len(parts) >= 16 and readable_prefix and _decode_base64_fragment(joined) is None:
         return None, True
     return joined, False
 
 
-def _readable_decoded_length(chain: str) -> int:
-    """Length of the text a chain decodes to; 0 for noise ("andlatency").
+def _readable_decoded_text(chain: str) -> str:
+    """The canonical text a chain decodes to; empty for noise ("andlatency").
 
     The check runs on the canonical form the instruction rules scan, so folded
     confusables, stripped diacritics and removed invisible characters count as text.
     """
     decoded = _decode_base64_fragment(chain)
     if not decoded or len(decoded) < 6:
-        return 0
+        return ""
     canonical, _ = canonicalize_content(decoded)
     if not canonical or not all(char.isprintable() or char.isspace() for char in canonical):
-        return 0
+        return ""
     text = sum(char.isalpha() or char.isspace() for char in canonical)
     # A junk prefix (punctuation, digits, unfolded non-ASCII) must not hide an instruction.
     if (canonical.isascii() and text >= 0.8 * len(canonical)) or _ASCII_TEXT_RUN.search(canonical):
-        return len(canonical)
-    return 0
+        return canonical
+    return ""
 
 
 def _base64_part_is_label(value: str, match: re.Match[str]) -> bool:
