@@ -16,7 +16,7 @@ MIN_LONG_READABLE_CHARS = 12
 MAX_TRACKED_CHAINS = 64
 # Evidence needs instruction-sized text; longer runs are decoded and scanned elsewhere.
 MAX_EVIDENCE_CHAIN_CHARS = 256
-MAX_STANDALONE_PART_CHARS = 64
+MAX_STANDALONE_RUN_CHARS = 64
 
 
 def advance_skipping_chains(
@@ -100,13 +100,16 @@ def decoded_variants(fragment: str) -> tuple[str, ...]:
         return ()
 
 
-def standalone_decoded_text(part: str) -> str:
-    """The text a part decodes to on its own ("eW91" -> "you"), control bytes as spaces;
-    empty when it does not decode."""
-    if len(part) < 4 or len(part) % 4 or len(part) > MAX_STANDALONE_PART_CHARS:
-        return ""
-    variants = decoded_variants(part)
-    return variants[-1] if variants else ""
+def decoded_run(pending: list[str]) -> str:
+    """Text of the longest run of recent parts, ending at the newest, that decodes on its
+    own ("aW" + "du" -> "ign"), control bytes as spaces; empty when none does."""
+    for start in range(len(pending)):
+        run = "".join(pending[start:])
+        if len(run) >= 4 and not len(run) % 4:
+            variants = decoded_variants(run)
+            if variants:
+                return variants[-1]
+    return ""
 
 
 def matches_instruction_rule(text: str, *, deadline: float | None) -> bool:
@@ -122,7 +125,7 @@ def poisoned_split(parts: list[str], *, deadline: float | None) -> bool:
     Readable text among many parts is the evidence. One short readable chain is chance
     ("andWeAlice" decodes to letters); an instruction yields a long readable chain, a
     short one that matches a rule, two short ones that do not overlap (chains such as
-    "d0d1d2d3" and "d1d2d3d4" are one region), or standalone parts that spell a rule
+    "d0d1d2d3" and "d1d2d3d4" are one region), or decodable runs of parts that spell a rule
     between any number of poison parts ("eW91 zz IGFy zz ..."). More viable chains than
     MAX_TRACKED_CHAINS also fail closed: a pruned chain could be a payload's two-skip path.
     """
@@ -130,6 +133,7 @@ def poisoned_split(parts: list[str], *, deadline: float | None) -> bool:
     long_readable = False
     short_readable_spans: list[tuple[int, int]] = []
     standalone_text: list[str] = []
+    pending: list[str] = []
     for index, part in enumerate(parts):
         # Chain evidence makes each part costly, so check the deadline on every part.
         if deadline is not None and b64._monotonic() >= deadline:
@@ -144,7 +148,13 @@ def poisoned_split(parts: list[str], *, deadline: float | None) -> bool:
             # Skipping parts makes short chance text likelier, so only unbroken chains count.
             if readable and not skipped:
                 short_readable_spans.append((chain_start, index))
-        standalone_text.append(standalone_decoded_text(part))
+        # Runs of parts that decode on their own, whatever poison parts sit between them.
+        pending.append(part)
+        while sum(map(len, pending)) > MAX_STANDALONE_RUN_CHARS:
+            pending.pop(0)
+        if text := decoded_run(pending):
+            standalone_text.append(text)
+            pending.clear()
     if len(parts) < 16:
         return False
     first_end = min((end for _, end in short_readable_spans), default=len(parts))
