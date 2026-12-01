@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 
 from . import security_base64 as b64
@@ -60,14 +62,16 @@ def readable_decoded_text(chain: str) -> tuple[str, bool]:
     The check runs on the canonical form the instruction rules scan, so folded
     confusables, stripped diacritics and removed invisible characters count as text.
     """
-    decoded = b64._decode_base64_fragment(chain)
-    if not decoded or len(decoded) < 6:
+    variants = decoded_variants(chain)
+    if not variants or len(variants[0]) < 6:
         return "", False
-    canonical, _ = canonicalize_content(decoded)
+    # Control bytes can separate the words ("you\x00are\x00now"), as _scan_encoded checks.
+    for variant in variants:
+        if matches_instruction_rule(variant):
+            return variant, True
+    canonical, _ = canonicalize_content(variants[0])
     if not canonical or not all(char.isprintable() or char.isspace() for char in canonical):
         return "", False
-    if _rule_scan(canonical):
-        return canonical, True
     text = sum(char.isalpha() or char.isspace() for char in canonical)
     # A junk prefix (punctuation, digits, unfolded non-ASCII) must not hide an instruction.
     if (canonical.isascii() and text >= 0.8 * len(canonical)) or ASCII_TEXT_RUN.search(canonical):
@@ -75,11 +79,28 @@ def readable_decoded_text(chain: str) -> tuple[str, bool]:
     return "", False
 
 
+def decoded_variants(fragment: str) -> tuple[str, ...]:
+    """Every text variant _scan_encoded checks for a fragment: control bytes removed, then
+    control bytes as spaces. Empty when the fragment does not decode to UTF-8 text."""
+    padded = b64._padded_base64(fragment)
+    if padded is None:
+        return ()
+    try:
+        decoded = base64.b64decode(padded, validate=True)
+        if len(decoded) > b64.MAX_BASE64_DECODED_BYTES:
+            return ()
+        return b64._decoded_text_variants(decoded.decode("utf-8", errors="strict"))
+    except (binascii.Error, UnicodeDecodeError):
+        return ()
+
+
 def standalone_decoded_text(part: str) -> str:
-    """The text a part decodes to on its own ("eW91" -> "you"); empty when it does not."""
+    """The text a part decodes to on its own ("eW91" -> "you"), control bytes as spaces;
+    empty when it does not decode."""
     if len(part) < 4 or len(part) % 4:
         return ""
-    return b64._decode_base64_fragment(part) or ""
+    variants = decoded_variants(part)
+    return variants[-1] if variants else ""
 
 
 def matches_instruction_rule(text: str) -> bool:
