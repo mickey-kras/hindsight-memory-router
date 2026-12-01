@@ -88,7 +88,10 @@ def _recover_windowed_edge_fragments(
             window, deadline=deadline, budget=budget
         )
         # Each window also gets the normalization checks of a field within the part limit.
-        _, window_exhausted = b64._normalized_base64_fragment(window, deadline=deadline)
+        fragment, window_exhausted = b64._normalized_base64_fragment(window, deadline=deadline)
         fail_closed |= window_fail_closed or window_exhausted
+        fail_closed |= fragment is not None and b64._alphabet_separator_split_is_suspicious(
+            fragment
+        )
         found.update(dict.fromkeys(recovered))
     return tuple(found), fail_closed

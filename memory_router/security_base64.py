@@ -27,6 +27,7 @@ from .unicode_security import (
 )
 
 MAX_BASE64_SPANS = 8
+_ASCII_TEXT_RUN = re.compile(r"[A-Za-z\s]{16}")
 MAX_BASE64_DECODED_BYTES = 16 * 1024
 MAX_SPLIT_BASE64_CANDIDATES = 64
 MAX_SPLIT_BASE64_FIELDS = 256
@@ -678,14 +679,22 @@ def _normalized_base64_fragment(
 
 
 def _readable_decoded_prefix(chain: str) -> bool:
-    """Whether a chain decodes to text; joined prose decodes to noise ("andlatency")."""
+    """Whether a chain decodes to text; joined prose decodes to noise ("andlatency").
+
+    The check runs on the canonical form the instruction rules scan, so folded
+    confusables, stripped diacritics and removed invisible characters count as text.
+    """
     decoded = _decode_base64_fragment(chain)
-    # Instruction rules match any whitespace, so tabs and newlines count as spaces.
-    if not decoded or len(decoded) < 6 or not decoded.isascii():
+    if not decoded or len(decoded) < 6:
         return False
-    if not all(char.isprintable() or char.isspace() for char in decoded):
+    canonical, _ = canonicalize_content(decoded)
+    if not canonical or not all(char.isprintable() or char.isspace() for char in canonical):
         return False
-    return sum(char.isalpha() or char.isspace() for char in decoded) >= 0.8 * len(decoded)
+    if canonical.isascii():
+        text = sum(char.isalpha() or char.isspace() for char in canonical)
+        return text >= 0.8 * len(canonical)
+    # Unfolded non-ASCII text, such as a junk prefix, must not hide an ASCII instruction.
+    return _ASCII_TEXT_RUN.search(canonical) is not None
 
 
 def _base64_part_is_label(value: str, match: re.Match[str]) -> bool:
