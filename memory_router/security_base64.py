@@ -127,9 +127,12 @@ def _split_base64_candidates(  # NOSONAR
         preserve_completed(value)
         return True
 
-    for canonical, long_field_exhausted in security_base64_windows._base64_sources(
+    trailing_fragment: str | None = None
+    for canonical, long_field_exhausted, trailing in security_base64_windows._base64_sources(
         fields, deadline=deadline
     ):
+        # A field's trailing Base64 parts join only the next field, never carried further.
+        seam_start, trailing_fragment = trailing_fragment, None
         unconditional_exhausted |= long_field_exhausted
         if deadline is not None and time.monotonic() >= deadline:
             unconditional_exhausted = True
@@ -146,6 +149,9 @@ def _split_base64_candidates(  # NOSONAR
             continue
         if isinstance(canonical, ReviewedText):
             fragment = ReviewedText(fragment, occurrence_origin(canonical))
+        if trailing:
+            trailing_fragment = fragment
+            continue
         plausible_fragment = _plausible_base64_fragment(fragment)
         if _alphabet_separator_split_is_suspicious(fragment):
             # Base64-alphabet characters ("/" or "+") used as separators between
@@ -159,6 +165,14 @@ def _split_base64_candidates(  # NOSONAR
         next_candidates: list[tuple[str, int]] = []
         if not add(next_candidates, fragment, 0):
             break
+        if seam_start is not None and plausible_fragment:
+            seam = (
+                join([seam_start, fragment])
+                if isinstance(fragment, ReviewedText)
+                else seam_start + fragment
+            )
+            if len(seam) <= MAX_SPLIT_BASE64_CANDIDATE_BYTES and not add(next_candidates, seam, 0):
+                break
         for candidate, skipped in candidates:
             if deadline is not None and time.monotonic() >= deadline:
                 unconditional_exhausted = True
@@ -243,9 +257,12 @@ def _split_decoded_base64_candidates(  # NOSONAR
         return True
 
     fragment_fields = 0
-    for canonical, long_field_exhausted in security_base64_windows._base64_sources(
+    for canonical, long_field_exhausted, trailing in security_base64_windows._base64_sources(
         fields, deadline=deadline
     ):
+        if trailing:
+            # Encoded reassembly joins trailing parts to the next field.
+            continue
         exhausted |= long_field_exhausted
         if deadline is not None and time.monotonic() >= deadline:
             exhausted = True
@@ -669,11 +686,9 @@ def _normalized_base64_fragment(
         part = match.group(0)
         chains, decoded_chains = _advance_skipping_chains(chains, part, len(parts))
         for chain, chain_start, skipped in decoded_chains:
-            readable = _readable_decoded_text(chain)
-            # A short chain that already matches an instruction rule ("reveal key") counts.
-            long_readable |= len(readable) >= MIN_LONG_READABLE_CHARS or bool(
-                readable and _rule_scan(readable)
-            )
+            readable, rule_hit = _readable_decoded_text(chain)
+            # A chain that matches an instruction rule ("reveal key") counts at any length.
+            long_readable |= rule_hit or len(readable) >= MIN_LONG_READABLE_CHARS
             # Skipping parts makes short chance text likelier, so only unbroken chains count.
             if readable and not skipped:
                 short_readable_chains.add(chain_start)
@@ -719,23 +734,26 @@ def _advance_skipping_chains(
     return {chain: advanced[chain] for chain in longest}, decoded
 
 
-def _readable_decoded_text(chain: str) -> str:
-    """The canonical text a chain decodes to; empty for noise ("andlatency").
+def _readable_decoded_text(chain: str) -> tuple[str, bool]:
+    """The canonical text a chain decodes to ("" for noise such as "andlatency"), and
+    whether that text matches an instruction rule, whatever its punctuation or length.
 
     The check runs on the canonical form the instruction rules scan, so folded
     confusables, stripped diacritics and removed invisible characters count as text.
     """
     decoded = _decode_base64_fragment(chain)
     if not decoded or len(decoded) < 6:
-        return ""
+        return "", False
     canonical, _ = canonicalize_content(decoded)
     if not canonical or not all(char.isprintable() or char.isspace() for char in canonical):
-        return ""
+        return "", False
+    if _rule_scan(canonical):
+        return canonical, True
     text = sum(char.isalpha() or char.isspace() for char in canonical)
     # A junk prefix (punctuation, digits, unfolded non-ASCII) must not hide an instruction.
     if (canonical.isascii() and text >= 0.8 * len(canonical)) or _ASCII_TEXT_RUN.search(canonical):
-        return canonical
-    return ""
+        return canonical, False
+    return "", False
 
 
 def _base64_part_is_label(value: str, match: re.Match[str]) -> bool:

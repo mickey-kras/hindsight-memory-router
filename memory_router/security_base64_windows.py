@@ -8,6 +8,8 @@ from collections.abc import Iterable, Iterator
 from . import security_base64 as b64
 from .security_provenance import ReviewedText, slice_text
 
+MAX_TRAILING_PARTS = 8
+
 
 def _text_span(value: str, parts: list[re.Match[str]], first: int, last: int) -> str:
     begin, end = parts[first].start(), parts[last].end()
@@ -31,37 +33,74 @@ def _chain_exceeds_window_overlap(parts: list[re.Match[str]]) -> bool:
     return False
 
 
-def _long_field_parts(
-    value: str, *, deadline: float | None
-) -> tuple[list[re.Match[str]], bool] | None:
-    """Return the parts of a field over MAX_SPLIT_BASE64_FIELDS parts; None if shorter."""
+def _field_parts(value: str, *, deadline: float | None) -> tuple[list[re.Match[str]], bool]:
+    """Return a field's Base64-alphabet parts; ([], True) once the deadline passes."""
     parts: list[re.Match[str]] = []
     for index, match in enumerate(b64._BASE64_PARTS.finditer(value), start=1):
         if index % 1_024 == 0 and deadline is not None and b64._monotonic() >= deadline:
             return [], True
         if not b64._base64_part_is_label(value, match):
             parts.append(match)
+    return parts, False
+
+
+def _long_field_parts(
+    value: str, *, deadline: float | None
+) -> tuple[list[re.Match[str]], bool] | None:
+    """Return the parts of a field over MAX_SPLIT_BASE64_FIELDS parts; None if shorter."""
+    parts, timed_out = _field_parts(value, deadline=deadline)
+    if timed_out:
+        return [], True
     if len(parts) <= b64.MAX_SPLIT_BASE64_FIELDS:
         return None
     return parts, _chain_exceeds_window_overlap(parts)
 
 
+def _trailing_fragment(value: str, parts: list[re.Match[str]]) -> str | None:
+    """The plausible Base64 parts that end a field after prose, as a payload's first piece.
+
+    None when the whole field is a viable Base64 prefix: it then joins the next field itself.
+    """
+    if len(parts) < 2 or (
+        len(parts) <= b64.MAX_SPLIT_BASE64_FIELDS
+        and b64._viable_base64_prefix("".join(match.group(0) for match in parts))
+    ):
+        return None
+    suffix = ""
+    first = None
+    for index in range(len(parts) - 1, max(len(parts) - MAX_TRAILING_PARTS, 0) - 1, -1):
+        part = parts[index].group(0)
+        if "=" in part or not b64._viable_base64_prefix(part + suffix):
+            break
+        suffix = part + suffix
+        if len(suffix) >= 4 and b64._plausible_base64_fragment(suffix):
+            first = index
+    return None if first is None else _text_span(value, parts, first, len(parts) - 1)
+
+
 def _base64_sources(
     fields: Iterable[tuple[str, str, bool]], *, deadline: float | None
-) -> Iterator[tuple[str, bool]]:
-    """Yield each field's reassembly text; a long field yields its first and last window."""
+) -> Iterator[tuple[str, bool, bool]]:
+    """Yield (text, exhausted, trailing) per field; a long field yields its first and last
+    window. A field that ends in Base64 parts after prose also yields those parts, marked
+    trailing, so a payload that starts there and continues in the next field is reassembled.
+    """
     for _, canonical, _ in fields:
-        long_field = _long_field_parts(canonical, deadline=deadline)
-        if long_field is None:
-            yield canonical, False
+        parts, timed_out = _field_parts(canonical, deadline=deadline)
+        if timed_out:
+            yield "", True, False
             continue
-        parts, exhausted = long_field
-        if not parts:
-            yield "", exhausted
-            continue
-        last = len(parts) - 1
-        yield _text_span(canonical, parts, 0, b64.MAX_SPLIT_BASE64_FIELDS - 1), exhausted
-        yield _text_span(canonical, parts, last - b64.MAX_SPLIT_BASE64_FIELDS + 1, last), False
+        if len(parts) <= b64.MAX_SPLIT_BASE64_FIELDS:
+            yield canonical, False, False
+        else:
+            last = len(parts) - 1
+            exhausted = _chain_exceeds_window_overlap(parts)
+            yield _text_span(canonical, parts, 0, b64.MAX_SPLIT_BASE64_FIELDS - 1), exhausted, False
+            tail = _text_span(canonical, parts, last - b64.MAX_SPLIT_BASE64_FIELDS + 1, last)
+            yield tail, False, False
+        trailing = _trailing_fragment(canonical, parts)
+        if trailing is not None:
+            yield trailing, False, True
 
 
 def _recover_windowed_edge_fragments(
