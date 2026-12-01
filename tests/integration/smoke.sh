@@ -383,7 +383,7 @@ pass_check
 
 if [[ "$mode" == "fake" ]]; then
   begin_check "known writer can retain long technical notes"
-  long_note_body="$(python3 -c 'import json; print(json.dumps({"items": [{"content": "The team reviewed the release plan with product and support. " * 30}]}))')"
+  long_note_body="$(python3 -c 'import json; print(json.dumps({"items": [{"content": "The team reviewed the v2 API rollout for Q3. Follow-up: owner=ops. " * 30}]}))')"
   long_note_response="$(post_router "/v1/default/banks/main/memories" "$long_note_body")"
   printf '%s' "$long_note_response" | python3 -c 'import json,sys; value=json.load(sys.stdin); assert value.get("success") is True or value.get("ok") is True' || fail_check "long note did not reach the upstream store"
   pass_check
