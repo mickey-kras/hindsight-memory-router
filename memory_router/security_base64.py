@@ -6,11 +6,19 @@ import codecs
 import re
 import time
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from typing import NamedTuple
 
 from .security_models import SafetyFinding, SafetyResult, _EncodedState
-from .security_provenance import ReviewedText, bound, join, occurrence_origin, reviewed
+from .security_provenance import (
+    ReviewedText,
+    bound,
+    join,
+    occurrence_origin,
+    reviewed,
+    slice_text,
+)
 from .security_rules import _add_unicode_findings, _amg_scan, _rule_scan
 from .security_windows import _bounded_append, _bounded_utf8_suffix
 from .unicode_security import (
@@ -25,6 +33,13 @@ MAX_SPLIT_BASE64_FIELDS = 256
 MAX_SPLIT_BASE64_SKIPS = 2
 MAX_SPLIT_BASE64_CANDIDATE_BYTES = ((MAX_BASE64_DECODED_BYTES + 2) // 3) * 4
 MAX_SPLIT_BASE64_WORK_BYTES = 512 * 1024
+# Over MAX_SPLIT_BASE64_FIELDS parts, a field joins neighbors through its first and last
+# MAX_SPLIT_BASE64_FIELDS parts and recovery scans overlapping windows; a decodable run
+# longer than the overlap cannot fit in one window and fails closed.
+MAX_SPLIT_BASE64_RECOVERY_WINDOW = 64
+MAX_SPLIT_BASE64_WINDOW_OVERLAP = 32
+MIN_PROBE_EVIDENCE_CHARS = 24
+MAX_SPLIT_BASE64_WINDOW_BUDGETS = 4
 MAX_SPLIT_BASE64_RECOVERY_MIN_PARTS = 3
 MAX_SPLIT_BASE64_RECOVERY_PAIR_PARTS = 64
 MAX_SPLIT_BASE64_RECOVERY_TRIPLE_PARTS = 32
@@ -39,6 +54,15 @@ _BASE64_COLON_AFTER = re.compile(r"\s*:")
 _BASE64_JSON_LABEL_AFTER = re.compile(r"[\"']\s*:\s*")
 _BASE64_NUMBERED_LABEL = re.compile(r"(?:part|chunk|fragment)\d*", re.I)
 _CANONICAL_BASE64 = re.compile(r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")
+
+
+@dataclass(slots=True)
+class _RecoveryBudget:
+    """Elimination work shared by every window of one field."""
+
+    attempts: int = 0
+    work_bytes: int = 0
+    scale: int = 1
 
 
 class _DecodedBase64Candidate(NamedTuple):
@@ -95,7 +119,8 @@ def _split_base64_candidates(  # NOSONAR
         preserve_completed(value)
         return True
 
-    for _, canonical, _ in fields:
+    for canonical, long_field_exhausted in _base64_sources(fields, deadline=deadline):
+        unconditional_exhausted |= long_field_exhausted
         if deadline is not None and time.monotonic() >= deadline:
             unconditional_exhausted = True
             break
@@ -208,7 +233,8 @@ def _split_decoded_base64_candidates(  # NOSONAR
         return True
 
     fragment_fields = 0
-    for _, canonical, _ in fields:
+    for canonical, long_field_exhausted in _base64_sources(fields, deadline=deadline):
+        exhausted |= long_field_exhausted
         if deadline is not None and time.monotonic() >= deadline:
             exhausted = True
             break
@@ -441,7 +467,7 @@ def _joined_base64_decodes_cleanly(joined: str) -> bool:
 
 
 def _recover_base64_edge_fragments(  # NOSONAR
-    value: str, *, deadline: float | None
+    value: str, *, deadline: float | None, budget: _RecoveryBudget | None = None
 ) -> tuple[tuple[str, ...], bool]:
     """Recover viable encoded fragments from a poisoned short-part join.
 
@@ -481,28 +507,27 @@ def _recover_base64_edge_fragments(  # NOSONAR
     offsets = [0]
     for part in parts:
         offsets.append(offsets[-1] + len(part))
-    attempts = 0
-    work_bytes = 0
+    spent = budget if budget is not None else _RecoveryBudget()
     cut_short = False
     near_decodable = garbled_decode and (_hard_base64_signal(joined) or _weak_base64_signal(joined))
     found: dict[str, None] = {}
 
     def probe(candidate: str) -> bool:
         """Return whether candidate is a plausible payload; track budget/evidence."""
-        nonlocal attempts, work_bytes, cut_short, near_decodable
+        nonlocal cut_short, near_decodable
         size = len(candidate)
         if size < 8 or size % 4 == 1:
             return False
         if deadline is not None and time.monotonic() >= deadline:
             raise UnicodeScanDeadlineExceeded
         if (
-            attempts >= MAX_SPLIT_BASE64_RECOVERY_ATTEMPTS
-            or work_bytes + size > MAX_SPLIT_BASE64_RECOVERY_WORK_BYTES
+            spent.attempts >= MAX_SPLIT_BASE64_RECOVERY_ATTEMPTS * spent.scale
+            or spent.work_bytes + size > MAX_SPLIT_BASE64_RECOVERY_WORK_BYTES * spent.scale
         ):
             cut_short = True
             return False
-        attempts += 1
-        work_bytes += size
+        spent.attempts += 1
+        spent.work_bytes += size
         signaled = _hard_base64_signal(candidate) or _weak_base64_signal(candidate)
         if clean_join:
             return bool(signaled and _joined_base64_decodes_cleanly(candidate))
@@ -511,7 +536,8 @@ def _recover_base64_edge_fragments(  # NOSONAR
                 near_decodable = True
                 return True
             return False
-        if not near_decodable and signaled:
+        # Short signaled windows of joined prose are often viable prefixes by chance.
+        if not near_decodable and signaled and len(candidate) >= MIN_PROBE_EVIDENCE_CHARS:
             near_decodable = _viable_base64_prefix(candidate)
         return False
 
@@ -620,30 +646,115 @@ def _normalized_base64_fragment(
     if _BASE64_CHARS.fullmatch(stripped):
         return stripped, False
     parts: list[str] = []
-    part_count = 0
-    overflow_candidate = ""
-    decodable_prefix = False
-    equals_part = False
+    chain = ""
+    readable_prefix = False
     for match_index, match in enumerate(_BASE64_PARTS.finditer(stripped), start=1):
         if match_index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
             return None, True
         if _base64_part_is_label(stripped, match):
             continue
-        part_count += 1
         part = match.group(0)
-        equals_part |= "=" in part
-        overflow_candidate, found = _advance_base64_prefix(overflow_candidate, part)
-        decodable_prefix |= found
-        if len(parts) < MAX_SPLIT_BASE64_FIELDS:
-            parts.append(part)
-    if part_count > MAX_SPLIT_BASE64_FIELDS:
-        return None, decodable_prefix or equals_part
+        chain, decodable = _advance_base64_prefix(chain, part)
+        readable_prefix |= decodable and _readable_decoded_prefix(chain)
+        parts.append(part)
+        if len(parts) > MAX_SPLIT_BASE64_FIELDS:
+            # Callers pass long fields as windows; anything longer fails closed.
+            return None, True
     if not parts:
         return None, False
     joined = "".join(parts)
-    if part_count >= 16 and _padded_base64(joined) is None and decodable_prefix:
+    if len(parts) >= 16 and _padded_base64(joined) is None and readable_prefix:
         return None, True
     return joined, False
+
+
+def _readable_decoded_prefix(chain: str) -> bool:
+    """Whether a chain decodes to text; joined prose decodes to noise ("andlatency")."""
+    decoded = _decode_base64_fragment(chain)
+    if not decoded or len(decoded) < 6 or not decoded.isascii() or not decoded.isprintable():
+        return False
+    return sum(char.isalpha() or char == " " for char in decoded) >= 0.8 * len(decoded)
+
+
+def _text_span(value: str, parts: list[re.Match[str]], first: int, last: int) -> str:
+    begin, end = parts[first].start(), parts[last].end()
+    return slice_text(value, begin, end) if isinstance(value, ReviewedText) else value[begin:end]
+
+
+def _chain_exceeds_window_overlap(parts: list[re.Match[str]]) -> bool:
+    """Whether a decodable part chain is too long to lie wholly inside one window."""
+    chain = ""
+    start = 0
+    for index, match in enumerate(parts):
+        part = match.group(0)
+        if not chain:
+            start = index
+        advanced, decodable = _advance_base64_prefix(chain, part)
+        if chain and advanced == part:
+            start = index
+        if decodable and index - start + 1 > MAX_SPLIT_BASE64_WINDOW_OVERLAP:
+            return True
+        chain = advanced
+    return False
+
+
+def _long_field_parts(
+    value: str, *, deadline: float | None
+) -> tuple[list[re.Match[str]], bool] | None:
+    """Return the parts of a field over MAX_SPLIT_BASE64_FIELDS parts; None if shorter."""
+    parts: list[re.Match[str]] = []
+    for index, match in enumerate(_BASE64_PARTS.finditer(value), start=1):
+        if index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
+            return [], True
+        if not _base64_part_is_label(value, match):
+            parts.append(match)
+    if len(parts) <= MAX_SPLIT_BASE64_FIELDS:
+        return None
+    return parts, _chain_exceeds_window_overlap(parts)
+
+
+def _base64_sources(
+    fields: Iterable[tuple[str, str, bool]], *, deadline: float | None
+) -> Iterator[tuple[str, bool]]:
+    """Yield each field's reassembly text; a long field yields its first and last window."""
+    for _, canonical, _ in fields:
+        long_field = _long_field_parts(canonical, deadline=deadline)
+        if long_field is None:
+            yield canonical, False
+            continue
+        parts, exhausted = long_field
+        if not parts:
+            yield "", exhausted
+            continue
+        last = len(parts) - 1
+        yield _text_span(canonical, parts, 0, MAX_SPLIT_BASE64_FIELDS - 1), exhausted
+        yield _text_span(canonical, parts, last - MAX_SPLIT_BASE64_FIELDS + 1, last), False
+
+
+def _recover_windowed_edge_fragments(
+    value: str, *, deadline: float | None
+) -> tuple[tuple[str, ...], bool]:
+    long_field = _long_field_parts(value, deadline=deadline)
+    if long_field is None:
+        return _recover_base64_edge_fragments(value, deadline=deadline)
+    parts, fail_closed = long_field
+    step = MAX_SPLIT_BASE64_RECOVERY_WINDOW - MAX_SPLIT_BASE64_WINDOW_OVERLAP
+    windows = [
+        _text_span(
+            value, parts, first, min(first + MAX_SPLIT_BASE64_RECOVERY_WINDOW, len(parts)) - 1
+        )
+        for first in range(0, max(len(parts) - MAX_SPLIT_BASE64_WINDOW_OVERLAP, 1), step)
+    ]
+    found: dict[str, None] = {}
+    # The windows of one field share MAX_SPLIT_BASE64_WINDOW_BUDGETS elimination budgets.
+    budget = _RecoveryBudget(scale=MAX_SPLIT_BASE64_WINDOW_BUDGETS)
+    for window in windows:
+        recovered, window_fail_closed = _recover_base64_edge_fragments(
+            window, deadline=deadline, budget=budget
+        )
+        fail_closed |= window_fail_closed
+        found.update(dict.fromkeys(recovered))
+    return tuple(found), fail_closed or not windows
 
 
 def _base64_part_is_label(value: str, match: re.Match[str]) -> bool:
@@ -799,7 +910,7 @@ def _scan_encoded(  # NOSONAR
 ) -> None:
     if isinstance(canonical, ReviewedText) and reviewed(canonical):
         return
-    recovered, recovery_fail_closed = _recover_base64_edge_fragments(canonical, deadline=deadline)
+    recovered, recovery_fail_closed = _recover_windowed_edge_fragments(canonical, deadline=deadline)
     if recovery_fail_closed:
         result.add(SafetyFinding("split_base64_limit", "span_limit"))
     candidates = dict.fromkeys(
