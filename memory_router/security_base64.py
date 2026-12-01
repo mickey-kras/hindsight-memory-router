@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from . import security_base64_windows
+from . import security_base64_evidence, security_base64_windows
 from .security_models import SafetyFinding, SafetyResult, _EncodedState
 from .security_provenance import (
     ReviewedText,
@@ -27,13 +27,10 @@ from .unicode_security import (
 )
 
 MAX_BASE64_SPANS = 8
-_ASCII_TEXT_RUN = re.compile(r"[A-Za-z\s]{16}")
-MIN_LONG_READABLE_CHARS = 12
 MAX_BASE64_DECODED_BYTES = 16 * 1024
 MAX_SPLIT_BASE64_CANDIDATES = 64
 MAX_SPLIT_BASE64_FIELDS = 256
 MAX_SPLIT_BASE64_SKIPS = 2
-MAX_SPLIT_BASE64_TRACKED_CHAINS = 8
 MAX_SPLIT_BASE64_CANDIDATE_BYTES = ((MAX_BASE64_DECODED_BYTES + 2) // 3) * 4
 MAX_SPLIT_BASE64_WORK_BYTES = 512 * 1024
 # Over MAX_SPLIT_BASE64_FIELDS parts, a field joins neighbors through its first and last
@@ -677,21 +674,27 @@ def _normalized_base64_fragment(
     parts: list[str] = []
     chains: dict[str, tuple[int, int]] = {}
     long_readable = False
-    short_readable_chains: set[int] = set()
+    overflowed = False
+    short_readable_spans: list[tuple[int, int]] = []
     for match_index, match in enumerate(_BASE64_PARTS.finditer(stripped), start=1):
         if match_index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
             return None, True
         if _base64_part_is_label(stripped, match):
             continue
         part = match.group(0)
-        chains, decoded_chains = _advance_skipping_chains(chains, part, len(parts))
+        chains, decoded_chains, pruned = security_base64_evidence.advance_skipping_chains(
+            chains, part, len(parts)
+        )
+        overflowed |= pruned
         for chain, chain_start, skipped in decoded_chains:
-            readable, rule_hit = _readable_decoded_text(chain)
+            readable, rule_hit = security_base64_evidence.readable_decoded_text(chain)
             # A chain that matches an instruction rule ("reveal key") counts at any length.
-            long_readable |= rule_hit or len(readable) >= MIN_LONG_READABLE_CHARS
+            long_readable |= (
+                rule_hit or len(readable) >= security_base64_evidence.MIN_LONG_READABLE_CHARS
+            )
             # Skipping parts makes short chance text likelier, so only unbroken chains count.
             if readable and not skipped:
-                short_readable_chains.add(chain_start)
+                short_readable_spans.append((chain_start, len(parts)))
         parts.append(part)
         if len(parts) > MAX_SPLIT_BASE64_FIELDS:
             # Callers pass long fields as windows; anything longer fails closed.
@@ -702,58 +705,17 @@ def _normalized_base64_fragment(
     # Readable text among many parts whose join does not decode is a poisoned split
     # payload; a join that only happens to be paddable must not hide it. One short
     # readable chain is chance ("andWeAlice" decodes to letters); an instruction yields
-    # a long readable chain, a short one that matches a rule, or several short ones.
-    readable_prefix = long_readable or len(short_readable_chains) >= 2
-    if len(parts) >= 16 and readable_prefix and _decode_base64_fragment(joined) is None:
+    # a long readable chain, a short one that matches a rule, or two short ones that do
+    # not overlap (overlapping chains such as "d0d1d2d3" and "d1d2d3d4" are one region).
+    first_end = min((end for _, end in short_readable_spans), default=len(parts))
+    readable_prefix = long_readable or any(start > first_end for start, _ in short_readable_spans)
+    if (overflowed or (len(parts) >= 16 and readable_prefix)) and _decode_base64_fragment(
+        joined
+    ) is None:
+        # Pruned chains could include the one two-skip path of a payload, so a join that
+        # does not decode fails closed; a cleanly decoding join is scanned as usual.
         return None, True
     return joined, False
-
-
-def _advance_skipping_chains(
-    chains: dict[str, tuple[int, int]], part: str, index: int
-) -> tuple[dict[str, tuple[int, int]], list[tuple[str, int, int]]]:
-    """Advance viable prefix chains; each may skip MAX_SPLIT_BASE64_SKIPS poison parts.
-
-    Maps chain -> (first part index, skipped parts); returns the decodable chains.
-    """
-    if "=" in part:
-        return chains, []
-    advanced: dict[str, tuple[int, int]] = {}
-    decoded: list[tuple[str, int, int]] = []
-    for chain, (start, skipped) in [*chains.items(), ("", (index, 0))]:
-        combined = chain + part
-        next_chain, decodable = _advance_base64_prefix(chain, part)
-        if next_chain == combined:
-            advanced.setdefault(combined, (start, skipped))
-            if decodable:
-                decoded.append((combined, start, skipped))
-        # A poison part can keep the prefix viable ("aWdub3J" + "zz"), so also skip it.
-        if chain and skipped < MAX_SPLIT_BASE64_SKIPS:
-            advanced.setdefault(chain, (start, skipped + 1))
-    longest = sorted(advanced, key=len, reverse=True)[:MAX_SPLIT_BASE64_TRACKED_CHAINS]
-    return {chain: advanced[chain] for chain in longest}, decoded
-
-
-def _readable_decoded_text(chain: str) -> tuple[str, bool]:
-    """The canonical text a chain decodes to ("" for noise such as "andlatency"), and
-    whether that text matches an instruction rule, whatever its punctuation or length.
-
-    The check runs on the canonical form the instruction rules scan, so folded
-    confusables, stripped diacritics and removed invisible characters count as text.
-    """
-    decoded = _decode_base64_fragment(chain)
-    if not decoded or len(decoded) < 6:
-        return "", False
-    canonical, _ = canonicalize_content(decoded)
-    if not canonical or not all(char.isprintable() or char.isspace() for char in canonical):
-        return "", False
-    if _rule_scan(canonical):
-        return canonical, True
-    text = sum(char.isalpha() or char.isspace() for char in canonical)
-    # A junk prefix (punctuation, digits, unfolded non-ASCII) must not hide an instruction.
-    if (canonical.isascii() and text >= 0.8 * len(canonical)) or _ASCII_TEXT_RUN.search(canonical):
-        return canonical, False
-    return "", False
 
 
 def _base64_part_is_label(value: str, match: re.Match[str]) -> bool:
