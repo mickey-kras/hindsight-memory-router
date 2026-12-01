@@ -131,7 +131,9 @@ _MEMORY_LIST_ITEM = ResponseObject(
         "source_memory_ids": ResponseArray(_UUID),
     }
 )
-_OPERATION_TYPE = _literal("retain", "consolidation", "refresh_mental_model", "file_convert_retain")
+_OPERATION_TYPE = _literal(
+    "retain", "consolidation", "refresh_mental_model", "file_convert_retain", "webhook_delivery"
+)
 _OPERATION = ResponseObject(
     {
         "id": _UUID,

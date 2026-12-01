@@ -107,11 +107,11 @@ def provider_responses(has_event_date: bool, has_context: bool) -> dict[str, dic
     operations = [
         {
             "id": ids[13 + index],
-            "task_type": "retain",
+            "task_type": operation_type,
             "operation_id": ids[13 + index],
-            "operation_type": "retain",
-            "items_count": 1,
-            "document_id": ids[9 + index % 4],
+            "operation_type": operation_type,
+            "items_count": 1 if operation_type == "retain" else 0,
+            "document_id": ids[9 + index % 4] if operation_type == "retain" else None,
             "filename": None,
             "mental_model_id": None,
             "details": None,
@@ -123,7 +123,7 @@ def provider_responses(has_event_date: bool, has_context: bool) -> dict[str, dic
             "next_retry_at": None,
             "progress": None,
         }
-        for index in range(9)
+        for index, operation_type in enumerate(["retain"] * 8 + ["webhook_delivery"])
     ]
     return {
         "graph": {

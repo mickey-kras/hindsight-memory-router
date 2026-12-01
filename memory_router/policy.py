@@ -11,7 +11,7 @@ from .blocked_exceptions import (
     ordered_content_digest,
     scanner_policy_digest,
 )
-from .canonical import canonical_json, sha256_hex
+from .canonical import sha256_hex
 from .dedupe import replacement_document_id, request_dedupe_key, security_event_dedupe_key
 from .errors import HttpError
 from .hindsight import HindsightGateway, HindsightGatewayError, recall_score_certification
@@ -31,7 +31,10 @@ from .repository import (
     MemoryReviewState,
     QuarantineRepository,
 )
+from .review_capture import audit_digest as _audit_digest
 from .review_capture import contains_credentials, joined_response_text
+from .review_capture import recalled_audit_digest as _recalled_audit_digest
+from .review_capture import recalled_content_digest as recalled_content_digest
 from .scan_executor import scan_facade_response, scan_recalled, scan_request
 from .security import SafetyResult
 from .security_provenance import ReviewedSpan
@@ -75,41 +78,6 @@ def prepare_retain_body(
         copied["metadata"] = metadata
         rewritten["items"].append(copied)
     return rewritten
-
-
-def _string_projection(value: Any) -> Any:
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        return [_string_projection(entry) for entry in value]
-    if isinstance(value, dict):
-        return {str(key): _string_projection(entry) for key, entry in value.items()}
-    return None
-
-
-def recalled_content_digest(result: dict[str, Any]) -> str:
-    return sha256_hex(
-        canonical_json(
-            {
-                "id": _string_projection(result.get("id")),
-                "text": _string_projection(result.get("text")),
-            }
-        )
-    )
-
-
-def _recalled_audit_digest(result: dict[str, Any]) -> str:
-    try:
-        return sha256_hex(canonical_json(_string_projection(result)))
-    except ValueError:
-        return sha256_hex(repr(result))
-
-
-def _audit_digest(value: Any) -> str:
-    try:
-        return ordered_content_digest(value)
-    except ValueError:
-        return sha256_hex(repr(value))
 
 
 def _drop_replaced_groups(

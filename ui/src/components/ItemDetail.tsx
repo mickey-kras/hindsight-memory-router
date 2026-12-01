@@ -123,7 +123,10 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
         setDecryptError(
           error instanceof ApiError ? `${error.code}: ${error.message}` : "action failed",
         );
-        if (error instanceof ApiError && error.code === "quarantine_review_changed") {
+        if (
+          error instanceof ApiError &&
+          (error.code === "quarantine_review_changed" || error.code === "quarantine_hash_mismatch")
+        ) {
           generation = ++selectionGeneration.current;
           setDetail(null);
           setDecrypted(null);

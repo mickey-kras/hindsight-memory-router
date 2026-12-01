@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import math
 import time
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -17,15 +16,11 @@ from .facade_response_structure import (
     RESPONSE_SHAPES,
     FacadeIdentifier,
     FacadeStructuralField,
-    ResponseArray,
-    ResponseObject,
-    ResponseScalar,
-    ResponseShape,
 )
 from .facade_routes import FacadeResponseProfile, facade_route
 from .openclaw_contracts import facade_response_scan_input
 from .recall_identifiers import mask_recall_identifiers
-from .recall_structure import StructuralKey, response_keys_view
+from .recall_structure import response_keys_view
 from .scan_windows import bounded_skip_fragments
 from .security_base64 import MAX_BASE64_DECODED_BYTES as MAX_BASE64_DECODED_BYTES
 from .security_base64 import MAX_BASE64_SPANS as MAX_BASE64_SPANS
@@ -57,9 +52,11 @@ from .security_models import (
     _QueryWindowContext,
     _WindowScanContext,
 )
-from .security_provenance import ReviewedText, _ReviewedKey, _ReviewedNumber
+from .security_provenance import ReviewedText, _ReviewedKey
 from .security_rules import MAX_NON_ASCII_CODEPOINTS as MAX_NON_ASCII_CODEPOINTS
 from .security_rules import MAX_SCAN_FIELD_BYTES as MAX_SCAN_FIELD_BYTES
+from .security_values import _IsolatedNumber
+from .security_values import _walk_strings as _walk_strings
 from .security_windows import MAX_SPLIT_WINDOW_BYTES as MAX_SPLIT_WINDOW_BYTES
 from .unicode_security import (
     UnicodeScanDeadlineExceeded,
@@ -560,103 +557,6 @@ def _decoded_query_values(decoded: object) -> Iterator[tuple[str, str]]:
     for _, value, is_key in _walk_strings(decoded, "query.tag_groups"):
         value.encode("utf-8")
         yield (value, "") if is_key else ("", value)
-
-
-class _IsolatedNumber(str):
-    """A JSON numeric scalar scanned directly, without text reassembly."""
-
-
-type _ScanNode = tuple[object, str, bool, ResponseShape | None]
-
-
-def _walk_strings(
-    value: Any,
-    path: str,
-    *,
-    is_key: bool = False,
-    include_numbers: bool = False,
-    isolated_numbers: bool = False,
-    integral_fractions: bool = False,
-    shape: ResponseShape | None = None,
-) -> Iterator[tuple[str, str, bool]]:
-    stack: list[Iterator[_ScanNode]] = [iter(((value, path, is_key, shape),))]
-    while stack:
-        try:
-            current, current_path, current_is_key, current_shape = next(stack[-1])
-        except StopIteration:
-            stack.pop()
-            continue
-        if current_is_key and isinstance(current, StructuralKey):
-            continue
-        if (
-            isinstance(current, str)
-            and isinstance(current_shape, ResponseScalar)
-            and current_shape.matches(current)
-        ):
-            current = (
-                FacadeIdentifier(current)
-                if current_shape.scan_directly
-                else FacadeStructuralField(current)
-            )
-        spellings = _leaf_spellings(current, include_numbers, isolated_numbers, integral_fractions)
-        if spellings is None:
-            stack.append(_walk_children(current, current_path, current_shape))
-            continue
-        for spelling in spellings:
-            yield current_path, spelling, current_is_key
-
-
-def _leaf_spellings(
-    value: Any, include_numbers: bool, isolated_numbers: bool, integral_fractions: bool
-) -> Iterable[str] | None:
-    if isinstance(value, _ReviewedNumber):
-        return [
-            security_provenance.ReviewedText(spelling, value.origin)
-            for spelling in _numeric_spellings(value.value, integral_fractions)
-        ]
-    if isinstance(value, str):
-        return (value,)
-    number = isinstance(value, (int, float)) and not isinstance(value, bool)
-    if number and include_numbers:
-        return _numeric_spellings(value, integral_fractions)
-    if number and isolated_numbers:
-        return (_isolated_numeric_spelling(value),)
-    return None
-
-
-def _isolated_numeric_spelling(value: int | float) -> _IsolatedNumber:
-    # A fraction must not become a card number without its decimal point. Empty fields still count.
-    integral = isinstance(value, int) or (math.isfinite(value) and value.is_integer())
-    return _IsolatedNumber(str(int(value)) if integral else "")
-
-
-def _numeric_spellings(value: int | float, integral_fractions: bool = False) -> Iterator[str]:
-    if integral_fractions and isinstance(value, float) and not value.is_integer():
-        # Recall scores are fractions: scan the integral part, not the decimal digits.
-        yield str(int(value)) if math.isfinite(value) else str(value)
-        return
-    original = str(value)
-    yield original
-    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
-        # A finite Python float has at most 309 decimal integer digits.
-        # Keep the original spelling; each alternate consumes the same budgets.
-        decimal = str(int(value))
-        if decimal != original:
-            yield decimal
-
-
-def _walk_children(value: object, path: str, shape: ResponseShape | None) -> Iterator[_ScanNode]:
-    if isinstance(value, list):
-        item_shape = shape.item if isinstance(shape, ResponseArray) else None
-        for index, entry in enumerate(value):
-            yield entry, f"{path}.{index}", False, item_shape
-    elif isinstance(value, dict):
-        fields = shape.fields if isinstance(shape, ResponseObject) else {}
-        for key, entry in value.items():
-            child = f"{path}.{key}" if isinstance(key, str) else path
-            if isinstance(key, str):
-                yield FacadeStructuralField(key) if key in fields else key, child, True, None
-            yield entry, child, False, fields.get(key)
 
 
 def _scan_fields(
