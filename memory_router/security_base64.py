@@ -673,61 +673,23 @@ def _normalized_base64_fragment(
     if _BASE64_CHARS.fullmatch(stripped):
         return stripped, False
     parts: list[str] = []
-    chains: dict[str, tuple[int, int]] = {}
-    long_readable = False
-    overflowed = False
-    short_readable_spans: list[tuple[int, int]] = []
-    # Text of the parts that decode on their own; poison parts between them drop out.
-    standalone_text: list[str] = []
-    for match in _BASE64_PARTS.finditer(stripped):
-        # Chain evidence makes each part costly, so check the deadline on every part.
-        if deadline is not None and time.monotonic() >= deadline:
+    for match_index, match in enumerate(_BASE64_PARTS.finditer(stripped), start=1):
+        if match_index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
             return None, True
         if _base64_part_is_label(stripped, match):
             continue
-        part = match.group(0)
-        chains, decoded_chains, pruned = security_base64_evidence.advance_skipping_chains(
-            chains, part, len(parts)
-        )
-        overflowed |= pruned
-        for chain, chain_start, skipped in decoded_chains:
-            readable, rule_hit = security_base64_evidence.readable_decoded_text(
-                chain, deadline=deadline
-            )
-            # A chain that matches an instruction rule ("reveal key") counts at any length.
-            long_readable |= (
-                rule_hit or len(readable) >= security_base64_evidence.MIN_LONG_READABLE_CHARS
-            )
-            # Skipping parts makes short chance text likelier, so only unbroken chains count.
-            if readable and not skipped:
-                short_readable_spans.append((chain_start, len(parts)))
-        standalone_text.append(security_base64_evidence.standalone_decoded_text(part))
-        parts.append(part)
+        parts.append(match.group(0))
         if len(parts) > MAX_SPLIT_BASE64_FIELDS:
             # Callers pass long fields as windows; anything longer fails closed.
             return None, True
     if not parts:
         return None, False
     joined = "".join(parts)
-    # Readable text among many parts whose join does not decode is a poisoned split
-    # payload; a join that only happens to be paddable must not hide it. One short
-    # readable chain is chance ("andWeAlice" decodes to letters); an instruction yields
-    # a long readable chain, a short one that matches a rule, or two short ones that do
-    # not overlap (overlapping chains such as "d0d1d2d3" and "d1d2d3d4" are one region).
-    first_end = min((end for _, end in short_readable_spans), default=len(parts))
-    readable_prefix = (
-        long_readable
-        or any(start > first_end for start, _ in short_readable_spans)
-        # Any number of poison parts between short segments ("eW91 zz IGFy zz ...").
-        or security_base64_evidence.matches_instruction_rule(
-            "".join(standalone_text), deadline=deadline
-        )
-    )
-    if (overflowed or (len(parts) >= 16 and readable_prefix)) and _decode_base64_fragment(
-        joined
-    ) is None:
-        # Pruned chains could include the one two-skip path of a payload, so a join that
-        # does not decode fails closed; a cleanly decoding join is scanned as usual.
+    # A cleanly decoding join is scanned as usual; only an undecodable one can hide a
+    # poisoned split payload.
+    if _decode_base64_fragment(joined) is None and security_base64_evidence.poisoned_split(
+        parts, deadline=deadline
+    ):
         return None, True
     return joined, False
 

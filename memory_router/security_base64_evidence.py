@@ -114,3 +114,42 @@ def matches_instruction_rule(text: str, *, deadline: float | None) -> bool:
         return False
     canonical, _ = canonicalize_content(text, deadline=deadline)
     return bool(_rule_scan(canonical, deadline=deadline))
+
+
+def poisoned_split(parts: list[str], *, deadline: float | None) -> bool:
+    """Whether parts whose join does not decode hide a poisoned split payload.
+
+    Readable text among many parts is the evidence. One short readable chain is chance
+    ("andWeAlice" decodes to letters); an instruction yields a long readable chain, a
+    short one that matches a rule, two short ones that do not overlap (chains such as
+    "d0d1d2d3" and "d1d2d3d4" are one region), or standalone parts that spell a rule
+    between any number of poison parts ("eW91 zz IGFy zz ..."). More viable chains than
+    MAX_TRACKED_CHAINS also fail closed: a pruned chain could be a payload's two-skip path.
+    """
+    chains: dict[str, tuple[int, int]] = {}
+    long_readable = False
+    short_readable_spans: list[tuple[int, int]] = []
+    standalone_text: list[str] = []
+    for index, part in enumerate(parts):
+        # Chain evidence makes each part costly, so check the deadline on every part.
+        if deadline is not None and b64._monotonic() >= deadline:
+            return True
+        chains, decoded_chains, pruned = advance_skipping_chains(chains, part, index)
+        if pruned:
+            return True
+        for chain, chain_start, skipped in decoded_chains:
+            readable, rule_hit = readable_decoded_text(chain, deadline=deadline)
+            # A chain that matches an instruction rule ("reveal key") counts at any length.
+            long_readable |= rule_hit or len(readable) >= MIN_LONG_READABLE_CHARS
+            # Skipping parts makes short chance text likelier, so only unbroken chains count.
+            if readable and not skipped:
+                short_readable_spans.append((chain_start, index))
+        standalone_text.append(standalone_decoded_text(part))
+    if len(parts) < 16:
+        return False
+    first_end = min((end for _, end in short_readable_spans), default=len(parts))
+    return (
+        long_readable
+        or any(start > first_end for start, _ in short_readable_spans)
+        or matches_instruction_rule("".join(standalone_text), deadline=deadline)
+    )
