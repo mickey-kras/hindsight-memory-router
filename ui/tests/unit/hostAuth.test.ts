@@ -38,7 +38,7 @@ describe("host authentication boundary", () => {
   it("omits all supplied tokens and restricts transport for every scope", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);
-    for (const operation of [() => fetchStats(staleTokens), () => rejectItem(staleTokens, "q_test"), () => runCleanup(staleTokens, { scope: "pending", dry_run: true })]) {
+    for (const operation of [() => fetchStats(staleTokens), () => rejectItem(staleTokens, "q_test", "reviewed-hash"), () => runCleanup(staleTokens, { scope: "pending", dry_run: true })]) {
       fetchMock.mockResolvedValueOnce(new Response("{}"));
       await operation();
     }
@@ -62,8 +62,10 @@ describe("host authentication boundary", () => {
     delete globalConfig[CONFIG_KEY];
     const fetchMock = vi.fn().mockResolvedValue(new Response("{}"));
     vi.stubGlobal("fetch", fetchMock);
-    await rejectItem(staleTokens, "q_test");
-    expect(new Headers((fetchMock.mock.calls[0]?.[1] as RequestInit).headers).get("authorization")).toBe("Bearer stale-review");
+    await rejectItem(staleTokens, "q_test", "reviewed-hash");
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer stale-review");
+    expect(init.body).toBe(JSON.stringify({ expected_sha256: "reviewed-hash" }));
     await expect(fetchStats("host")).rejects.toMatchObject({ code: "token_missing" });
   });
 });

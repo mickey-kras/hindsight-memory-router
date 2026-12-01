@@ -12,7 +12,7 @@ from .blocked_exceptions import (
     scanner_policy_digest,
 )
 from .canonical import canonical_json, sha256_hex
-from .dedupe import request_dedupe_key, security_event_dedupe_key
+from .dedupe import replacement_document_id, request_dedupe_key, security_event_dedupe_key
 from .errors import HttpError
 from .hindsight import HindsightGateway, HindsightGatewayError, recall_score_certification
 from .limits import HindsightLimits
@@ -341,7 +341,9 @@ class RouterPolicy:
             )
         except Exception as exc:
             self._log_degradation(
-                "recall_aggregate_audit_unavailable", {"writer_id": writer_id}, exc
+                "recall_aggregate_audit_unavailable",
+                {"writer_id": writer_id, "security_category": "recalled_suspicious_aggregate"},
+                exc,
             )
         await self.capture_blocked_content(
             writer_id,
@@ -606,7 +608,12 @@ class RouterPolicy:
         except Exception as exc:
             self._log_degradation(
                 "recall_supplemental_audit_unavailable",
-                {"writer_id": writer_id, "bank_id": bank_id, "field": field},
+                {
+                    "writer_id": writer_id,
+                    "bank_id": bank_id,
+                    "field": field,
+                    "security_category": "recalled_suspicious_supplemental",
+                },
                 exc,
             )
         await self.capture_blocked_content(
@@ -851,7 +858,19 @@ class RouterPolicy:
             "identity_mode": identity_mode,
             "target_bank": target_bank,
         }
-        dedupe_key = request_dedupe_key("retain_request", writer_id, target_bank, payload)
+        exact_key = request_dedupe_key("retain_request", writer_id, target_bank, payload)
+        document_id = replacement_document_id(body["items"]) if target_bank is not None else None
+        identity: dict[str, str] = {"dedupeKey": exact_key}
+        if document_id is not None:
+            identity = {
+                "dedupeKey": request_dedupe_key(
+                    "retain_document",
+                    writer_id,
+                    target_bank,
+                    {"document_id": document_id, "identity_mode": identity_mode},
+                ),
+                "legacyDedupeKey": exact_key,
+            }
         payload = self._with_transformations(payload, scan)
         result = await self.quarantine_security_event(
             {
@@ -860,7 +879,7 @@ class RouterPolicy:
                 "kind": "retain_request",
                 "reason": reason,
                 "bankId": target_bank,
-                "dedupeKey": dedupe_key,
+                **identity,
                 "payload": payload,
             }
         )
@@ -976,7 +995,9 @@ class RouterPolicy:
             return row is not None
         except Exception as exc:
             self._log_degradation(
-                "blocked_content_capture_unavailable", {"writer_id": writer_id}, exc
+                "blocked_content_capture_unavailable",
+                {"writer_id": writer_id, "security_category": reason},
+                exc,
             )
             return False
 
@@ -1018,7 +1039,8 @@ class RouterPolicy:
         )
         if raw_error_kind is None and error is not None:
             raw_error_kind = "unexpected"
-        _, error_kind = _QUARANTINE_ERRORS.get(str(raw_error_kind), (None, raw_error_kind))
+        fallback_kind = "capacity" if details.get("status") == 507 else raw_error_kind
+        _, error_kind = _QUARANTINE_ERRORS.get(str(raw_error_kind), (None, fallback_kind))
         log_event(
             logger,
             "error"
@@ -1033,7 +1055,13 @@ class RouterPolicy:
             upstream_status=details.get("upstream_status"),
             http_status=details.get("status") if isinstance(details.get("status"), int) else None,
             error_fingerprint=type(error).__name__ if error is not None else None,
+            error=error,
             outcome="degraded",
             route_class="memory",
-            writer_id=details.get("writer_id"),
+            writer_id=(
+                "unknown-writer"
+                if details.get("reason") == "unknown_writer"
+                else details.get("writer_id")
+            ),
+            reason=details.get("security_category"),
         )

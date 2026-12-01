@@ -48,10 +48,10 @@ def _assert_reviewable(item: dict[str, Any], at: str) -> None:
         raise HttpError(409, "quarantine_expired", _EXPIRED_MESSAGE)
 
 
-def _assert_snapshot(
+def assert_review_snapshot(
     item: dict[str, Any],
     expected_sha256: str | None,
-    expected_updated_at: str | None,
+    expected_updated_at: str | None = None,
 ) -> None:
     if expected_sha256 is not None and str(item.get("sha256")) != expected_sha256:
         raise HttpError(
@@ -83,7 +83,7 @@ async def _mutate_review[T](
         item = stored(await tx.fetchone(tx.select_for_update(_SELECT_ITEM), (quarantine_id,)))
         if not item:
             raise HttpError(404, "quarantine_not_found", _NOT_FOUND_MESSAGE)
-        _assert_snapshot(item, expected_sha256, expected_updated_at)
+        assert_review_snapshot(item, expected_sha256, expected_updated_at)
         item, expired = await _recover_stale_for_action(tx, item, at, stale_seconds)
         if not expired:
             _assert_reviewable(item, at)
@@ -101,6 +101,7 @@ async def postpone(
     max_postpones: int | None = None,
     *,
     actor: str | None = None,
+    expected_sha256: str | None = None,
 ) -> dict[str, object]:
     async def apply(tx: Tx, item: dict[str, object]) -> dict[str, object]:
         count = int(cast(int, item.get("postpone_count")) or 0)
@@ -119,7 +120,9 @@ async def postpone(
         )
         return stored(await tx.fetchone(_SELECT_ITEM, (quarantine_id,))) or {}
 
-    return await _mutate_review(repository, quarantine_id, at, stale_seconds, apply)
+    return await _mutate_review(
+        repository, quarantine_id, at, stale_seconds, apply, expected_sha256=expected_sha256
+    )
 
 
 async def mark_memory_reviewed(
@@ -133,7 +136,7 @@ async def mark_memory_reviewed(
 ) -> None:
     async with repository.db.transaction() as tx:
         item = await require_reviewable(tx, quarantine_id, at)
-        _assert_snapshot(item, expected_sha256, expected_updated_at)
+        assert_review_snapshot(item, expected_sha256, expected_updated_at)
         if item["kind"] != "recalled_memory":
             raise HttpError(
                 409, "invalid_review_action", "only recalled memories can be marked reviewed"
@@ -329,12 +332,15 @@ async def remove(
     stale_seconds: int | None = None,
     *,
     actor: str | None = None,
+    expected_sha256: str | None = None,
 ) -> None:
     async def apply(tx: Tx, item: dict[str, object]) -> None:
         await tx.execute(_DELETE_ITEM, (item["quarantine_id"],))
         await insert_event(tx, quarantine_id, event_type, at, {}, actor=actor)
 
-    await _mutate_review(repository, quarantine_id, at, stale_seconds, apply)
+    await _mutate_review(
+        repository, quarantine_id, at, stale_seconds, apply, expected_sha256=expected_sha256
+    )
 
 
 async def _require_side_effect_started(
@@ -352,7 +358,7 @@ async def _require_side_effect_started(
             "invalid_review_action",
             "quarantine item is not awaiting side-effect reconciliation",
         )
-    _assert_snapshot(item, expected_sha256, expected_updated_at)
+    assert_review_snapshot(item, expected_sha256, expected_updated_at)
     return item
 
 

@@ -7,10 +7,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 
 from .hindsight import HindsightGatewayError
 from .logging import log_event
+from .request_outcomes import RejectionResponse
 
 logger = logging.getLogger(__name__)
 
@@ -111,13 +112,15 @@ class CachedProbe:
     created_at: float
     status_code: int
     body: bytes
+    error_code: str | None = None
 
 
 class ProbeCache:
-    def __init__(self, fallback: dict[str, Any]) -> None:
+    def __init__(self, fallback: dict[str, Any], *, fallback_error_code: str) -> None:
         self.cache: CachedProbe | None = None
         self.lock: asyncio.Lock | None = None
         self.fallback = fallback
+        self.fallback_error_code = fallback_error_code
 
     async def get(self, refresh: Callable[[], Awaitable[Response]]) -> Response:
         now = time.monotonic()
@@ -131,26 +134,38 @@ class ProbeCache:
                 and now - self.cache.created_at <= CACHE_MAX_STALENESS_SECONDS
             ):
                 return cached_probe_response(self.cache)
-            return JSONResponse(self.fallback, status_code=503)
+            return RejectionResponse(
+                self.fallback, status_code=503, error_code=self.fallback_error_code
+            )
         async with self.lock:
             now = time.monotonic()
             if self.cache is not None and now - self.cache.created_at < READINESS_CACHE_SECONDS:
                 return cached_probe_response(self.cache)
             response = await refresh()
-            self.cache = CachedProbe(time.monotonic(), response.status_code, bytes(response.body))
+            self.cache = CachedProbe(
+                time.monotonic(),
+                response.status_code,
+                bytes(response.body),
+                response.error_code if isinstance(response, RejectionResponse) else None,
+            )
             return response
 
 
-readiness = ProbeCache(fallback={"status": "unhealthy"})
+readiness = ProbeCache(fallback={"status": "unhealthy"}, fallback_error_code="service_unavailable")
 version = ProbeCache(
     fallback={
         "error": "hindsight_unavailable",
         "message": "Upstream memory service is unavailable",
-    }
+    },
+    fallback_error_code="hindsight_unavailable",
 )
 
 
 def cached_probe_response(cached: CachedProbe) -> Response:
+    if cached.error_code is not None:
+        return RejectionResponse(
+            cached.body, status_code=cached.status_code, error_code=cached.error_code
+        )
     return Response(
         content=cached.body, status_code=cached.status_code, media_type="application/json"
     )

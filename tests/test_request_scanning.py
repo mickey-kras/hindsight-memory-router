@@ -7,6 +7,7 @@ import time
 from concurrent.futures import Future
 from functools import partial
 from pathlib import Path
+from threading import BoundedSemaphore
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -118,6 +119,7 @@ async def _assert_saturated_scanner_is_busy(
     blocked = partial(blocked_scan, entered_dir=entered_dir, release=release)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(scan_executor, "_scan_request_payload", blocked)
+        patch.setattr(scan_executor, "CORE_SCAN_TASK_SECONDS", 30.0)
         tasks = [
             asyncio.create_task(scan_executor.scan_request({}, operation="retain"))
             for _ in range(concurrency)
@@ -181,6 +183,68 @@ def test_scanner_resize_replaces_running_pool_and_capacity() -> None:
     for admission in held[:4]:
         assert admission is not None
         admission[1].release()
+
+
+async def test_read_scan_queue_bounds_waiters_and_reclaims_cancelled_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scan_executor, "_SCAN_CAPACITY", BoundedSemaphore(1))
+    monkeypatch.setattr(scan_executor, "_SCAN_QUEUE_MAX", 1)
+    monkeypatch.setattr(scan_executor, "_SCAN_QUEUE_TIMEOUT", 0.1)
+    admission = scan_executor._acquire_scan_capacity()
+    assert admission is not None
+    token = scan_executor.WAIT_FOR_SCAN_CAPACITY.set(True)
+    queued = asyncio.create_task(scan_executor.scan_request({}, operation="recall"))
+    try:
+        await asyncio.sleep(0)
+        assert len(scan_executor._SCAN_WAITERS) == 1
+        with pytest.raises(HttpError, match="response safety scanner is busy") as full:
+            await scan_executor.scan_facade_response({})
+        assert full.value.code == "facade_scan_unavailable"
+        assert full.value.headers == {"Retry-After": "1"}
+
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await queued
+        assert not scan_executor._SCAN_WAITERS
+
+        deadline = asyncio.create_task(scan_executor.scan_request({}, operation="recall"))
+        await asyncio.sleep(0)
+        assert len(scan_executor._SCAN_WAITERS) == 1
+        with pytest.raises(HttpError, match="request safety scanner is busy") as timed_out:
+            await deadline
+        assert timed_out.value.code == "request_scan_unavailable"
+        assert not scan_executor._SCAN_WAITERS
+    finally:
+        queued.cancel()
+        await asyncio.gather(queued, return_exceptions=True)
+        scan_executor._release_scan_capacity(*admission)
+        scan_executor.WAIT_FOR_SCAN_CAPACITY.reset(token)
+    assert (await scan_executor.scan_request({}, operation="recall")).safe
+
+
+async def test_scanner_shutdown_rejects_queued_read_before_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(scan_executor, "_SCAN_CAPACITY", BoundedSemaphore(1))
+    admission = scan_executor._acquire_scan_capacity()
+    assert admission is not None
+    token = scan_executor.WAIT_FOR_SCAN_CAPACITY.set(True)
+    queued = asyncio.create_task(scan_executor.scan_facade_response({}))
+    try:
+        await asyncio.sleep(0)
+        assert len(scan_executor._SCAN_WAITERS) == 1
+        await scan_executor.shutdown_scan_executor_async()
+        await asyncio.to_thread(scan_executor.start_scan_executor)
+        with pytest.raises(HttpError, match="response safety scanner is shut down"):
+            await queued
+        assert not scan_executor._SCAN_WAITERS
+        assert (await scan_executor.scan_facade_response({})).safe
+    finally:
+        queued.cancel()
+        await asyncio.gather(queued, return_exceptions=True)
+        scan_executor._release_scan_capacity(*admission)
+        scan_executor.WAIT_FOR_SCAN_CAPACITY.reset(token)
 
 
 async def test_request_timeout_kills_worker_and_allows_following_scan(monkeypatch) -> None:

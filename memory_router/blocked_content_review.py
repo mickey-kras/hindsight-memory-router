@@ -99,7 +99,8 @@ async def capture_blocked_content(
     try:
         if scan is not None and any(finding.reason == "span_limit" for finding in scan.findings):
             policy._log_degradation(
-                "blocked_content_capture_unavailable", {"error_type": "scan_limit"}
+                "blocked_content_capture_unavailable",
+                {"error_type": "scan_limit", "security_category": reason},
             )
             return
         context = payload.get("context", {})
@@ -107,7 +108,8 @@ async def capture_blocked_content(
             "credential_bearing"
         ):
             policy._log_degradation(
-                "blocked_content_capture_unavailable", {"error_type": "provider_credentials"}
+                "blocked_content_capture_unavailable",
+                {"error_type": "provider_credentials", "security_category": reason},
             )
             return
         exception_key = (
@@ -131,7 +133,7 @@ async def capture_blocked_content(
                     "blocked_content_capture_unavailable",
                     {
                         "writer_id": writer_id,
-                        "reason": reason,
+                        "security_category": reason,
                         "error_type": "provider_credentials",
                     },
                 )
@@ -162,5 +164,7 @@ async def capture_blocked_content(
         )
     except Exception as exc:
         policy._log_degradation(
-            "blocked_content_capture_unavailable", {"writer_id": writer_id, "reason": reason}, exc
+            "blocked_content_capture_unavailable",
+            {"writer_id": writer_id, "security_category": reason},
+            exc,
         )

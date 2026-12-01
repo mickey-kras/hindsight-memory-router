@@ -74,8 +74,17 @@ Override under registry `defaults.limits.<class>` or `principals.<id>.limits.<cl
 
 Principal body limits cannot be more than `MEMORY_ROUTER_MAX_BODY_BYTES`.
 
+When a principal reaches its concurrency limit, bank-list and bank-scoped facade `GET` requests can wait up to two seconds for a slot.
+Each router process allows up to 32 pending requests per principal and operation class, with up to 128 total.
+These limits include requests that check PostgreSQL for a slot.
+The router returns `429 principal_concurrency_limited` with `Retry-After: 1` when the queue fills or the wait expires.
+Other methods return this error immediately when they reach the concurrency limit.
+
 Cluster mode stores principal rate counters and concurrency leases in PostgreSQL. PostgreSQL
 availability is necessary for authenticated principal requests.
+The deadline includes the time to get a database connection and acquire the lease.
+At the deadline, the router cancels the lease request and returns `429` after cleanup.
+PostgreSQL cancellation can add time, and lease cleanup has a separate two-second timeout.
 
 ### Audit
 

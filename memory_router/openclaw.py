@@ -9,6 +9,7 @@ from .errors import HttpError
 from .facade_routes import FacadeRoute
 from .hindsight import HindsightGatewayError
 from .logging import log_event
+from .logging_contract import DETECTORS
 from .observability import current_request_id
 from .openclaw_contracts import validate_facade_response, validate_openclaw_response
 from .review_capture import context_digest
@@ -190,6 +191,7 @@ class OpenClawFacade:
             separate_page_ids=bool(
                 route is not None and route.method == "POST" and route.template == "pages"
             ),
+            profile=route.response_profile if route is not None else None,
         )
         if _only_scan_limit_findings(response_scan):
             error_kind = (
@@ -291,6 +293,18 @@ class OpenClawFacade:
             )
         except Exception as exc:
             # Blocking is independent from audit availability; never log raw payload/content.
+            detector = (
+                next(
+                    (
+                        finding.detector
+                        for finding in scan.findings
+                        if finding.detector in DETECTORS
+                    ),
+                    None,
+                )
+                if scan is not None
+                else None
+            )
             log_event(
                 logger,
                 "error",
@@ -301,8 +315,13 @@ class OpenClawFacade:
                 error_kind="unexpected",
                 outcome="failed",
                 route_class="openclaw",
-                writer_id=writer_id,
+                writer_id=(
+                    "unknown-writer"
+                    if reason in {"unknown_writer", "openclaw_unknown_writer"}
+                    else writer_id
+                ),
                 reason=reason,
+                detector=detector,
             )
 
 

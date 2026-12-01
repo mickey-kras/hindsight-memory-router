@@ -145,18 +145,29 @@ async def test_concurrent_same_identity_writes_dedupe_atomically(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("side_effect", [False, True])
+@pytest.mark.parametrize("document_replacement", [False, True])
 async def test_review_claim_during_wrapping_is_preserved(
-    repository: QuarantineRepository, side_effect: bool
+    repository: QuarantineRepository, side_effect: bool, document_replacement: bool
 ) -> None:
     key = public_key()
     provider = BlockedWrapProvider(key)
     provider.release.set()
     store = QuarantineStore(key, repository, QuarantineLimits(), InMemoryRateLimiter(), provider)
-    original = await store.put(base_input(dedupeKey="same"))
+    original = await store.put(
+        base_input(
+            dedupeKey="same", legacyDedupeKey="exact-original" if document_replacement else None
+        )
+    )
     await provider.started.get()
     provider.release.clear()
     write = asyncio.create_task(
-        store.put(base_input(dedupeKey="same", payload={"items": [{"content": "changed"}]}))
+        store.put(
+            base_input(
+                dedupeKey="same",
+                legacyDedupeKey="exact-changed" if document_replacement else None,
+                payload={"items": [{"content": "changed"}]},
+            )
+        )
     )
     try:
         await asyncio.wait_for(provider.started.get(), 2)

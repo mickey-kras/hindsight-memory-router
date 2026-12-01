@@ -7,6 +7,7 @@ from typing import Literal
 BodyMode = Literal["none", "optional", "required"]
 ResponseMode = Literal["object", "array"]
 RequestScanMode = Literal["recall", "retain"]
+FacadeResponseProfile = Literal["graph", "memory_list", "operations"]
 
 _MENTAL_MODEL_PATH = "mental-models/{mental_model_id}"
 _DOCUMENT_PATH = "documents/{document_id}"
@@ -29,6 +30,7 @@ class FacadeRoute:
     query_params: tuple[str, ...]
     required_query_params: tuple[str, ...]
     response: ResponseMode
+    response_profile: FacadeResponseProfile | None
     allow_empty_response: bool
     pattern: re.Pattern[str]
 
@@ -46,6 +48,7 @@ def _route(
     query: tuple[str, ...] = (),
     required_query: tuple[str, ...] = (),
     response: ResponseMode = "object",
+    response_profile: FacadeResponseProfile | None = None,
     allow_empty_response: bool = False,
 ) -> FacadeRoute:
     if not set(required_query) <= set(query):
@@ -78,6 +81,7 @@ def _route(
         query_params=query,
         required_query_params=required_query,
         response=response,
+        response_profile=response_profile,
         allow_empty_response=allow_empty_response
         or method == "DELETE"
         or (method == "POST" and body == "none"),
@@ -147,6 +151,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "graph",
         read=True,
         body="none",
+        response_profile="graph",
         query=("type", "limit", "q", "tags", "tags_match", "document_id", "chunk_id"),
     ),
     _route("POST", "consolidate", read=False, body="optional"),
@@ -157,6 +162,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "memories/list",
         read=True,
         body="none",
+        response_profile="memory_list",
         query=(
             "type",
             "q",
@@ -273,6 +279,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "operations",
         read=True,
         body="none",
+        response_profile="operations",
         query=("status", "type", "limit", "offset", "exclude_parents"),
     ),
     _route(

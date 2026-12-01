@@ -13,7 +13,16 @@ from . import (
     security_screen,
     security_windows,
 )
-from .facade_routes import facade_route
+from .facade_response_structure import (
+    RESPONSE_SHAPES,
+    FacadeIdentifier,
+    FacadeStructuralField,
+    ResponseArray,
+    ResponseObject,
+    ResponseScalar,
+    ResponseShape,
+)
+from .facade_routes import FacadeResponseProfile, facade_route
 from .openclaw_contracts import facade_response_scan_input
 from .recall_identifiers import mask_recall_identifiers
 from .recall_structure import StructuralKey, response_keys_view
@@ -161,7 +170,11 @@ def scan_recall_response(
 
 
 def scan_facade_result(
-    result: Any, *, separate_page_ids: bool = False, include_numbers: bool = False
+    result: Any,
+    *,
+    separate_page_ids: bool = False,
+    include_numbers: bool = False,
+    profile: FacadeResponseProfile | None = None,
 ) -> SafetyResult:
     """Scan facade responses in bounded batches.
 
@@ -196,6 +209,7 @@ def scan_facade_result(
                 "facade_response",
                 include_numbers=include_numbers,
                 isolated_numbers=not include_numbers,
+                shape=RESPONSE_SHAPES[profile] if profile is not None else None,
             ),
             operation="read",
             max_fields=MAX_FACADE_SCAN_FIELDS,
@@ -210,10 +224,17 @@ def scan_facade_result(
 
 
 def scan_facade_payload(
-    payload: bytes, *, separate_page_ids: bool = False, include_numbers: bool = False
+    payload: bytes,
+    *,
+    separate_page_ids: bool = False,
+    include_numbers: bool = False,
+    profile: FacadeResponseProfile | None = None,
 ) -> SafetyResult:
     return scan_facade_result(
-        json.loads(payload), separate_page_ids=separate_page_ids, include_numbers=include_numbers
+        json.loads(payload),
+        separate_page_ids=separate_page_ids,
+        include_numbers=include_numbers,
+        profile=profile,
     )
 
 
@@ -545,6 +566,9 @@ class _IsolatedNumber(str):
     """A JSON numeric scalar scanned directly, without text reassembly."""
 
 
+type _ScanNode = tuple[object, str, bool, ResponseShape | None]
+
+
 def _walk_strings(
     value: Any,
     path: str,
@@ -553,19 +577,30 @@ def _walk_strings(
     include_numbers: bool = False,
     isolated_numbers: bool = False,
     integral_fractions: bool = False,
+    shape: ResponseShape | None = None,
 ) -> Iterator[tuple[str, str, bool]]:
-    stack: list[Iterator[tuple[Any, str, bool]]] = [iter(((value, path, is_key),))]
+    stack: list[Iterator[_ScanNode]] = [iter(((value, path, is_key, shape),))]
     while stack:
         try:
-            current, current_path, current_is_key = next(stack[-1])
+            current, current_path, current_is_key, current_shape = next(stack[-1])
         except StopIteration:
             stack.pop()
             continue
         if current_is_key and isinstance(current, StructuralKey):
             continue
+        if (
+            isinstance(current, str)
+            and isinstance(current_shape, ResponseScalar)
+            and current_shape.matches(current)
+        ):
+            current = (
+                FacadeIdentifier(current)
+                if current_shape.scan_directly
+                else FacadeStructuralField(current)
+            )
         spellings = _leaf_spellings(current, include_numbers, isolated_numbers, integral_fractions)
         if spellings is None:
-            stack.append(_walk_children(current, current_path))
+            stack.append(_walk_children(current, current_path, current_shape))
             continue
         for spelling in spellings:
             yield current_path, spelling, current_is_key
@@ -610,16 +645,18 @@ def _numeric_spellings(value: int | float, integral_fractions: bool = False) -> 
             yield decimal
 
 
-def _walk_children(value: Any, path: str) -> Iterator[tuple[Any, str, bool]]:
+def _walk_children(value: object, path: str, shape: ResponseShape | None) -> Iterator[_ScanNode]:
     if isinstance(value, list):
+        item_shape = shape.item if isinstance(shape, ResponseArray) else None
         for index, entry in enumerate(value):
-            yield entry, f"{path}.{index}", False
+            yield entry, f"{path}.{index}", False, item_shape
     elif isinstance(value, dict):
+        fields = shape.fields if isinstance(shape, ResponseObject) else {}
         for key, entry in value.items():
             child = f"{path}.{key}" if isinstance(key, str) else path
             if isinstance(key, str):
-                yield key, child, True
-            yield entry, child, False
+                yield FacadeStructuralField(key) if key in fields else key, child, True, None
+            yield entry, child, False, fields.get(key)
 
 
 def _scan_fields(
@@ -714,6 +751,8 @@ def _scan_direct_fields(  # NOSONAR
         if security_rules._string_exceeds_scan_limit(raw):
             result.add(SafetyFinding("field_size_limit", "span_limit"))
             break
+        if isinstance(raw, FacadeStructuralField):
+            continue
         if security_rules._exceeds_non_ascii_budget(
             raw, max_codepoints=security_rules.MAX_NON_ASCII_CODEPOINTS
         ):
@@ -736,9 +775,9 @@ def _scan_direct_fields(  # NOSONAR
                 # A reviewed key keeps its marker, so batch carry does not reset its trust.
                 marker = _ReviewedKey if isinstance(raw, _ReviewedKey) else ReviewedText
                 canonical = marker(canonical, trusted)
-            # Numeric fields consume the source/batch field budgets and receive
-            # direct scans, but must not evict text from reassembly carry.
-            if not isinstance(raw, _IsolatedNumber):
+            # Isolated fields receive a direct scan and do not evict text from carry.
+            isolated = isinstance(raw, (_IsolatedNumber, FacadeIdentifier))
+            if not isolated:
                 canonical_fields.append((key, canonical, is_key))
                 if options.canonical_output is not None:
                     options.canonical_output.append((key, canonical, is_key))
@@ -768,7 +807,7 @@ def _scan_direct_fields(  # NOSONAR
                 direct_detector_matches.add(finding.detector or finding.matched)
             state = (
                 _EncodedState()
-                if options.isolated_encoded_fields or isinstance(raw, _IsolatedNumber)
+                if options.isolated_encoded_fields or isolated
                 else direct_encoded_state
             )
             security_base64._scan_encoded(

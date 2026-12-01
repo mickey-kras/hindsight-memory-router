@@ -12,9 +12,10 @@ from .blocked_exceptions import AUTHORIZATION_CONTEXT, authorization_context
 from .errors import HttpError
 from .facade_routes import match_facade_route
 from .hindsight import HindsightGateway
+from .models import WriterRule
 from .openclaw import OpenClawFacade
 from .policy import RouterPolicy
-from .principal_gate import log_authorization_decision, require_grant
+from .principal_gate import log_authorization_decision, require_grant, trusted_principal_bank
 from .principals import (
     SCOPE_BANK_ADMIN,
     SCOPE_BANK_LIST,
@@ -25,6 +26,7 @@ from .principals import (
     facade_scope,
     scope_limit_operation,
 )
+from .request_outcomes import RejectionResponse, request_outcome
 from .validation import parse_recall_body, parse_reflect_body, parse_retain_body
 
 EMPTY_BODY = object()
@@ -108,7 +110,7 @@ class AuthenticatedRequestDispatcher:
         response = await self._dispatch_facade(request, pathname, method, principal, route_class)
         if response is not None:
             return response
-        return await self._dispatch_denied(pathname, method, principal, route_class)
+        return await self._dispatch_denied(request, pathname, method, principal, route_class)
 
     async def _dispatch_bank_list(
         self,
@@ -120,8 +122,10 @@ class AuthenticatedRequestDispatcher:
     ) -> Response | None:
         if principal is not None and method == "GET" and pathname == "/v1/default/banks":
             resolver = _require(self.deps.resolver, _PRINCIPAL_RESOLVER_COMPONENT)
-            await self.deps.principal_rate(principal, SCOPE_BANK_LIST, route_class)
             banks = resolver.list_banks(principal)
+            if len(banks) == 1:
+                request_outcome(request.scope).bank = banks[0]
+            await self.deps.principal_rate(principal, SCOPE_BANK_LIST, route_class)
             if not banks:
                 log_authorization_decision(
                     route_class=route_class,
@@ -187,6 +191,7 @@ class AuthenticatedRequestDispatcher:
             writer_id, action = self.deps.decode_path_segment(match.group(1)), match.group(2)
             if principal is None:
                 return await self._dispatch_legacy_memory(request, writer_id, action)
+            request_outcome(request.scope).bank = trusted_principal_bank(principal, writer_id)
             scope = SCOPE_MEMORY_RECALL if action == "recall" else SCOPE_MEMORY_RETAIN
             await self.deps.principal_rate(principal, scope, route_class)
             require_grant(
@@ -225,6 +230,12 @@ class AuthenticatedRequestDispatcher:
     async def _dispatch_legacy_memory(
         self, request: Request, writer_id: str, action: str | None
     ) -> Response:
+        writer = self._legacy_writer(writer_id)
+        if writer is not None:
+            if action != "recall":
+                request_outcome(request.scope).bank = writer.write_bank
+            elif len(writer.read_banks) == 1:
+                request_outcome(request.scope).bank = writer.read_banks[0]
         if action == "recall":
             body = parse_recall_body(await self.deps.json_body(request))
             self.deps.policy.limits.assert_recall_bounds(body)
@@ -249,6 +260,7 @@ class AuthenticatedRequestDispatcher:
         query = list(request.query_params.multi_items())
         scope = facade_scope(route, query=query) if principal is not None else facade_scope(route)
         if principal is not None:
+            request_outcome(request.scope).bank = trusted_principal_bank(principal, bank)
             await self.deps.principal_rate(principal, scope, route_class)
             require_grant(
                 resolver=_require(self.deps.resolver, _PRINCIPAL_RESOLVER_COMPONENT),
@@ -257,6 +269,8 @@ class AuthenticatedRequestDispatcher:
                 bank=bank,
                 route_class=route_class,
             )
+        elif (writer := self._legacy_writer(bank)) is not None:
+            request_outcome(request.scope).bank = writer.write_bank
         body = await self._facade_body(request, route.body, route.body_label, principal, scope)
         if route.template == "reflect" and body is not None:
             body = parse_reflect_body(body)
@@ -324,36 +338,36 @@ class AuthenticatedRequestDispatcher:
 
     async def _dispatch_denied(
         self,
+        request: Request,
         pathname: str,
         method: str,
         principal: PrincipalSession | None,
         route_class: str,
     ) -> Response:
         if principal is not None:
+            bank = trusted_principal_bank(principal, self._bank_path_segment(pathname))
+            request_outcome(request.scope).bank = bank
             await self.deps.principal_rate(principal, SCOPE_BANK_ADMIN, route_class)
             denied = await self.deps.policy.deny_endpoint(
                 method,
                 pathname,
                 writer_id=principal.principal_id,
-                bank_id=self._granted_denied_bank(pathname, principal),
+                bank_id=bank,
             )
         else:
-            denied_writer_id = self._known_denied_bank(pathname)
-            denied = (
-                await self.deps.policy.deny_endpoint(method, pathname)
-                if denied_writer_id is None
-                else await self.deps.policy.deny_endpoint(
+            candidate = self._bank_path_segment(pathname)
+            writer = self._legacy_writer(candidate) if candidate is not None else None
+            if writer is None:
+                denied = await self.deps.policy.deny_endpoint(method, pathname)
+            else:
+                request_outcome(request.scope).bank = writer.write_bank
+                denied = await self.deps.policy.deny_endpoint(
                     method,
                     pathname,
-                    writer_id=denied_writer_id,
-                    bank_id=self.deps.policy.registry.writers[denied_writer_id].write_bank,
+                    writer_id=candidate,
+                    bank_id=writer.write_bank,
                 )
-            )
-        return JSONResponse(denied, status_code=404)
-
-    def _granted_denied_bank(self, pathname: str, principal: PrincipalSession) -> str | None:
-        candidate = self._bank_path_segment(pathname)
-        return candidate if any(grant.bank == candidate for grant in principal.grants) else None
+        return RejectionResponse(denied, status_code=404, error_code="denied_endpoint")
 
     def _bank_path_segment(self, pathname: str) -> str | None:
         match = re.match(r"/v1/default/banks/([^/]+)(?:/|$)", pathname)
@@ -364,12 +378,9 @@ class AuthenticatedRequestDispatcher:
         except HttpError:
             return None
 
-    def _known_denied_bank(self, pathname: str) -> str | None:
-        candidate = self._bank_path_segment(pathname)
-        if candidate is None:
-            return None
-        writers = getattr(getattr(self.deps.policy, "registry", None), "writers", {})
-        return candidate if candidate in writers else None
+    def _legacy_writer(self, writer_id: str) -> WriterRule | None:
+        registry = getattr(self.deps.policy, "registry", None)
+        return registry.writers.get(writer_id) if registry is not None else None
 
 
 def _bank_list_query(request: Request) -> tuple[str | None, int, int]:

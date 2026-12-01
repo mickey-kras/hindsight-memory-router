@@ -30,6 +30,7 @@ from memory_router.logging_contract import INTEGER_FIELDS, sanitize_fields, sani
 from memory_router.observability import RequestIdMiddleware, current_request_id
 from memory_router.openclaw import OpenClawFacade
 from memory_router.policy import RouterPolicy
+from memory_router.security_models import SafetyFinding, SafetyResult
 from tests.request_helpers import request
 
 _SENTINEL = "SENTINEL-secret-header-url-body-query-decrypted-exception"
@@ -705,13 +706,20 @@ async def test_version_refresh_timeout_is_cached_and_logged(
         await asyncio.Event().wait()
 
     monkeypatch.setattr(app_module.runtime, "hindsight", SimpleNamespace(version=hangs))
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", True)
+    monkeypatch.setattr(app_module.runtime, "principal_resolver", None)
     monkeypatch.setattr(probes_http, "_REFRESH_TIMEOUT_SECONDS", 0.001)
 
-    response = await probes_http.version_response(app_module.runtime.hindsight)
-    cached = await probes_http.version_response(app_module.runtime.hindsight)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_module.app), base_url="http://router"
+    ) as client:
+        response = await client.get("/version")
+        cached = await client.get("/version")
 
     assert response.status_code == 504
     assert cached.status_code == 504
+    outcomes = [vars(record) for record in caplog.records if record.msg == "request_rejected"]
+    assert [entry["error_code"] for entry in outcomes] == ["hindsight_timeout"] * 2
     assert any(
         record.msg == "hindsight_request_failed" and record.error_kind == "timeout"  # type: ignore[attr-defined]
         for record in caplog.records
@@ -914,20 +922,35 @@ def test_degradation_catalog_events_are_emitted(
 async def test_openclaw_security_audit_failure_event_is_emitted(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    class AuditUnavailable(Exception):
+        pass
+
     policy = SimpleNamespace(
         capture_blocked_content=AsyncMock(),
-        quarantine_security_event=AsyncMock(side_effect=RuntimeError("secret audit failure")),
+        quarantine_security_event=AsyncMock(side_effect=AuditUnavailable("secret audit failure")),
     )
 
     await OpenClawFacade(policy)._audit(  # noqa: SLF001 - event-path regression coverage
-        "writer-1", "openclaw_unknown_writer", {"safe": True}, None
+        "writer-1",
+        "openclaw_suspicious_request",
+        {"payload": _SENTINEL},
+        SafetyResult(
+            findings=[
+                SafetyFinding(_SENTINEL, "prompt_injection", _SENTINEL),
+                SafetyFinding(_SENTINEL, "prompt_injection", "prompt_injection"),
+            ]
+        ),
     )
 
     record = next(
         record for record in caplog.records if record.msg == "openclaw_security_audit_failed"
     )
     assert record.levelno == logging.ERROR
-    assert record.reason == "openclaw-unknown-writer"  # type: ignore[attr-defined]
+    assert record.reason == "openclaw-suspicious-request"  # type: ignore[attr-defined]
+    assert record.writer_id == "writer-1"  # type: ignore[attr-defined]
+    assert record.detector == "prompt_injection"  # type: ignore[attr-defined]
+    assert record.exception_type == "AuditUnavailable"  # type: ignore[attr-defined]
+    assert _SENTINEL not in repr(vars(record))
     assert "secret audit failure" not in caplog.text
 
 
@@ -1083,7 +1106,7 @@ def test_error_fingerprint_is_computed_only_after_throttle(
         log_event(
             logger,
             "warning",
-            "request_failed",
+            "recall_aggregate_audit_unavailable",
             error=RuntimeError(),
             route_class="memory",
             error_kind="unexpected",
@@ -1503,7 +1526,14 @@ async def test_auth_audit_failure_log_does_not_emit_exception_details(
     caplog.set_level(logging.ERROR, logger="memory_router.auth")
     await AuthFailureAuditor(FailingStore()).persist("router")
 
-    assert any(getattr(record, "error_kind", None) == "unexpected" for record in caplog.records)
+    audit = next(
+        vars(record) for record in caplog.records if record.msg == "authentication_audit_failed"
+    )
+    assert (audit["error_kind"], audit["reason"], audit["exception_type"]) == (
+        "unexpected",
+        "auth-failed",
+        "RuntimeError",
+    )
     assert sensitive_detail not in caplog.text
     assert all(
         record.exc_info is None for record in caplog.records if record.levelno >= logging.ERROR

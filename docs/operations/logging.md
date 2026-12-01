@@ -5,7 +5,7 @@
 The logger writes one bounded JSON object to stdout per event.
 The mandatory fields are `event`, `level`, `logger`, and `timestamp`.
 
-Optional fields: `request_id`, `operation`, `maintenance_phase`, `request_method`, `upstream_method`, `error_kind`, `error_fingerprint`, `upstream_status`, `http_status`, `outcome`, `request_duration_ms`, `operation_duration_ms`, `route_class`, `writer_id`, `reason`, `detector`, `timeout_ms`, `suppressed`.
+Optional fields include `request_id`, `operation`, `maintenance_phase`, `request_method`, `upstream_method`, `error_kind`, `error_code`, `error_fingerprint`, `exception_type`, `body_bytes`, `upstream_status`, `http_status`, `outcome`, `request_duration_ms`, `operation_duration_ms`, `route_class`, `principal`, `bank`, `writer_id`, `reason`, `detector`, `timeout_ms`, and `suppressed`.
 
 Text caps are 128 for request IDs, writer IDs, and logger names, 64 for operation names, and 16 for methods.
 `request_id` accepts `[A-Za-z0-9._:-]` from the client.
@@ -17,7 +17,17 @@ Invalid registries fail startup.
 The logger fingerprints other invalid writer IDs and logger names.
 `error_fingerprint` is an allowlisted exception class or opaque raise-site hash.
 Recall degradation events record the exception class name in `error_fingerprint`.
+When an exception causes an `unexpected` event, `exception_type` contains the bounded class name.
+Security audit failures use a fixed category in `reason` and can include an allowlisted `detector`.
 For a quarantine write failure, `error_kind` and `http_status` come from the error code.
+
+Each rejected HTTP request emits one unthrottled `request_rejected` event. Unhandled exceptions use `request_failed`.
+Both record the route class, HTTP status, and router error code. Responses with no router code use a fixed HTTP status identifier.
+The record includes an authenticated principal and a bank from trusted configuration when available.
+The router includes `body_bytes` only when it receives the complete request body during normal processing, including for invalid JSON.
+
+`quarantine_capacity_rejected` records the limiting scope in `reason`, the projected usage in `capacity_requested`, and the limit in `capacity_limit`.
+The record includes the writer and bank when available.
 
 The logger drops unknown fields and invalid numbers.
 Invalid enums use their safe fallback.
@@ -30,17 +40,19 @@ The marker has a monotonic per-process count and no event fields.
 
 - `error_kind`: `capacity`, `conflict`, `http`, `invalid-credentials`, `invalid-response`, `network`, `payload-too-large`, `rate-limit`, `response-too-large`, `shutdown`, `storage`, `timeout`, `unexpected`, `worker-crash`
 - `outcome`: `failed`, `degraded`, `healthy`, `unhealthy`
-- `route_class`: `readiness`, `liveness`, `version`, `admin`, `memory`, `openclaw`, `unmatched`
+- `route_class`: `readiness`, `liveness`, `version`, `admin`, `metrics`, `memory`, `openclaw`, `unmatched`
 - `operation`: values in `memory_router/logging_contract.py`, plus `facade_scan` and `openclaw_<allowlist operation>`
 - `maintenance_phase`: `session-prune`, `review-recovery`, `expiry`, `event-retention`. The logger drops other values.
 - `reason`: `admin-cleanup-token-missing`, `admin-read-token-missing`, `admin-review-token-missing`, `anonymous-mode`, `application-shutdown`, `application-startup`, `asgi-application-error`, `direct-stdlib-log`, `http-protocol-error`, `legacy-admin-token`, `legacy-router-token`, `openclaw-suspicious-provider-response`, `openclaw-suspicious-request`, `openclaw-unknown-writer`, `reserved-field`, `router-token-missing`, `runtime-other`, `server-finished`, `server-running`, `server-started`, `server-stopping`, `unregistered-event`. Blocked recall aggregates also use the scanner finding reasons: `confusable-unicode`, `encoded-payload`, `excessive-autonomy`, `invisible-unicode`, `permission-rewrite`, `prompt-injection`, `secret-like`, `span-limit`, `split-instruction`, `tool-abuse`
 - `detector`: the scanner detector or fixed limit label. Values are in `memory_router/logging_contract.py`. The logger drops other values, so matched content never goes into the log.
 
+The `REASONS` set in `memory_router/logging_contract.py` also lists the fixed audit and capacity categories.
+
 ## Events
 
 - Level `info`: `application_started`, `hindsight_readiness_recovered`, `storage_readiness_recovered`
-- Level `warning`: `authentication_failed`, `bank_unavailable`, `configuration_warning`, `facade_scan_failed`, `hindsight_readiness_failed`, `hindsight_request_failed`, `principal_throttled`, `blocked_content_capture_unavailable`, `recall_aggregate_blocked`, `quarantine_placeholder_unavailable`, `quarantine_write_unavailable`, `readiness_orchestration_failed`, `storage_readiness_failed`
-- Level `error`: `application_start_failed`, `application_stop_failed`, `authentication_audit_failed`, `logging_contract_violation`, `openclaw_security_audit_failed`, `principal_concurrency_release_failed`, `principal_concurrency_unavailable`, `principal_rate_unavailable`, `quarantine_sweeper_failed`, `recall_aggregate_audit_unavailable`, `recall_supplemental_audit_unavailable`, `request_failed`
+- Level `warning`: `authentication_failed`, `bank_unavailable`, `configuration_warning`, `facade_scan_failed`, `hindsight_readiness_failed`, `hindsight_request_failed`, `principal_throttled`, `blocked_content_capture_unavailable`, `recall_aggregate_blocked`, `quarantine_capacity_rejected`, `quarantine_placeholder_unavailable`, `quarantine_write_unavailable`, `readiness_orchestration_failed`, `request_rejected`, `storage_readiness_failed`
+- Level `error`: `application_start_failed`, `application_stop_failed`, `authentication_audit_failed`, `human_auth_unavailable`, `logging_contract_violation`, `openclaw_security_audit_failed`, `principal_concurrency_release_failed`, `principal_concurrency_unavailable`, `principal_rate_unavailable`, `quarantine_sweeper_failed`, `recall_aggregate_audit_unavailable`, `recall_supplemental_audit_unavailable`, `request_failed`
 - Uvicorn: `runtime_message` with a bounded `reason`. The logger drops the original text.
 
 ## Safety
@@ -62,6 +74,7 @@ These handlers must use the safe JSON format.
 - `quarantine_sweeper_failed` adds its allowlisted `maintenance_phase` to that throttle key.
   Each failed phase stays visible with its own suppressed count. Session pruning and event retention continue independently after failures. Expiry runs only after a successful review recovery. The sweeper failure metric counts failed iterations once, even if several phases fail. Cancellation adds no failure count or event.
 - `recall_aggregate_blocked` adds its `reason` and `detector` to that throttle key. Each finding type stays visible.
+- `quarantine_capacity_rejected` adds its `reason` to that throttle key. Each capacity scope stays visible.
 - Uvicorn noise at the `warning` and `error` levels: one per `reason` per minute. The logger never throttles critical records.
 - The log records a change of dependency readiness only after two equal observations. An unexpected failure of the readiness orchestration emits `readiness_orchestration_failed` immediately. The per-category minute throttle above applies to the next records. HTTP readiness responses use each probe result immediately.
 - Readiness and anonymous `/version` cache success and failure for one second.
@@ -74,7 +87,7 @@ These handlers must use the safe JSON format.
 The logger never throttles `logging_contract_violation`.
 This keeps developer contract errors visible.
 
-Not logged per request: successful authentications, legacy-mode memory operations, quarantine 413/429/507 responses, general 429 responses, or aged `review_side_effect_started` items. Track these with metrics. See [Production readiness](production-readiness.md).
+Use [production metrics](production-readiness.md) to track aged `review_side_effect_started` items.
 
 `structlog==26.1.0` and all runtime packages are hash-pinned.
 

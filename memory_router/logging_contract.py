@@ -17,7 +17,10 @@ SAFE_FIELDS = frozenset(
         "upstream_method",
         "request_method",
         "error_kind",
+        "error_code",
         "error_fingerprint",
+        "exception_type",
+        "body_bytes",
         "upstream_status",
         "http_status",
         "outcome",
@@ -41,6 +44,8 @@ SAFE_FIELDS = frozenset(
         "admin_token_scope",
         "quarantine_id",
         "detector",
+        "capacity_requested",
+        "capacity_limit",
     }
 )
 OUTPUT_FIELDS = frozenset({"event", "level", "timestamp", "logger", *SAFE_FIELDS})
@@ -69,8 +74,10 @@ EVENTS = frozenset(
         "hindsight_readiness_failed",
         "hindsight_readiness_recovered",
         "hindsight_request_failed",
+        "human_auth_unavailable",
         "logging_contract_violation",
         "openclaw_security_audit_failed",
+        "quarantine_capacity_rejected",
         "quarantine_placeholder_unavailable",
         "quarantine_sweeper_failed",
         "quarantine_write_unavailable",
@@ -80,6 +87,7 @@ EVENTS = frozenset(
         "recall_supplemental_audit_unavailable",
         "readiness_orchestration_failed",
         "request_failed",
+        "request_rejected",
         "runtime_message",
         "storage_readiness_failed",
         "storage_readiness_recovered",
@@ -108,7 +116,7 @@ ERROR_KINDS = frozenset(
 OUTCOMES = frozenset({"failed", "degraded", "healthy", "unhealthy"})
 MAINTENANCE_PHASES = frozenset({"session-prune", "review-recovery", "expiry", "event-retention"})
 ROUTE_CLASSES = frozenset(
-    {"readiness", "liveness", "version", "admin", "memory", "openclaw", "unmatched"}
+    {"readiness", "liveness", "version", "admin", "metrics", "memory", "openclaw", "unmatched"}
 )
 OPERATIONS = (
     frozenset(
@@ -124,6 +132,7 @@ OPERATIONS = (
             "health",
             "invalidate_memory",
             "manage-concurrency-lease",
+            "quarantine_admission",
             "quarantine_maintenance",
             "quarantine_review",
             "recall",
@@ -148,6 +157,7 @@ REASONS = frozenset(
         "admin-read-token-missing",
         "admin-review-token-missing",
         "agent-claim-mismatch",
+        "auth-failed",
         "expired-token",
         "invalid-token-format",
         "refresh-token-reuse",
@@ -166,6 +176,13 @@ REASONS = frozenset(
         "openclaw-suspicious-provider-response",
         "openclaw-suspicious-request",
         "openclaw-unknown-writer",
+        "quarantine-bank-capacity",
+        "quarantine-bytes-capacity",
+        "quarantine-pending-capacity",
+        "quarantine-security-event-capacity",
+        "quarantine-writer-capacity",
+        "recalled-suspicious-aggregate",
+        "recalled-suspicious-supplemental",
         "reserved-field",
         "router-token-missing",
         "runtime-other",
@@ -226,6 +243,8 @@ THROTTLED_EVENTS = EVENTS - {
     "principal_throttled",
     "hindsight_readiness_failed",
     "logging_contract_violation",
+    "request_failed",
+    "request_rejected",
     "runtime_message",
     "storage_readiness_failed",
 }
@@ -249,7 +268,18 @@ TEXT_LIMITS = {
     "admin_token_scope": 16,
     "quarantine_id": 130,
 }
-INTEGER_FIELDS = frozenset({"upstream_status", "http_status", "timeout_ms", "suppressed", "status"})
+INTEGER_FIELDS = frozenset(
+    {
+        "body_bytes",
+        "capacity_requested",
+        "capacity_limit",
+        "upstream_status",
+        "http_status",
+        "timeout_ms",
+        "suppressed",
+        "status",
+    }
+)
 DURATION_FIELDS = frozenset({"request_duration_ms", "operation_duration_ms", "latency_ms"})
 BOOLEAN_FIELDS = frozenset({"partial"})
 DECISIONS = frozenset({"allow", "deny"})
@@ -276,6 +306,10 @@ def safe_text(value: Any, *, fallback: str, limit: int) -> str:
 
 
 _VOCABULARY_OUTPUT_FIELDS = {"maintenance_phase": MAINTENANCE_PHASES, "detector": DETECTORS}
+_PATTERN_OUTPUT_FIELDS = {
+    "error_code": re.compile(r"[a-z][a-z0-9_]{0,79}"),
+    "exception_type": re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}"),
+}
 _SHORT_TEXT_OUTPUT_FIELDS = frozenset(
     {"error_kind", "error_fingerprint", "outcome", "route_class", "reason"}
 )
@@ -285,6 +319,9 @@ def sanitize_output_field(key: str, value: Any) -> Any | None:
     vocabulary = _VOCABULARY_OUTPUT_FIELDS.get(key)
     if vocabulary is not None:
         return value if isinstance(value, str) and value in vocabulary else None
+    pattern = _PATTERN_OUTPUT_FIELDS.get(key)
+    if pattern is not None:
+        return value if isinstance(value, str) and pattern.fullmatch(value) else None
     if key == "logger":
         logger_name = safe_text(value, fallback="unavailable", limit=TEXT_LIMITS[key])
         return (
@@ -403,7 +440,7 @@ def _sanitize_operation_fields(fields: dict[str, Any]) -> None:
 
 
 def _sanitize_typed_fields(fields: dict[str, Any]) -> None:
-    for field in INTEGER_FIELDS | DURATION_FIELDS | BOOLEAN_FIELDS:
+    for field in INTEGER_FIELDS | DURATION_FIELDS | BOOLEAN_FIELDS | _PATTERN_OUTPUT_FIELDS.keys():
         if field not in fields:
             continue
         value = sanitize_output_field(field, fields[field])

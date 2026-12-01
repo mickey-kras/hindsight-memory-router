@@ -569,6 +569,33 @@ async def test_unknown_writer_is_not_forwarded() -> None:
 
 
 @pytest.mark.asyncio
+async def test_unknown_writer_audit_capacity_failure_masks_path_identifier(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    policy = _policy({})
+    policy.quarantine_security_event.side_effect = HttpError(
+        507, "quarantine_writer_capacity_exceeded", "capacity exceeded"
+    )
+    app_module.runtime.policy = policy
+    writer = "private-unregistered-writer"
+
+    with pytest.raises(HttpError) as blocked:
+        await app_module.dispatch("unused", request("GET", f"/v1/default/banks/{writer}/stats"))
+
+    assert (blocked.value.status, blocked.value.code) == (404, "unknown_writer")
+    policy.hindsight.openclaw_request.assert_not_awaited()
+    audit = next(
+        vars(record) for record in caplog.records if record.msg == "openclaw_security_audit_failed"
+    )
+    assert (audit["writer_id"], audit["reason"], audit["exception_type"]) == (
+        "unknown-writer",
+        "openclaw-unknown-writer",
+        "HttpError",
+    )
+    assert writer not in repr(audit)
+
+
+@pytest.mark.asyncio
 async def test_non_object_upstream_response_is_rejected() -> None:
     policy = _policy(["not", "an", "object"])
     app_module.runtime.policy = policy
@@ -781,6 +808,8 @@ async def test_facade_response_serialization_runtime_error_is_not_shutdown(
     assert unavailable.value.message == "response safety scanner failed"
     record = next(record for record in caplog.records if record.msg == "facade_scan_failed")
     assert record.error_kind == "unexpected"  # type: ignore[attr-defined]
+    assert record.exception_type == "RecursionError"  # type: ignore[attr-defined]
+    assert "payload nesting exceeded" not in repr(vars(record))
     capacity.release.assert_called_once_with()
 
 
@@ -842,7 +871,9 @@ async def test_facade_response_scan_recovers_after_worker_crash(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_facade_response_scan_maps_worker_exception_to_typed_503(monkeypatch) -> None:
+async def test_facade_response_scan_maps_worker_exception_to_typed_503(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     failed: Future[SafetyResult] = Future()
     failed.set_exception(ValueError("bad worker result"))
     executor = SimpleNamespace(active=True, schedule=Mock(return_value=failed))
@@ -853,6 +884,9 @@ async def test_facade_response_scan_maps_worker_exception_to_typed_503(monkeypat
 
     assert unavailable.value.status == 503
     assert unavailable.value.code == "facade_scan_unavailable"
+    event = next(vars(record) for record in caplog.records if record.msg == "facade_scan_failed")
+    assert event["exception_type"] == "ValueError"
+    assert "bad worker result" not in repr(event)
 
 
 @pytest.mark.asyncio

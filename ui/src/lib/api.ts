@@ -119,27 +119,30 @@ function reviewItem(
   tokens: AdminSession,
   quarantineId: string,
   action: "reject" | "postpone",
+  expectedSha256: string,
 ): Promise<Record<string, unknown>> {
   return request(
     `/admin/quarantine/items/${encodeURIComponent(quarantineId)}/${action}`,
     "review",
     tokens,
-    { method: "POST" },
+    { method: "POST", body: JSON.stringify({ expected_sha256: expectedSha256 }) },
   );
 }
 
 export function rejectItem(
   tokens: AdminSession,
   quarantineId: string,
+  expectedSha256: string,
 ): Promise<Record<string, unknown>> {
-  return reviewItem(tokens, quarantineId, "reject");
+  return reviewItem(tokens, quarantineId, "reject", expectedSha256);
 }
 
 export function postponeItem(
   tokens: AdminSession,
   quarantineId: string,
+  expectedSha256: string,
 ): Promise<Record<string, unknown>> {
-  return reviewItem(tokens, quarantineId, "postpone");
+  return reviewItem(tokens, quarantineId, "postpone", expectedSha256);
 }
 
 export function reconcileItem(

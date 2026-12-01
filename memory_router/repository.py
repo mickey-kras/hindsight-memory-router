@@ -1,20 +1,41 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
+from . import metrics
 from .canonical import canonical_json, sha256_hex
 from .db import Database, Tx
 from .errors import HttpError
+from .logging import log_event
+from .observability import current_request_id
 from .timestamps import parse_iso
 
+logger = logging.getLogger(__name__)
 SECURITY_EVENT_IDENTITY_LIMIT = 64
 # Bound both bind count (400) and OR depth below SQLite's conservative limits.
 MEMORY_REVIEW_BATCH_SIZE = 200
 type MemoryIdentity = tuple[str, str]
+type CapacityScope = Literal["pending", "bytes", "security-event", "writer", "bank"]
+
+_GLOBAL_CAPACITY_ERROR = ("quarantine_capacity_exceeded", "quarantine capacity is exhausted")
+_CAPACITY_ERRORS: dict[CapacityScope, tuple[str, str]] = {
+    "pending": _GLOBAL_CAPACITY_ERROR,
+    "bytes": _GLOBAL_CAPACITY_ERROR,
+    "security-event": (
+        "quarantine_security_event_capacity_exceeded",
+        "security event identity capacity is exhausted",
+    ),
+    "writer": (
+        "quarantine_writer_capacity_exceeded",
+        "writer quarantine capacity is exhausted",
+    ),
+    "bank": ("quarantine_bank_capacity_exceeded", "bank quarantine capacity is exhausted"),
+}
 
 PENDING = "pending"
 POSTPONED = "postponed"
@@ -64,6 +85,9 @@ STAT_KEYS = (
 
 _MEMORY_SELECT = "SELECT * FROM quarantine_items WHERE source_bank=? AND source_memory_id=?"
 _REQUEST_SELECT = "SELECT * FROM quarantine_items WHERE dedupe_key=?"
+_RETAIN_DOCUMENT_SELECT = (
+    "SELECT * FROM quarantine_items WHERE dedupe_key IN (?,?) ORDER BY dedupe_key"
+)
 _ID_SELECT = "SELECT * FROM quarantine_items WHERE quarantine_id=?"
 _SUMMARY_COLUMNS = (
     "quarantine_id",
@@ -326,9 +350,11 @@ class QuarantineRepository:
                     )
         return states
 
-    async def find_request_state(self, dedupe_key: str) -> dict[str, Any] | None:
+    async def find_request_state(
+        self, dedupe_key: str, *, legacy_dedupe_key: str | None = None
+    ) -> dict[str, Any] | None:
         async with self.db.transaction() as tx:
-            return stored(await tx.fetchone(_REQUEST_SELECT, (dedupe_key,)))
+            return await _find_request(tx, dedupe_key, legacy_dedupe_key)
 
     async def list_reviewable(
         self, limit: int, offset: int, at: str, filter_: QueueFilter | None = None
@@ -486,8 +512,9 @@ class QuarantineRepository:
             query = tx.select_for_update(_MEMORY_SELECT)
             row = await tx.fetchone(query, (item["source_bank"], item["source_memory_id"]))
         elif mode == "request":
-            query = tx.select_for_update(_REQUEST_SELECT)
-            row = await tx.fetchone(query, (item["dedupe_key"],))
+            return await _find_request(
+                tx, item["dedupe_key"], item.get("legacy_dedupe_key"), lock=True
+            )
         else:
             query = tx.select_for_update(_ID_SELECT)
             row = await tx.fetchone(query, (item["quarantine_id"],))
@@ -640,8 +667,10 @@ class QuarantineRepository:
             json.dumps(item["encrypted"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         )
         next_bytes = int(totals.get("encrypted_bytes") or 0) - existing_bytes + item_bytes
-        if next_pending > capacity.max_pending_items or next_bytes > capacity.max_encrypted_bytes:
-            raise HttpError(507, "quarantine_capacity_exceeded", "quarantine capacity is exhausted")
+        if next_pending > capacity.max_pending_items:
+            raise _capacity_error(item, "pending", next_pending, capacity.max_pending_items)
+        if next_bytes > capacity.max_encrypted_bytes:
+            raise _capacity_error(item, "bytes", next_bytes, capacity.max_encrypted_bytes)
         await self._assert_bank_capacity(tx, item, capacity, at)
         if capacity.max_pending_items_per_writer <= 0:
             return
@@ -649,26 +678,19 @@ class QuarantineRepository:
         if existing_pending and existing_live and _same_scope(item, existing_live):
             scoped -= 1
         if scoped + 1 > capacity.max_pending_items_per_writer:
-            raise HttpError(
-                507,
-                "quarantine_writer_capacity_exceeded",
-                "writer quarantine capacity is exhausted",
-            )
+            raise _capacity_error(item, "writer", scoped + 1, capacity.max_pending_items_per_writer)
 
     @staticmethod
     def _assert_security_event_capacity(
         item: dict[str, Any], existing: dict[str, Any] | None, totals: dict[str, Any]
     ) -> None:
+        count = int(totals.get("security_event_count") or 0)
         if (
             item["kind"] == "security_event"
             and existing is None
-            and int(totals.get("security_event_count") or 0) >= SECURITY_EVENT_IDENTITY_LIMIT
+            and count >= SECURITY_EVENT_IDENTITY_LIMIT
         ):
-            raise HttpError(
-                507,
-                "quarantine_security_event_capacity_exceeded",
-                "security event identity capacity is exhausted",
-            )
+            raise _capacity_error(item, "security-event", count + 1, SECURITY_EVENT_IDENTITY_LIMIT)
 
     @staticmethod
     async def _assert_bank_capacity(
@@ -694,11 +716,65 @@ class QuarantineRepository:
             )
             bank_pending = int((row or {}).get("count") or 0)
             if bank_pending + 1 > capacity.max_pending_items_per_bank:
-                raise HttpError(
-                    507,
-                    "quarantine_bank_capacity_exceeded",
-                    "bank quarantine capacity is exhausted",
+                raise _capacity_error(
+                    item,
+                    "bank",
+                    bank_pending + 1,
+                    capacity.max_pending_items_per_bank,
+                    bank=bank_id,
                 )
+
+
+def _capacity_error(
+    item: Mapping[str, object],
+    scope: CapacityScope,
+    requested: int,
+    limit: int,
+    *,
+    bank: str | None = None,
+) -> HttpError:
+    metrics.record_admission_capacity_rejection(scope)
+    log_event(
+        logger,
+        "warning",
+        "quarantine_capacity_rejected",
+        request_id=current_request_id(),
+        operation="quarantine_admission",
+        error_kind="capacity",
+        http_status=507,
+        outcome="failed",
+        writer_id=(
+            "unknown-writer"
+            if item["reason"] in {"unknown_writer", "openclaw_unknown_writer"}
+            else item.get("writer_id")
+        ),
+        bank=bank if bank is not None else item.get("bank_id"),
+        reason=f"quarantine-{scope}-capacity",
+        capacity_requested=requested,
+        capacity_limit=limit,
+    )
+    code, message = _CAPACITY_ERRORS[scope]
+    return HttpError(507, code, message)
+
+
+async def _find_request(
+    tx: Tx, dedupe_key: str, legacy_dedupe_key: str | None, *, lock: bool = False
+) -> dict[str, Any] | None:
+    if legacy_dedupe_key is None:
+        query = tx.select_for_update(_REQUEST_SELECT) if lock else _REQUEST_SELECT
+        return stored(await tx.fetchone(query, (dedupe_key,)))
+    query = tx.select_for_update(_RETAIN_DOCUMENT_SELECT) if lock else _RETAIN_DOCUMENT_SELECT
+    rows = await tx.fetchall(query, (dedupe_key, legacy_dedupe_key))
+    # Lock both identities and preserve any review before preferring the document row.
+    ranked = min(
+        rows,
+        key=lambda row: (
+            row["status"] in REVIEWABLE_STATUSES,
+            row["dedupe_key"] != dedupe_key,
+        ),
+        default=None,
+    )
+    return stored(ranked)
 
 
 async def _store_review_banks(tx: Tx, quarantine_id: str, item: dict[str, Any]) -> None:

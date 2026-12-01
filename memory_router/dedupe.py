@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -26,6 +27,20 @@ def request_dedupe_key(kind: str, writer_id: str | None, target: str | None, pay
             }
         )
     )
+
+
+def replacement_document_id(items: Sequence[Mapping[str, object]]) -> str | None:
+    document_id: object = items[0].get("document_id") if items else None
+    if (
+        isinstance(document_id, str)
+        and document_id
+        and all(
+            item.get("document_id") == document_id and item.get("update_mode") in (None, "replace")
+            for item in items
+        )
+    ):
+        return document_id
+    return None
 
 
 def security_event_dedupe_key(method: str, path: str) -> str:

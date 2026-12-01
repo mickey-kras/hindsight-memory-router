@@ -280,11 +280,11 @@ def test_other_events_keep_existing_throttle_buckets(caplog: pytest.LogCaptureFi
         log_event(
             app_module.logger,
             "error",
-            "request_failed",
+            "hindsight_request_failed",
             maintenance_phase=phase,
             error_kind="unexpected",
         )
-    assert sum(record.msg == "request_failed" for record in caplog.records) == 1
+    assert sum(record.msg == "hindsight_request_failed" for record in caplog.records) == 1
 
 
 async def test_uninitialized_repository_still_fails_before_sleep_or_maintenance(
