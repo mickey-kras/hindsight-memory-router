@@ -268,12 +268,9 @@ def _split_decoded_base64_candidates(  # NOSONAR
         return True
 
     fragment_fields = 0
-    for canonical, long_field_exhausted, kind in security_base64_windows._base64_sources(
+    for canonical, long_field_exhausted, _kind in security_base64_windows._base64_sources(
         fields, deadline=deadline
     ):
-        if kind != "field":
-            # Encoded reassembly joins trailing parts to the next field.
-            continue
         exhausted |= long_field_exhausted
         if deadline is not None and time.monotonic() >= deadline:
             exhausted = True

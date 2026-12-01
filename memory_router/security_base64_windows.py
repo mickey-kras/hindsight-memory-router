@@ -75,14 +75,18 @@ def _trailing_fragments(value: str, parts: list[re.Match[str]]) -> list[str]:
     starts: list[int] = []
     for index in range(len(parts) - 1, -1, -1):
         part = parts[index].group(0)
-        if "=" in part or len(part) + len(suffix) > MAX_TRAILING_CHARS:
+        # Padding can only end the piece: an independently encoded one ("aWdub3JlIA==").
+        if ("=" in part and index != len(parts) - 1) or len(part) + len(
+            suffix
+        ) > MAX_TRAILING_CHARS:
             break
         suffix = part + suffix
-        if (
-            len(suffix) >= 4
-            and b64._viable_base64_prefix(suffix)
-            and b64._plausible_base64_fragment(suffix)
-        ):
+        viable = (
+            b64._decode_base64_fragment(suffix) is not None
+            if "=" in suffix
+            else b64._viable_base64_prefix(suffix)
+        )
+        if len(suffix) >= 4 and viable and b64._plausible_base64_fragment(suffix):
             starts.append(index)
     return [
         _text_span(value, parts, start, len(parts) - 1) for start in starts[-MAX_TRAILING_STARTS:]
