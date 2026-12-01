@@ -23,7 +23,13 @@ def advance_skipping_chains(
     decodable ones, and whether more than MAX_TRACKED_CHAINS stayed viable (the longest kept).
     """
     if "=" in part:
-        return chains, [], False
+        # Padding ends a chain: check each padded completion ("b3" + "c=") without tracking it.
+        completed = [
+            (chain + part, start, skipped)
+            for chain, (start, skipped) in [*chains.items(), ("", (index, 0))]
+            if b64._decode_base64_fragment(chain + part) is not None
+        ]
+        return chains, completed, False
     advanced: dict[str, tuple[int, int]] = {}
     decoded: list[tuple[str, int, int]] = []
 

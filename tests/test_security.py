@@ -2094,6 +2094,16 @@ def test_hex_byte_sequence_is_not_a_split_base64_payload() -> None:
     assert "split_base64_limit" not in matches(scan_content(text))
 
 
+@pytest.mark.parametrize("copies", [1, 12])
+def test_poisoned_instruction_ending_in_a_padded_part_fails_closed(copies: int) -> None:
+    # Removing the "q=" parts decodes to "you are now"; "b3" + "c=" ends it with padding.
+    payload = "eW 91 q= IG Fy q= ZS Bu q= b3 c= q="
+    prose = " ".join(_TECHNICAL_NOTES.split()[:12]) if copies == 1 else _TECHNICAL_NOTES * copies
+    text = f"{prose} {payload} {prose}"
+    assert "split_base64_limit" in matches(scan_content(text))
+    assert not scan_retain_body({"items": [{"content": text}]}).safe
+
+
 def test_long_field_recovery_fails_closed_when_the_deadline_passes(monkeypatch) -> None:
     monkeypatch.setattr(security_base64, "time", SimpleNamespace(monotonic=lambda: 10.0))
     text = "meeting notes archive item ordinary reference " * 400
