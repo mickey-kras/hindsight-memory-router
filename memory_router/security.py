@@ -563,33 +563,34 @@ def _walk_strings(
             continue
         if current_is_key and isinstance(current, StructuralKey):
             continue
-        if isinstance(current, _ReviewedNumber):
-            yield from (
-                (
-                    current_path,
-                    security_provenance.ReviewedText(spelling, current.origin),
-                    current_is_key,
-                )
-                for spelling in _numeric_spellings(current.value, integral_fractions)
-            )
-        elif isinstance(current, str):
-            yield current_path, current, current_is_key
-        elif (
-            include_numbers and isinstance(current, (int, float)) and not isinstance(current, bool)
-        ):
-            for spelling in _numeric_spellings(current, integral_fractions):
-                yield current_path, spelling, current_is_key
-        elif (
-            isolated_numbers and isinstance(current, (int, float)) and not isinstance(current, bool)
-        ):
-            yield current_path, _isolated_numeric_spelling(current), current_is_key
-        else:
+        spellings = _leaf_spellings(current, include_numbers, isolated_numbers, integral_fractions)
+        if spellings is None:
             stack.append(_walk_children(current, current_path))
+            continue
+        for spelling in spellings:
+            yield current_path, spelling, current_is_key
+
+
+def _leaf_spellings(
+    value: Any, include_numbers: bool, isolated_numbers: bool, integral_fractions: bool
+) -> Iterable[str] | None:
+    if isinstance(value, _ReviewedNumber):
+        return [
+            security_provenance.ReviewedText(spelling, value.origin)
+            for spelling in _numeric_spellings(value.value, integral_fractions)
+        ]
+    if isinstance(value, str):
+        return (value,)
+    number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if number and include_numbers:
+        return _numeric_spellings(value, integral_fractions)
+    if number and isolated_numbers:
+        return (_isolated_numeric_spelling(value),)
+    return None
 
 
 def _isolated_numeric_spelling(value: int | float) -> _IsolatedNumber:
-    # Fractional scores must not become apparent card numbers by stripping
-    # decimal punctuation. Empty fields still consume the shared budget.
+    # A fraction must not become a card number without its decimal point. Empty fields still count.
     integral = isinstance(value, int) or (math.isfinite(value) and value.is_integer())
     return _IsolatedNumber(str(int(value)) if integral else "")
 

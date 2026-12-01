@@ -434,66 +434,50 @@ class QuarantineRepository:
     ) -> None:
         async with self.db.transaction(capacity_lock=True) as tx:
             existing = await self._find_existing(tx, item, mode)
-            # A review can finish after put's preflight; check its row-locked snapshot.
-            if (
-                require_reviewable_request
-                and mode == "request"
-                and existing
-                and existing["status"] not in REVIEWABLE_STATUSES
-            ):
-                raise HttpError(
-                    409,
-                    "quarantine_request_in_review",
-                    "matching quarantine request is already being reviewed",
-                )
-            if existing and existing["status"] in IN_REVIEW_STATUSES:
-                raise HttpError(
-                    409,
-                    "quarantine_item_in_review",
-                    "matching quarantine item is already being reviewed",
-                )
-            if (
-                expected_snapshot is not None
-                and existing is not None
-                and expected_snapshot != AdmissionSnapshot.capture(existing)
-                and not _same_evidence(item, existing, incoming_evidence)
-            ):
-                raise HttpError(
-                    409,
-                    "quarantine_write_stale",
-                    "matching quarantine item changed during wrapping; retry from a fresh snapshot",
-                )
+            _assert_admissible(
+                item,
+                existing,
+                mode=mode,
+                require_reviewable_request=require_reviewable_request,
+                expected_snapshot=expected_snapshot,
+                incoming_evidence=incoming_evidence,
+            )
             await self._assert_capacity(tx, item, existing, capacity, at)
             if before_store is not None:
                 await before_store(tx, existing)
             if not existing:
                 await self.insert_item(tx, item)
                 return
-            if _expired(existing, at):
-                await self._reopen_expired(tx, existing["quarantine_id"], item)
-                return
-            if mode == "request" and existing["status"] not in REVIEWABLE_STATUSES:
-                return
-            if mode == "memory" and existing["status"] == REVIEWED_ALLOWED:
-                await self._reopen_reviewed_memory(
-                    tx,
-                    existing["quarantine_id"],
-                    item,
-                    content_changed=existing.get("source_content_sha256")
-                    != item.get("source_content_sha256"),
-                )
-                return
-            if item["kind"] == "blocked_content" and existing["status"] == REVIEWED_ALLOWED:
-                # An active exception stays reviewed. An expired one returns to review.
-                if is_expired(existing, at):
-                    await self._reopen_expired(tx, existing["quarantine_id"], item)
-                return
-            await self._refresh(
+            await self._update_existing(tx, item, existing, mode=mode, at=at)
+
+    async def _update_existing(
+        self, tx: Tx, item: dict[str, Any], existing: dict[str, Any], *, mode: str, at: str
+    ) -> None:
+        if _expired(existing, at):
+            await self._reopen_expired(tx, existing["quarantine_id"], item)
+            return
+        if mode == "request" and existing["status"] not in REVIEWABLE_STATUSES:
+            return
+        if mode == "memory" and existing["status"] == REVIEWED_ALLOWED:
+            await self._reopen_reviewed_memory(
                 tx,
                 existing["quarantine_id"],
                 item,
-                int(existing.get("requarantine_count") or 0) + 1,
+                content_changed=existing.get("source_content_sha256")
+                != item.get("source_content_sha256"),
             )
+            return
+        if item["kind"] == "blocked_content" and existing["status"] == REVIEWED_ALLOWED:
+            # An active exception stays reviewed. An expired one returns to review.
+            if is_expired(existing, at):
+                await self._reopen_expired(tx, existing["quarantine_id"], item)
+            return
+        await self._refresh(
+            tx,
+            existing["quarantine_id"],
+            item,
+            int(existing.get("requarantine_count") or 0) + 1,
+        )
 
     async def _find_existing(
         self, tx: Tx, item: dict[str, Any], mode: str
@@ -816,3 +800,43 @@ def _same_scope(left: dict[str, Any], right: dict[str, Any]) -> bool:
     if left.get("writer_id") is not None or right.get("writer_id") is not None:
         return left.get("writer_id") is not None and left.get("writer_id") == right.get("writer_id")
     return left.get("kind") == right.get("kind")
+
+
+def _assert_admissible(
+    item: dict[str, Any],
+    existing: dict[str, Any] | None,
+    *,
+    mode: str,
+    require_reviewable_request: bool,
+    expected_snapshot: AdmissionSnapshot | None,
+    incoming_evidence: AdmissionEvidence | None,
+) -> None:
+    if existing is None:
+        return
+    # A review can finish after put's preflight; check its row-locked snapshot.
+    if (
+        require_reviewable_request
+        and mode == "request"
+        and existing["status"] not in REVIEWABLE_STATUSES
+    ):
+        raise HttpError(
+            409,
+            "quarantine_request_in_review",
+            "matching quarantine request is already being reviewed",
+        )
+    if existing["status"] in IN_REVIEW_STATUSES:
+        raise HttpError(
+            409,
+            "quarantine_item_in_review",
+            "matching quarantine item is already being reviewed",
+        )
+    if (
+        expected_snapshot is not None
+        and expected_snapshot != AdmissionSnapshot.capture(existing)
+        and not _same_evidence(item, existing, incoming_evidence)
+    ):
+        raise HttpError(
+            409,
+            "quarantine_write_stale",
+            "matching quarantine item changed during wrapping; retry from a fresh snapshot",
+        )
