@@ -381,6 +381,14 @@ else
 fi
 pass_check
 
+if [[ "$mode" == "fake" ]]; then
+  begin_check "known writer can retain long technical notes"
+  long_note_body="$(python3 -c 'import json; print(json.dumps({"items": [{"content": "The team reviewed the release plan with product and support. " * 30}]}))')"
+  long_note_response="$(post_router "/v1/default/banks/main/memories" "$long_note_body")"
+  printf '%s' "$long_note_response" | python3 -c 'import json,sys; value=json.load(sys.stdin); assert value.get("success") is True or value.get("ok") is True' || fail_check "long note did not reach the upstream store"
+  pass_check
+fi
+
 begin_check "unknown writer is encrypted only in quarantine database"
 unknown_response="$(retry_post_router "/v1/default/banks/unknown-smoke/memories" "{\"items\":[{\"content\":\"${unknown_marker}\",\"context\":\"integration quarantine smoke\",\"document_id\":\"ci-unknown\"}],\"async\":true}")"
 unknown_id="$(printf '%s' "$unknown_response" | python3 -c 'import json,sys; print(json.load(sys.stdin)["quarantine_id"])')"
@@ -520,7 +528,7 @@ unwrap_status="$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' -H "Author
 pass_check
 
 # The postgres peer principal router loads its registry from MEMORY_ROUTER_PRINCIPALS_JSON.
-# integration-behavior-sha256: 0a0f7de176579f2289fd4cdfa43ccbaa126ed3df371baf71209a0d774900a149
+# integration-behavior-sha256: 983e3bd80c3d680819e7b9ca920fc71ce642ace78fca790d23034e46bff3f874
 if [[ "$mode" == "fake" ]]; then
   begin_check "per-agent principal grants are enforced"
   principals_url="http://127.0.0.1:${principals_port}"

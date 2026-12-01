@@ -9,7 +9,13 @@ from unittest.mock import Mock
 import pytest
 
 from memory_router import security as security_module
-from memory_router import security_base64, security_base64_windows, security_rules, security_windows
+from memory_router import (
+    security_base64,
+    security_base64_evidence,
+    security_base64_windows,
+    security_rules,
+    security_windows,
+)
 from memory_router import unicode_security as unicode_security_module
 from memory_router.security import (
     SafetyResult,
@@ -2129,6 +2135,26 @@ def test_control_separated_poisoned_instruction_fails_closed(copies: int, payloa
     text = f"{prose} {payload} {prose}"
     assert "split_base64_limit" in matches(scan_content(text))
     assert not scan_retain_body({"items": [{"content": text}]}).safe
+
+
+@pytest.mark.parametrize("last_char", ["A", "="])
+def test_split_evidence_reports_oversized_parts_and_extensions(last_char: str) -> None:
+    limit = security_base64_evidence.MAX_EVIDENCE_CHAIN_CHARS
+    chains: dict[str, tuple[int, int]] = {"AAAA": (0, 0)}
+    for prefix in [chains, {}]:
+        size = limit + 1 - max(map(len, prefix), default=0)
+        _, _, exhausted = security_base64_evidence.advance_skipping_chains(
+            prefix, "A" * (size - 1) + last_char, 1
+        )
+        assert exhausted
+
+
+def test_long_field_with_an_oversized_evidence_chain_fails_closed() -> None:
+    # Benign text isolates the work-limit finding from instruction matching.
+    part = base64.b64encode(b"release note " * 24).decode()
+    text = f"{_TECHNICAL_NOTES * 6} {part} word {part} {_TECHNICAL_NOTES * 6}"
+    assert "split_base64_limit" in matches(scan_content(text))
+    assert "split_base64_limit" in matches(scan_retain_body({"content": text}))
 
 
 def test_many_large_base64_parts_normalize_within_budget() -> None:

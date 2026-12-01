@@ -14,7 +14,7 @@ from .unicode_security import canonicalize_content
 ASCII_TEXT_RUN = re.compile(r"[A-Za-z\s]{16}")
 MIN_LONG_READABLE_CHARS = 12
 MAX_TRACKED_CHAINS = 64
-# Evidence needs instruction-sized text; longer runs are decoded and scanned elsewhere.
+# Bound the search. Incomplete evidence must propagate to the caller.
 MAX_EVIDENCE_CHAIN_CHARS = 256
 MAX_STANDALONE_RUN_CHARS = 64
 
@@ -25,15 +25,16 @@ def advance_skipping_chains(
     """Advance viable prefix chains; each may skip MAX_SPLIT_BASE64_SKIPS poison parts.
 
     Maps chain -> (first part index, fewest skipped parts). Returns the tracked chains, the
-    decodable ones, and whether more than MAX_TRACKED_CHAINS stayed viable (the longest kept).
+    decodable ones, and whether a chain length or count limit made the search incomplete.
     """
+    if len(part) + max(map(len, chains), default=0) > MAX_EVIDENCE_CHAIN_CHARS:
+        return {}, [], True
     if "=" in part:
         # Padding ends a chain: check each padded completion ("b3" + "c=") without tracking it.
         completed = [
             (chain + part, start, skipped)
             for chain, (start, skipped) in [*chains.items(), ("", (index, 0))]
-            if len(chain + part) <= MAX_EVIDENCE_CHAIN_CHARS
-            and b64._decode_base64_fragment(chain + part) is not None
+            if b64._decode_base64_fragment(chain + part) is not None
         ]
         return chains, completed, False
     advanced: dict[str, tuple[int, int]] = {}
@@ -45,8 +46,6 @@ def advance_skipping_chains(
 
     for chain, (start, skipped) in [*chains.items(), ("", (index, 0))]:
         combined = chain + part
-        if len(combined) > MAX_EVIDENCE_CHAIN_CHARS:
-            continue
         next_chain, decodable = b64._advance_base64_prefix(chain, part)
         if next_chain == combined:
             track(combined, start, skipped)
