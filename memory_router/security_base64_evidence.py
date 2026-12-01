@@ -102,12 +102,13 @@ def decoded_variants(fragment: str) -> tuple[str, ...]:
 def decoded_run(pending: list[str]) -> str:
     """Text of the longest run of recent parts, ending at the newest, that decodes on its
     own ("aW" + "du" -> "ign"), control bytes as spaces; empty when none does."""
-    for start in range(len(pending)):
-        run = "".join(pending[start:])
+    run = "".join(pending)
+    for part in pending:
         if len(run) >= 4 and not len(run) % 4:
             variants = decoded_variants(run)
             if variants:
                 return variants[-1]
+        run = run[len(part) :]
     return ""
 
 

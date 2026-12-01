@@ -2157,6 +2157,18 @@ def test_long_field_with_an_oversized_evidence_chain_fails_closed() -> None:
     assert "split_base64_limit" in matches(scan_retain_body({"content": text}))
 
 
+@pytest.mark.parametrize("leading", [False, True])
+@pytest.mark.parametrize("part_size", [8, 80])
+def test_long_field_edge_reports_incomplete_text_search(leading: bool, part_size: int) -> None:
+    encoded = base64.b64encode(b"release note" * 5).decode()
+    edge = " ".join(encoded[i : i + part_size] for i in range(0, len(encoded), part_size))
+    notes = _TECHNICAL_NOTES * 6
+    text = f"{edge} {notes}" if leading else f"{notes} {edge}"
+    other = base64.b64encode(b"status update").decode()
+    left, right = (other, text) if leading else (text, other)
+    assert "split_base64_limit" in matches(scan_retain_body({"content": left, "context": right}))
+
+
 def test_many_large_base64_parts_normalize_within_budget() -> None:
     field = " ".join([base64.b64encode(b"a" * 1024).decode().rstrip("=")] * 250)
     started = time.monotonic()
