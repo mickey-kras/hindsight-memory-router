@@ -19,11 +19,13 @@ def _text_span(value: str, parts: list[re.Match[str]], first: int, last: int) ->
     return slice_text(value, begin, end) if isinstance(value, ReviewedText) else value[begin:end]
 
 
-def _chain_exceeds_window_overlap(parts: list[re.Match[str]]) -> bool:
-    """Whether a decodable part chain is too long to lie wholly inside one window."""
+def _overlap_scan_exhausted(parts: list[re.Match[str]], *, deadline: float | None) -> bool:
+    """Whether a chain exceeds the overlap or the scan runs out of time."""
     chain = ""
     start = 0
     for index, match in enumerate(parts):
+        if index % 64 == 0 and deadline is not None and b64._monotonic() >= deadline:
+            return True
         part = match.group(0)
         if not chain:
             start = index
@@ -56,7 +58,7 @@ def _long_field_parts(
         return [], True
     if len(parts) <= b64.MAX_SPLIT_BASE64_FIELDS:
         return None
-    return parts, _chain_exceeds_window_overlap(parts)
+    return parts, _overlap_scan_exhausted(parts, deadline=deadline)
 
 
 def _trailing_fragments(value: str, parts: list[re.Match[str]]) -> list[str]:
@@ -136,7 +138,7 @@ def _base64_sources(
             yield canonical, False, "field"
         else:
             last = len(parts) - 1
-            exhausted = _chain_exceeds_window_overlap(parts)
+            exhausted = _overlap_scan_exhausted(parts, deadline=deadline)
             head = _text_span(canonical, parts, 0, b64.MAX_SPLIT_BASE64_FIELDS - 1)
             yield head, exhausted, "field"
             tail = _text_span(canonical, parts, last - b64.MAX_SPLIT_BASE64_FIELDS + 1, last)
@@ -155,16 +157,14 @@ def _recover_windowed_edge_fragments(
     if not parts:
         return (), True
     step = b64.MAX_SPLIT_BASE64_RECOVERY_WINDOW - b64.MAX_SPLIT_BASE64_WINDOW_OVERLAP
-    windows = [
-        _text_span(
-            value, parts, first, min(first + b64.MAX_SPLIT_BASE64_RECOVERY_WINDOW, len(parts)) - 1
-        )
-        for first in range(0, max(len(parts) - b64.MAX_SPLIT_BASE64_WINDOW_OVERLAP, 1), step)
-    ]
     found: dict[str, None] = {}
     # The windows of one field share MAX_SPLIT_BASE64_WINDOW_BUDGETS elimination budgets.
     budget = b64._RecoveryBudget(scale=b64.MAX_SPLIT_BASE64_WINDOW_BUDGETS)
-    for window in windows:
+    for first in range(0, len(parts) - b64.MAX_SPLIT_BASE64_WINDOW_OVERLAP, step):
+        if deadline is not None and b64._monotonic() >= deadline:
+            return tuple(found), True
+        last = min(first + b64.MAX_SPLIT_BASE64_RECOVERY_WINDOW, len(parts)) - 1
+        window = _text_span(value, parts, first, last)
         recovered, window_fail_closed = b64._recover_base64_edge_fragments(
             window, deadline=deadline, budget=budget
         )
