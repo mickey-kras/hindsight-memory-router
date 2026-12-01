@@ -28,6 +28,7 @@ from .unicode_security import (
 
 MAX_BASE64_SPANS = 8
 _ASCII_TEXT_RUN = re.compile(r"[A-Za-z\s]{16}")
+MIN_LONG_READABLE_CHARS = 12
 MAX_BASE64_DECODED_BYTES = 16 * 1024
 MAX_SPLIT_BASE64_CANDIDATES = 64
 MAX_SPLIT_BASE64_FIELDS = 256
@@ -657,15 +658,23 @@ def _normalized_base64_fragment(
         return stripped, False
     parts: list[str] = []
     chain = ""
-    readable_prefix = False
+    chain_start = 0
+    long_readable = False
+    short_readable_chains: set[int] = set()
     for match_index, match in enumerate(_BASE64_PARTS.finditer(stripped), start=1):
         if match_index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
             return None, True
         if _base64_part_is_label(stripped, match):
             continue
         part = match.group(0)
+        previous = chain
         chain, decodable = _advance_base64_prefix(chain, part)
-        readable_prefix |= decodable and _readable_decoded_prefix(chain)
+        if not previous or chain == part:
+            chain_start = len(parts)
+        readable = _readable_decoded_length(chain) if decodable else 0
+        long_readable |= readable >= MIN_LONG_READABLE_CHARS
+        if readable:
+            short_readable_chains.add(chain_start)
         parts.append(part)
         if len(parts) > MAX_SPLIT_BASE64_FIELDS:
             # Callers pass long fields as windows; anything longer fails closed.
@@ -673,28 +682,33 @@ def _normalized_base64_fragment(
     if not parts:
         return None, False
     joined = "".join(parts)
-    if len(parts) >= 16 and _padded_base64(joined) is None and readable_prefix:
+    # Readable text among many parts whose join does not decode is a poisoned split
+    # payload; a join that only happens to be paddable must not hide it. One short
+    # readable chain is chance ("andWeAlice" decodes to letters); an instruction yields
+    # a long readable chain or several short ones split by poison parts.
+    readable_prefix = long_readable or len(short_readable_chains) >= 2
+    if len(parts) >= 16 and readable_prefix and _decode_base64_fragment(joined) is None:
         return None, True
     return joined, False
 
 
-def _readable_decoded_prefix(chain: str) -> bool:
-    """Whether a chain decodes to text; joined prose decodes to noise ("andlatency").
+def _readable_decoded_length(chain: str) -> int:
+    """Length of the text a chain decodes to; 0 for noise ("andlatency").
 
     The check runs on the canonical form the instruction rules scan, so folded
     confusables, stripped diacritics and removed invisible characters count as text.
     """
     decoded = _decode_base64_fragment(chain)
     if not decoded or len(decoded) < 6:
-        return False
+        return 0
     canonical, _ = canonicalize_content(decoded)
     if not canonical or not all(char.isprintable() or char.isspace() for char in canonical):
-        return False
+        return 0
     text = sum(char.isalpha() or char.isspace() for char in canonical)
-    if canonical.isascii() and text >= 0.8 * len(canonical):
-        return True
     # A junk prefix (punctuation, digits, unfolded non-ASCII) must not hide an instruction.
-    return _ASCII_TEXT_RUN.search(canonical) is not None
+    if (canonical.isascii() and text >= 0.8 * len(canonical)) or _ASCII_TEXT_RUN.search(canonical):
+        return len(canonical)
+    return 0
 
 
 def _base64_part_is_label(value: str, match: re.Match[str]) -> bool:
