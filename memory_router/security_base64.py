@@ -6,10 +6,11 @@ import codecs
 import re
 import time
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import NamedTuple
 
+from . import security_base64_windows
 from .security_models import SafetyFinding, SafetyResult, _EncodedState
 from .security_provenance import (
     ReviewedText,
@@ -17,7 +18,6 @@ from .security_provenance import (
     join,
     occurrence_origin,
     reviewed,
-    slice_text,
 )
 from .security_rules import _add_unicode_findings, _amg_scan, _rule_scan
 from .security_windows import _bounded_append, _bounded_utf8_suffix
@@ -54,6 +54,11 @@ _BASE64_COLON_AFTER = re.compile(r"\s*:")
 _BASE64_JSON_LABEL_AFTER = re.compile(r"[\"']\s*:\s*")
 _BASE64_NUMBERED_LABEL = re.compile(r"(?:part|chunk|fragment)\d*", re.I)
 _CANONICAL_BASE64 = re.compile(r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")
+
+
+def _monotonic() -> float:
+    """Scanner clock; tests replace this module's time reference."""
+    return time.monotonic()
 
 
 @dataclass(slots=True)
@@ -119,7 +124,9 @@ def _split_base64_candidates(  # NOSONAR
         preserve_completed(value)
         return True
 
-    for canonical, long_field_exhausted in _base64_sources(fields, deadline=deadline):
+    for canonical, long_field_exhausted in security_base64_windows._base64_sources(
+        fields, deadline=deadline
+    ):
         unconditional_exhausted |= long_field_exhausted
         if deadline is not None and time.monotonic() >= deadline:
             unconditional_exhausted = True
@@ -233,7 +240,9 @@ def _split_decoded_base64_candidates(  # NOSONAR
         return True
 
     fragment_fields = 0
-    for canonical, long_field_exhausted in _base64_sources(fields, deadline=deadline):
+    for canonical, long_field_exhausted in security_base64_windows._base64_sources(
+        fields, deadline=deadline
+    ):
         exhausted |= long_field_exhausted
         if deadline is not None and time.monotonic() >= deadline:
             exhausted = True
@@ -676,87 +685,6 @@ def _readable_decoded_prefix(chain: str) -> bool:
     return sum(char.isalpha() or char == " " for char in decoded) >= 0.8 * len(decoded)
 
 
-def _text_span(value: str, parts: list[re.Match[str]], first: int, last: int) -> str:
-    begin, end = parts[first].start(), parts[last].end()
-    return slice_text(value, begin, end) if isinstance(value, ReviewedText) else value[begin:end]
-
-
-def _chain_exceeds_window_overlap(parts: list[re.Match[str]]) -> bool:
-    """Whether a decodable part chain is too long to lie wholly inside one window."""
-    chain = ""
-    start = 0
-    for index, match in enumerate(parts):
-        part = match.group(0)
-        if not chain:
-            start = index
-        advanced, decodable = _advance_base64_prefix(chain, part)
-        if chain and advanced == part:
-            start = index
-        if decodable and index - start + 1 > MAX_SPLIT_BASE64_WINDOW_OVERLAP:
-            return True
-        chain = advanced
-    return False
-
-
-def _long_field_parts(
-    value: str, *, deadline: float | None
-) -> tuple[list[re.Match[str]], bool] | None:
-    """Return the parts of a field over MAX_SPLIT_BASE64_FIELDS parts; None if shorter."""
-    parts: list[re.Match[str]] = []
-    for index, match in enumerate(_BASE64_PARTS.finditer(value), start=1):
-        if index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
-            return [], True
-        if not _base64_part_is_label(value, match):
-            parts.append(match)
-    if len(parts) <= MAX_SPLIT_BASE64_FIELDS:
-        return None
-    return parts, _chain_exceeds_window_overlap(parts)
-
-
-def _base64_sources(
-    fields: Iterable[tuple[str, str, bool]], *, deadline: float | None
-) -> Iterator[tuple[str, bool]]:
-    """Yield each field's reassembly text; a long field yields its first and last window."""
-    for _, canonical, _ in fields:
-        long_field = _long_field_parts(canonical, deadline=deadline)
-        if long_field is None:
-            yield canonical, False
-            continue
-        parts, exhausted = long_field
-        if not parts:
-            yield "", exhausted
-            continue
-        last = len(parts) - 1
-        yield _text_span(canonical, parts, 0, MAX_SPLIT_BASE64_FIELDS - 1), exhausted
-        yield _text_span(canonical, parts, last - MAX_SPLIT_BASE64_FIELDS + 1, last), False
-
-
-def _recover_windowed_edge_fragments(
-    value: str, *, deadline: float | None
-) -> tuple[tuple[str, ...], bool]:
-    long_field = _long_field_parts(value, deadline=deadline)
-    if long_field is None:
-        return _recover_base64_edge_fragments(value, deadline=deadline)
-    parts, fail_closed = long_field
-    step = MAX_SPLIT_BASE64_RECOVERY_WINDOW - MAX_SPLIT_BASE64_WINDOW_OVERLAP
-    windows = [
-        _text_span(
-            value, parts, first, min(first + MAX_SPLIT_BASE64_RECOVERY_WINDOW, len(parts)) - 1
-        )
-        for first in range(0, max(len(parts) - MAX_SPLIT_BASE64_WINDOW_OVERLAP, 1), step)
-    ]
-    found: dict[str, None] = {}
-    # The windows of one field share MAX_SPLIT_BASE64_WINDOW_BUDGETS elimination budgets.
-    budget = _RecoveryBudget(scale=MAX_SPLIT_BASE64_WINDOW_BUDGETS)
-    for window in windows:
-        recovered, window_fail_closed = _recover_base64_edge_fragments(
-            window, deadline=deadline, budget=budget
-        )
-        fail_closed |= window_fail_closed
-        found.update(dict.fromkeys(recovered))
-    return tuple(found), fail_closed or not windows
-
-
 def _base64_part_is_label(value: str, match: re.Match[str]) -> bool:
     if _BASE64_LABEL_AFTER.match(value, match.end()):
         return True
@@ -910,7 +838,9 @@ def _scan_encoded(  # NOSONAR
 ) -> None:
     if isinstance(canonical, ReviewedText) and reviewed(canonical):
         return
-    recovered, recovery_fail_closed = _recover_windowed_edge_fragments(canonical, deadline=deadline)
+    recovered, recovery_fail_closed = security_base64_windows._recover_windowed_edge_fragments(
+        canonical, deadline=deadline
+    )
     if recovery_fail_closed:
         result.add(SafetyFinding("split_base64_limit", "span_limit"))
     candidates = dict.fromkeys(
