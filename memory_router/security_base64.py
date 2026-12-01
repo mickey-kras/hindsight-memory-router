@@ -680,9 +680,12 @@ def _normalized_base64_fragment(
 def _readable_decoded_prefix(chain: str) -> bool:
     """Whether a chain decodes to text; joined prose decodes to noise ("andlatency")."""
     decoded = _decode_base64_fragment(chain)
-    if not decoded or len(decoded) < 6 or not decoded.isascii() or not decoded.isprintable():
+    # Instruction rules match any whitespace, so tabs and newlines count as spaces.
+    if not decoded or len(decoded) < 6 or not decoded.isascii():
         return False
-    return sum(char.isalpha() or char == " " for char in decoded) >= 0.8 * len(decoded)
+    if not all(char.isprintable() or char.isspace() for char in decoded):
+        return False
+    return sum(char.isalpha() or char.isspace() for char in decoded) >= 0.8 * len(decoded)
 
 
 def _base64_part_is_label(value: str, match: re.Match[str]) -> bool:
