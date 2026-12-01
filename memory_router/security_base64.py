@@ -33,6 +33,7 @@ MAX_BASE64_DECODED_BYTES = 16 * 1024
 MAX_SPLIT_BASE64_CANDIDATES = 64
 MAX_SPLIT_BASE64_FIELDS = 256
 MAX_SPLIT_BASE64_SKIPS = 2
+MAX_SPLIT_BASE64_TRACKED_CHAINS = 8
 MAX_SPLIT_BASE64_CANDIDATE_BYTES = ((MAX_BASE64_DECODED_BYTES + 2) // 3) * 4
 MAX_SPLIT_BASE64_WORK_BYTES = 512 * 1024
 # Over MAX_SPLIT_BASE64_FIELDS parts, a field joins neighbors through its first and last
@@ -657,8 +658,7 @@ def _normalized_base64_fragment(
     if _BASE64_CHARS.fullmatch(stripped):
         return stripped, False
     parts: list[str] = []
-    chain = ""
-    chain_start = 0
+    chains: dict[str, tuple[int, int]] = {}
     long_readable = False
     short_readable_chains: set[int] = set()
     for match_index, match in enumerate(_BASE64_PARTS.finditer(stripped), start=1):
@@ -667,17 +667,16 @@ def _normalized_base64_fragment(
         if _base64_part_is_label(stripped, match):
             continue
         part = match.group(0)
-        previous = chain
-        chain, decodable = _advance_base64_prefix(chain, part)
-        if not previous or chain == part:
-            chain_start = len(parts)
-        readable = _readable_decoded_text(chain) if decodable else ""
-        # A short chain that already matches an instruction rule ("reveal key") counts alone.
-        long_readable |= len(readable) >= MIN_LONG_READABLE_CHARS or bool(
-            readable and _rule_scan(readable)
-        )
-        if readable:
-            short_readable_chains.add(chain_start)
+        chains, decoded_chains = _advance_skipping_chains(chains, part, len(parts))
+        for chain, chain_start, skipped in decoded_chains:
+            readable = _readable_decoded_text(chain)
+            # A short chain that already matches an instruction rule ("reveal key") counts.
+            long_readable |= len(readable) >= MIN_LONG_READABLE_CHARS or bool(
+                readable and _rule_scan(readable)
+            )
+            # Skipping parts makes short chance text likelier, so only unbroken chains count.
+            if readable and not skipped:
+                short_readable_chains.add(chain_start)
         parts.append(part)
         if len(parts) > MAX_SPLIT_BASE64_FIELDS:
             # Callers pass long fields as windows; anything longer fails closed.
@@ -693,6 +692,31 @@ def _normalized_base64_fragment(
     if len(parts) >= 16 and readable_prefix and _decode_base64_fragment(joined) is None:
         return None, True
     return joined, False
+
+
+def _advance_skipping_chains(
+    chains: dict[str, tuple[int, int]], part: str, index: int
+) -> tuple[dict[str, tuple[int, int]], list[tuple[str, int, int]]]:
+    """Advance viable prefix chains; each may skip MAX_SPLIT_BASE64_SKIPS poison parts.
+
+    Maps chain -> (first part index, skipped parts); returns the decodable chains.
+    """
+    if "=" in part:
+        return chains, []
+    advanced: dict[str, tuple[int, int]] = {}
+    decoded: list[tuple[str, int, int]] = []
+    for chain, (start, skipped) in [*chains.items(), ("", (index, 0))]:
+        combined = chain + part
+        next_chain, decodable = _advance_base64_prefix(chain, part)
+        if next_chain == combined:
+            advanced.setdefault(combined, (start, skipped))
+            if decodable:
+                decoded.append((combined, start, skipped))
+        # A poison part can keep the prefix viable ("aWdub3J" + "zz"), so also skip it.
+        if chain and skipped < MAX_SPLIT_BASE64_SKIPS:
+            advanced.setdefault(chain, (start, skipped + 1))
+    longest = sorted(advanced, key=len, reverse=True)[:MAX_SPLIT_BASE64_TRACKED_CHAINS]
+    return {chain: advanced[chain] for chain in longest}, decoded
 
 
 def _readable_decoded_text(chain: str) -> str:
