@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import time
 from collections.abc import Callable, Iterator
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -2128,6 +2129,13 @@ def test_control_separated_poisoned_instruction_fails_closed(copies: int, payloa
     text = f"{prose} {payload} {prose}"
     assert "split_base64_limit" in matches(scan_content(text))
     assert not scan_retain_body({"items": [{"content": text}]}).safe
+
+
+def test_many_large_base64_parts_normalize_within_budget() -> None:
+    field = " ".join([base64.b64encode(b"a" * 1024).decode().rstrip("=")] * 250)
+    started = time.monotonic()
+    security_base64._normalized_base64_fragment(field, deadline=None)
+    assert time.monotonic() - started < 2
 
 
 def test_long_field_recovery_fails_closed_when_the_deadline_passes(monkeypatch) -> None:

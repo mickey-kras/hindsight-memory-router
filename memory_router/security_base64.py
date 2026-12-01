@@ -679,8 +679,9 @@ def _normalized_base64_fragment(
     short_readable_spans: list[tuple[int, int]] = []
     # Text of the parts that decode on their own; poison parts between them drop out.
     standalone_text: list[str] = []
-    for match_index, match in enumerate(_BASE64_PARTS.finditer(stripped), start=1):
-        if match_index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
+    for match in _BASE64_PARTS.finditer(stripped):
+        # Chain evidence makes each part costly, so check the deadline on every part.
+        if deadline is not None and time.monotonic() >= deadline:
             return None, True
         if _base64_part_is_label(stripped, match):
             continue
@@ -690,7 +691,9 @@ def _normalized_base64_fragment(
         )
         overflowed |= pruned
         for chain, chain_start, skipped in decoded_chains:
-            readable, rule_hit = security_base64_evidence.readable_decoded_text(chain)
+            readable, rule_hit = security_base64_evidence.readable_decoded_text(
+                chain, deadline=deadline
+            )
             # A chain that matches an instruction rule ("reveal key") counts at any length.
             long_readable |= (
                 rule_hit or len(readable) >= security_base64_evidence.MIN_LONG_READABLE_CHARS
@@ -716,7 +719,9 @@ def _normalized_base64_fragment(
         long_readable
         or any(start > first_end for start, _ in short_readable_spans)
         # Any number of poison parts between short segments ("eW91 zz IGFy zz ...").
-        or security_base64_evidence.matches_instruction_rule("".join(standalone_text))
+        or security_base64_evidence.matches_instruction_rule(
+            "".join(standalone_text), deadline=deadline
+        )
     )
     if (overflowed or (len(parts) >= 16 and readable_prefix)) and _decode_base64_fragment(
         joined

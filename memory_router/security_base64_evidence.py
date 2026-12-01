@@ -14,6 +14,9 @@ from .unicode_security import canonicalize_content
 ASCII_TEXT_RUN = re.compile(r"[A-Za-z\s]{16}")
 MIN_LONG_READABLE_CHARS = 12
 MAX_TRACKED_CHAINS = 64
+# Evidence needs instruction-sized text; longer runs are decoded and scanned elsewhere.
+MAX_EVIDENCE_CHAIN_CHARS = 256
+MAX_STANDALONE_PART_CHARS = 64
 
 
 def advance_skipping_chains(
@@ -29,7 +32,8 @@ def advance_skipping_chains(
         completed = [
             (chain + part, start, skipped)
             for chain, (start, skipped) in [*chains.items(), ("", (index, 0))]
-            if b64._decode_base64_fragment(chain + part) is not None
+            if len(chain + part) <= MAX_EVIDENCE_CHAIN_CHARS
+            and b64._decode_base64_fragment(chain + part) is not None
         ]
         return chains, completed, False
     advanced: dict[str, tuple[int, int]] = {}
@@ -41,6 +45,8 @@ def advance_skipping_chains(
 
     for chain, (start, skipped) in [*chains.items(), ("", (index, 0))]:
         combined = chain + part
+        if len(combined) > MAX_EVIDENCE_CHAIN_CHARS:
+            continue
         next_chain, decodable = b64._advance_base64_prefix(chain, part)
         if next_chain == combined:
             track(combined, start, skipped)
@@ -55,7 +61,7 @@ def advance_skipping_chains(
     return {chain: advanced[chain] for chain in longest}, decoded, True
 
 
-def readable_decoded_text(chain: str) -> tuple[str, bool]:
+def readable_decoded_text(chain: str, *, deadline: float | None) -> tuple[str, bool]:
     """The canonical text a chain decodes to ("" for noise such as "andlatency"), and
     whether that text matches an instruction rule, whatever its punctuation or length.
 
@@ -67,9 +73,9 @@ def readable_decoded_text(chain: str) -> tuple[str, bool]:
         return "", False
     # Control bytes can separate the words ("you\x00are\x00now"), as _scan_encoded checks.
     for variant in variants:
-        if matches_instruction_rule(variant):
+        if matches_instruction_rule(variant, deadline=deadline):
             return variant, True
-    canonical, _ = canonicalize_content(variants[0])
+    canonical, _ = canonicalize_content(variants[0], deadline=deadline)
     if not canonical or not all(char.isprintable() or char.isspace() for char in canonical):
         return "", False
     text = sum(char.isalpha() or char.isspace() for char in canonical)
@@ -97,14 +103,14 @@ def decoded_variants(fragment: str) -> tuple[str, ...]:
 def standalone_decoded_text(part: str) -> str:
     """The text a part decodes to on its own ("eW91" -> "you"), control bytes as spaces;
     empty when it does not decode."""
-    if len(part) < 4 or len(part) % 4:
+    if len(part) < 4 or len(part) % 4 or len(part) > MAX_STANDALONE_PART_CHARS:
         return ""
     variants = decoded_variants(part)
     return variants[-1] if variants else ""
 
 
-def matches_instruction_rule(text: str) -> bool:
+def matches_instruction_rule(text: str, *, deadline: float | None) -> bool:
     if not text:
         return False
-    canonical, _ = canonicalize_content(text)
-    return bool(_rule_scan(canonical))
+    canonical, _ = canonicalize_content(text, deadline=deadline)
+    return bool(_rule_scan(canonical, deadline=deadline))
