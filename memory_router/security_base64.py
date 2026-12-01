@@ -690,10 +690,10 @@ def _readable_decoded_prefix(chain: str) -> bool:
     canonical, _ = canonicalize_content(decoded)
     if not canonical or not all(char.isprintable() or char.isspace() for char in canonical):
         return False
-    if canonical.isascii():
-        text = sum(char.isalpha() or char.isspace() for char in canonical)
-        return text >= 0.8 * len(canonical)
-    # Unfolded non-ASCII text, such as a junk prefix, must not hide an ASCII instruction.
+    text = sum(char.isalpha() or char.isspace() for char in canonical)
+    if canonical.isascii() and text >= 0.8 * len(canonical):
+        return True
+    # A junk prefix (punctuation, digits, unfolded non-ASCII) must not hide an instruction.
     return _ASCII_TEXT_RUN.search(canonical) is not None
 
 
