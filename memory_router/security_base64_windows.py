@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
+from typing import Literal
 
 from . import security_base64 as b64
 from .security_provenance import ReviewedText, slice_text
 
 MAX_TRAILING_CHARS = 64
+SourceKind = Literal["field", "leading", "trailing"]
 MAX_TRAILING_STARTS = 8
 
 
@@ -87,28 +89,56 @@ def _trailing_fragments(value: str, parts: list[re.Match[str]]) -> list[str]:
     ]
 
 
+def _leading_fragments(value: str, parts: list[re.Match[str]]) -> list[str]:
+    """Plausible Base64 prefixes that start a field before prose, as a payload's last piece.
+
+    Empty when the whole field is a viable Base64 prefix: it then joins the earlier field.
+    """
+    if len(parts) < 2 or (
+        len(parts) <= b64.MAX_SPLIT_BASE64_FIELDS
+        and b64._viable_base64_prefix("".join(match.group(0) for match in parts))
+    ):
+        return []
+    prefix = ""
+    ends: list[int] = []
+    for index, match in enumerate(parts):
+        part = match.group(0)
+        if len(prefix) + len(part) > MAX_TRAILING_CHARS:
+            break
+        prefix += part
+        if len(prefix) >= 4 and b64._plausible_base64_fragment(prefix):
+            ends.append(index)
+        if "=" in part:
+            break
+    return [_text_span(value, parts, 0, end) for end in ends[:MAX_TRAILING_STARTS]]
+
+
 def _base64_sources(
     fields: Iterable[tuple[str, str, bool]], *, deadline: float | None
-) -> Iterator[tuple[str, bool, bool]]:
-    """Yield (text, exhausted, trailing) per field; a long field yields its first and last
-    window. A field that ends in Base64 parts after prose also yields those parts, marked
-    trailing, so a payload that starts there and continues in the next field is reassembled.
+) -> Iterator[tuple[str, bool, SourceKind]]:
+    """Yield (text, exhausted, kind) per field; a long field yields its first and last
+    window. A field that starts or ends in Base64 parts next to prose also yields those
+    parts ("leading" before the field, "trailing" after it), so a payload split across
+    the field boundary is reassembled.
     """
     for _, canonical, _ in fields:
         parts, timed_out = _field_parts(canonical, deadline=deadline)
         if timed_out:
-            yield "", True, False
+            yield "", True, "field"
             continue
+        for leading in _leading_fragments(canonical, parts):
+            yield leading, False, "leading"
         if len(parts) <= b64.MAX_SPLIT_BASE64_FIELDS:
-            yield canonical, False, False
+            yield canonical, False, "field"
         else:
             last = len(parts) - 1
             exhausted = _chain_exceeds_window_overlap(parts)
-            yield _text_span(canonical, parts, 0, b64.MAX_SPLIT_BASE64_FIELDS - 1), exhausted, False
+            head = _text_span(canonical, parts, 0, b64.MAX_SPLIT_BASE64_FIELDS - 1)
+            yield head, exhausted, "field"
             tail = _text_span(canonical, parts, last - b64.MAX_SPLIT_BASE64_FIELDS + 1, last)
-            yield tail, False, False
+            yield tail, False, "field"
         for trailing in _trailing_fragments(canonical, parts):
-            yield trailing, False, True
+            yield trailing, False, "trailing"
 
 
 def _recover_windowed_edge_fragments(

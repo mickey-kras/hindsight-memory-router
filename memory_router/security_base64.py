@@ -125,12 +125,14 @@ def _split_base64_candidates(  # NOSONAR
         return True
 
     trailing_fragments: list[str] = []
-    for canonical, long_field_exhausted, trailing in security_base64_windows._base64_sources(
+    leading_fragments: list[str] = []
+    for canonical, long_field_exhausted, kind in security_base64_windows._base64_sources(
         fields, deadline=deadline
     ):
-        # A field's trailing Base64 parts join only the next field, never carried further.
-        if not trailing:
+        # Base64 parts at a field's edge next to prose join only across that one boundary.
+        if kind == "field":
             seam_starts, trailing_fragments = trailing_fragments, []
+            seam_ends, leading_fragments = leading_fragments, []
         unconditional_exhausted |= long_field_exhausted
         if deadline is not None and time.monotonic() >= deadline:
             unconditional_exhausted = True
@@ -147,9 +149,20 @@ def _split_base64_candidates(  # NOSONAR
             continue
         if isinstance(canonical, ReviewedText):
             fragment = ReviewedText(fragment, occurrence_origin(canonical))
-        if trailing:
-            trailing_fragments.append(fragment)
+        if kind != "field":
+            (trailing_fragments if kind == "trailing" else leading_fragments).append(fragment)
             continue
+        for seam_end in seam_ends:
+            # Earlier candidates and trailing parts that decode once this field's leading
+            # parts complete them; scanned as completed payloads, never carried further.
+            for start in [*seam_starts, *(value for value, _ in candidates if "=" not in value)]:
+                seam = (
+                    join([start, seam_end])
+                    if isinstance(seam_end, ReviewedText)
+                    else start + seam_end
+                )
+                if len(seam) <= MAX_SPLIT_BASE64_CANDIDATE_BYTES:
+                    preserve_completed(seam)
         plausible_fragment = _plausible_base64_fragment(fragment)
         if _alphabet_separator_split_is_suspicious(fragment):
             # Base64-alphabet characters ("/" or "+") used as separators between
@@ -255,10 +268,10 @@ def _split_decoded_base64_candidates(  # NOSONAR
         return True
 
     fragment_fields = 0
-    for canonical, long_field_exhausted, trailing in security_base64_windows._base64_sources(
+    for canonical, long_field_exhausted, kind in security_base64_windows._base64_sources(
         fields, deadline=deadline
     ):
-        if trailing:
+        if kind != "field":
             # Encoded reassembly joins trailing parts to the next field.
             continue
         exhausted |= long_field_exhausted
