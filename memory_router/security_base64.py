@@ -124,12 +124,13 @@ def _split_base64_candidates(  # NOSONAR
         preserve_completed(value)
         return True
 
-    trailing_fragment: str | None = None
+    trailing_fragments: list[str] = []
     for canonical, long_field_exhausted, trailing in security_base64_windows._base64_sources(
         fields, deadline=deadline
     ):
         # A field's trailing Base64 parts join only the next field, never carried further.
-        seam_start, trailing_fragment = trailing_fragment, None
+        if not trailing:
+            seam_starts, trailing_fragments = trailing_fragments, []
         unconditional_exhausted |= long_field_exhausted
         if deadline is not None and time.monotonic() >= deadline:
             unconditional_exhausted = True
@@ -147,7 +148,7 @@ def _split_base64_candidates(  # NOSONAR
         if isinstance(canonical, ReviewedText):
             fragment = ReviewedText(fragment, occurrence_origin(canonical))
         if trailing:
-            trailing_fragment = fragment
+            trailing_fragments.append(fragment)
             continue
         plausible_fragment = _plausible_base64_fragment(fragment)
         if _alphabet_separator_split_is_suspicious(fragment):
@@ -162,7 +163,7 @@ def _split_base64_candidates(  # NOSONAR
         next_candidates: list[tuple[str, int]] = []
         if not add(next_candidates, fragment, 0):
             break
-        if seam_start is not None and plausible_fragment:
+        for seam_start in seam_starts if plausible_fragment else []:
             seam = (
                 join([seam_start, fragment])
                 if isinstance(fragment, ReviewedText)

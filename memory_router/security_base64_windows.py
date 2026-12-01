@@ -8,7 +8,8 @@ from collections.abc import Iterable, Iterator
 from . import security_base64 as b64
 from .security_provenance import ReviewedText, slice_text
 
-MAX_TRAILING_PARTS = 8
+MAX_TRAILING_CHARS = 64
+MAX_TRAILING_STARTS = 8
 
 
 def _text_span(value: str, parts: list[re.Match[str]], first: int, last: int) -> str:
@@ -56,26 +57,34 @@ def _long_field_parts(
     return parts, _chain_exceeds_window_overlap(parts)
 
 
-def _trailing_fragment(value: str, parts: list[re.Match[str]]) -> str | None:
-    """The plausible Base64 parts that end a field after prose, as a payload's first piece.
+def _trailing_fragments(value: str, parts: list[re.Match[str]]) -> list[str]:
+    """Plausible Base64 suffixes that end a field after prose, as a payload's first piece.
 
-    None when the whole field is a viable Base64 prefix: it then joins the next field itself.
+    Every suffix start within MAX_TRAILING_CHARS is checked on its own: viability is not
+    kept while prepending parts ("ub3Jl" is not viable, "aWdub3Jl" is). Empty when the
+    whole field is a viable Base64 prefix: it then joins the next field itself.
     """
     if len(parts) < 2 or (
         len(parts) <= b64.MAX_SPLIT_BASE64_FIELDS
         and b64._viable_base64_prefix("".join(match.group(0) for match in parts))
     ):
-        return None
+        return []
     suffix = ""
-    first = None
-    for index in range(len(parts) - 1, max(len(parts) - MAX_TRAILING_PARTS, 0) - 1, -1):
+    starts: list[int] = []
+    for index in range(len(parts) - 1, -1, -1):
         part = parts[index].group(0)
-        if "=" in part or not b64._viable_base64_prefix(part + suffix):
+        if "=" in part or len(part) + len(suffix) > MAX_TRAILING_CHARS:
             break
         suffix = part + suffix
-        if len(suffix) >= 4 and b64._plausible_base64_fragment(suffix):
-            first = index
-    return None if first is None else _text_span(value, parts, first, len(parts) - 1)
+        if (
+            len(suffix) >= 4
+            and b64._viable_base64_prefix(suffix)
+            and b64._plausible_base64_fragment(suffix)
+        ):
+            starts.append(index)
+    return [
+        _text_span(value, parts, start, len(parts) - 1) for start in starts[-MAX_TRAILING_STARTS:]
+    ]
 
 
 def _base64_sources(
@@ -98,8 +107,7 @@ def _base64_sources(
             yield _text_span(canonical, parts, 0, b64.MAX_SPLIT_BASE64_FIELDS - 1), exhausted, False
             tail = _text_span(canonical, parts, last - b64.MAX_SPLIT_BASE64_FIELDS + 1, last)
             yield tail, False, False
-        trailing = _trailing_fragment(canonical, parts)
-        if trailing is not None:
+        for trailing in _trailing_fragments(canonical, parts):
             yield trailing, False, True
 
 
