@@ -677,6 +677,8 @@ def _normalized_base64_fragment(
     long_readable = False
     overflowed = False
     short_readable_spans: list[tuple[int, int]] = []
+    # Text of the parts that decode on their own; poison parts between them drop out.
+    standalone_text: list[str] = []
     for match_index, match in enumerate(_BASE64_PARTS.finditer(stripped), start=1):
         if match_index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
             return None, True
@@ -696,6 +698,7 @@ def _normalized_base64_fragment(
             # Skipping parts makes short chance text likelier, so only unbroken chains count.
             if readable and not skipped:
                 short_readable_spans.append((chain_start, len(parts)))
+        standalone_text.append(security_base64_evidence.standalone_decoded_text(part))
         parts.append(part)
         if len(parts) > MAX_SPLIT_BASE64_FIELDS:
             # Callers pass long fields as windows; anything longer fails closed.
@@ -709,7 +712,12 @@ def _normalized_base64_fragment(
     # a long readable chain, a short one that matches a rule, or two short ones that do
     # not overlap (overlapping chains such as "d0d1d2d3" and "d1d2d3d4" are one region).
     first_end = min((end for _, end in short_readable_spans), default=len(parts))
-    readable_prefix = long_readable or any(start > first_end for start, _ in short_readable_spans)
+    readable_prefix = (
+        long_readable
+        or any(start > first_end for start, _ in short_readable_spans)
+        # Any number of poison parts between short segments ("eW91 zz IGFy zz ...").
+        or security_base64_evidence.matches_instruction_rule("".join(standalone_text))
+    )
     if (overflowed or (len(parts) >= 16 and readable_prefix)) and _decode_base64_fragment(
         joined
     ) is None:

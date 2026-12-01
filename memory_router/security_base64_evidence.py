@@ -73,3 +73,17 @@ def readable_decoded_text(chain: str) -> tuple[str, bool]:
     if (canonical.isascii() and text >= 0.8 * len(canonical)) or ASCII_TEXT_RUN.search(canonical):
         return canonical, False
     return "", False
+
+
+def standalone_decoded_text(part: str) -> str:
+    """The text a part decodes to on its own ("eW91" -> "you"); empty when it does not."""
+    if len(part) < 4 or len(part) % 4:
+        return ""
+    return b64._decode_base64_fragment(part) or ""
+
+
+def matches_instruction_rule(text: str) -> bool:
+    if not text:
+        return False
+    canonical, _ = canonicalize_content(text)
+    return bool(_rule_scan(canonical))

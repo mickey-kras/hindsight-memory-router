@@ -2104,6 +2104,20 @@ def test_poisoned_instruction_ending_in_a_padded_part_fails_closed(copies: int) 
     assert not scan_retain_body({"items": [{"content": text}]}).safe
 
 
+@pytest.mark.parametrize("copies", [1, 12])
+@pytest.mark.parametrize(
+    "payload", ["eW91 zz IGFy zz ZSBu zz b3ch", "eW91 zz IGFy qq ZSBu x b3ch zz IQ=="]
+)
+def test_instruction_split_by_more_poison_parts_than_skips_fails_closed(
+    copies: int, payload: str
+) -> None:
+    # Removing the poison parts decodes to "you are now!"; the skip budget is two.
+    prose = " ".join(_TECHNICAL_NOTES.split()[:12]) if copies == 1 else _TECHNICAL_NOTES * copies
+    text = f"{prose} {payload} {prose}"
+    assert "split_base64_limit" in matches(scan_content(text))
+    assert not scan_retain_body({"items": [{"content": text}]}).safe
+
+
 def test_long_field_recovery_fails_closed_when_the_deadline_passes(monkeypatch) -> None:
     monkeypatch.setattr(security_base64, "time", SimpleNamespace(monotonic=lambda: 10.0))
     text = "meeting notes archive item ordinary reference " * 400
