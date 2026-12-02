@@ -12,6 +12,7 @@ import type {
 vi.mock("../../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/api")>()),
   listQueue: vi.fn(),
+  rejectItem: vi.fn(),
   fetchStats: vi.fn(),
   fetchItem: vi.fn(),
   runCleanup: vi.fn(),
@@ -63,6 +64,15 @@ function queue(items: QuarantineItemSummary[], total = items.length): Quarantine
   return { items, total };
 }
 
+// Feeds the active blocked-writes list in order; the count-only calls for the
+// other tabs get an empty page.
+function writeList(...responses: Array<() => Promise<QuarantineQueueResponse>>) {
+  vi.mocked(api.listQueue).mockImplementation((_tokens, _limit, _offset, bucket) => {
+    if (bucket !== "write") return Promise.resolve(queue([]));
+    return responses.shift()?.() ?? Promise.resolve(queue([item("q_1")]));
+  });
+}
+
 function deferred<T>() {
   let resolve: (value: T) => void = () => {};
   let reject: (reason: unknown) => void = () => {};
@@ -110,7 +120,7 @@ describe("QueueView", () => {
 
   it("shows the empty state", () => {
     render(createElement(QueueView, { ...base, items: [], total: 0 }));
-    expect(screen.getByText("Quarantine is empty.")).toBeTruthy();
+    expect(screen.getByText("Nothing to review.")).toBeTruthy();
   });
 
   it("selects rows and cards and loads more", () => {
@@ -120,7 +130,7 @@ describe("QueueView", () => {
     render(createElement(QueueView, {
       ...base, items: [first, item("q_2")], total: 5, selectedId: "q_1", onSelect, onLoadMore,
     }));
-    expect(screen.getByTestId("card-q_1").textContent).toContain("w1 - postponed x2");
+    expect(screen.getByTestId("card-q_1").textContent).toContain("postponed ×2");
     fireEvent.click(screen.getByTestId("row-q_2"));
     fireEvent.click(screen.getByTestId("card-q_1"));
     expect(onSelect.mock.calls.map(([selected]) => (selected as QuarantineItemSummary).quarantine_id))
@@ -277,11 +287,12 @@ describe("App", () => {
 
   it("toggles cleanup, selects items, and pages through the queue", async () => {
     sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
-    vi.mocked(api.listQueue)
-      .mockResolvedValueOnce(queue([item("q_1")], 3))
-      .mockResolvedValueOnce(queue([item("q_1"), item("q_2")], 3))
-      .mockRejectedValueOnce(new Error("network"))
-      .mockRejectedValueOnce(new api.ApiError(503, "unavailable", "busy"));
+    writeList(
+      () => Promise.resolve(queue([item("q_1")], 3)),
+      () => Promise.resolve(queue([item("q_1"), item("q_2")], 3)),
+      () => Promise.reject(new Error("network")),
+      () => Promise.reject(new api.ApiError(503, "unavailable", "busy")),
+    );
     render(createElement(App));
     expect(await screen.findByText("Memory Router - Quarantine")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Cleanup" }));
@@ -305,11 +316,71 @@ describe("App", () => {
     expect(await screen.findByText("unavailable: busy")).toBeTruthy();
   });
 
+  it("ignores queue responses for the previous tab and resets its filters", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    const lateRefresh = deferred<QuarantineQueueResponse>();
+    const lateMore = deferred<QuarantineQueueResponse>();
+    const writes: Array<() => Promise<QuarantineQueueResponse>> = [
+      () => Promise.resolve(queue([item("q_w1")], 3)),
+      () => lateMore.promise,
+      () => Promise.resolve(queue([item("q_w1")], 3)),
+      () => lateRefresh.promise,
+    ];
+    const read = queue([item("q_r1", { kind: "recalled_memory", reason: "recalled_suspicious_memory" })]);
+    vi.mocked(api.listQueue).mockImplementation((_tokens, limit, _offset, bucket) => {
+      if (bucket === "read" && limit !== 1) return Promise.resolve(read);
+      if (bucket !== "write" || limit === 1) return Promise.resolve(queue([]));
+      return writes.shift()?.() ?? Promise.resolve(queue([item("q_w1")], 3));
+    });
+    render(createElement(App));
+    fireEvent.click(await screen.findByTestId("row-q_w1"));
+    fireEvent.change(screen.getByLabelText("filter by kind"), { target: { value: "retain_request" } });
+    fireEvent.click(screen.getByTestId("load-more"));
+    fireEvent.click(screen.getByTestId("tab-read"));
+    expect(await screen.findByTestId("row-q_r1")).toBeTruthy();
+    expect(screen.queryByTestId("item-detail")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("tab-write"));
+    expect(await screen.findByTestId("row-q_w1")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("refresh"));
+    fireEvent.click(screen.getByTestId("tab-read"));
+    expect(await screen.findByTestId("row-q_r1")).toBeTruthy();
+    lateMore.resolve(queue([item("q_w2")], 3));
+    lateRefresh.resolve(queue([item("q_w3")], 1));
+    await waitFor(() => expect(screen.queryByTestId("row-q_w2")).toBeNull());
+    expect(screen.queryByTestId("row-q_w3")).toBeNull();
+    expect(screen.getByTestId("row-q_r1")).toBeTruthy();
+  });
+
+  it("refreshes the active tab when a bulk action ends after a tab change", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    const reject = deferred<unknown>();
+    vi.mocked(api.rejectItem).mockReturnValue(reject.promise as ReturnType<typeof api.rejectItem>);
+    const read = queue([item("q_r1", { kind: "recalled_memory", reason: "recalled_suspicious_memory" })]);
+    vi.mocked(api.listQueue).mockImplementation((_tokens, limit, _offset, bucket) => {
+      if (limit === 1) return Promise.resolve(queue([]));
+      return Promise.resolve(bucket === "read" ? read : queue([item("q_w1")]));
+    });
+    render(createElement(App));
+    fireEvent.click(await screen.findByLabelText("select q_w1 for bulk review"));
+    fireEvent.click(screen.getByTestId("bulk-reject"));
+    fireEvent.click(screen.getByTestId("bulk-confirm"));
+    fireEvent.click(screen.getByTestId("tab-read"));
+    expect(await screen.findByTestId("row-q_r1")).toBeTruthy();
+    vi.mocked(api.listQueue).mockClear();
+    reject.resolve({});
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "read"));
+    expect(api.listQueue).not.toHaveBeenCalledWith(TOKENS, 100, 0, "write");
+    expect(screen.getByTestId("row-q_r1")).toBeTruthy();
+    expect(screen.queryByTestId("row-q_w1")).toBeNull();
+  });
+
   it("expires a host session on a 401 while loading more", async () => {
     host[CONFIG_KEY] = { auth: "host" };
-    vi.mocked(api.listQueue)
-      .mockResolvedValueOnce(queue([item("q_1")], 2))
-      .mockRejectedValueOnce(UNAUTHORIZED);
+    writeList(
+      () => Promise.resolve(queue([item("q_1")], 2)),
+      () => Promise.reject(UNAUTHORIZED),
+    );
     render(createElement(App));
     fireEvent.click(await screen.findByTestId("load-more"));
     expect(await screen.findByText("401 unauthorized - sign in through the host, then refresh")).toBeTruthy();
@@ -320,10 +391,11 @@ describe("App", () => {
     host[CONFIG_KEY] = { auth: "host" };
     const first = deferred<QuarantineQueueResponse>();
     const second = deferred<QuarantineQueueResponse>();
-    vi.mocked(api.listQueue)
-      .mockReturnValueOnce(first.promise)
-      .mockResolvedValueOnce(queue([item("q_1")], 2))
-      .mockReturnValueOnce(second.promise);
+    writeList(
+      () => first.promise,
+      () => Promise.resolve(queue([item("q_1")], 2)),
+      () => second.promise,
+    );
     vi.mocked(api.fetchStats).mockRejectedValueOnce(UNAUTHORIZED).mockResolvedValue(STATS);
     render(createElement(App));
     expect(await screen.findByText("401 unauthorized - sign in through the host, then refresh")).toBeTruthy();
@@ -352,7 +424,7 @@ describe("App", () => {
     fireEvent.click(screen.getByTestId("cleanup-preview-run"));
     fireEvent.click(await screen.findByTestId("cleanup-execute"));
     expect(await screen.findByText("cleanup removed 1 items (10 B)")).toBeTruthy();
-    expect(api.listQueue).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(api.listQueue).mock.calls.filter((call) => call[3] === "write")).toHaveLength(2);
     fireEvent.click(screen.getByLabelText("dismiss"));
     expect(screen.queryByText("cleanup removed 1 items (10 B)")).toBeNull();
   });

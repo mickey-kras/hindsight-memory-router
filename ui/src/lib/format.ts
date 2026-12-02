@@ -1,4 +1,10 @@
-import type { QuarantineKind, QuarantineStatus, ReviewReason } from "./types";
+import type {
+  CapacityBucket,
+  QuarantineItemSummary,
+  QuarantineKind,
+  QuarantineStatus,
+  ReviewReason,
+} from "./types";
 
 export function formatBytes(value: number | undefined): string {
   if (value === undefined) return "-";
@@ -19,12 +25,16 @@ export function formatTime(iso: string): string {
   });
 }
 
+// Relative time; future instants (expiry) read "in 3d".
 export function timeAgo(iso: string): string {
-  const seconds = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (seconds < 60) return `${Math.floor(seconds)}s ago`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
-  return `${Math.floor(seconds / 86400)}d ago`;
+  const delta = (Date.now() - new Date(iso).getTime()) / 1000;
+  const seconds = Math.abs(delta);
+  let amount: string;
+  if (seconds < 60) amount = `${Math.floor(seconds)}s`;
+  else if (seconds < 3600) amount = `${Math.floor(seconds / 60)}m`;
+  else if (seconds < 86400) amount = `${Math.floor(seconds / 3600)}h`;
+  else amount = `${Math.floor(seconds / 86400)}d`;
+  return delta < 0 ? `in ${amount}` : `${amount} ago`;
 }
 
 export const REASON_STYLE: Record<ReviewReason, string> = {
@@ -55,5 +65,64 @@ export const KIND_LABEL: Record<QuarantineKind, string> = {
   recall_request: "recall",
   recalled_memory: "recalled memory",
   security_event: "security event",
-  blocked_content: "blocked content review",
+  blocked_content: "blocked content",
 };
+
+export const REASON_LABEL: Record<ReviewReason, string> = {
+  unknown_writer: "unknown writer",
+  suspicious_content: "suspicious content",
+  suspicious_query: "suspicious query",
+  recalled_suspicious_memory: "suspicious recalled memory",
+  recalled_suspicious_supplemental: "suspicious recall supplement",
+  recalled_suspicious_aggregate: "suspicious recall result",
+  denied_endpoint: "denied endpoint",
+  auth_failed: "authentication failed",
+  openclaw_suspicious_request: "suspicious OpenClaw request",
+  openclaw_unknown_writer: "unknown OpenClaw writer",
+  openclaw_suspicious_provider_response: "suspicious provider response",
+};
+
+export const STATUS_LABEL: Record<QuarantineStatus, string> = {
+  pending: "pending",
+  postponed: "postponed",
+  review_side_effect_started: "needs reconcile",
+  review_side_effect_completed: "needs finalize",
+  reviewed_allowed: "allowed",
+  reviewed_blocked: "blocked",
+};
+
+export const BUCKETS: readonly CapacityBucket[] = ["write", "read", "security"];
+
+export const BUCKET_LABEL: Record<CapacityBucket, string> = {
+  write: "Blocked writes",
+  read: "Blocked reads",
+  security: "Security events",
+};
+
+// Mirrors memory_router/capacity.py capacity_bucket.
+const READ_REASONS: ReadonlySet<ReviewReason> = new Set<ReviewReason>([
+  "suspicious_query",
+  "recalled_suspicious_memory",
+  "recalled_suspicious_supplemental",
+  "recalled_suspicious_aggregate",
+  "openclaw_suspicious_provider_response",
+]);
+
+export function bucketOf(item: Pick<QuarantineItemSummary, "kind" | "reason">): CapacityBucket {
+  if (item.kind === "retain_request") return "write";
+  if (item.kind === "recall_request" || item.kind === "recalled_memory") return "read";
+  return READ_REASONS.has(item.reason) ? "read" : "security";
+}
+
+// Kind prefix plus the last 8 characters: enough to tell items apart on screen.
+export function shortId(id: string): string {
+  const prefix = /^q_([a-z]+)/.exec(id)?.[1] ?? "q";
+  return id.length <= prefix.length + 12 ? id : `${prefix}…${id.slice(-8)}`;
+}
+
+// Security events can come from callers that never authenticated; other kinds
+// without a writer (recalled memory) simply have none.
+export function writerLabel(item: Pick<QuarantineItemSummary, "kind" | "writer_id">): string {
+  if (item.writer_id) return item.writer_id;
+  return item.kind === "security_event" ? "none (unauthenticated)" : "none";
+}

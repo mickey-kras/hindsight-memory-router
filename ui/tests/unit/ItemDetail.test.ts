@@ -6,10 +6,10 @@ import {
   ActionButtons,
   ConfirmBar,
   DecryptControls,
-  DecryptedView,
   ItemDetail,
   ItemMetadata,
 } from "../../src/components/ItemDetail";
+import { DecryptedView } from "../../src/components/DecryptedView";
 import type {
   DecryptedQuarantineObject,
   QuarantineItemResponse,
@@ -56,8 +56,8 @@ describe("completed checkpoint controls", () => {
 
   it("explains exact later-call approval without offering a memory action", () => {
     const html = render("blocked_content", { status: "pending" });
-    expect(html).toContain("Mark false positive");
-    expect(html).toContain("Mark true positive");
+    expect(html).toContain("Report false positive");
+    expect(html).toContain("Confirm block");
     expect(html).toContain("this exact content on later calls");
     expect(html).toMatch(/disabled=""[^>]*data-testid="approve-open"/);
     expect(html).not.toContain("Approve into memory");
@@ -79,7 +79,7 @@ describe("ItemDetail subcomponents", () => {
     renderToStaticMarkup(createElement(type, props));
   const buttons = {
     canReview: false, canApprove: false, canReject: false, canReconcile: false, canFinalize: false,
-    reviewOnly: false, supportsApproval: true, hasDecrypted: true, authorized: true, busy: false,
+    kind: "retain_request" as const, supportsApproval: true, hasDecrypted: true, authorized: true, busy: false,
     onOpenAction: noop, onRunAction: noop,
   };
 
@@ -90,7 +90,7 @@ describe("ItemDetail subcomponents", () => {
   it("shows the confirmation instead of buttons while an action is pending", () => {
     const out = html(ActionBar, { ...buttons, visible: true, canReview: true, pendingAction: "reject", onCancel: noop });
     expect(out).toContain('data-testid="confirm-bar"');
-    expect(out).toContain("Reject this item?");
+    expect(out).toContain("Reject this write?");
     expect(out).not.toContain('data-testid="postpone"');
   });
 
@@ -101,9 +101,20 @@ describe("ItemDetail subcomponents", () => {
   });
 
   it("omits approval for kinds without an approval path", () => {
-    const out = html(ActionButtons, { ...buttons, canReview: true, supportsApproval: false });
+    const out = html(ActionButtons, { ...buttons, canReview: true, supportsApproval: false, kind: "security_event" });
     expect(out).not.toContain('data-testid="approve-open"');
     expect(out).toContain('data-testid="reject-open"');
+    expect(out).toContain("Dismiss");
+  });
+
+  it("states visibly why actions are disabled", () => {
+    expect(html(ActionButtons, { ...buttons, canReview: true, hasDecrypted: false })).toContain(
+      "Decrypt the item to enable approval.",
+    );
+    expect(html(ActionButtons, { ...buttons, canReview: true, authorized: false })).toContain(
+      "Actions need a review token.",
+    );
+    expect(html(ActionButtons, { ...buttons, canReview: true })).not.toContain('data-testid="action-hint"');
   });
 
   it("disables review actions without a review token", () => {
@@ -120,26 +131,26 @@ describe("ItemDetail subcomponents", () => {
   });
 
   it("disables confirmation while busy", () => {
-    const out = html(ConfirmBar, { pendingAction: "approve", reviewOnly: false, busy: true, onConfirm: noop, onCancel: noop });
+    const out = html(ConfirmBar, { pendingAction: "approve", kind: "retain_request", busy: true, onConfirm: noop, onCancel: noop });
     expect(out).toContain("working...");
     expect(out).toMatch(/disabled=""[^>]*data-testid="confirm-action"/);
   });
 
-  it("shows review fields only for review-only items", () => {
-    const decrypted = { quarantine_id: "q_1", payload: { joined_text: "joined" } } as unknown as DecryptedQuarantineObject;
-    const review = html(DecryptedView, { reviewOnly: true, orderedPayload: "{\"a\":1}", joinedText: "joined", decrypted });
+  it("shows the ordered payload only for review-only items", () => {
+    const decrypted = { quarantine_id: "q_1", created_at: "2026-01-01T00:00:00Z", reason: "suspicious_content", payload: { joined_text: "joined", ordered_payload_json: "{\"a\":1}" } } as unknown as DecryptedQuarantineObject;
+    const record = { quarantine_id: "q_1", created_at: "2026-01-01T00:00:00Z", reason: "suspicious_content", kind: "blocked_content" } as unknown as QuarantineItemSummary;
+    const review = html(DecryptedView, { record, decrypted });
     expect(review).toContain('data-testid="ordered-payload"');
-    expect(review).toContain('data-testid="joined-text"');
-    const plain = html(DecryptedView, { reviewOnly: false, orderedPayload: "{}", joinedText: "joined", decrypted });
+    expect(review).toContain("Joined text under review");
+    const plain = html(DecryptedView, { record: { ...record, kind: "retain_request" }, decrypted });
     expect(plain).not.toContain('data-testid="ordered-payload"');
-    expect(plain).not.toContain('data-testid="joined-text"');
     expect(plain).toContain("q_1");
   });
 
   const controls = {
     useAgent: false, setUseAgent: noop, agentCredential: "", setAgentCredential: noop,
     keyPem: "", setKeyPem: noop, keyLoaded: false, busy: false, authorized: true,
-    onImport: noop, onDecrypt: noop,
+    onImport: noop, onDecrypt: noop, onReplaceKey: noop,
   };
   const localDetail = { encrypted: { encryption: {} } } as unknown as QuarantineItemResponse;
 
@@ -182,15 +193,17 @@ describe("ItemDetail subcomponents", () => {
       postpone_count: 1, requarantine_count: 2,
     };
     const bare = html(ItemMetadata, { record: item, onClose: noop });
-    expect(bare).not.toContain("Writer");
+    expect(bare).toContain(">none<");
     expect(bare).not.toContain("Encrypted size");
     const full: QuarantineItemSummary = {
       ...item, writer_id: "w1", source: "openclaw", source_bank: "b1", source_memory_id: "m1",
       encrypted_bytes: 2048, expires_at: "2026-02-01T00:00:00Z",
     };
     const out = html(ItemMetadata, { record: full, onClose: noop });
-    for (const label of ["Writer", "Source", "Source bank", "Source memory", "Encrypted size", "Expires"]) {
+    for (const label of ["Writer", "Source", "Source bank", "Source memory", "Encrypted size"]) {
       expect(out).toContain(`>${label}<`);
     }
+    expect(out).toContain(">Expires <");
+    expect(out).toContain('dateTime="2026-02-01T00:00:00Z"');
   });
 });

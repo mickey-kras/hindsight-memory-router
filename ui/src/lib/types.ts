@@ -99,6 +99,15 @@ export interface QuarantineItemResponse {
   encrypted: EncryptedQuarantineEnvelope;
 }
 
+// A scan finding stored inside the encrypted object. Excerpts come from normalized text.
+export interface QuarantineScanFinding {
+  rule: string;
+  category: string;
+  // RFC 6901 pointer into payload, when the scanner knows the field.
+  path?: string;
+  excerpts: string[];
+}
+
 export interface DecryptedQuarantineObject {
   quarantine_id: string;
   created_at: string;
@@ -106,6 +115,7 @@ export interface DecryptedQuarantineObject {
   writer_id?: string;
   source?: string;
   payload: unknown;
+  scan_findings?: QuarantineScanFinding[];
 }
 
 export interface QuarantineBankStats {
@@ -114,6 +124,32 @@ export interface QuarantineBankStats {
   pending_items: number;
   postponed_items: number;
   encrypted_bytes: number;
+}
+
+export type CapacityBucket = "write" | "read" | "security";
+
+export interface QuarantineBucketUsage {
+  bucket: CapacityBucket;
+  pending_items: number;
+  max_pending_items: number;
+}
+
+export interface QuarantinePrincipalUsage {
+  bucket: "write" | "read";
+  principal_id?: string;
+  unknown_writer?: true;
+  pending_items: number;
+  limit?: number;
+}
+
+export interface QuarantineCapacity {
+  buckets: QuarantineBucketUsage[];
+  max_pending_items_per_writer: number;
+  max_pending_reads_per_principal: number;
+  unknown_writer_reserve: number;
+  security_event_identities: number;
+  security_event_identity_limit: number;
+  principals: QuarantinePrincipalUsage[];
 }
 
 export interface QuarantineStats {
@@ -127,6 +163,8 @@ export interface QuarantineStats {
   encrypted_bytes: number;
   event_count: number;
   banks: QuarantineBankStats[];
+  // Present for admin-token sessions only.
+  capacity?: QuarantineCapacity;
 }
 
 export type ReconcileAction = "confirmed_applied" | "confirmed_not_applied";

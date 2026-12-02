@@ -8,15 +8,22 @@ import {
 } from "./lib/api";
 import { clearTokens, loadTokens, saveTokens } from "./lib/session";
 import { ConfigError, resolveUiConfig, THEME_VARS, type ResolvedUiConfig, type UiTheme } from "./lib/config";
-import type { QuarantineItemSummary, QuarantineStats } from "./lib/types";
+import type { CapacityBucket, QuarantineItemSummary, QuarantineStats } from "./lib/types";
+import { BUCKETS } from "./lib/format";
 import { ConnectScreen } from "./components/ConnectScreen";
 import { StatsBar } from "./components/StatsBar";
 import { QueueView } from "./components/QueueView";
-import { ItemDetail } from "./components/ItemDetail";
+import { ItemDetail, type ImportedKey } from "./components/ItemDetail";
 import { CleanupPanel } from "./components/CleanupPanel";
 import { Banner } from "./components/Banner";
+import { BulkBar } from "./components/BulkBar";
 
 const QUEUE_PAGE_SIZE = 100;
+const EMPTY_TEXT: Record<CapacityBucket, string> = {
+  write: "No blocked writes to review.",
+  read: "No blocked reads to review.",
+  security: "No security events to review.",
+};
 const HOST_UNAUTHORIZED = "401 unauthorized - sign in through the host, then refresh";
 
 function initialSession(config: ResolvedUiConfig | null): AdminSession | null {
@@ -61,12 +68,22 @@ export default function App() {
   const [items, setItems] = useState<QuarantineItemSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<QuarantineItemSummary | null>(null);
+  const [bucket, setBucket] = useState<CapacityBucket>("write");
+  const [counts, setCounts] = useState<Partial<Record<CapacityBucket, number>>>({});
+  const [bulkSelected, setBulkSelected] = useState<ReadonlySet<string>>(new Set());
+  // The imported decryption key is reused across items; it is non-extractable.
+  const [localKey, setLocalKey] = useState<ImportedKey | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showCleanup, setShowCleanup] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const hostSessionEpoch = useRef(0);
+  // Bumped on each tab change so responses for the previous tab are ignored.
+  const queueGeneration = useRef(0);
+  // The active tab. Callbacks from an earlier render, such as a bulk action that
+  // finishes after a tab change, refresh this tab and not the one they captured.
+  const activeBucket = useRef<CapacityBucket>("write");
 
   useEffect(() => {
     if (!host.config) return;
@@ -81,10 +98,13 @@ export default function App() {
     setLoading(false);
     setLoadingMore(false);
     setSelected(null);
+    setBulkSelected(new Set());
+    setLocalKey(null);
     setShowCleanup(false);
     setStats(null);
     setItems([]);
     setTotal(0);
+    setCounts({});
     setNotice(null);
     setError(HOST_UNAUTHORIZED);
   }, []);
@@ -92,34 +112,47 @@ export default function App() {
   const refresh = useCallback(async () => {
     if (!tokens) return;
     const epoch = hostSessionEpoch.current;
+    const generation = queueGeneration.current;
+    const stale = () => generation !== queueGeneration.current || isStaleHostResult(tokens, epoch, hostSessionEpoch.current);
+    const active = activeBucket.current;
     setLoading(true);
     setError(null);
     try {
-      const [queue, nextStats] = await Promise.all([
-        listQueue(tokens, QUEUE_PAGE_SIZE),
+      const others = BUCKETS.filter((other) => other !== active);
+      const [queue, nextStats, ...otherQueues] = await Promise.all([
+        listQueue(tokens, QUEUE_PAGE_SIZE, 0, active),
         fetchStats(tokens),
+        ...others.map((other) => listQueue(tokens, 1, 0, other)),
       ]);
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       setItems(queue.items);
       setTotal(queue.total);
       setStats(nextStats);
+      const nextCounts: Partial<Record<CapacityBucket, number>> = { [active]: queue.total };
+      others.forEach((other, index) => {
+        nextCounts[other] = otherQueues[index]?.total;
+      });
+      setCounts(nextCounts);
+      setBulkSelected(new Set());
     } catch (err) {
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       if (tokens === "host" && isUnauthorized(err)) expireHostSession();
       setError(refreshErrorMessage(err, tokens));
     } finally {
-      if (!isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) setLoading(false);
+      if (!stale()) setLoading(false);
     }
-  }, [tokens, expireHostSession]);
+  }, [tokens, bucket, expireHostSession]);
 
   const loadMore = useCallback(async () => {
     if (!tokens || loadingMore || items.length >= total) return;
     const epoch = hostSessionEpoch.current;
+    const generation = queueGeneration.current;
+    const stale = () => generation !== queueGeneration.current || isStaleHostResult(tokens, epoch, hostSessionEpoch.current);
     setLoadingMore(true);
     setError(null);
     try {
-      const queue = await listQueue(tokens, QUEUE_PAGE_SIZE, items.length);
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      const queue = await listQueue(tokens, QUEUE_PAGE_SIZE, items.length, bucket);
+      if (stale()) return;
       setItems((current) => {
         const byId = new Map(current.map((item) => [item.quarantine_id, item]));
         for (const item of queue.items) byId.set(item.quarantine_id, item);
@@ -127,13 +160,13 @@ export default function App() {
       });
       setTotal(queue.total);
     } catch (err) {
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       if (tokens === "host" && isUnauthorized(err)) expireHostSession();
       else setError(errorMessage(err, "load more failed"));
     } finally {
-      if (!isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) setLoadingMore(false);
+      if (!stale()) setLoadingMore(false);
     }
-  }, [items.length, loadingMore, tokens, total, expireHostSession]);
+  }, [items.length, loadingMore, tokens, total, bucket, expireHostSession]);
 
   // refresh and loadMore report every failure through setError and never reject;
   // the catch only satisfies no-floating-promises at these fire-and-forget sites.
@@ -152,8 +185,31 @@ export default function App() {
     clearTokens();
     setTokens(null);
     setSelected(null);
+    setBulkSelected(new Set());
+    setLocalKey(null);
     setStats(null);
     setItems([]);
+    setCounts({});
+  };
+
+  // Adds an optional token at the point an action needs it.
+  const addToken = (scope: "review" | "cleanup", value: string) => {
+    if (!tokens || tokens === "host") return;
+    const next = { ...tokens, [scope]: value };
+    saveTokens(next);
+    setTokens(next);
+  };
+
+  const selectBucket = (next: CapacityBucket) => {
+    if (next === bucket) return;
+    queueGeneration.current += 1;
+    activeBucket.current = next;
+    setLoadingMore(false);
+    setSelected(null);
+    setBulkSelected(new Set());
+    setItems([]);
+    setTotal(0);
+    setBucket(next);
   };
 
   const actionEpoch = hostSessionEpoch.current;
@@ -163,6 +219,14 @@ export default function App() {
     setSelected(null);
     startRefresh();
   };
+
+  const onBulkDone = (message: string, failed: readonly string[]) => {
+    onAction(message);
+    if (failed.length > 0) setError(`failed for ${failed.length}: ${failed.join(", ")}`);
+  };
+
+  const canReview = tokens === "host" || Boolean(tokens?.review);
+  const bulkItems = items.filter((item) => bulkSelected.has(item.quarantine_id));
 
   if (!host.config) {
     return (
@@ -175,7 +239,7 @@ export default function App() {
   if (!tokens) return <ConnectScreen onConnect={connect} embed={host.config.chrome.embed} />;
 
   return (
-    <div data-testid="console" className={host.config.chrome.embed ? "flex flex-col gap-4" : "mx-auto flex min-h-dvh max-w-6xl flex-col gap-4 px-3 py-4 sm:px-5 sm:py-6"}>
+    <div data-testid="console" className={host.config.chrome.embed ? "flex flex-col gap-4" : "mx-auto flex min-h-dvh max-w-[96rem] flex-col gap-4 px-3 py-4 sm:px-5 sm:py-6"}>
       {(host.config.chrome.header || host.config.chrome.embed) && (
         <header className="flex flex-wrap items-center gap-2">
           {!host.config.chrome.embed && host.config.chrome.branding && (
@@ -219,33 +283,61 @@ export default function App() {
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}
       {notice && <Banner kind="ok" text={notice} onDismiss={() => setNotice(null)} />}
 
-      {stats && <StatsBar stats={stats} />}
+      {stats && <StatsBar stats={stats} counts={counts} active={bucket} onSelectBucket={selectBucket} />}
 
-      {showCleanup && <CleanupPanel tokens={tokens} onDone={onAction} onUnauthorized={expireHostSession} />}
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <QueueView
-          items={items}
-          total={total}
-          selectedId={selected?.quarantine_id ?? null}
-          loadingMore={loadingMore}
-          onLoadMore={() => {
-            loadMore().catch(() => undefined);
-          }}
-          onSelect={(item) =>
-            setSelected((current) =>
-              current?.quarantine_id === item.quarantine_id ? null : item,
-            )
-          }
+      {showCleanup && (
+        <CleanupPanel
+          tokens={tokens}
+          onDone={onAction}
+          onUnauthorized={expireHostSession}
+          onAddToken={(value) => addToken("cleanup", value)}
         />
-        {selected && (
-          <ItemDetail
-            onUnauthorized={expireHostSession}
-            item={selected}
-            tokens={tokens}
-            onAction={onAction}
-            onClose={() => setSelected(null)}
+      )}
+
+      {bulkItems.length > 0 && (
+        <BulkBar
+          items={bulkItems}
+          tokens={tokens}
+          onDone={onBulkDone}
+          onClear={() => setBulkSelected(new Set())}
+          onUnauthorized={expireHostSession}
+        />
+      )}
+
+      <div className={`grid grid-cols-1 gap-4 ${selected ? "lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" : ""}`}>
+        <div className="min-w-0">
+          <QueueView
+            key={bucket}
+            items={items}
+            total={total}
+            selectedId={selected?.quarantine_id ?? null}
+            loadingMore={loadingMore}
+            emptyText={EMPTY_TEXT[bucket]}
+            bulk={canReview ? { selected: bulkSelected, onChange: setBulkSelected } : undefined}
+            onLoadMore={() => {
+              loadMore().catch(() => undefined);
+            }}
+            onNavigate={setSelected}
+            onSelect={(item) =>
+              setSelected((current) =>
+                current?.quarantine_id === item.quarantine_id ? null : item,
+              )
+            }
           />
+        </div>
+        {selected && (
+          <div className="min-w-0">
+            <ItemDetail
+              onUnauthorized={expireHostSession}
+              item={selected}
+              tokens={tokens}
+              onAction={onAction}
+              onClose={() => setSelected(null)}
+              localKey={localKey}
+              onKeyImported={setLocalKey}
+              onAddReviewToken={(value) => addToken("review", value)}
+            />
+          </div>
         )}
       </div>
 
