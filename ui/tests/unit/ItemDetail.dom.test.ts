@@ -142,6 +142,37 @@ describe("ItemDetail decryption", () => {
     expect(await screen.findByText(message)).toBeTruthy();
   });
 
+  it("replaces a cached session key", async () => {
+    vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
+    const onKeyImported = vi.fn();
+    render(createElement(ItemDetail, {
+      item: summary("retain_request"), tokens: "host", onAction: vi.fn(), onClose: vi.fn(), onUnauthorized: vi.fn(),
+      localKey: { key: KEY, keyId: KEY_ID }, onKeyImported,
+    }));
+    fireEvent.click(await screen.findByTestId("replace-key"));
+    expect(onKeyImported).toHaveBeenCalledWith(null);
+    expect(screen.getByTestId("key-input")).toBeTruthy();
+    expect(screen.queryByTestId("decrypt")).toBeNull();
+  });
+
+  it("drops a key import that finishes after the detail closes", async () => {
+    vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
+    let resolve: (key: CryptoKey) => void = () => {};
+    vi.mocked(crypto.importDecryptionKeyPem).mockReturnValue(new Promise((r) => { resolve = r; }));
+    const onKeyImported = vi.fn();
+    const view = render(createElement(ItemDetail, {
+      item: summary("retain_request"), tokens: "host", onAction: vi.fn(), onClose: vi.fn(), onUnauthorized: vi.fn(),
+      onKeyImported,
+    }));
+    fireEvent.change(await screen.findByTestId("key-input"), { target: { value: "PEM" } });
+    fireEvent.click(screen.getByTestId("import-key"));
+    view.unmount();
+    resolve(KEY);
+    await waitFor(() => expect(crypto.recipientKeyIdFromPem).toHaveBeenCalled());
+    await Promise.resolve();
+    expect(onKeyImported).not.toHaveBeenCalled();
+  });
+
   it("reports decryption failure", async () => {
     vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
     vi.mocked(crypto.decryptEnvelope).mockRejectedValue(new Error("tampered"));
