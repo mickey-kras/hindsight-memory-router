@@ -141,6 +141,7 @@ The factory returns an object with:
 
 - `identity: ReviewProviderId(key_wrap, name, version)` matching the envelope exactly (for native RSA: `ReviewProviderId("RSA-OAEP-SHA256")`).
 - `unwrap(wrapped_dek: bytes, envelope: Mapping[str, Any]) -> bytes`, returning a 32-byte DEK. The agent validates the envelope before it calls the provider. The agent checks the decrypted object after unwrapping.
+- For native RSA providers only, an optional `recipient_key_id() -> str` that returns the lowercase hex SHA-256 of the held key's DER SubjectPublicKeyInfo. The agent needs it for [multi-recipient items](#multi-recipient-items). Without it, those items fail.
 
 An independent package can register `my-review-provider = "my_package.review:make_provider"`.
 Enable it with `--external-provider my-review-provider`.
@@ -171,6 +172,35 @@ The router's authenticated approval and rejection audit remains unchanged.
 
 Automated tests use a simulated PKCS#11 driver and an independent mock provider.
 Confirm real PIN and touch behavior with the manual test.
+
+### Multi-recipient items
+
+When the router has `QUARANTINE_ADDITIONAL_PUBLIC_KEYS`, new items are `version: 2` envelopes with one wrap for each recipient key.
+See [multiple recipient keys](../security/quarantine.md#multiple-recipient-keys).
+Each wrap has a `key_id`, the SHA-256 of that recipient's public key.
+Any one recipient key decrypts the item:
+
+- **Review agent with PKCS#11/PIV.** The agent reads the public modulus and exponent of its token key one time and selects the matching wrap. Only the unwrap needs the PIN and touch. Run one agent for the token that is plugged in.
+- **Console with an imported PKCS8 key.** The console computes the key ID from the imported PEM and selects the matching wrap.
+- **Offline CLI.** `memory-router-decrypt-quarantine` computes the key ID from the private key on stdin.
+
+When the key is not a recipient of the item, decryption fails and approval stays disabled.
+The agent returns `422 {"error":"review_key_not_recipient"}` and records a `failed` audit event.
+The console reports that the agent's key is not a recipient. The CLI and the imported-key path show the key ID of the key that you used.
+Review tools never try other wraps and never fall back to a different key.
+
+Older review agents, consoles, and CLIs reject `version: 2` items.
+Upgrade them before you enable additional recipients on the router.
+
+### Before a key change
+
+Recipient changes apply to new items only. The router does not wrap existing items again, and there is no re-wrap tool.
+
+1. List pending and postponed items before you remove or replace a recipient key.
+2. Review, reject, or clean up those items with a key that they were wrapped to. You can also keep that private key available until the items are reviewed or expire.
+3. Then change `QUARANTINE_PUBLIC_KEY` or `QUARANTINE_ADDITIONAL_PUBLIC_KEYS` and restart the router.
+
+A newly added recipient key cannot decrypt items that the router stored before the change.
 
 Retain approval preserves the encrypted origin and target bank.
 A principal retain must have the current `memory.retain` grant of the original principal for that bank.

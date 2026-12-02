@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-from collections.abc import Awaitable
+import re
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
 from ipaddress import ip_address
 from typing import Literal, Protocol
@@ -11,10 +12,16 @@ from urllib.parse import urlsplit
 
 import httpx
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from pydantic import BaseModel, ConfigDict, StrictStr
 
-from .envelope import KEY_WRAP_TOKEN_RE, decode_public_key
+from .envelope import (
+    KEY_WRAP_TOKEN_RE,
+    MAX_QUARANTINE_RECIPIENTS,
+    RecipientWrap,
+    decode_public_key,
+    recipient_key_id,
+)
 from .errors import HttpError
 
 RSA_OAEP_KEY_WRAP = "RSA-OAEP-SHA256"
@@ -25,6 +32,9 @@ DEFAULT_SIDECAR_NAME = "https-sidecar"
 DEFAULT_SIDECAR_WRAPPED_KEY_BYTES = 512
 MAX_WRAP_RESPONSE_BYTES = 65_536
 MAX_WRAPPED_KEY_BYTES = 65_536
+ADDITIONAL_PUBLIC_KEYS_SETTING = "QUARANTINE_ADDITIONAL_PUBLIC_KEYS"
+_PEM_PUBLIC_KEY_RE = re.compile(r"-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----", re.DOTALL)
+_LIST_SEPARATOR_RE = re.compile(r"[\s,]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,23 +60,83 @@ def provider_envelope_metadata(info: WrapProviderInfo | None) -> dict[str, objec
     return {"name": info.name, "version": info.version}
 
 
+def split_public_key_list(value: str) -> tuple[str, ...]:
+    """Split a recipient list: concatenated PEM blocks, or comma/whitespace-separated
+    base64-encoded PEM entries. Literal ``\\n`` escapes are accepted like a single key."""
+    trimmed = value.strip()
+    if not trimmed:
+        return ()
+    if "BEGIN PUBLIC KEY" in trimmed:
+        text = trimmed.replace("\\n", "\n")
+        blocks = tuple(_PEM_PUBLIC_KEY_RE.findall(text))
+        if _PEM_PUBLIC_KEY_RE.sub("", text).strip(" \t\r\n,"):
+            raise ValueError(
+                f"{ADDITIONAL_PUBLIC_KEYS_SETTING} must contain only PEM public key blocks"
+            )
+        return blocks
+    return tuple(entry for entry in _LIST_SEPARATOR_RE.split(trimmed) if entry)
+
+
+def decode_recipient_public_keys(
+    public_key: str, additional_public_keys: Sequence[str] = ()
+) -> tuple[rsa.RSAPublicKey, ...]:
+    """Decode the primary key and distinct additional recipients; fail closed."""
+    keys = [decode_public_key(public_key)]
+    for index, value in enumerate(additional_public_keys, start=1):
+        keys.append(
+            decode_public_key(value, name=f"{ADDITIONAL_PUBLIC_KEYS_SETTING} entry {index}")
+        )
+    if len(keys) > MAX_QUARANTINE_RECIPIENTS:
+        raise ValueError(
+            f"quarantine recipients must not exceed {MAX_QUARANTINE_RECIPIENTS} keys "
+            f"(QUARANTINE_PUBLIC_KEY plus {ADDITIONAL_PUBLIC_KEYS_SETTING})"
+        )
+    key_ids = [recipient_key_id(key) for key in keys]
+    if len(set(key_ids)) != len(key_ids):
+        raise ValueError(f"{ADDITIONAL_PUBLIC_KEYS_SETTING} must not repeat a recipient key")
+    return tuple(keys)
+
+
+_RSA_OAEP_SHA256 = padding.OAEP(
+    mgf=padding.MGF1(hashes.SHA256()),
+    algorithm=hashes.SHA256(),
+    label=None,
+)
+
+
 class RsaOaepWrapProvider:
-    def __init__(self, public_key: str) -> None:
-        key = decode_public_key(public_key)
+    def __init__(self, public_key: str, additional_public_keys: Sequence[str] = ()) -> None:
+        keys = decode_recipient_public_keys(public_key, additional_public_keys)
+        key = keys[0]
         self._key = key
         self.key_wrap = RSA_OAEP_KEY_WRAP
         self.wrapped_key_bytes = key.key_size // 8
+        # Without additional keys the provider writes today's single-wrap v1 envelope.
+        self._recipients: tuple[tuple[str, rsa.RSAPublicKey], ...] = (
+            tuple((recipient_key_id(item), item) for item in keys) if len(keys) > 1 else ()
+        )
+
+    @property
+    def recipients(self) -> tuple[tuple[str, int], ...]:
+        """(key id, wrapped bytes) per recipient; empty in single-key mode."""
+        return tuple((key_id, key.key_size // 8) for key_id, key in self._recipients)
 
     def envelope_provider(self) -> WrapProviderInfo | None:
         return None
 
     def wrap(self, dek: bytes) -> Awaitable[bytes]:
-        algorithm = padding.OAEP(
-            mgf=padding.MGF1(hashes.SHA256()),
-            algorithm=hashes.SHA256(),
-            label=None,
+        return asyncio.to_thread(self._key.encrypt, dek, _RSA_OAEP_SHA256)
+
+    def wrap_recipients(self, dek: bytes) -> Awaitable[tuple[RecipientWrap, ...]]:
+        if not self._recipients:
+            raise RuntimeError("multi-recipient wrap requires additional recipient keys")
+        return asyncio.to_thread(self._wrap_all, dek)
+
+    def _wrap_all(self, dek: bytes) -> tuple[RecipientWrap, ...]:
+        return tuple(
+            RecipientWrap(key_id, key.encrypt(dek, _RSA_OAEP_SHA256))
+            for key_id, key in self._recipients
         )
-        return asyncio.to_thread(self._key.encrypt, dek, algorithm)
 
     def close(self) -> Awaitable[None]:
         return asyncio.sleep(0)

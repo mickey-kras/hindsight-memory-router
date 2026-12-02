@@ -31,7 +31,7 @@ There is no shared or default private key. Initial setup does not weaken quarant
 
 The data-encryption key (DEK) wrap is pluggable behind one provider interface with two transports:
 
-- `rsa-oaep` (default): the current in-process RSA-OAEP-SHA256 wrap. Envelopes do not change, and existing review tools can always decrypt them (`version: 1`, no `provider` block).
+- `rsa-oaep` (default): the current in-process RSA-OAEP-SHA256 wrap. Envelopes do not change, and existing review tools can always decrypt them (`version: 1`, no `provider` block). Optional [additional recipients](#multiple-recipient-keys) produce `version: 2` envelopes.
 - `https-sidecar`: the router POSTs the freshly generated DEK to a configured wrap sidecar. It uses `POST {url}/wrap` with request `{"dek_b64": ...}` and response `{"wrapped_key_b64": ...}`. The router stores the returned wrapped key.
 
 Provider envelopes keep `version: 1` and add an `encryption.provider` block (`{name, version}`).
@@ -91,6 +91,84 @@ Query and placeholder audit conflicts follow the existing degradation behavior.
 Any environment variable whose name begins with `QUARANTINE_PRIVATE_KEY` causes router startup to fail.
 Any `QUARANTINE*` variable containing `UNWRAP` also causes startup to fail.
 Unwrap endpoints and private-key material must never reach the router process.
+
+## Multiple recipient keys
+
+Multi-recipient wrapping is off by default.
+With only `QUARANTINE_PUBLIC_KEY`, envelopes do not change: `version: 1` with one `wrapped_key_b64`.
+
+Set `QUARANTINE_ADDITIONAL_PUBLIC_KEYS` to add independent recipients to the `rsa-oaep` provider.
+Generate each keypair separately, for example on its own hardware token. Never copy a private key between keys.
+The private key of any one recipient decrypts an item.
+
+The value is a list of public keys:
+
+- For `.env`/Compose, use base64-encoded PEM entries separated by commas or whitespace.
+- For direct injection into a non-Compose process environment, raw concatenated PEM blocks also work.
+
+Startup fails closed when an entry does not parse as an RSA public key, when a key has fewer than 2048 bits, or when a key repeats `QUARANTINE_PUBLIC_KEY` or another entry.
+The total, including `QUARANTINE_PUBLIC_KEY`, is at most 8 recipients.
+The setting requires `QUARANTINE_WRAP_PROVIDER=rsa-oaep`; `https-sidecar` startup fails when it is set.
+Error messages name the entry, never the key material.
+
+With additional recipients, the router writes `version: 2` envelopes.
+It wraps the item DEK once for each recipient, `QUARANTINE_PUBLIC_KEY` first, then the additional keys in order.
+`encryption.wrapped_keys` replaces `wrapped_key_b64`:
+
+```json
+{
+  "version": 2,
+  "quarantine_id": "q_20261201T090000000Z_0123456789abcdef",
+  "created_at": "2026-12-01T09:00:00.000Z",
+  "reason": "suspicious_content",
+  "writer_id": "main",
+  "sha256": "<64 hex>",
+  "encryption": {
+    "algorithm": "AES-256-GCM",
+    "key_wrap": "RSA-OAEP-SHA256",
+    "aad": "metadata-v1",
+    "wrapped_keys": [
+      {"key_id": "<64 hex, primary key>", "wrapped_key_b64": "<base64>"},
+      {"key_id": "<64 hex, second key>", "wrapped_key_b64": "<base64>"}
+    ],
+    "iv_b64": "<base64>",
+    "tag_b64": "<base64>"
+  },
+  "ciphertext_b64": "<base64>"
+}
+```
+
+Each `key_id` is the lowercase hex SHA-256 of the recipient's DER SubjectPublicKeyInfo.
+Compute it for a public key on the admin machine:
+
+```bash
+openssl pkey -pubin -in recipient-public.pem -outform DER | openssl dgst -sha256
+```
+
+AES-GCM AAD binds the complete `wrapped_keys` list in order.
+Version 2 envelopes are native RSA-OAEP-SHA256 only and never have a `provider` block.
+The envelope parser rejects duplicate or malformed key IDs, empty lists, more than 8 entries, and a `wrapped_key_b64` field next to `wrapped_keys`.
+
+Review tools select the wrap with the key ID of the key that they hold. They never try other wraps:
+
+- The PEM decryption routine, the offline `memory-router-decrypt-quarantine` CLI, and the console's imported-key path derive the key ID from the private key.
+- The PKCS#11 provider of the review agent derives the key ID from the public modulus and exponent of the token-held key. This lookup does not need a touch.
+- An external native RSA provider must implement `recipient_key_id()`.
+
+A key without a matching wrap fails with a clear "not a recipient" error.
+Review tools released before this change reject `version: 2` with `unsupported quarantine envelope version`.
+Upgrade the review agent, the console, and the offline CLI before you set `QUARANTINE_ADDITIONAL_PUBLIC_KEYS`.
+Approval still verifies the stored SHA-256, independent of the number of recipients.
+
+### Changing recipient keys
+
+Recipient changes apply to new items only.
+The router never wraps stored envelopes again, and there is no re-wrap tool.
+A stored item stays readable only with the keys that were recipients when the router stored it. Single-key `version: 1` items need the old `QUARANTINE_PUBLIC_KEY` private key.
+
+Before you remove or replace a recipient key, review or clean up the pending and postponed items with the old key.
+Alternatively, keep the old private key available until those items are reviewed or expire.
+Adding a recipient does not make older items readable with the new key.
 
 ## Stored state and audit history
 

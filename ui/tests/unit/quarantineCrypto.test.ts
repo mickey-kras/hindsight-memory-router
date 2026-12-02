@@ -9,6 +9,8 @@ import {
   decryptEnvelope,
   importDecryptionKeyPem,
   DecryptError,
+  recipientKeyIdFromPem,
+  validateEnvelope,
 } from "../../src/lib/quarantineCrypto";
 import type {
   DecryptedQuarantineObject,
@@ -179,5 +181,93 @@ describe("importDecryptionKeyPem", () => {
     await expect(
       importDecryptionKeyPem("-----BEGIN ENCRYPTED PRIVATE KEY-----\nAAAA\n-----END ENCRYPTED PRIVATE KEY-----"),
     ).rejects.toThrow(DecryptError);
+  });
+});
+
+describe("multi-recipient envelopes", () => {
+  const multi = fixture<EncryptedQuarantineEnvelope>("q_multi_0123456789abcdef.envelope.json");
+  const keyIds = fixture<Record<"primary" | "second" | "outsider", string>>(
+    "recipient-key-ids.json",
+  );
+  const secondPem = readFileSync(new URL("quarantine-second-private.pem", FIXTURES), "utf8");
+  const outsiderPem = readFileSync(new URL("quarantine-outsider-private.pem", FIXTURES), "utf8");
+  const copy = (): EncryptedQuarantineEnvelope =>
+    JSON.parse(JSON.stringify(multi)) as EncryptedQuarantineEnvelope;
+
+  it("derives the same SPKI SHA-256 key id as the router", async () => {
+    expect(await recipientKeyIdFromPem(privatePem)).toBe(keyIds.primary);
+    expect(await recipientKeyIdFromPem(secondPem)).toBe(keyIds.second);
+    expect(await recipientKeyIdFromPem(outsiderPem)).toBe(keyIds.outsider);
+    await expect(recipientKeyIdFromPem("not a key")).rejects.toThrow(DecryptError);
+  });
+
+  it("decrypts with each recipient's key by picking its wrap", async () => {
+    expect(multi.version).toBe(2);
+    expect(multi.encryption.wrapped_keys?.map((entry) => entry.key_id)).toEqual([
+      keyIds.primary,
+      keyIds.second,
+    ]);
+    for (const pem of [privatePem, secondPem]) {
+      const key = await importDecryptionKeyPem(pem);
+      const decrypted = await decryptEnvelope(multi, key, await recipientKeyIdFromPem(pem));
+      expect(decrypted.quarantine_id).toBe("q_multi_0123456789abcdef");
+    }
+  });
+
+  it("fails clearly when the key is not a recipient or has no key id", async () => {
+    const outsider = await importDecryptionKeyPem(outsiderPem);
+    await expect(decryptEnvelope(multi, outsider, keyIds.outsider)).rejects.toThrow(
+      "not a recipient",
+    );
+    const primary = await importDecryptionKeyPem(privatePem);
+    await expect(decryptEnvelope(multi, primary)).rejects.toThrow("recipient key id is required");
+  });
+
+  it("binds every recipient wrap into the AAD", async () => {
+    const reordered = copy();
+    reordered.encryption.wrapped_keys?.reverse();
+    const key = await importDecryptionKeyPem(privatePem);
+    await expect(decryptEnvelope(reordered, key, keyIds.primary)).rejects.toThrow(
+      "integrity check",
+    );
+  });
+
+  it.each([
+    ["empty list", (e: EncryptedQuarantineEnvelope) => { e.encryption.wrapped_keys = []; }],
+    ["duplicate key id", (e: EncryptedQuarantineEnvelope) => {
+      const first = e.encryption.wrapped_keys?.[0];
+      if (first) e.encryption.wrapped_keys = [first, first];
+    }],
+    ["uppercase key id", (e: EncryptedQuarantineEnvelope) => {
+      const first = e.encryption.wrapped_keys?.[0];
+      if (first) first.key_id = first.key_id.toUpperCase();
+    }],
+    ["extra entry field", (e: EncryptedQuarantineEnvelope) => {
+      const first = e.encryption.wrapped_keys?.[0];
+      if (first) Object.assign(first, { extra: "x" });
+    }],
+    ["single wrap alongside", (e: EncryptedQuarantineEnvelope) => {
+      e.encryption.wrapped_key_b64 = "AAAA";
+    }],
+    ["provider block", (e: EncryptedQuarantineEnvelope) => {
+      e.encryption.provider = { name: "kms", version: 1 };
+    }],
+    ["missing aad", (e: EncryptedQuarantineEnvelope) => { delete e.encryption.aad; }],
+    ["version 1 with wrapped_keys", (e: EncryptedQuarantineEnvelope) => { e.version = 1; }],
+    ["unknown version", (e: EncryptedQuarantineEnvelope) => { e.version = 3; }],
+  ])("rejects malformed recipient metadata: %s", (_name, mutate) => {
+    const tampered = copy();
+    mutate(tampered);
+    expect(() => validateEnvelope(tampered)).toThrow(DecryptError);
+  });
+
+  it("still decrypts single-key version 1 envelopes without a key id", async () => {
+    const envelope = fixture<EncryptedQuarantineEnvelope>("q_retain_0123456789abcdef.envelope.json");
+    expect(envelope.version).toBe(1);
+    const key = await importDecryptionKeyPem(privatePem);
+    expect((await decryptEnvelope(envelope, key)).quarantine_id).toBe("q_retain_0123456789abcdef");
+    expect((await decryptEnvelope(envelope, key, keyIds.outsider)).quarantine_id).toBe(
+      "q_retain_0123456789abcdef",
+    );
   });
 });

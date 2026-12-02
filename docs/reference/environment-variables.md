@@ -49,6 +49,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `HINDSIGHT_RECALL_MAX_QUERY_BYTES`         |                       `32768` | Recall query bound                                              |
 | `HINDSIGHT_RECALL_MAX_TOKENS`              |                        `8192` | Recall `max_tokens` ceiling                                     |
 | `QUARANTINE_PUBLIC_KEY`                    |                          none | Necessary for `rsa-oaep` only. The private key must stay off the router host |
+| `QUARANTINE_ADDITIONAL_PUBLIC_KEYS`        |                        unset | Optional extra `rsa-oaep` recipients. When set, new items use `version: 2` envelopes. See [multiple recipient keys](../security/quarantine.md#multiple-recipient-keys) |
 | `QUARANTINE_DATABASE_URL`                  | `sqlite:./data/quarantine.db` | SQLite or PostgreSQL quarantine database                        |
 | `QUARANTINE_MAX_POSTPONES`                 |                           `3` | Maximum review postpones                                        |
 | `QUARANTINE_MAX_ITEM_BYTES`                |                     `1048576` | Maximum encrypted item size. Must be positive                   |
@@ -86,6 +87,12 @@ Use raw multi-line PEM only for direct injection into a non-Compose process envi
 
 Generate the matching private key on a trusted admin machine.
 Never copy that private key to the router host.
+
+`QUARANTINE_ADDITIONAL_PUBLIC_KEYS` lists more `rsa-oaep` recipient public keys.
+For `.env`/Compose, use base64-encoded PEM entries separated by commas or whitespace.
+Startup fails when an entry is not an RSA public key of at least 2048 bits, when keys repeat, or when there are more than 8 recipients in total.
+It also fails when the setting is used with `QUARANTINE_WRAP_PROVIDER=https-sidecar`.
+New recipients apply to new items only.
 
 Any environment variable beginning with `QUARANTINE_PRIVATE_KEY` causes router startup to fail.
 Any `QUARANTINE*` variable containing `UNWRAP` also causes startup to fail.
