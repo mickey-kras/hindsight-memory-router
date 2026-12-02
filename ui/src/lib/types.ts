@@ -97,6 +97,16 @@ export interface DecryptedQuarantineObject {
   writer_id?: string;
   source?: string;
   payload: unknown;
+  scan_findings?: QuarantineScanFinding[];
+}
+
+// Scan finding inside the encrypted object. Excerpts are normalized matched text.
+export interface QuarantineScanFinding {
+  rule: string;
+  category: string;
+  // JSON pointer (RFC 6901) into payload; absent when the scan cannot name one field.
+  path?: string;
+  excerpts: string[];
 }
 
 export interface QuarantineBankStats {

@@ -191,6 +191,8 @@ class QuarantineStore:
             decrypted["writer_id"] = input_["writerId"]
         if input_.get("source") is not None:
             decrypted["source"] = input_["source"]
+        if input_.get("scanFindings"):
+            decrypted["scan_findings"] = input_["scanFindings"]
         return decrypted
 
     def _assert_item_size(self, input_: dict[str, Any], quarantine_id: str) -> _PreparedDecrypted:
