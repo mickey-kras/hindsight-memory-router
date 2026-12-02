@@ -207,7 +207,7 @@ class HardwareKeyService:
         stored = await self.store.consume_challenge(
             proof.challenge_id, PURPOSE_STEP_UP, session.session_ref
         )
-        if not hmac.compare_digest(stored.binding, binding.canonical()):
+        if not hmac.compare_digest(stored.binding.encode(), binding.canonical().encode()):
             _log_rejection("hardware-key-binding-mismatch")
             raise HttpError(
                 409,
@@ -292,7 +292,9 @@ class HardwareKeyService:
         audit: AuditRecord,
     ) -> StoredCredential:
         stored = await self.store.consume_challenge(proof.challenge_id, PURPOSE_REGISTER, owner)
-        if not hmac.compare_digest(stored.binding, canonical_json({"label": label})):
+        if not hmac.compare_digest(
+            stored.binding.encode(), canonical_json({"label": label}).encode()
+        ):
             raise HttpError(
                 409, "hardware_key_binding_mismatch", "the label differs from the enrollment"
             )

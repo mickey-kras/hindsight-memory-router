@@ -288,6 +288,16 @@ async def _session(service: HardwareKeyService, key: SoftKey) -> ConsoleSession:
     return session
 
 
+async def test_non_ascii_label_and_detail_bind(service: HardwareKeyService) -> None:
+    key = SoftKey()
+    reference = await enroll(service, key, label="clé-secours")
+    session = await _session(service, key)
+    binding = StepUpBinding("reject", ITEM, SHA, {"reason": "doublon équipe"})
+    options = await service.step_up_options(session, binding)
+    proof = StepUpProof(options["challenge_id"], key.assertion(options, origin=ORIGIN))
+    assert await service.verify_step_up(session, proof, binding, ITEM) == reference
+
+
 async def test_step_up_confirms_bound_action_once_and_audits(
     service: HardwareKeyService, database: Database
 ) -> None:
