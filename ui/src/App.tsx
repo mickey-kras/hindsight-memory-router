@@ -2,11 +2,27 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
   fetchStats,
+  hasScope,
   listQueue,
+  sessionExpired,
   type AdminTokens,
   type AdminSession,
 } from "./lib/api";
-import { clearTokens, loadTokens, saveTokens } from "./lib/session";
+import {
+  clearHardwareSession,
+  clearTokens,
+  loadHardwareSession,
+  loadTokens,
+  saveHardwareSession,
+  saveTokens,
+} from "./lib/session";
+import {
+  isHardwareSession,
+  probeConsoleMode,
+  signOut,
+  type ConsoleMode,
+  type HardwareSession,
+} from "./lib/hardwareKey";
 import { ConfigError, resolveUiConfig, THEME_VARS, type ResolvedUiConfig, type UiTheme } from "./lib/config";
 import type { CapacityBucket, QuarantineItemSummary, QuarantineStats } from "./lib/types";
 import { BUCKETS } from "./lib/format";
@@ -17,6 +33,8 @@ import { ItemDetail, type ImportedKey } from "./components/ItemDetail";
 import { CleanupPanel } from "./components/CleanupPanel";
 import { Banner } from "./components/Banner";
 import { BulkBar } from "./components/BulkBar";
+import { HardwareLogin } from "./components/HardwareLogin";
+import { SecurityKeysPanel } from "./components/SecurityKeysPanel";
 
 const QUEUE_PAGE_SIZE = 100;
 const EMPTY_TEXT: Record<CapacityBucket, string> = {
@@ -25,15 +43,21 @@ const EMPTY_TEXT: Record<CapacityBucket, string> = {
   security: "No security events to review.",
 };
 const HOST_UNAUTHORIZED = "401 unauthorized - sign in through the host, then refresh";
+const HARDWARE_SESSION_ENDED = "The console session ended. Sign in again with your security key.";
 
 function initialSession(config: ResolvedUiConfig | null): AdminSession | null {
   if (config === null) return null;
   if (config.auth === "host") return "host";
-  return loadTokens();
+  return loadHardwareSession() ?? loadTokens();
 }
 
 function isUnauthorized(err: unknown): boolean {
   return err instanceof ApiError && err.status === 401;
+}
+
+// Host and hardware-key sessions end on the router side; their late results are dropped.
+function isManagedSession(session: AdminSession): boolean {
+  return session === "host" || isHardwareSession(session);
 }
 
 function errorMessage(err: unknown, fallback: string): string {
@@ -42,14 +66,22 @@ function errorMessage(err: unknown, fallback: string): string {
 
 function refreshErrorMessage(err: unknown, session: AdminSession): string {
   if (isUnauthorized(err)) {
-    return session === "host" ? HOST_UNAUTHORIZED : "401 unauthorized - check the read token and its scope";
+    if (session === "host") return HOST_UNAUTHORIZED;
+    if (isHardwareSession(session)) return HARDWARE_SESSION_ENDED;
+    return "401 unauthorized - check the read token and its scope";
   }
   return errorMessage(err, "refresh failed");
 }
 
-// A host session that expired while a request was in flight must not apply its result.
+// A host or hardware-key session that expired while a request was in flight must not apply its result.
 function isStaleHostResult(session: AdminSession, epoch: number, current: number): boolean {
-  return session === "host" && epoch !== current;
+  return isManagedSession(session) && epoch !== current;
+}
+
+function footerText(session: AdminSession): string {
+  if (session === "host") return "Authentication is managed by the host.";
+  if (isHardwareSession(session)) return "Security key session in sessionStorage only; each action asks for a touch.";
+  return "Tokens in sessionStorage only.";
 }
 
 export default function App() {
@@ -78,12 +110,34 @@ export default function App() {
   const [showCleanup, setShowCleanup] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  const [consoleMode, setConsoleMode] = useState<ConsoleMode | null>(null);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  const [showKeys, setShowKeys] = useState(false);
   const hostSessionEpoch = useRef(0);
   // Bumped on each tab change so responses for the previous tab are ignored.
   const queueGeneration = useRef(0);
   // The active tab. Callbacks from an earlier render, such as a bulk action that
   // finishes after a tab change, refresh this tab and not the one they captured.
   const activeBucket = useRef<CapacityBucket>("write");
+
+  // Token consoles ask the router, without a token, whether hardware-key mode is on.
+  useEffect(() => {
+    if (host.config?.auth !== "token") return;
+    let active = true;
+    probeConsoleMode()
+      .then((mode) => {
+        if (!active) return;
+        setConsoleMode(mode);
+        if (!mode?.hardwareKeyMode) {
+          clearHardwareSession();
+          setTokens((current) => (isHardwareSession(current) ? loadTokens() : current));
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [host.config]);
 
   useEffect(() => {
     if (!host.config) return;
@@ -95,6 +149,7 @@ export default function App() {
 
   const expireHostSession = useCallback(() => {
     hostSessionEpoch.current += 1;
+    setShowKeys(false);
     setLoading(false);
     setLoadingMore(false);
     setSelected(null);
@@ -106,8 +161,16 @@ export default function App() {
     setTotal(0);
     setCounts({});
     setNotice(null);
+    if (isHardwareSession(tokens)) {
+      // The router ended the console session: go back to the security key sign-in.
+      clearHardwareSession();
+      setLoginNotice(HARDWARE_SESSION_ENDED);
+      setTokens(null);
+      setError(null);
+      return;
+    }
     setError(HOST_UNAUTHORIZED);
-  }, []);
+  }, [tokens]);
 
   const refresh = useCallback(async () => {
     if (!tokens) return;
@@ -136,7 +199,7 @@ export default function App() {
       setBulkSelected(new Set());
     } catch (err) {
       if (stale()) return;
-      if (tokens === "host" && isUnauthorized(err)) expireHostSession();
+      if (sessionExpired(tokens, err)) expireHostSession();
       setError(refreshErrorMessage(err, tokens));
     } finally {
       if (!stale()) setLoading(false);
@@ -161,7 +224,7 @@ export default function App() {
       setTotal(queue.total);
     } catch (err) {
       if (stale()) return;
-      if (tokens === "host" && isUnauthorized(err)) expireHostSession();
+      if (sessionExpired(tokens, err)) expireHostSession();
       else setError(errorMessage(err, "load more failed"));
     } finally {
       if (!stale()) setLoadingMore(false);
@@ -181,9 +244,22 @@ export default function App() {
     setTokens(next);
   };
 
+  const signedIn = (session: HardwareSession) => {
+    saveHardwareSession(session);
+    setLoginNotice(null);
+    setError(null);
+    setTokens(session);
+  };
+
   const disconnect = () => {
-    clearTokens();
+    if (isHardwareSession(tokens)) {
+      signOut(tokens).catch(() => undefined);
+      clearHardwareSession();
+    } else {
+      clearTokens();
+    }
     setTokens(null);
+    setShowKeys(false);
     setSelected(null);
     setBulkSelected(new Set());
     setLocalKey(null);
@@ -194,7 +270,7 @@ export default function App() {
 
   // Adds an optional token at the point an action needs it.
   const addToken = (scope: "review" | "cleanup", value: string) => {
-    if (!tokens || tokens === "host") return;
+    if (!tokens || tokens === "host" || isHardwareSession(tokens)) return;
     const next = { ...tokens, [scope]: value };
     saveTokens(next);
     setTokens(next);
@@ -214,7 +290,7 @@ export default function App() {
 
   const actionEpoch = hostSessionEpoch.current;
   const onAction = (message: string) => {
-    if (tokens === "host" && actionEpoch !== hostSessionEpoch.current) return;
+    if (tokens !== null && isManagedSession(tokens) && actionEpoch !== hostSessionEpoch.current) return;
     setNotice(message);
     setSelected(null);
     startRefresh();
@@ -225,7 +301,7 @@ export default function App() {
     if (failed.length > 0) setError(`failed for ${failed.length}: ${failed.join(", ")}`);
   };
 
-  const canReview = tokens === "host" || Boolean(tokens?.review);
+  const canReview = tokens !== null && hasScope(tokens, "review");
   const bulkItems = items.filter((item) => bulkSelected.has(item.quarantine_id));
 
   if (!host.config) {
@@ -233,6 +309,12 @@ export default function App() {
       <div className="mx-auto flex min-h-dvh max-w-6xl flex-col gap-4 px-3 py-4 sm:px-5 sm:py-6">
         <Banner kind="error" text={host.error ?? "invalid host configuration"} />
       </div>
+    );
+  }
+
+  if (consoleMode?.hardwareKeyMode && !isHardwareSession(tokens)) {
+    return (
+      <HardwareLogin mode={consoleMode} embed={host.config.chrome.embed} notice={loginNotice} onSignedIn={signedIn} />
     );
   }
 
@@ -252,6 +334,19 @@ export default function App() {
             </div>
           )}
           <div className="ml-auto flex items-center gap-2">
+            {consoleMode && tokens !== "host" && (
+              <button
+                onClick={() => setShowKeys((v) => !v)}
+                data-testid="security-keys-toggle"
+                className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
+                  showKeys
+                    ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
+                    : "border-zinc-700 text-zinc-300 hover:bg-zinc-800"
+                }`}
+              >
+                Security keys
+              </button>
+            )}
             <button
               onClick={() => setShowCleanup((v) => !v)}
               className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
@@ -274,7 +369,7 @@ export default function App() {
               onClick={disconnect}
               className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs text-zinc-400 hover:bg-zinc-800"
             >
-              Disconnect
+              {isHardwareSession(tokens) ? "Sign out" : "Disconnect"}
             </button>}
           </div>
         </header>
@@ -284,6 +379,14 @@ export default function App() {
       {notice && <Banner kind="ok" text={notice} onDismiss={() => setNotice(null)} />}
 
       {stats && <StatsBar stats={stats} counts={counts} active={bucket} onSelectBucket={selectBucket} />}
+
+      {showKeys && consoleMode && (
+        <SecurityKeysPanel
+          session={tokens}
+          hardwareKeyMode={consoleMode.hardwareKeyMode}
+          onUnauthorized={expireHostSession}
+        />
+      )}
 
       {showCleanup && (
         <CleanupPanel
@@ -342,7 +445,7 @@ export default function App() {
       </div>
 
       <footer className="mt-auto pt-4 text-center text-[11px] text-zinc-600">
-        {tokens === "host" ? "Authentication is managed by the host." : "Tokens in sessionStorage only."} Decryption is local (WebCrypto); the router never sees the
+        {footerText(tokens)} Decryption is local (WebCrypto); the router never sees the
         decryption key.
       </footer>
     </div>

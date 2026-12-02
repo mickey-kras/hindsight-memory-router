@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ApiError, postponeItem, rejectItem, type AdminSession } from "../lib/api";
+import { ApiError, postponeItem, rejectItem, sessionExpired, type AdminSession } from "../lib/api";
+import { HardwareKeyError, isHardwareSession } from "../lib/hardwareKey";
 import type { QuarantineItemSummary } from "../lib/types";
 import { rejectLabel } from "./itemDetailLogic";
 
@@ -16,6 +17,7 @@ interface Props {
 
 // Rejects or postpones one group of items. Approval stays per item: it needs the
 // decrypted content, and approving content nobody looked at defeats the review.
+// In hardware-key mode each item gets its own security key confirmation, in turn.
 export function BulkBar({ items, tokens, onDone, onClear, onUnauthorized }: Props) {
   const [pending, setPending] = useState<BulkAction | null>(null);
   const [busy, setBusy] = useState(false);
@@ -26,16 +28,21 @@ export function BulkBar({ items, tokens, onDone, onClear, onUnauthorized }: Prop
   const run = async (action: BulkAction) => {
     setBusy(true);
     const failed: string[] = [];
-    for (const item of items) {
+    for (const [index, item] of items.entries()) {
       try {
         if (action === "reject") await rejectItem(tokens, item.quarantine_id, item.sha256);
         else await postponeItem(tokens, item.quarantine_id, item.sha256);
       } catch (err) {
-        if (tokens === "host" && err instanceof ApiError && err.status === 401) {
+        if (sessionExpired(tokens, err)) {
           onUnauthorized();
           return;
         }
-        failed.push(err instanceof ApiError ? `${item.quarantine_id}: ${err.code}` : item.quarantine_id);
+        if (err instanceof HardwareKeyError && err.code === "hardware_key_cancelled") {
+          // A cancelled touch stops the batch; the rest stay unchanged.
+          failed.push(...items.slice(index).map((rest) => `${rest.quarantine_id}: ${err.code}`));
+          break;
+        }
+        failed.push(err instanceof ApiError || err instanceof HardwareKeyError ? `${item.quarantine_id}: ${err.code}` : item.quarantine_id);
       }
     }
     setBusy(false);
@@ -70,7 +77,10 @@ export function BulkBar({ items, tokens, onDone, onClear, onUnauthorized }: Prop
           >
             Postpone
           </button>
-          <span className="text-xs text-zinc-400">Approval stays per item, after decrypting it.</span>
+          <span className="text-xs text-zinc-400">
+            Approval stays per item, after decrypting it.
+            {isHardwareSession(tokens) && " Each item asks for its own security key touch."}
+          </span>
         </>
       ) : (
         <>

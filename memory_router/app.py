@@ -12,7 +12,7 @@ from typing import Any, Literal
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
-from . import metrics, metrics_http, probes_http
+from . import hardware_key_http, metrics, metrics_http, probes_http
 from .admin import AdminActor, QuarantineAdminService
 from .auth import (
     AuthFailureAuditor,
@@ -24,7 +24,6 @@ from .auth import (
 from .canonical import assert_json_depth
 from .config import (
     RouterSettings,
-    additional_public_keys,
     assert_auth_environment,
     assert_no_private_key_environment,
     load_configured_principal_registry,
@@ -32,19 +31,20 @@ from .config import (
     load_settings,
     secret_value,
     validate_settings,
+    webauthn_settings,
 )
 from .db import Database, PostgresDatabase, create_backend, validate_storage
 from .errors import HttpError, rate_limit_error
+from .hardware_key import HardwareKeyService, start_hardware_key_mode
 from .hindsight import HindsightGateway, HindsightGatewayError, hindsight_log_fields
 from .human_auth import HumanAuth
 from .human_auth_config import generation_for, load_human_config
 from .human_auth_store import HumanAuthStore, refresh_policy
-from .key_wrap import RsaOaepWrapProvider, SidecarWrapProvider, WrapProvider
+from .key_wrap import WrapProvider
 from .lifecycle import cleanup_result, finish_before_cancelling
 from .limits import HindsightLimitConfig, HindsightLimits
 from .logging import configure_logging, log_event
 from .maintenance import prune_events_before, sweep_expired
-from .models import WriterRegistry
 from .observability import current_request_id
 from .paths import _decode_path_segment, _raw_pathname, _route_class
 from .policy import RouterPolicy
@@ -55,10 +55,6 @@ from .principal_gate import (
     principal_token_present,
 )
 from .principals import (
-    SCOPE_MEMORY_RECALL,
-    SCOPE_MEMORY_REFLECT,
-    SCOPE_MEMORY_RETAIN,
-    PrincipalRegistry,
     PrincipalResolver,
     PrincipalSession,
     scope_limit_operation,
@@ -80,6 +76,8 @@ from .request_dispatch import (
 )
 from .request_outcomes import RejectionResponse, RequestOutcomeMiddleware, request_outcome
 from .review_repository import REVIEW_STALE_SECONDS, recover_interrupted
+from .runtime_helpers import build_wrap_provider as _build_wrap_provider
+from .runtime_helpers import capacity_principals
 from .scan_executor import (
     WAIT_FOR_SCAN_CAPACITY,
     shutdown_scan_executor_async,
@@ -113,46 +111,11 @@ def _require_runtime[T](value: T | None, component: str) -> T:
     return value
 
 
-def _build_wrap_provider(settings: RouterSettings) -> WrapProvider | None:
-    if settings.quarantine_wrap_provider == "https-sidecar":
-        return SidecarWrapProvider(
-            settings.quarantine_wrap_sidecar_url,
-            secret_value(settings.quarantine_wrap_sidecar_token),
-            settings.quarantine_wrap_sidecar_timeout_ms,
-            settings.quarantine_wrap_sidecar_name,
-            settings.quarantine_wrap_sidecar_version,
-            settings.quarantine_wrap_sidecar_wrapped_key_bytes,
-        )
-    additional = additional_public_keys(settings)
-    if additional:
-        return RsaOaepWrapProvider(settings.quarantine_public_key, additional)
-    # Without additional recipients the store builds today's single-key provider.
-    return None
-
-
 def _assert_json_depth(value: Any) -> None:
     try:
         assert_json_depth(value, max_depth=_MAX_JSON_DEPTH)
     except ValueError as exc:
         raise HttpError(400, "json_too_deep", "JSON nesting depth exceeds limit") from exc
-
-
-_READ_SCOPES = frozenset({SCOPE_MEMORY_RECALL, SCOPE_MEMORY_REFLECT})
-
-
-def capacity_principals(
-    principals: PrincipalRegistry | None, writers: WriterRegistry
-) -> tuple[int, int]:
-    """Principals that can retain and that can read, for the automatic capacity split."""
-    if principals is None:
-        return len(writers.writers), len(writers.writers)
-    scopes = {
-        principal_id: {scope for grant in principal.grants for scope in grant.scopes}
-        for principal_id, principal in principals.principals.items()
-    }
-    retain = sum(SCOPE_MEMORY_RETAIN in granted for granted in scopes.values())
-    read = sum(bool(granted & _READ_SCOPES) for granted in scopes.values())
-    return retain, read
 
 
 class Runtime:
@@ -175,6 +138,7 @@ class Runtime:
         self.settings: RouterSettings | None = None
         self.principal_resolver: PrincipalResolver | None = None
         self.human_auth: HumanAuth | None = None
+        self.hardware_key: HardwareKeyService | None = None
         self._lifecycle_lock = asyncio.Lock()
         if settings is None:
             self._apply_request_settings(RouterSettings.model_construct())
@@ -235,6 +199,9 @@ class Runtime:
         self.repository = QuarantineRepository(self.database)
         await validate_storage(self.database, database_url)
         await recover_interrupted(self.repository, iso_now(), self.review_stale_seconds)
+        self.hardware_key = await start_hardware_key_mode(
+            self.database, webauthn_settings(settings)
+        )
         self.quarantine_limiter = backend.rate_limiter
         self.admin_limiter = backend.create_limiter()
         self.auth_limiter = backend.create_limiter()
@@ -356,6 +323,7 @@ class Runtime:
             self.admin = None
             self.auditor = None
             self.human_auth = None
+            self.hardware_key = None
 
     @staticmethod
     async def _stop_sweeper(sweeper: asyncio.Task[None]) -> None:
@@ -544,11 +512,17 @@ async def _json_body(
     content_length = request.headers.get("content-length")
     if content_length and content_length.isdigit() and int(content_length) > body_limit:
         raise HttpError(413, "payload_too_large", "payload too large")
-    body = bytearray()
-    async for chunk in request.stream():
-        body.extend(chunk)
-        if len(body) > body_limit:
-            raise HttpError(413, "payload_too_large", "payload too large")
+    # The hardware-key admin gate reads the body before the admin handler does.
+    cached: bytes | None = getattr(request.state, "memory_router_body", None)
+    body = bytearray(cached or b"")
+    if cached is None:
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > body_limit:
+                raise HttpError(413, "payload_too_large", "payload too large")
+        request.state.memory_router_body = bytes(body)
+    elif len(body) > body_limit:
+        raise HttpError(413, "payload_too_large", "payload too large")
     if not body:
         return EMPTY_BODY if empty_as_none else {}
     try:
@@ -942,22 +916,44 @@ async def _principal_admin_response(request: Request, pathname: str, method: str
     return await principal_admin_metadata_response(request, pathname, method, deps)
 
 
+def _console_deps(service: HardwareKeyService) -> hardware_key_http.ConsoleDeps:
+    return hardware_key_http.ConsoleDeps(
+        service=service,
+        repository=_require_runtime(runtime.repository, "repository"),
+        auditor=_require_runtime(runtime.auditor, _AUTH_AUDITOR_COMPONENT),
+        json_body=_json_body,
+        admin_auth=_admin_auth,
+        admin_rate=_admin_rate,
+        auth_failure_rate=_auth_failure_rate,
+    )
+
+
 async def _dispatch_admin(request: Request, pathname: str, method: str) -> Response | None:
     if not pathname.startswith("/admin/"):
         return None
-    authorization = request.headers.get("authorization")
-    scope = _scope(method, pathname)
-    if not admin_authorized(authorization, scope, runtime.admin_tokens):
-        if runtime.principal_resolver is not None and principal_token_present(authorization):
-            return await _principal_admin_response(request, pathname, method)
-        if not await _admin_auth(request, scope):
-            return JSONResponse(_AUTHENTICATION_REQUIRED, status_code=401)
-    token_scope = admin_token_scope(authorization, scope, runtime.admin_tokens)
-    if token_scope is None:
-        raise RuntimeError("admin request authorized without a matching admin token slot")
-    await _admin_rate(method)
+    token_scope: str | None = None
+    if runtime.hardware_key is not None and runtime.hardware_key.mode:
+        # Hardware-key mode: no admin or principal bearer token reaches the admin service.
+        gate = await hardware_key_http.admin_gate(
+            request, pathname, method, _console_deps(runtime.hardware_key)
+        )
+        if isinstance(gate, Response):
+            return gate
+        actor = gate
+    else:
+        authorization = request.headers.get("authorization")
+        scope = _scope(method, pathname)
+        if not admin_authorized(authorization, scope, runtime.admin_tokens):
+            if runtime.principal_resolver is not None and principal_token_present(authorization):
+                return await _principal_admin_response(request, pathname, method)
+            if not await _admin_auth(request, scope):
+                return JSONResponse(_AUTHENTICATION_REQUIRED, status_code=401)
+        token_scope = admin_token_scope(authorization, scope, runtime.admin_tokens)
+        if token_scope is None:
+            raise RuntimeError("admin request authorized without a matching admin token slot")
+        await _admin_rate(method)
+        actor = AdminActor(token_scope=token_scope)
     admin = _require_runtime(runtime.admin, "admin service")
-    actor = AdminActor(token_scope=token_scope)
     response = await _authorized_admin_response(request, admin, pathname, method, actor)
     if token_scope == "legacy":  # noqa: S105  # nosec B105 - token scope label, not a credential
         response.headers["Deprecation"] = "true"
@@ -996,6 +992,12 @@ async def dispatch(path: str, request: Request) -> Response:
                 {"error": "not_found"}, status_code=404, headers={"Cache-Control": "no-store"}
             )
         return await runtime.human_auth.dispatch(request, pathname[len("/auth/human/") :])
+    if pathname.startswith(hardware_key_http.CONSOLE_PREFIX) and runtime.hardware_key is not None:
+        return await hardware_key_http.console_response(
+            request,
+            pathname[len(hardware_key_http.CONSOLE_PREFIX) :],
+            _console_deps(runtime.hardware_key),
+        )
     admin_response = await _dispatch_admin(request, pathname, method)
     if admin_response is not None:
         return admin_response

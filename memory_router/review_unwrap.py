@@ -65,6 +65,13 @@ class ReviewProviderRegistry:
             self._providers[identity] = provider
 
     def decrypt(self, value: Any) -> dict[str, Any]:
+        return self.decrypt_with_key_id(value)[0]
+
+    def decrypt_with_key_id(self, value: Any) -> tuple[dict[str, Any], str | None]:
+        """Decrypt, and return the recipient key id that selected the wrap.
+
+        The key id is None for version 1 envelopes, which carry a single wrap.
+        """
         envelope = parse_envelope(value)
         encryption = envelope["encryption"]
         provider_info = encryption.get("provider")
@@ -76,11 +83,18 @@ class ReviewProviderRegistry:
         provider = self._providers.get(identity)
         if provider is None:
             raise ValueError("no matching review unwrap provider")
-        wrapped = wrapped_key_for(encryption, _recipient_key_id_source(provider))
+        selected: list[str] = []
+        source = _recipient_key_id_source(provider)
+
+        def key_id() -> str:
+            selected.append(source())
+            return selected[-1]
+
+        wrapped = wrapped_key_for(encryption, key_id)
         dek = provider.unwrap(wrapped, envelope)
         if not isinstance(dek, bytes) or len(dek) != 32:
             raise ValueError("invalid decrypted quarantine key length")
-        return decrypt_unwrapped_envelope(envelope, dek)
+        return decrypt_unwrapped_envelope(envelope, dek), (selected[-1] if selected else None)
 
 
 def _recipient_key_id_source(provider: ReviewUnwrapProvider) -> Callable[[], str]:

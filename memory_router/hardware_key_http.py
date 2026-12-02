@@ -1,0 +1,395 @@
+"""HTTP surface of the hardware-key console mode: /auth/console/* and the /admin/* gate."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse
+
+from .admin import AdminActor, log_admin_action
+from .auth import AuthFailureAuditor
+from .envelope import QUARANTINE_ID_RE, RECIPIENT_KEY_ID_RE
+from .errors import HttpError
+from .hardware_key import (
+    HardwareKeyService,
+    StepUpBinding,
+    StepUpProof,
+    parse_step_up,
+    validate_label,
+)
+from .hardware_key_store import (
+    CLEANUP_AUDIT_ID,
+    CREDENTIAL_AUDIT_ID,
+    AuditRecord,
+    ConsoleSession,
+    StoredCredential,
+)
+from .paths import _decode_path_segment
+from .repository import QuarantineRepository
+from .request_outcomes import RejectionResponse
+from .timestamps import iso_format, iso_now
+
+CONSOLE_PREFIX = "/auth/console/"
+ITEM_ACTIONS = frozenset({"approve", "reject", "postpone", "reconcile", "revoke"})
+STEP_UP_ACTIONS = ITEM_ACTIONS | {"cleanup", "enroll_key", "remove_key"}
+_ITEM_ACTION_PATH = re.compile(
+    r"/admin/quarantine/items/([^/]+)/(approve|reject|postpone|reconcile|revoke)"
+)
+_REMOVE_PATH = re.compile(r"credentials/([0-9a-f]{64})/remove")
+_NO_STORE = {"Cache-Control": "no-store"}
+_SESSION_REQUIRED = {
+    "error": "hardware_key_session_required",
+    "message": "hardware-key mode is on: sign in to the console with an enrolled security key; "
+    "admin and principal bearer tokens are not accepted on admin routes",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ConsoleDeps:
+    service: HardwareKeyService
+    repository: QuarantineRepository
+    auditor: AuthFailureAuditor
+    json_body: Callable[[Request], Awaitable[Any]]
+    admin_auth: Callable[[Request, str], Awaitable[bool]]
+    admin_rate: Callable[[str], Awaitable[None]]
+    auth_failure_rate: Callable[[str], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class _Caller:
+    """Who calls an enrollment route: a console session (mode on) or an admin token (mode off)."""
+
+    session: ConsoleSession | None
+    owner: str
+    actor: str
+    token_scope: str | None = None
+
+
+def _json(content: dict[str, Any], status_code: int = 200) -> JSONResponse:
+    return JSONResponse(content, status_code=status_code, headers=_NO_STORE)
+
+
+def _mode_off() -> HttpError:
+    return HttpError(409, "hardware_key_mode_off", "hardware-key mode is off")
+
+
+def _expires_at(milliseconds: int) -> str:
+    return iso_format(datetime.fromtimestamp(milliseconds / 1000, UTC))
+
+
+def _credential_view(credential: StoredCredential) -> dict[str, Any]:
+    return {
+        "credential": credential.credential_ref,
+        "label": credential.label,
+        "created_at": credential.created_at,
+        "last_used_at": credential.last_used_at,
+    }
+
+
+async def _object_body(request: Request, deps: ConsoleDeps) -> dict[str, Any]:
+    body = await deps.json_body(request)
+    if not isinstance(body, dict):
+        raise HttpError(400, "invalid_request", "request body must be an object")
+    return body
+
+
+async def _session(request: Request, deps: ConsoleDeps) -> ConsoleSession | None:
+    session = await deps.service.store.authenticate(request.headers.get("authorization"))
+    if session is None:
+        deps.auditor.log_failure("admin", reason="hardware-key-session-required")
+        await deps.auth_failure_rate("admin")
+    return session
+
+
+def _session_required() -> Response:
+    return RejectionResponse(
+        _SESSION_REQUIRED,
+        status_code=401,
+        error_code="hardware_key_session_required",
+        headers=_NO_STORE,
+    )
+
+
+async def _caller(request: Request, deps: ConsoleDeps, scope: str) -> _Caller | Response:
+    if deps.service.mode:
+        session = await _session(request, deps)
+        if session is None:
+            return _session_required()
+        await deps.admin_rate(request.method)
+        return _Caller(
+            session, session.session_ref, f"hardware_key_session:{session.credential_ref}"
+        )
+    # Mode off: the review-scope admin token bootstraps enrollment.
+    if not await deps.admin_auth(request, scope):
+        return RejectionResponse(
+            {"error": "unauthorized", "message": "authentication required"},
+            status_code=401,
+            error_code="unauthorized",
+        )
+    await deps.admin_rate(request.method)
+    return _Caller(None, f"admin_token:{scope}", f"admin_token:{scope}", scope)
+
+
+async def console_response(request: Request, operation: str, deps: ConsoleDeps) -> Response:
+    method = request.method
+    if method == "GET" and operation == "mode":
+        return _json(
+            {
+                "hardware_key_mode": deps.service.mode,
+                "postpone_step_up": deps.service.mode and deps.service.settings.postpone_step_up,
+            }
+        )
+    if method == "POST" and operation in {"login/options", "login", "logout", "step-up/options"}:
+        if not deps.service.mode:
+            raise _mode_off()
+        return await _session_operation(request, operation, deps)
+    if operation == "credentials" and method in {"GET", "POST"}:
+        return await _credentials(request, deps)
+    if method == "POST" and operation == "credentials/options":
+        return await _registration_options(request, deps)
+    removal = _REMOVE_PATH.fullmatch(operation)
+    if method == "POST" and removal is not None:
+        return await _remove_credential(request, removal.group(1), deps)
+    raise HttpError(404, "not_found", "not found")
+
+
+async def _session_operation(request: Request, operation: str, deps: ConsoleDeps) -> Response:
+    if operation == "login/options":
+        return _json(await deps.service.login_options())
+    if operation == "login":
+        proof = parse_step_up(await _object_body(request, deps))
+        try:
+            issued = await deps.service.login(proof)
+        except HttpError as error:
+            if error.status == 401:
+                deps.auditor.log_failure("admin", reason="hardware-key-assertion-invalid")
+                await deps.auth_failure_rate("admin")
+                await deps.auditor.persist("admin", "admin")
+            raise
+        return _json(
+            {
+                "token": issued.token,
+                "expires_at": _expires_at(issued.session.expires_at_ms),
+                "credential": issued.session.credential_ref,
+            }
+        )
+    session = await _session(request, deps)
+    if session is None:
+        return _session_required()
+    await deps.admin_rate("POST")
+    if operation == "logout":
+        await deps.service.store.revoke_session(session.session_ref)
+        return _json({"signed_out": True})
+    binding = await requested_binding(await _object_body(request, deps), deps)
+    return _json(await deps.service.step_up_options(session, binding))
+
+
+async def _credentials(request: Request, deps: ConsoleDeps) -> Response:
+    caller = await _caller(request, deps, "read" if request.method == "GET" else "review")
+    if isinstance(caller, Response):
+        return caller
+    if request.method == "GET":
+        credentials = await deps.service.store.credentials()
+        return _json(
+            {
+                "credentials": [_credential_view(item) for item in credentials],
+                "hardware_key_mode": deps.service.mode,
+            }
+        )
+    body = await _object_body(request, deps)
+    label = validate_label(body.get("label"))
+    proof = parse_step_up({key: body.get(key) for key in ("challenge_id", "credential")})
+    audit = AuditRecord(CREDENTIAL_AUDIT_ID, "credential_enrolled", {}, caller.actor)
+    if caller.session is not None:
+        new_id = proof.credential.get("rawId")
+        if not isinstance(new_id, str):
+            raise HttpError(400, "hardware_key_registration_invalid", "credential rawId is missing")
+        binding = StepUpBinding("enroll_key", detail={"credential_id": new_id})
+        confirmed = await _confirm(caller.session, body, binding, CREDENTIAL_AUDIT_ID, deps)
+        audit = AuditRecord(
+            CREDENTIAL_AUDIT_ID,
+            "credential_enrolled",
+            {"confirmed_by": confirmed},
+            f"hardware_key:{confirmed}",
+        )
+    credential = await deps.service.register(proof, label, caller.owner, audit)
+    log_admin_action("enroll_key", _admin_actor(caller, audit))
+    return _json({"enrolled": True, **_credential_view(credential)}, status_code=201)
+
+
+async def _registration_options(request: Request, deps: ConsoleDeps) -> Response:
+    caller = await _caller(request, deps, "review")
+    if isinstance(caller, Response):
+        return caller
+    label = validate_label((await _object_body(request, deps)).get("label"))
+    return _json(await deps.service.registration_options(label, caller.owner))
+
+
+async def _remove_credential(request: Request, reference: str, deps: ConsoleDeps) -> Response:
+    caller = await _caller(request, deps, "review")
+    if isinstance(caller, Response):
+        return caller
+    details: dict[str, Any] = {"credential": reference}
+    actor = caller.actor
+    if caller.session is not None:
+        binding = StepUpBinding("remove_key", detail={"credential": reference})
+        body = await _object_body(request, deps)
+        confirmed = await _confirm(caller.session, body, binding, CREDENTIAL_AUDIT_ID, deps)
+        details["confirmed_by"] = confirmed
+        actor = f"hardware_key:{confirmed}"
+    audit = AuditRecord(CREDENTIAL_AUDIT_ID, "credential_removed", details, actor)
+    await deps.service.store.remove_credential(reference, iso_now(), audit)
+    log_admin_action("remove_key", _admin_actor(caller, audit))
+    return _json({"removed": True, "credential": reference})
+
+
+def _admin_actor(caller: _Caller, audit: AuditRecord) -> AdminActor:
+    confirmed = audit.details.get("confirmed_by")
+    if isinstance(confirmed, str):
+        return AdminActor(credential_ref=confirmed, step_up=True)
+    return AdminActor(token_scope=caller.token_scope)
+
+
+async def _confirm(
+    session: ConsoleSession,
+    body: dict[str, Any],
+    binding: StepUpBinding,
+    audit_target: str,
+    deps: ConsoleDeps,
+    audit_details: dict[str, Any] | None = None,
+) -> str:
+    proof: StepUpProof = parse_step_up(body.get("step_up"))
+    return await deps.service.verify_step_up(session, proof, binding, audit_target, audit_details)
+
+
+def _string(value: Any, name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise HttpError(400, "invalid_request", f"{name} must be a non-empty string")
+    return value
+
+
+async def _item_binding(
+    deps: ConsoleDeps, action: str, quarantine_id: str, detail: dict[str, Any]
+) -> tuple[StepUpBinding, dict[str, Any]]:
+    if not QUARANTINE_ID_RE.fullmatch(quarantine_id):
+        raise HttpError(400, "invalid_quarantine_id", "invalid quarantine_id")
+    item = await deps.repository.get(quarantine_id)
+    if item is None:
+        raise HttpError(404, "quarantine_not_found", "quarantine item not found")
+    return StepUpBinding(action, quarantine_id, str(item["sha256"]), detail), item
+
+
+def _reconcile_detail(reconcile_action: Any, decision: Any) -> dict[str, Any]:
+    return {"reconcile_action": reconcile_action, "decision": decision}
+
+
+def _cleanup_detail(body: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "scope": body.get("scope", "pending"),
+        "reasons": body.get("reasons"),
+        "older_than": body.get("older_than"),
+        "expected_count": body.get("expected_count"),
+    }
+
+
+async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBinding:
+    """The binding a console asks to confirm; item actions must name the digest they saw."""
+    action = body.get("action")
+    if not isinstance(action, str) or action not in STEP_UP_ACTIONS:
+        raise HttpError(400, "invalid_request", "action is not a step-up action")
+    if action == "cleanup":
+        return StepUpBinding("cleanup", detail=_cleanup_detail(body.get("cleanup") or {}))
+    if action == "enroll_key":
+        return StepUpBinding(
+            action, detail={"credential_id": _string(body.get("credential_id"), "credential_id")}
+        )
+    if action == "remove_key":
+        reference = _string(body.get("credential"), "credential")
+        return StepUpBinding(action, detail={"credential": reference})
+    quarantine_id = _string(body.get("quarantine_id"), "quarantine_id")
+    expected = _string(body.get("expected_sha256"), "expected_sha256")
+    detail = (
+        _reconcile_detail(body.get("reconcile_action"), body.get("decision"))
+        if action == "reconcile"
+        else {}
+    )
+    binding, _ = await _item_binding(deps, action, quarantine_id, detail)
+    if binding.sha256 != expected:
+        raise HttpError(
+            409, "quarantine_review_changed", "quarantine item changed before confirmation"
+        )
+    return binding
+
+
+def _decrypt_key_id(body: dict[str, Any], item: dict[str, Any]) -> str | None:
+    """Validate the recipient key id the console says it decrypted with."""
+    key_id = body.get("key_id")
+    if key_id is None:
+        return None
+    if not isinstance(key_id, str) or not RECIPIENT_KEY_ID_RE.fullmatch(key_id):
+        raise HttpError(400, "invalid_recipient_key_id", "key_id must be a lowercase SHA-256 hex")
+    encrypted = item.get("encrypted")
+    encryption = encrypted.get("encryption") if isinstance(encrypted, dict) else None
+    wraps = encryption.get("wrapped_keys") if isinstance(encryption, dict) else None
+    if not isinstance(wraps, list) or not any(
+        isinstance(entry, dict) and entry.get("key_id") == key_id for entry in wraps
+    ):
+        raise HttpError(
+            409,
+            "recipient_key_mismatch",
+            "key_id is not a recipient of this quarantine item's envelope",
+        )
+    return key_id
+
+
+async def _admin_step_up(
+    request: Request, pathname: str, method: str, session: ConsoleSession, deps: ConsoleDeps
+) -> AdminActor | None:
+    if method != "POST":
+        return None
+    if pathname == "/admin/quarantine/cleanup":
+        body = await _object_body(request, deps)
+        if body.get("dry_run") is not False:
+            return None
+        binding = StepUpBinding("cleanup", detail=_cleanup_detail(body))
+        reference = await _confirm(session, body, binding, CLEANUP_AUDIT_ID, deps)
+        return AdminActor(credential_ref=reference, step_up=True)
+    match = _ITEM_ACTION_PATH.fullmatch(pathname)
+    if match is None or not deps.service.needs_step_up(match.group(2)):
+        return None
+    action = match.group(2)
+    body = await _object_body(request, deps)
+    detail = (
+        _reconcile_detail(body.get("action"), body.get("decision")) if action == "reconcile" else {}
+    )
+    quarantine_id = _decode_path_segment(match.group(1))
+    binding, item = await _item_binding(deps, action, quarantine_id, detail)
+    key_id = _decrypt_key_id(body, item) if action == "approve" else None
+    audit_details = {"decrypt_key_id": key_id} if key_id else None
+    reference = await _confirm(session, body, binding, quarantine_id, deps, audit_details)
+    return AdminActor(
+        credential_ref=reference,
+        step_up=True,
+        decrypt_key_id=key_id,
+        confirmed_sha256=binding.sha256,
+    )
+
+
+async def admin_gate(
+    request: Request, pathname: str, method: str, deps: ConsoleDeps
+) -> AdminActor | Response:
+    """With the mode on, /admin/* takes a console session and a fresh assertion per action."""
+    session = await _session(request, deps)
+    if session is None:
+        return _session_required()
+    await deps.admin_rate(method)
+    try:
+        confirmed = await _admin_step_up(request, pathname, method, session, deps)
+    except ValueError as exc:
+        raise HttpError(400, "invalid_request", "step-up binding values must be JSON") from exc
+    return confirmed or AdminActor(credential_ref=session.credential_ref)
