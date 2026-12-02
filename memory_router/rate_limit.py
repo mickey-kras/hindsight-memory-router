@@ -295,7 +295,8 @@ class InMemoryConcurrencyLimiter:
         *,
         wait: bool = False,
     ) -> T:
-        async def try_acquire() -> bool:
+        # Async to match the queue contract shared with the database limiter.
+        async def try_acquire() -> bool:  # NOSONAR
             active = self.active.get(bucket, 0)
             if active >= maximum:
                 return False
