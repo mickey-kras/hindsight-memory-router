@@ -90,6 +90,15 @@ export interface QuarantineItemResponse {
   encrypted: EncryptedQuarantineEnvelope;
 }
 
+// A scan finding stored inside the encrypted object. Excerpts come from normalized text.
+export interface QuarantineScanFinding {
+  rule: string;
+  category: string;
+  // RFC 6901 pointer into payload, when the scanner knows the field.
+  path?: string;
+  excerpts: string[];
+}
+
 export interface DecryptedQuarantineObject {
   quarantine_id: string;
   created_at: string;
@@ -97,6 +106,7 @@ export interface DecryptedQuarantineObject {
   writer_id?: string;
   source?: string;
   payload: unknown;
+  scan_findings?: QuarantineScanFinding[];
 }
 
 export interface QuarantineBankStats {

@@ -23,6 +23,7 @@ import {
 import { Banner } from "./Banner";
 import { CopyId } from "./QueueView";
 import { TokenPrompt } from "./TokenPrompt";
+import { DecryptedView } from "./DecryptedView";
 import {
   actionHint,
   approveLabel,
@@ -33,8 +34,6 @@ import {
   confirmPrompt,
   decryptItem,
   executeAction,
-  extractJoinedText,
-  extractOrderedPayload,
   needsReviewAgent,
   rejectLabel,
   reviewTokenTitle,
@@ -204,11 +203,8 @@ export function ItemDetail({
   const canApprove = canFinalize && record.kind === "retain_request";
   const canReject = canFinalize && record.kind === "recalled_memory";
   const canReview = record.status === "pending" || record.status === "postponed";
-  const reviewOnly = record.kind === "blocked_content";
   const supportsApproval = ["retain_request", "recalled_memory", "blocked_content"].includes(record.kind);
   const explanation = kindExplanation(record.kind);
-  const joinedText = extractJoinedText(decrypted);
-  const orderedPayload = extractOrderedPayload(decrypted);
   const canReconcile = record.status === "review_side_effect_started";
   const needsAgent = detail ? needsReviewAgent(detail, useAgent) : useAgent;
   const authorized = tokens === "host" || Boolean(tokens.review);
@@ -252,13 +248,7 @@ export function ItemDetail({
       {decryptError && <Banner kind="error" text={decryptError} onDismiss={() => setDecryptError(null)} />}
 
       {decrypted && (
-        <DecryptedView
-          decryptedWith={decryptedWith}
-          reviewOnly={reviewOnly}
-          orderedPayload={orderedPayload}
-          joinedText={joinedText}
-          decrypted={decrypted}
-        />
+        <DecryptedView decryptedWith={decryptedWith} record={record} decrypted={decrypted} />
       )}
 
       {canReconcile && (
@@ -463,46 +453,6 @@ export function ConfirmBar({ pendingAction, kind, busy, onConfirm, onCancel }: C
       >
         Cancel
       </button>
-    </div>
-  );
-}
-
-interface DecryptedViewProps {
-  readonly decryptedWith?: DecryptPath | null;
-  readonly reviewOnly: boolean;
-  readonly orderedPayload: string | null;
-  readonly joinedText: string | null;
-  readonly decrypted: DecryptedQuarantineObject;
-}
-
-export function DecryptedView({ decryptedWith = null, reviewOnly, orderedPayload, joinedText, decrypted }: DecryptedViewProps) {
-  return (
-    <div className="rounded-lg border border-emerald-500/30 bg-zinc-950 p-3">
-      <div className="mb-2 text-xs font-medium text-emerald-300" data-testid="decrypted-with">
-        {decryptedWith ? `Decrypted with ${decryptedWith}` : "Decrypted locally"} - digest verified against the stored envelope
-      </div>
-      {reviewOnly && orderedPayload !== null && (
-        <div className="mb-3">
-          <h3 className="mb-1 text-xs font-medium text-emerald-300">Original field order under review</h3>
-          <pre data-testid="ordered-payload" className="mono max-h-80 overflow-auto whitespace-pre-wrap break-words text-xs text-zinc-200">
-            {orderedPayload}
-          </pre>
-        </div>
-      )}
-      {reviewOnly && joinedText !== null && (
-        <div className="mb-3">
-          <h3 className="mb-1 text-xs font-medium text-zinc-300">Joined text under review</h3>
-          <pre data-testid="joined-text" className="mono max-h-80 overflow-auto whitespace-pre-wrap break-words text-xs text-zinc-200">
-            {joinedText}
-          </pre>
-        </div>
-      )}
-      <pre
-        data-testid="payload"
-        className="mono max-h-80 overflow-auto whitespace-pre-wrap break-words text-xs text-zinc-200"
-      >
-        {JSON.stringify(decrypted, null, 2)}
-      </pre>
     </div>
   );
 }

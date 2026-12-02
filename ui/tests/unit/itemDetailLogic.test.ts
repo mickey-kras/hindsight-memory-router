@@ -188,14 +188,13 @@ describe("decryptItem", () => {
 
 describe("payload extraction", () => {
   it.each([
-    [null, null, null],
-    [decryptedWith("text"), null, null],
-    [decryptedWith(null), null, null],
-    [decryptedWith({}), null, null],
-    [decryptedWith({ joined_text: 1, ordered_payload_json: 2 }), null, null],
-    [decryptedWith({ joined_text: "a b", ordered_payload_json: "{}" }), "a b", "{}"],
-  ])("extracts review fields from %j", (decrypted, joined, ordered) => {
-    expect(logic.extractJoinedText(decrypted)).toBe(joined);
+    [null, null],
+    [decryptedWith("text"), null],
+    [decryptedWith(null), null],
+    [decryptedWith({}), null],
+    [decryptedWith({ ordered_payload_json: 2 }), null],
+    [decryptedWith({ ordered_payload_json: "{}" }), "{}"],
+  ])("extracts the ordered payload from %j", (decrypted, ordered) => {
     expect(logic.extractOrderedPayload(decrypted)).toBe(ordered);
   });
 });
