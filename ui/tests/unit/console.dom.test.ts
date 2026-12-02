@@ -315,6 +315,42 @@ describe("App", () => {
     expect(await screen.findByText("unavailable: busy")).toBeTruthy();
   });
 
+  it("ignores queue responses for the previous tab and resets its filters", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    const lateRefresh = deferred<QuarantineQueueResponse>();
+    const lateMore = deferred<QuarantineQueueResponse>();
+    const writes: Array<() => Promise<QuarantineQueueResponse>> = [
+      () => Promise.resolve(queue([item("q_w1")], 3)),
+      () => lateMore.promise,
+      () => Promise.resolve(queue([item("q_w1")], 3)),
+      () => lateRefresh.promise,
+    ];
+    const read = queue([item("q_r1", { kind: "recalled_memory", reason: "recalled_suspicious_memory" })]);
+    vi.mocked(api.listQueue).mockImplementation((_tokens, limit, _offset, bucket) => {
+      if (bucket === "read" && limit !== 1) return Promise.resolve(read);
+      if (bucket !== "write" || limit === 1) return Promise.resolve(queue([]));
+      return writes.shift()?.() ?? Promise.resolve(queue([item("q_w1")], 3));
+    });
+    render(createElement(App));
+    fireEvent.click(await screen.findByTestId("row-q_w1"));
+    fireEvent.change(screen.getByLabelText("filter by kind"), { target: { value: "retain_request" } });
+    fireEvent.click(screen.getByTestId("load-more"));
+    fireEvent.click(screen.getByTestId("tab-read"));
+    expect(await screen.findByTestId("row-q_r1")).toBeTruthy();
+    expect(screen.queryByTestId("item-detail")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("tab-write"));
+    expect(await screen.findByTestId("row-q_w1")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("refresh"));
+    fireEvent.click(screen.getByTestId("tab-read"));
+    expect(await screen.findByTestId("row-q_r1")).toBeTruthy();
+    lateMore.resolve(queue([item("q_w2")], 3));
+    lateRefresh.resolve(queue([item("q_w3")], 1));
+    await waitFor(() => expect(screen.queryByTestId("row-q_w2")).toBeNull());
+    expect(screen.queryByTestId("row-q_w3")).toBeNull();
+    expect(screen.getByTestId("row-q_r1")).toBeTruthy();
+  });
+
   it("expires a host session on a 401 while loading more", async () => {
     host[CONFIG_KEY] = { auth: "host" };
     writeList(

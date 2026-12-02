@@ -79,6 +79,8 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const hostSessionEpoch = useRef(0);
+  // Bumped on each tab change so responses for the previous tab are ignored.
+  const queueGeneration = useRef(0);
 
   useEffect(() => {
     if (!host.config) return;
@@ -107,6 +109,8 @@ export default function App() {
   const refresh = useCallback(async () => {
     if (!tokens) return;
     const epoch = hostSessionEpoch.current;
+    const generation = queueGeneration.current;
+    const stale = () => generation !== queueGeneration.current || isStaleHostResult(tokens, epoch, hostSessionEpoch.current);
     setLoading(true);
     setError(null);
     try {
@@ -116,7 +120,7 @@ export default function App() {
         fetchStats(tokens),
         ...others.map((other) => listQueue(tokens, 1, 0, other)),
       ]);
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       setItems(queue.items);
       setTotal(queue.total);
       setStats(nextStats);
@@ -127,22 +131,24 @@ export default function App() {
       setCounts(nextCounts);
       setBulkSelected(new Set());
     } catch (err) {
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       if (tokens === "host" && isUnauthorized(err)) expireHostSession();
       setError(refreshErrorMessage(err, tokens));
     } finally {
-      if (!isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) setLoading(false);
+      if (!stale()) setLoading(false);
     }
   }, [tokens, bucket, expireHostSession]);
 
   const loadMore = useCallback(async () => {
     if (!tokens || loadingMore || items.length >= total) return;
     const epoch = hostSessionEpoch.current;
+    const generation = queueGeneration.current;
+    const stale = () => generation !== queueGeneration.current || isStaleHostResult(tokens, epoch, hostSessionEpoch.current);
     setLoadingMore(true);
     setError(null);
     try {
       const queue = await listQueue(tokens, QUEUE_PAGE_SIZE, items.length, bucket);
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       setItems((current) => {
         const byId = new Map(current.map((item) => [item.quarantine_id, item]));
         for (const item of queue.items) byId.set(item.quarantine_id, item);
@@ -150,11 +156,11 @@ export default function App() {
       });
       setTotal(queue.total);
     } catch (err) {
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       if (tokens === "host" && isUnauthorized(err)) expireHostSession();
       else setError(errorMessage(err, "load more failed"));
     } finally {
-      if (!isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) setLoadingMore(false);
+      if (!stale()) setLoadingMore(false);
     }
   }, [items.length, loadingMore, tokens, total, bucket, expireHostSession]);
 
@@ -192,6 +198,8 @@ export default function App() {
 
   const selectBucket = (next: CapacityBucket) => {
     if (next === bucket) return;
+    queueGeneration.current += 1;
+    setLoadingMore(false);
     setSelected(null);
     setBulkSelected(new Set());
     setItems([]);
@@ -294,6 +302,7 @@ export default function App() {
       <div className={`grid grid-cols-1 gap-4 ${selected ? "lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" : ""}`}>
         <div className="min-w-0">
           <QueueView
+            key={bucket}
             items={items}
             total={total}
             selectedId={selected?.quarantine_id ?? null}
