@@ -6,6 +6,20 @@ import { rejectLabel } from "./itemDetailLogic";
 
 type BulkAction = "reject" | "postpone";
 
+function applyAction(action: BulkAction, tokens: AdminSession, item: QuarantineItemSummary): Promise<unknown> {
+  return action === "reject"
+    ? rejectItem(tokens, item.quarantine_id, item.sha256)
+    : postponeItem(tokens, item.quarantine_id, item.sha256);
+}
+
+function isCancelled(err: unknown): err is HardwareKeyError {
+  return err instanceof HardwareKeyError && err.code === "hardware_key_cancelled";
+}
+
+function failureLabel(item: QuarantineItemSummary, err: unknown): string {
+  return err instanceof ApiError || err instanceof HardwareKeyError ? `${item.quarantine_id}: ${err.code}` : item.quarantine_id;
+}
+
 interface Props {
   readonly items: readonly QuarantineItemSummary[];
   readonly tokens: AdminSession;
@@ -30,19 +44,18 @@ export function BulkBar({ items, tokens, onDone, onClear, onUnauthorized }: Prop
     const failed: string[] = [];
     for (const [index, item] of items.entries()) {
       try {
-        if (action === "reject") await rejectItem(tokens, item.quarantine_id, item.sha256);
-        else await postponeItem(tokens, item.quarantine_id, item.sha256);
+        await applyAction(action, tokens, item);
       } catch (err) {
         if (sessionExpired(tokens, err)) {
           onUnauthorized();
           return;
         }
-        if (err instanceof HardwareKeyError && err.code === "hardware_key_cancelled") {
+        if (isCancelled(err)) {
           // A cancelled touch stops the batch; the rest stay unchanged.
           failed.push(...items.slice(index).map((rest) => `${rest.quarantine_id}: ${err.code}`));
           break;
         }
-        failed.push(err instanceof ApiError || err instanceof HardwareKeyError ? `${item.quarantine_id}: ${err.code}` : item.quarantine_id);
+        failed.push(failureLabel(item, err));
       }
     }
     setBusy(false);

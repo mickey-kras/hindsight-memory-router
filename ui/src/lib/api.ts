@@ -21,9 +21,9 @@ import type {
   LivenessResponse,
 } from "./types";
 
-export { ApiError };
+export { ApiError } from "./http";
 export { hasScope, sessionExpired } from "./sessionAccess";
-export type { HardwareSession };
+export type { HardwareSession } from "./hardwareKey";
 
 export interface AdminTokens {
   read: string;
@@ -160,7 +160,7 @@ export async function reconcileItem(
     quarantine_id: quarantineId,
     expected_sha256: body.expected_sha256,
     reconcile_action: body.action,
-    ...(body.decision !== undefined ? { decision: body.decision } : {}),
+    ...(body.decision === undefined ? {} : { decision: body.decision }),
   };
   return request(
     `/admin/quarantine/items/${encodeURIComponent(quarantineId)}/reconcile`,

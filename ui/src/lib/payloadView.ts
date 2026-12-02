@@ -103,15 +103,19 @@ export function requestSummary(payload: unknown): Field[] {
     field("Budget", body?.budget ?? payload.budget),
   ]);
   if (payload.action === "retain" && body) fields.push(...retainSummary(body));
-  if (!body && !result && !context && !("joined_text" in payload)) {
-    // Security events carry metadata only: show the rest of the scalar fields.
-    for (const [key, value] of Object.entries(payload)) {
-      if (key === "action" || key === "bank_id" || key === "writer_id") continue;
-      const entry = field(key, value);
-      if (entry) fields.push(entry);
-    }
-  }
+  if (!body && !result && !context && !("joined_text" in payload)) fields.push(...metadataFields(payload));
   return fields;
+}
+
+const METADATA_SKIPPED_KEYS = new Set(["action", "bank_id", "writer_id"]);
+
+// Security events carry metadata only: show the rest of the scalar fields.
+function metadataFields(payload: JsonObject): Field[] {
+  return present(
+    Object.entries(payload)
+      .filter(([key]) => !METADATA_SKIPPED_KEYS.has(key))
+      .map(([key, value]) => field(key, value)),
+  );
 }
 
 // Text blocks show their text. Other blocks (tool_use, tool_result, ...) show as JSON so no content is hidden.
@@ -173,7 +177,7 @@ export function contentCards(payload: unknown): ContentCard[] {
   });
   const bodyQuery = text(body?.query);
   const query = bodyQuery ?? text(payload.query);
-  if (query !== null) cards.push(card(bodyQuery !== null ? "/body/query" : "/query", "Query", query, []));
+  if (query !== null) cards.push(card(bodyQuery === null ? "/query" : "/body/query", "Query", query, []));
   const result = isObject(payload.result) ? payload.result : null;
   if (result && typeof result.text === "string") {
     cards.push(

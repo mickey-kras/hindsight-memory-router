@@ -3032,6 +3032,23 @@
             "$ref": "#/components/parameters/BankId"
           },
           {
+            "description": "Detail level: 'basic' skips the staleness scan of each page's memories. 'metadata' adds is_stale.",
+            "explode": true,
+            "in": "query",
+            "name": "detail",
+            "required": false,
+            "schema": {
+              "default": "metadata",
+              "description": "Detail level: 'basic' skips the staleness scan of each page's memories. 'metadata' adds is_stale.",
+              "enum": [
+                "basic",
+                "metadata"
+              ],
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
             "name": "tags",
             "in": "query",
             "required": false,
@@ -3229,6 +3246,34 @@
             "explode": true,
             "in": "query",
             "name": "memory_id",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "style": "form"
+          },
+          {
+            "description": "Filter to calls made by one background operation, including the sub-batches of a batch.",
+            "explode": true,
+            "in": "query",
+            "name": "operation_id",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "style": "form"
+          },
+          {
+            "description": "Filter to calls made inside one OpenTelemetry trace, by its 32-character hex trace id.",
+            "explode": true,
+            "in": "query",
+            "name": "otel_trace_id",
             "required": false,
             "schema": {
               "type": [
@@ -4278,15 +4323,16 @@
             "style": "form"
           },
           {
-            "description": "Detail level: 'metadata' includes only names and tags. 'content' adds content and configuration. 'full' includes reflect_response.",
+            "description": "Detail level: 'basic' includes only names and tags and skips the staleness scan. 'metadata' includes only names and tags. 'content' adds content and configuration. 'full' includes reflect_response and is_stale.",
             "explode": true,
             "in": "query",
             "name": "detail",
             "required": false,
             "schema": {
               "default": "full",
-              "description": "Detail level: 'metadata' includes only names and tags. 'content' adds content and configuration. 'full' includes reflect_response.",
+              "description": "Detail level: 'basic' includes only names and tags and skips the staleness scan. 'metadata' includes only names and tags. 'content' adds content and configuration. 'full' includes reflect_response and is_stale.",
               "enum": [
+                "basic",
                 "metadata",
                 "content",
                 "full"
@@ -4485,15 +4531,16 @@
             "$ref": "#/components/parameters/MentalModelId"
           },
           {
-            "description": "Detail level: 'metadata' includes only names and tags. 'content' adds content and configuration. 'full' includes reflect_response.",
+            "description": "Detail level: 'basic' includes only names and tags and skips the staleness scan. 'metadata' includes only names and tags. 'content' adds content and configuration. 'full' includes reflect_response and is_stale.",
             "explode": true,
             "in": "query",
             "name": "detail",
             "required": false,
             "schema": {
               "default": "full",
-              "description": "Detail level: 'metadata' includes only names and tags. 'content' adds content and configuration. 'full' includes reflect_response.",
+              "description": "Detail level: 'basic' includes only names and tags and skips the staleness scan. 'metadata' includes only names and tags. 'content' adds content and configuration. 'full' includes reflect_response and is_stale.",
               "enum": [
+                "basic",
                 "metadata",
                 "content",
                 "full"

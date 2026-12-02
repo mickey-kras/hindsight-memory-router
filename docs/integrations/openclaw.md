@@ -4,6 +4,15 @@
 
 Use the [integrations package](https://github.com/mickey-kras/hindsight-memory-router-integrations) for per-agent credentials, assigned write and read banks, and HTTPS transport. Follow its [OpenClaw setup](https://github.com/mickey-kras/hindsight-memory-router-integrations/blob/main/docs/OPENCLAW.md) after creating matching [principal grants](../security/authentication.md).
 
+## Hindsight 1.3.1 compatibility
+
+The router forwards the new `detail` query parameter on `GET /pages/tree`. The `basic` value does not calculate `is_stale`, so the response is faster.
+Mental-model reads also accept `detail=basic`.
+
+The router forwards the new `operation_id` and `otel_trace_id` filters on `GET /llm-requests`.
+
+Hindsight 1.3.1 adds `GET /stats/summary`. The router does not forward this endpoint.
+
 ## Hindsight 1.3.0 compatibility
 
 Hindsight 1.3.0 adds the knowledge-bank API below `/v1/default/knowledge-banks`. The router does not forward these endpoints.

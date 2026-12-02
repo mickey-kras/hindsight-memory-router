@@ -10,7 +10,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationError
 
 from . import metrics
-from .canonical import assert_json_depth, canonical_json
+from .canonical import assert_json_depth, canonical_json, reject_json_constant
 from .errors import HttpError
 from .models import RecallResponse
 from .observability import current_duration_ms, current_request_id
@@ -138,10 +138,6 @@ def _assert_finite_numbers(value: Any) -> None:
             stack.extend(current.values())
         elif isinstance(current, list):
             stack.extend(current)
-
-
-def _reject_non_finite(value: str) -> None:
-    raise ValueError(f"non-finite JSON number is not allowed: {value}")
 
 
 def _validated_bank_page(value: Any) -> tuple[list[dict[str, Any]], int]:
@@ -467,7 +463,7 @@ async def _read_response(
             method=method,
         )
     try:
-        value = json.loads(raw, parse_constant=_reject_non_finite)
+        value = json.loads(raw, parse_constant=reject_json_constant)
         _assert_response_depth(value)
         _assert_finite_numbers(value)
         return value
