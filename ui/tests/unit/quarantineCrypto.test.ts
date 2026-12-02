@@ -33,6 +33,7 @@ const IDS = [
   "q_retain_0123456789abcdef",
   "q_recall_aaaabbbbccccdddd",
   "q_query_f00df00df00df00d",
+  "q_findings_0123456789abcdef",
 ];
 
 describe("decryptEnvelope conformance", () => {

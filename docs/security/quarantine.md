@@ -186,6 +186,24 @@ This event records the security key and the recipient key that decrypted the ite
 
 There is no Hindsight quarantine bank.
 
+## Scan findings
+
+The encrypted object of a held request, recalled memory, or blocked content can contain `scan_findings`.
+Each finding gives the `rule` that matched, its `category`, and up to 8 `excerpts` of matched text.
+The scan reads normalized text, so an excerpt can differ from the raw payload text.
+For example, the scan folds confusable characters and decodes Base64 before it compares text.
+
+A finding has a `path` only when one payload field holds the match.
+This value is a JSON pointer (RFC 6901) into `payload`.
+The router omits `path` for a match across fields, a match in a key name, or an ambiguous pointer.
+
+The router keeps at most 32 findings and 8 excerpts per finding.
+It cuts each excerpt to 200 characters and keeps at most 16,384 excerpt characters per item.
+The findings count toward the item size limit.
+The canonical digest includes the findings, so submit them without changes for approval.
+Security events, items from unknown writers, and items from earlier versions have no findings.
+The router never writes findings to plaintext metadata, logs, metrics, or API responses.
+
 ## Blocked-content review
 
 Blocked recall aggregates, supplemental entries, and OpenClaw requests and responses keep separate hash-only security events.

@@ -19,6 +19,7 @@ from .limits import HindsightLimits
 from .logging import log_event
 from .models import RecallResponse, WriterRegistry
 from .observability import current_request_id
+from .quarantine_findings import ScanLocation
 from .quarantine_store import QuarantineStore
 from .repository import (
     REVIEW_IN_PROGRESS,
@@ -320,6 +321,7 @@ class RouterPolicy:
             bank_id,
             payload,
             scan,
+            location=ScanLocation("recalled_response", "/response", response),
         )
         return False
 
@@ -543,6 +545,7 @@ class RouterPolicy:
             "context": context or {},
             "content_sha256": digest,
         }
+        key_suffix = "" if key is None else f".{key}"
         if await self.blocked_content_allowed(
             writer_id, source, "recalled_suspicious_supplemental", bank_id, payload, scan
         ):
@@ -591,6 +594,7 @@ class RouterPolicy:
             bank_id,
             payload,
             scan,
+            location=ScanLocation(f"recalled_memory.{field}{key_suffix}", "/entry", value),
         )
         return False
 
@@ -754,6 +758,7 @@ class RouterPolicy:
                 "sourceMemoryId": result["id"],
                 "sourceContentSha256": digest,
                 "payload": payload,
+                "scanFindings": ScanLocation("recalled_memory", "/result", result).findings(scan),
             }
         )
 
@@ -849,6 +854,7 @@ class RouterPolicy:
                 "bankId": target_bank,
                 **identity,
                 "payload": payload,
+                "scanFindings": ScanLocation("retain", "/body", body).findings(scan),
             }
         )
         response: dict[str, Any] = {
@@ -887,6 +893,7 @@ class RouterPolicy:
                         {"action": "recall", "writer_id": writer_id, "body": body},
                     ),
                     "payload": payload,
+                    "scanFindings": ScanLocation("recall", "/body", body).findings(scan),
                 }
             )
         except HttpError as exc:
@@ -977,9 +984,11 @@ class RouterPolicy:
         bank_id: str | None,
         payload: dict[str, Any],
         scan: SafetyResult | None = None,
+        location: ScanLocation | None = None,
     ) -> None:
+        scope = (writer_id, source, reason, bank_id)
         await blocked_review.capture_blocked_content(
-            self, (writer_id, source, reason, bank_id), payload, scan, scanner_policy_digest
+            self, scope, payload, scan, scanner_policy_digest, location=location
         )
 
     async def quarantine_security_event(self, values: dict[str, Any]) -> dict[str, str]:

@@ -2829,6 +2829,53 @@
           },
           "payload": {
             "description": "Complete decrypted JSON payload. Submit the payload without changes for approval."
+          },
+          "scan_findings": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "description": "Scan findings for this item. The canonical digest includes them, so submit them without changes for approval. Items from earlier versions do not have this field.",
+            "items": {
+              "$ref": "#/components/schemas/QuarantineScanFinding"
+            }
+          }
+        }
+      },
+      "QuarantineScanFinding": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "One scan finding. The scan reads normalized text, so an excerpt can differ from the raw payload text.",
+        "required": [
+          "rule",
+          "category",
+          "excerpts"
+        ],
+        "properties": {
+          "rule": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Rule or detector that matched."
+          },
+          "category": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Category of the finding."
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "JSON pointer (RFC 6901) into `payload` for the field with the match. The router omits it when the scan cannot identify one field."
+          },
+          "excerpts": {
+            "type": "array",
+            "maxItems": 8,
+            "uniqueItems": true,
+            "description": "Distinct matched text, cut to 200 characters each.",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
           }
         }
       },

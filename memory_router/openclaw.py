@@ -12,6 +12,7 @@ from .logging import log_event
 from .logging_contract import DETECTORS
 from .observability import current_request_id
 from .openclaw_contracts import validate_facade_response, validate_openclaw_response
+from .quarantine_findings import ScanLocation
 from .review_capture import context_digest
 from .scan_executor import scan_facade_response, scan_request, scan_unavailable
 from .security import SafetyResult
@@ -140,6 +141,9 @@ class OpenClawFacade:
             bank_id,
             payload,
             scan,
+            location=ScanLocation(
+                "recall" if route.request_scan == "recall" else "retain", "/request", evidence
+            ),
         )
         raise HttpError(422, "suspicious_content", "request blocked by memory-router policy")
 
@@ -249,6 +253,7 @@ class OpenClawFacade:
             bank_id,
             payload,
             response_scan,
+            location=ScanLocation("facade_response", "/response", value),
         )
         raise HttpError(
             502,

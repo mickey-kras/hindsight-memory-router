@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Iterable, Iterator
+from dataclasses import replace
 from typing import Any
 
 from . import (
@@ -685,6 +686,7 @@ def _scan_direct_fields(  # NOSONAR
                 keycap_values.add(canonical)
             if security_provenance.reviewed(canonical):
                 continue
+            first_new = len(result.findings)
             security_rules._add_unicode_findings(result, transformations)
             signature = canonical, is_key
             if signature in scanned_values:
@@ -718,6 +720,13 @@ def _scan_direct_fields(  # NOSONAR
                 state,
                 deadline=options.deadline,
             )
+            if not is_key:
+                # Only this value produced these findings, so its field key is their origin.
+                # Scan limits count work across fields and keep no origin.
+                result.findings[first_new:] = [
+                    finding if finding.reason == "span_limit" else replace(finding, origin=key)
+                    for finding in result.findings[first_new:]
+                ]
         except UnicodeScanDeadlineExceeded:
             result.add(SafetyFinding(options.time_limit_match or "time_limit", "span_limit"))
             break

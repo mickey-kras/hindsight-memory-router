@@ -10,6 +10,8 @@ class SafetyFinding:
     detector: str | None = None
     severity: str | None = None
     hits: tuple[str, ...] = field(default=(), compare=False, repr=False)
+    # Scan field key of the single value that produced the hits; None when unknown.
+    origin: str | None = field(default=None, compare=False, repr=False)
 
     def public(self) -> dict[str, str]:
         return {"matched": self.matched, "reason": self.reason}

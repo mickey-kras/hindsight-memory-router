@@ -8,6 +8,7 @@ from .blocked_exceptions import AUTHORIZATION_CONTEXT, ordered_content_digest, o
 from .canonical import canonical_json, sha256_hex
 from .logging import log_event
 from .observability import current_request_id
+from .quarantine_findings import ScanLocation, quarantine_scan_findings
 from .review_capture import contains_credentials
 from .security_models import SafetyResult
 
@@ -94,6 +95,8 @@ async def capture_blocked_content(
     payload: dict[str, Any],
     scan: SafetyResult | None,
     scanner_policy: Callable[[], str],
+    *,
+    location: ScanLocation | None = None,
 ) -> None:
     writer_id, source, reason, bank_id = scope
     try:
@@ -160,6 +163,7 @@ async def capture_blocked_content(
                     else "classification_only",
                     "policy": scanner_policy(),
                 },
+                "scanFindings": quarantine_scan_findings(scan, location),
             }
         )
     except Exception as exc:

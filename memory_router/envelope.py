@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from .canonical import canonical_json, sha256_hex
+from .quarantine_findings import QuarantineScanFinding, validate_scan_findings
 
 AAD_FORMAT = "metadata-v1"
 ENVELOPE_WRAPPED_FIELD = "wrapped_key_b64"
@@ -76,6 +77,7 @@ class DecryptedQuarantine(BaseModel):
     payload: Any
     writer_id: str | None = None
     source: str | None = None
+    scan_findings: list[QuarantineScanFinding] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -97,6 +99,11 @@ class DecryptedQuarantine(BaseModel):
         if value is None or not value:
             raise ValueError("must be a non-empty string")
         return value
+
+    @field_validator("scan_findings", mode="before")
+    @classmethod
+    def scan_findings_are_bounded(cls, value: object) -> list[QuarantineScanFinding]:
+        return validate_scan_findings(value)
 
 
 def _validation_message(exc: ValidationError) -> str:
@@ -139,6 +146,9 @@ def _prepare_decrypted(value: dict[str, Any]) -> _PreparedDecrypted:
         result["source"] = value["source"]
     metadata = tuple(result.items())
     result["payload"] = value["payload"]
+    if "scan_findings" in value:
+        # Findings stay in the ciphertext and never become envelope metadata.
+        result["scan_findings"] = value["scan_findings"]
     return _PreparedDecrypted(canonical_json(result), metadata)
 
 
