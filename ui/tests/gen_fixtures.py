@@ -31,10 +31,13 @@ if len(sys.argv) > 1:
 
 from memory_router.envelope import (  # noqa: E402
     QuarantineReason,
+    _create_prepared_recipient_envelope,
+    _prepare_decrypted,
     canonical_decrypted,
     create_envelope,
     create_provider_envelope,
     decrypt_envelope,
+    recipient_key_id,
     sha256_hex,
 )
 from memory_router.key_wrap import RsaOaepWrapProvider, WrapProviderInfo  # noqa: E402
@@ -276,5 +279,56 @@ else:
     raise SystemExit("router decrypt accepted a provider envelope")
 (FIXTURE_DIR / "q_provider_0123456789abcdef.envelope.json").write_text(
     json.dumps(provider_envelope, indent=2)
+)
+
+
+# Multi-recipient (version 2) envelope: the primary fixture key plus an
+# independent second recipient. A third key is enrolled nowhere.
+def _write_private(path: Path, key: rsa.RSAPrivateKey) -> None:
+    path.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    path.chmod(0o600)
+
+
+second_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+outsider_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+_write_private(FIXTURE_DIR / "quarantine-second-private.pem", second_key)
+_write_private(FIXTURE_DIR / "quarantine-outsider-private.pem", outsider_key)
+second_public_pem = (
+    second_key.public_key()
+    .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+    .decode()
+)
+multi_value = {
+    "quarantine_id": "q_multi_0123456789abcdef",
+    "created_at": "2026-12-01T09:00:00.000000+00:00",
+    "reason": "suspicious_content",
+    "writer_id": "main",
+    "payload": {"action": "retain", "items": [{"content": "multi-recipient evidence"}]},
+}
+multi_provider = RsaOaepWrapProvider(public_pem, [second_public_pem])
+multi_envelope = asyncio.run(
+    _create_prepared_recipient_envelope(
+        _prepare_decrypted(multi_value), multi_provider.wrap_recipients
+    )
+)
+assert decrypt_envelope(multi_envelope, private_pem) == multi_value
+(FIXTURE_DIR / "q_multi_0123456789abcdef.envelope.json").write_text(
+    json.dumps(multi_envelope, indent=2)
+)
+(FIXTURE_DIR / "recipient-key-ids.json").write_text(
+    json.dumps(
+        {
+            "primary": recipient_key_id(private_key.public_key()),
+            "second": recipient_key_id(second_key.public_key()),
+            "outsider": recipient_key_id(outsider_key.public_key()),
+        },
+        indent=2,
+    )
 )
 print("fixtures:", [i["record"]["quarantine_id"] for i in items])

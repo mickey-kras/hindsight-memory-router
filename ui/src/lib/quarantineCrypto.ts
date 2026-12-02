@@ -7,6 +7,7 @@ import type {
   DecryptedQuarantineObject,
   EncryptedQuarantineEnvelope,
   QuarantineScanFinding,
+  RecipientWrappedKey,
   ReviewReason,
 } from "./types";
 
@@ -15,6 +16,16 @@ const PKCS8_LABEL = "PRIVATE KEY";
 const QUARANTINE_ID_RE = /^q_[0-9A-Za-z]+_[0-9a-f]{16}$/;
 const KEY_WRAP_TOKEN_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const INVALID_WRAP_PROVIDER = "invalid quarantine key wrap provider";
+// Mirrors memory_router/envelope.py: version 2 envelopes wrap the DEK once per recipient.
+const RECIPIENT_ENVELOPE_VERSION = 2;
+const MAX_QUARANTINE_RECIPIENTS = 8;
+const RECIPIENT_KEY_ID_RE = /^[0-9a-f]{64}$/;
+const INVALID_RECIPIENTS = "invalid quarantine recipient wrapped keys";
+const INVALID_KEY_DER = "not a valid RSA decryption key (PKCS8 PEM expected)";
+// DER AlgorithmIdentifier { rsaEncryption, NULL }, as in every RSA SubjectPublicKeyInfo.
+const RSA_ALGORITHM_IDENTIFIER = Uint8Array.from([
+  0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+]);
 
 export class DecryptError extends Error {}
 
@@ -26,8 +37,7 @@ function b64ToBytes(value: string, field: string): Uint8Array {
   return Uint8Array.from(atob(value), (char) => char.codePointAt(0) ?? 0);
 }
 
-// Import a PKCS8 PEM decryption key as a non-extractable CryptoKey.
-export async function importDecryptionKeyPem(pem: string): Promise<CryptoKey> {
+function pkcs8Der(pem: string): Uint8Array {
   const header = `-----BEGIN ${PKCS8_LABEL}-----`;
   const footer = `-----END ${PKCS8_LABEL}-----`;
   const body = pem
@@ -37,7 +47,90 @@ export async function importDecryptionKeyPem(pem: string): Promise<CryptoKey> {
   if (!pem.includes(header) || !pem.includes(footer) || !body || pem.includes("ENCRYPTED")) {
     throw new DecryptError("an unencrypted PKCS8 PEM decryption key is required");
   }
-  const der = b64ToBytes(body, "decryption key");
+  return b64ToBytes(body, "decryption key");
+}
+
+interface DerNode {
+  readonly offset: number; // first byte of the tag
+  readonly start: number; // first content byte
+  readonly end: number; // one past the last content byte
+}
+
+function readDer(der: Uint8Array, offset: number, limit: number, tag: number): DerNode {
+  let length = der[offset + 1];
+  if (der[offset] !== tag || length === undefined) throw new DecryptError(INVALID_KEY_DER);
+  let start = offset + 2;
+  if (length & 0x80) {
+    const count = length & 0x7f;
+    if (count < 1 || count > 4 || start + count > limit) throw new DecryptError(INVALID_KEY_DER);
+    length = 0;
+    for (const byte of der.subarray(start, start + count)) length = length * 256 + byte;
+    start += count;
+  }
+  const end = start + length;
+  if (end > limit) throw new DecryptError(INVALID_KEY_DER);
+  return { offset, start, end };
+}
+
+function derLength(length: number): number[] {
+  if (length < 0x80) return [length];
+  const bytes: number[] = [];
+  for (let rest = length; rest > 0; rest = Math.floor(rest / 256)) bytes.unshift(rest % 256);
+  return [0x80 | bytes.length, ...bytes];
+}
+
+function derTlv(tag: number, ...parts: Uint8Array[]): Uint8Array {
+  const length = parts.reduce((total, part) => total + part.length, 0);
+  const header = [tag, ...derLength(length)];
+  const result = new Uint8Array(header.length + length);
+  result.set(header);
+  let position = header.length;
+  for (const part of parts) {
+    result.set(part, position);
+    position += part.length;
+  }
+  return result;
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+  return left.length === right.length && left.every((byte, index) => byte === right[index]);
+}
+
+// Rebuild the DER SubjectPublicKeyInfo from the PKCS8 RSAPrivateKey modulus and
+// public exponent. Only public values are read; no private component is copied.
+function rsaSubjectPublicKeyInfo(der: Uint8Array): Uint8Array {
+  const SEQUENCE = 0x30;
+  const INTEGER = 0x02;
+  const info = readDer(der, 0, der.length, SEQUENCE);
+  const version = readDer(der, info.start, info.end, INTEGER);
+  const algorithm = readDer(der, version.end, info.end, SEQUENCE);
+  if (!sameBytes(der.subarray(algorithm.offset, algorithm.end), RSA_ALGORITHM_IDENTIFIER)) {
+    throw new DecryptError(INVALID_KEY_DER);
+  }
+  const privateKey = readDer(der, algorithm.end, info.end, 0x04);
+  const rsaKey = readDer(der, privateKey.start, privateKey.end, SEQUENCE);
+  const rsaVersion = readDer(der, rsaKey.start, rsaKey.end, INTEGER);
+  const modulus = readDer(der, rsaVersion.end, rsaKey.end, INTEGER);
+  const exponent = readDer(der, modulus.end, rsaKey.end, INTEGER);
+  const rsaPublicKey = derTlv(
+    SEQUENCE,
+    der.subarray(modulus.offset, modulus.end),
+    der.subarray(exponent.offset, exponent.end),
+  );
+  return derTlv(SEQUENCE, RSA_ALGORITHM_IDENTIFIER, derTlv(0x03, Uint8Array.of(0), rsaPublicKey));
+}
+
+// Recipient key id of a PKCS8 PEM decryption key: lowercase hex SHA-256 of the
+// DER SubjectPublicKeyInfo, matching memory_router.envelope.recipient_key_id.
+export async function recipientKeyIdFromPem(pem: string): Promise<string> {
+  const spki = rsaSubjectPublicKeyInfo(pkcs8Der(pem));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", spki.buffer as ArrayBuffer));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Import a PKCS8 PEM decryption key as a non-extractable CryptoKey.
+export async function importDecryptionKeyPem(pem: string): Promise<CryptoKey> {
+  const der = pkcs8Der(pem);
   try {
     return await crypto.subtle.importKey(
       "pkcs8",
@@ -66,9 +159,16 @@ function aad(envelope: EncryptedQuarantineEnvelope): Uint8Array {
     algorithm: enc.algorithm,
     key_wrap: enc.key_wrap,
     aad: AAD_FORMAT,
-    wrapped_key_b64: enc.wrapped_key_b64,
     iv_b64: enc.iv_b64,
   };
+  if (enc.wrapped_keys === undefined) {
+    aadEncryption["wrapped_key_b64"] = enc.wrapped_key_b64;
+  } else {
+    aadEncryption["wrapped_keys"] = enc.wrapped_keys.map((entry) => ({
+      key_id: entry.key_id,
+      wrapped_key_b64: entry.wrapped_key_b64,
+    }));
+  }
   if (enc.provider !== undefined) aadEncryption["provider"] = enc.provider;
   aadObject["encryption"] = aadEncryption;
   return new TextEncoder().encode(canonicalJson(aadObject));
@@ -173,9 +273,64 @@ function validateWrapProvider(enc: EncryptedQuarantineEnvelope["encryption"]): v
   }
 }
 
+// Mirrors _validate_recipients: native RSA-OAEP only, AAD bound, distinct key ids.
+function validateRecipients(enc: EncryptedQuarantineEnvelope["encryption"]): void {
+  if (enc.provider !== undefined || enc.wrapped_key_b64 !== undefined || enc.aad !== AAD_FORMAT) {
+    throw new DecryptError(INVALID_RECIPIENTS);
+  }
+  const entries: unknown = enc.wrapped_keys;
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_QUARANTINE_RECIPIENTS) {
+    throw new DecryptError(INVALID_RECIPIENTS);
+  }
+  const seen = new Set<string>();
+  for (const entry of entries as unknown[]) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new DecryptError(INVALID_RECIPIENTS);
+    }
+    const keys = Object.keys(entry);
+    if (keys.length !== 2 || !keys.includes("key_id") || !keys.includes("wrapped_key_b64")) {
+      throw new DecryptError(INVALID_RECIPIENTS);
+    }
+    const { key_id: keyId, wrapped_key_b64: wrapped } = entry as Record<string, unknown>;
+    if (typeof keyId !== "string" || !RECIPIENT_KEY_ID_RE.test(keyId) || seen.has(keyId)) {
+      throw new DecryptError(INVALID_RECIPIENTS);
+    }
+    seen.add(keyId);
+    if (typeof wrapped !== "string" || b64ToBytes(wrapped, "wrapped_key_b64").length === 0) {
+      throw new DecryptError(INVALID_RECIPIENTS);
+    }
+  }
+}
+
+function selectWrappedKey(
+  enc: EncryptedQuarantineEnvelope["encryption"],
+  keyId: string | undefined,
+): string {
+  if (enc.wrapped_keys === undefined) {
+    if (typeof enc.wrapped_key_b64 !== "string") {
+      throw new DecryptError("wrapped_key_b64 must be valid base64");
+    }
+    return enc.wrapped_key_b64;
+  }
+  if (keyId === undefined) {
+    throw new DecryptError("a recipient key id is required for a multi-recipient envelope");
+  }
+  const match: RecipientWrappedKey | undefined = enc.wrapped_keys.find(
+    (entry) => entry.key_id === keyId,
+  );
+  if (match === undefined) {
+    throw new DecryptError(
+      `this decryption key is not a recipient of this quarantine item (key id ${keyId})`,
+    );
+  }
+  return match.wrapped_key_b64;
+}
+
 export function validateEnvelope(envelope: EncryptedQuarantineEnvelope): void {
   const enc = envelope.encryption;
-  if (envelope.version !== 1) throw new DecryptError("unsupported quarantine envelope version");
+  if (envelope.version !== 1 && envelope.version !== RECIPIENT_ENVELOPE_VERSION) {
+    throw new DecryptError("unsupported quarantine envelope version");
+  }
   if (enc.algorithm !== "AES-256-GCM") {
     throw new DecryptError("unsupported quarantine encryption algorithm");
   }
@@ -186,6 +341,11 @@ export function validateEnvelope(envelope: EncryptedQuarantineEnvelope): void {
   }
   if (enc.aad !== undefined && enc.aad !== AAD_FORMAT) {
     throw new DecryptError("unsupported quarantine AAD format");
+  }
+  if (envelope.version === RECIPIENT_ENVELOPE_VERSION) {
+    validateRecipients(enc);
+  } else if (enc.wrapped_keys !== undefined) {
+    throw new DecryptError(INVALID_RECIPIENTS);
   }
   if (!QUARANTINE_ID_RE.test(envelope.quarantine_id)) {
     throw new DecryptError("invalid quarantine_id");
@@ -203,10 +363,13 @@ export function validateEnvelope(envelope: EncryptedQuarantineEnvelope): void {
 
 // Decrypt an envelope and verify it end to end, exactly like decrypt_envelope:
 // unwrap the AES key, decrypt with AAD, check the plaintext digest, then check
-// that decrypted metadata matches the envelope metadata.
+// that decrypted metadata matches the envelope metadata. A multi-recipient
+// (version 2) envelope needs the key's recipient id (recipientKeyIdFromPem) to
+// pick its wrap; version 1 envelopes ignore it.
 export async function decryptEnvelope(
   envelope: EncryptedQuarantineEnvelope,
   privateKey: CryptoKey,
+  keyId?: string,
 ): Promise<DecryptedQuarantineObject> {
   validateEnvelope(envelope);
   const enc = envelope.encryption;
@@ -218,12 +381,13 @@ export async function decryptEnvelope(
     );
   }
 
+  const wrappedKey = selectWrappedKey(enc, keyId);
   let aesKey: ArrayBuffer;
   try {
     aesKey = await crypto.subtle.decrypt(
       { name: "RSA-OAEP" },
       privateKey,
-      b64ToBytes(enc.wrapped_key_b64, "wrapped_key_b64").buffer as ArrayBuffer,
+      b64ToBytes(wrappedKey, "wrapped_key_b64").buffer as ArrayBuffer,
     );
   } catch {
     throw new DecryptError("wrong decryption key for this quarantine envelope");

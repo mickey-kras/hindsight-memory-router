@@ -13,7 +13,7 @@ import { BUCKETS } from "./lib/format";
 import { ConnectScreen } from "./components/ConnectScreen";
 import { StatsBar } from "./components/StatsBar";
 import { QueueView } from "./components/QueueView";
-import { ItemDetail } from "./components/ItemDetail";
+import { ItemDetail, type ImportedKey } from "./components/ItemDetail";
 import { CleanupPanel } from "./components/CleanupPanel";
 import { Banner } from "./components/Banner";
 import { BulkBar } from "./components/BulkBar";
@@ -72,7 +72,7 @@ export default function App() {
   const [counts, setCounts] = useState<Partial<Record<CapacityBucket, number>>>({});
   const [bulkSelected, setBulkSelected] = useState<ReadonlySet<string>>(new Set());
   // The imported decryption key is reused across items; it is non-extractable.
-  const [localKey, setLocalKey] = useState<CryptoKey | null>(null);
+  const [localKey, setLocalKey] = useState<ImportedKey | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [showCleanup, setShowCleanup] = useState(false);

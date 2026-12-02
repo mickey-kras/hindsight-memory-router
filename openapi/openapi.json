@@ -2077,13 +2077,25 @@
       "EncryptionMetadata": {
         "type": "object",
         "additionalProperties": false,
+        "description": "Version 1 envelopes carry one wrapped DEK in wrapped_key_b64. Version 2 envelopes carry wrapped_keys, one RSA-OAEP-SHA256 wrap per configured recipient, and never wrapped_key_b64 or a provider block.",
         "required": [
           "algorithm",
           "key_wrap",
-          "wrapped_key_b64",
           "iv_b64",
           "tag_b64",
           "aad"
+        ],
+        "oneOf": [
+          {
+            "required": [
+              "wrapped_key_b64"
+            ]
+          },
+          {
+            "required": [
+              "wrapped_keys"
+            ]
+          }
         ],
         "properties": {
           "algorithm": {
@@ -2119,7 +2131,34 @@
           },
           "wrapped_key_b64": {
             "type": "string",
-            "contentEncoding": "base64"
+            "contentEncoding": "base64",
+            "description": "The single wrapped DEK of a version 1 envelope."
+          },
+          "wrapped_keys": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "Version 2 only: one DEK wrap for each recipient public key (QUARANTINE_PUBLIC_KEY first, then QUARANTINE_ADDITIONAL_PUBLIC_KEYS in order). The AES-GCM AAD binds the whole list. A review tool picks the entry whose key_id matches the key it holds.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "key_id",
+                "wrapped_key_b64"
+              ],
+              "properties": {
+                "key_id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "Lowercase hex SHA-256 of the recipient's DER SubjectPublicKeyInfo. Unique within the list."
+                },
+                "wrapped_key_b64": {
+                  "type": "string",
+                  "contentEncoding": "base64",
+                  "minLength": 1
+                }
+              }
+            }
           },
           "iv_b64": {
             "type": "string",
@@ -2150,7 +2189,11 @@
         "properties": {
           "version": {
             "type": "integer",
-            "const": 1
+            "enum": [
+              1,
+              2
+            ],
+            "description": "1 for single-wrap envelopes. 2 for multi-recipient envelopes. The router writes them when QUARANTINE_ADDITIONAL_PUBLIC_KEYS has keys."
           },
           "quarantine_id": {
             "$ref": "#/components/schemas/QuarantineId"
