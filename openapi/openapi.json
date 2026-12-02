@@ -1455,7 +1455,7 @@
             }
           },
           "409": {
-            "description": "Hardware-key mode is off (hardware_key_mode_off), or no key is enrolled.",
+            "description": "Hardware-key mode is off (hardware_key_mode_off), or the router has no enrolled key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1521,7 +1521,7 @@
             }
           },
           "409": {
-            "description": "Hardware-key mode is off (hardware_key_mode_off), or no key is enrolled.",
+            "description": "Hardware-key mode is off (hardware_key_mode_off), or the router has no enrolled key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1579,7 +1579,7 @@
             "$ref": "#/components/responses/AdminUnauthorized"
           },
           "409": {
-            "description": "Hardware-key mode is off (hardware_key_mode_off), or no key is enrolled.",
+            "description": "Hardware-key mode is off (hardware_key_mode_off), or the router has no enrolled key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1731,7 +1731,7 @@
         },
         "responses": {
           "201": {
-            "description": "The key is enrolled. Cache-Control: no-store.",
+            "description": "The router enrolled the key. Cache-Control: no-store.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1754,7 +1754,7 @@
             "$ref": "#/components/responses/AdminUnauthorized"
           },
           "409": {
-            "description": "The key is already enrolled, the key limit applies, or the confirmation is for another action.",
+            "description": "The router already has this key, the key limit applies, or the confirmation is for another action.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1773,7 +1773,7 @@
       "post": {
         "operationId": "startConsoleKeyEnrollment",
         "summary": "Start a security key enrollment",
-        "description": "Returns WebAuthn creation options. The options exclude the keys that are already enrolled.",
+        "description": "Returns WebAuthn creation options. The options exclude the enrolled keys.",
         "tags": [
           "Console security keys"
         ],
@@ -1900,7 +1900,7 @@
             "$ref": "#/components/responses/AdminUnauthorized"
           },
           "404": {
-            "description": "The key is not enrolled (hardware_key_not_found).",
+            "description": "The router has no enrolled key with this reference (hardware_key_not_found).",
             "content": {
               "application/json": {
                 "schema": {

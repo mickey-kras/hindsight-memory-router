@@ -27,6 +27,7 @@ The mode needs both values.
 
 `WEBAUTHN_RP_ID` must be a lowercase host name. An IP address is not a valid relying party ID.
 Each origin must use HTTPS. Only `localhost` can use HTTP.
+
 The host of each origin must be the RP ID or a subdomain of the RP ID.
 Include the port when the console does not use port 443.
 For example, for Tailscale Serve HTTPS on port 9996:
@@ -40,7 +41,7 @@ WEBAUTHN_ORIGINS=https://router.example.ts.net:9996
 
 With the mode on, startup fails closed in these conditions:
 
-- Fewer than 2 security keys are enrolled.
+- The router has fewer than 2 enrolled security keys.
 - The wrap provider is `rsa-oaep` and `QUARANTINE_ADDITIONAL_PUBLIC_KEYS` is empty. The mode needs at least 2 decrypt recipients, so that the loss of one key does not lock the review.
 
 The `https-sidecar` provider skips the recipient check.
@@ -94,7 +95,7 @@ The router deletes the challenge at its first use, also when the check fails.
 The router rejects an assertion in these conditions:
 
 - The challenge is for another item, digest, or action (`409 hardware_key_binding_mismatch`).
-- The challenge is expired, used, or from another session (`401 hardware_key_challenge_invalid`).
+- The challenge expired, another request used it, or it belongs to another session (`401 hardware_key_challenge_invalid`).
 - The origin, the RP ID, the PIN flag, the touch flag, or the signature is not correct (`401 hardware_key_assertion_invalid`).
 - The key uses a signature counter, and the counter did not increase. A cloned key can cause this.
 

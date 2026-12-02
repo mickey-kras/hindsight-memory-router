@@ -106,7 +106,7 @@ The host of each origin must be the RP ID or a subdomain of the RP ID.
 `QUARANTINE_HARDWARE_KEY_MODE=true` needs both values.
 With `rsa-oaep`, the mode also needs `QUARANTINE_ADDITIONAL_PUBLIC_KEYS`.
 
-With the mode on, startup fails when fewer than 2 security keys are enrolled.
+With the mode on, startup fails when the router has fewer than 2 enrolled security keys.
 See [hardware-key console mode](../security/hardware-key-console.md) for enrollment and recovery.
 
 Any environment variable beginning with `QUARANTINE_PRIVATE_KEY` causes router startup to fail.
