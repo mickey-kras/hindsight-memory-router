@@ -208,11 +208,12 @@ async def test_best_effort_capture_reports_bank_capacity(
         InMemoryRateLimiter(),
     )
     router = RouterPolicy(registry(), FakeHindsight(), FakeLimits(), store, repository)
+    # Bank capacity is per bucket: only another blocked read fills it for this capture.
     await store.put(
         {
             "timestamp": iso_now(),
-            "kind": "retain_request",
-            "reason": "suspicious_content",
+            "kind": "recall_request",
+            "reason": "suspicious_query",
             "writerId": "main",
             "bankId": "main",
             "payload": {"body": blocked_body()},

@@ -46,6 +46,7 @@ SAFE_FIELDS = frozenset(
         "detector",
         "capacity_requested",
         "capacity_limit",
+        "capacity_bucket",
     }
 )
 OUTPUT_FIELDS = frozenset({"event", "level", "timestamp", "logger", *SAFE_FIELDS})
@@ -179,7 +180,9 @@ REASONS = frozenset(
         "quarantine-bank-capacity",
         "quarantine-bytes-capacity",
         "quarantine-pending-capacity",
+        "quarantine-read-capacity",
         "quarantine-security-event-capacity",
+        "quarantine-unknown-writer-capacity",
         "quarantine-writer-capacity",
         "recalled-suspicious-aggregate",
         "recalled-suspicious-supplemental",
@@ -285,6 +288,7 @@ BOOLEAN_FIELDS = frozenset({"partial"})
 DECISIONS = frozenset({"allow", "deny"})
 ADMIN_ACTIONS = frozenset({"approve", "reject", "postpone", "reconcile", "cleanup", "revoke"})
 ADMIN_TOKEN_SCOPES = frozenset({"read", "review", "cleanup", "legacy"})
+CAPACITY_BUCKETS = frozenset({"write", "read", "security"})
 FINGERPRINT_PATTERN = re.compile(r"^(?:[A-Za-z][A-Za-z0-9.]{0,63}|site:[0-9a-f]{16})$")
 REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 QUARANTINE_ID_PATTERN = re.compile(r"^q_[0-9A-Za-z]+_[0-9a-f]{16}$")
@@ -404,6 +408,7 @@ def _sanitize_vocabularies(fields: dict[str, Any]) -> None:
         ("decision", DECISIONS),
         ("action", ADMIN_ACTIONS),
         ("admin_token_scope", ADMIN_TOKEN_SCOPES),
+        ("capacity_bucket", CAPACITY_BUCKETS),
     ):
         value = fields.get(field)
         if not isinstance(value, str) or value not in vocabulary:

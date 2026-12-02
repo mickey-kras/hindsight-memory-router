@@ -199,7 +199,9 @@ async def test_replica_migrations_do_not_hold_admission_lock(
                 assert not server.connections[1].owns_lock
         server.release_build.set()
         await asyncio.wait_for(asyncio.gather(first, second), 1)
-        assert len(server.indices) == 8 and all(server.indices.values())
+        assert len(server.indices) == len(db_module.CAPACITY_INDEXES) and all(
+            server.indices.values()
+        )
         assert server.indices["idx_blocked_content_exception"] is True
         assert any(
             sql.startswith("CREATE INDEX CONCURRENTLY idx_blocked_content_exception ")
@@ -265,7 +267,9 @@ async def test_waiting_replica_releases_snapshot_before_partial_index_validation
         assert not second.done()
         server.release_build.set()
         await asyncio.wait_for(asyncio.gather(first, second), 1)
-        assert all(server.indices.values()) and len(server.indices) == 8
+        assert all(server.indices.values()) and len(server.indices) == len(
+            db_module.CAPACITY_INDEXES
+        )
         assert all(connection.closed for connection in server.connections)
     finally:
         server.release_build.set()
@@ -287,7 +291,7 @@ async def test_invalid_capacity_index_is_repaired_after_failed_build(
     server.failure = None
     await db_module.initialize_schema(server.database())
     assert any(sql.startswith("DROP INDEX CONCURRENTLY") for sql in server.connections[1].calls)
-    assert len(server.indices) == 8 and all(server.indices.values())
+    assert len(server.indices) == len(db_module.CAPACITY_INDEXES) and all(server.indices.values())
 
 
 @pytest.mark.asyncio
@@ -312,7 +316,7 @@ async def test_cancelled_build_drains_close_and_releases_session_lock(
     assert connection.closed and not server.schema_lock.locked()
     server.release_build.set()
     await db_module.initialize_schema(server.database())
-    assert len(server.indices) == 8 and all(server.indices.values())
+    assert len(server.indices) == len(db_module.CAPACITY_INDEXES) and all(server.indices.values())
 
 
 @pytest.mark.asyncio
@@ -389,7 +393,7 @@ async def test_sqlite_capacity_indexes_remain_atomic(
                         "SELECT name FROM sqlite_master WHERE name LIKE 'idx_quarantine_capacity_%'"
                     )
                 )
-                == 7
+                == len(db_module.CAPACITY_INDEXES) - 1
             )
     finally:
         await db.close()

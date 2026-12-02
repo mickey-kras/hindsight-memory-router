@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from .canonical import sha256_hex
+from .capacity import Capacity
 from .envelope import QUARANTINE_ID_RE, canonical_decrypted, parse_decrypted
 from .errors import HttpError
 from .hindsight import HindsightGatewayError
@@ -98,6 +99,7 @@ class QuarantineAdminService:
         max_postpones: int = 3,
         review_stale_seconds: int = REVIEW_STALE_SECONDS,
         principal_resolver: PrincipalResolver | None = None,
+        capacity: Capacity | None = None,
     ) -> None:
         self.repository = repository
         self.hindsight = hindsight
@@ -106,6 +108,7 @@ class QuarantineAdminService:
         self.max_postpones = max_postpones
         self.review_stale_seconds = review_stale_seconds
         self.principal_resolver = principal_resolver
+        self.capacity = capacity
 
     async def list_queue(
         self, limit: int, offset: int, filter_: QueueFilter | None = None
@@ -609,6 +612,8 @@ class QuarantineAdminService:
         banks = await self.repository.bank_stats(at, bank_ids)
         result: dict[str, Any] = {key: stats[key] for key in STAT_KEYS if key != "expired_items"}
         result["banks"] = banks
+        if self.capacity is not None:
+            result["capacity"] = await self.repository.capacity_usage(at, self.capacity)
         return result
 
     async def bank_stats(self, bank_ids: tuple[str, ...]) -> dict[str, Any]:

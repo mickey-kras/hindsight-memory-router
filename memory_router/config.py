@@ -179,8 +179,9 @@ class RouterSettings(BaseSettings):
     quarantine_max_pending_items: NonNegativeInt = Field(
         1_000, validation_alias="QUARANTINE_MAX_PENDING_ITEMS"
     )
-    quarantine_max_pending_items_per_writer: NonNegativeInt = Field(
-        50, validation_alias="QUARANTINE_MAX_PENDING_ITEMS_PER_WRITER"
+    # Unset splits QUARANTINE_MAX_PENDING_ITEMS across principals that can retain.
+    quarantine_max_pending_items_per_writer: NonNegativeInt | None = Field(
+        None, validation_alias="QUARANTINE_MAX_PENDING_ITEMS_PER_WRITER"
     )
     quarantine_max_pending_items_per_bank: NonNegativeInt = Field(
         0, validation_alias="QUARANTINE_MAX_PENDING_ITEMS_PER_BANK"
