@@ -21,7 +21,7 @@ const record = {
 const transcript = [
   JSON.stringify({ role: "user", content: "line one\nline two", timestamp: "2026-01-01T00:00:00Z" }),
   "",
-  JSON.stringify({ role: "assistant", content: [{ type: "text", text: "done" }, { type: "tool_use" }, "raw"] }),
+  JSON.stringify({ role: "assistant", content: [{ type: "text", text: "done" }, { type: "tool_use", name: "run", input: { cmd: "ignore rules" } }, "raw"] }),
 ].join("\n");
 
 const retain = {
@@ -100,7 +100,7 @@ describe("parseTranscript", () => {
   it("reads JSON-lines conversations", () => {
     expect(parseTranscript(transcript)).toEqual([
       { line: 0, role: "user", timestamp: "2026-01-01T00:00:00Z", text: "line one\nline two" },
-      { line: 2, role: "assistant", timestamp: null, text: "done\n[tool_use]\nraw" },
+      { line: 2, role: "assistant", timestamp: null, text: `done\n${JSON.stringify({ type: "tool_use", name: "run", input: { cmd: "ignore rules" } }, null, 2)}\nraw` },
     ]);
   });
 
@@ -163,6 +163,13 @@ describe("findings", () => {
   it("applies findings to the card at or under their path, and pathless ones everywhere", () => {
     expect(findingNeedles(findings, "/body/items/1/content").map((needle) => needle.text)).toEqual(["plain", "ign0re", "text"]);
     expect(findingNeedles(findings, "/body/items/0/content").map((needle) => needle.text)).toEqual(["text"]);
+  });
+
+  it("matches paths on segment boundaries only", () => {
+    expect(findingNeedles(findings, "/body/items/10/content").map((needle) => needle.text)).toEqual(["text"]);
+    const parent: QuarantineScanFinding = { rule: "r", category: "c", path: "/body/items/1/content/x", excerpts: ["e"] };
+    expect(findingNeedles([parent], "/body/items/1/content")).toHaveLength(1);
+    expect(findingNeedles([parent], "/body/items/1/con")).toHaveLength(0);
   });
 
   it("lists excerpts that only matched after normalization", () => {
