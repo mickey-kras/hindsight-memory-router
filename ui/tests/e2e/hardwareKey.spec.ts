@@ -113,7 +113,7 @@ test("signs in with a security key and confirms each review action", async ({ pa
   await page.getByTestId("key-input").fill(PRIVATE_PEM);
   await page.getByTestId("import-key").click();
   await page.getByTestId("decrypt").click();
-  await expect(page.getByTestId("payload")).toBeVisible();
+  await expect(page.getByTestId("decrypted-with")).toBeVisible();
   await page.getByTestId("approve-open").click();
   await page.getByTestId("confirm-action").click();
   await expect(page.getByText(`approved ${RETAIN_ID}`)).toBeVisible();
