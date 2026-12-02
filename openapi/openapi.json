@@ -1956,7 +1956,7 @@
         "type": "http",
         "scheme": "bearer",
         "bearerFormat": "mrhk_<session-id>.<secret>",
-        "description": "Short-lived console session from a security key sign-in at /auth/console/login. Only hardware-key mode issues it. In this mode, admin quarantine routes accept only this session. Admin tokens and principal tokens do not work on these routes."
+        "description": "Short-lived console session from a security key sign-in at `/auth/console/login`. Only hardware-key mode issues it. In this mode, admin quarantine routes accept only this session. Admin tokens and principal tokens do not work on these routes."
       }
     },
     "parameters": {
@@ -3635,7 +3635,7 @@
           "challenge_id",
           "credential"
         ],
-        "description": "A fresh security key assertion for one action. Get the challenge from /auth/console/step-up/options. The router accepts each challenge one time only. The router binds the challenge to the action, the quarantine item, and its SHA-256.",
+        "description": "A fresh security key assertion for one action. Get the challenge from `/auth/console/step-up/options`. The router accepts each challenge one time only. The router binds the challenge to the action, the quarantine item, and its SHA-256.",
         "properties": {
           "challenge_id": {
             "type": "string",
