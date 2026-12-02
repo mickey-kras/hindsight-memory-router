@@ -53,7 +53,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `QUARANTINE_MAX_POSTPONES`                 |                           `3` | Maximum review postpones                                        |
 | `QUARANTINE_MAX_ITEM_BYTES`                |                     `1048576` | Maximum encrypted item size. Must be positive                   |
 | `QUARANTINE_MAX_PENDING_ITEMS`             |                        `1000` | Pending-item capacity of each bucket: blocked writes, blocked reads, and security events |
-| `QUARANTINE_MAX_PENDING_ITEMS_PER_WRITER`  |                     automatic | Pending blocked writes of each writer. If not set, the router splits `QUARANTINE_MAX_PENDING_ITEMS` across principals with a retain grant. `0` disables it |
+| `QUARANTINE_MAX_PENDING_ITEMS_PER_WRITER`  |                     automatic | Pending blocked writes of each writer. Without a value, the router splits `QUARANTINE_MAX_PENDING_ITEMS` across principals with a retain grant. `0` disables it |
 | `QUARANTINE_MAX_PENDING_ITEMS_PER_BANK`    |                           `0` | Capacity of each bank for pending and postponed bank-scoped items. `0` disables it |
 | `QUARANTINE_MAX_ENCRYPTED_BYTES`           |                   `104857600` | Encrypted-byte capacity of each bucket                          |
 | `QUARANTINE_RATE_LIMIT_MAX`                |                          `30` | Quarantine writes for each scope in each window                 |

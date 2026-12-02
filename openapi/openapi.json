@@ -1568,7 +1568,7 @@
         }
       },
       "QuarantineCapacityExceeded": {
-        "description": "Quarantine use is at a capacity limit. Items count in three buckets: blocked writes, blocked reads, and security events. Each bucket has its own pending-item and ciphertext limits. Writers have a share of the blocked-write bucket and principals have a share of the blocked-read bucket. Security events count only toward their bucket and the security-event identity limit. Security-event admission permits a maximum of 64 stored identities across replicas. At this limit, the router returns quarantine_security_event_capacity_exceeded. The message names the bucket. The router rejects the operation.",
+        "description": "Quarantine use is at a capacity limit, and the router rejects the operation. The message names the bucket: blocked writes, blocked reads, or security events. Each bucket has its own pending-item and ciphertext limits. Writers and principals each have a share of their bucket. Security-event admission permits a maximum of 64 stored identities across replicas. At this limit, the router returns quarantine_security_event_capacity_exceeded.",
         "content": {
           "application/json": {
             "schema": {

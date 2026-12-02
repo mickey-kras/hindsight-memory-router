@@ -209,11 +209,12 @@ Thus, the worst-case storage is three times `QUARANTINE_MAX_ENCRYPTED_BYTES`.
 
 Blocked reads never block writes. Security events never block writes or reads.
 
-If `QUARANTINE_MAX_PENDING_ITEMS_PER_WRITER` is not set, the router splits `QUARANTINE_MAX_PENDING_ITEMS` automatically.
+If you do not set `QUARANTINE_MAX_PENDING_ITEMS_PER_WRITER`, the router splits `QUARANTINE_MAX_PENDING_ITEMS` automatically.
 Unknown writers share a reserve of 10 items, or one tenth of the limit if that is smaller.
-Each writer gets an equal part of the remainder.
+Each writer gets an equal part of the rest.
 The divisor is the number of principals with a `memory.retain` grant.
 Without a principal registry, the divisor is the number of writers in the writer registry.
+
 Each principal with a `memory.recall` or `memory.reflect` grant gets an equal part of `QUARANTINE_MAX_PENDING_ITEMS` for blocked reads.
 The router calculates the shares at startup. Restart the router after you change a registry.
 Each share is also at most `QUARANTINE_MAX_ENCRYPTED_BYTES / QUARANTINE_MAX_ITEM_BYTES - 1` items.
@@ -224,7 +225,9 @@ The value `0` disables the writer limit.
 A rejected admission returns `507`. The message names the bucket.
 The router logs `quarantine_capacity_rejected` at warning level with the principal, bucket, bank, requested count, and limit.
 The metric `memory_router_quarantine_admission_capacity_rejections_total` counts rejections by scope.
-`GET /admin/quarantine/stats` with an admin token returns `capacity`: the pending count of each bucket and the usage of each principal against its limit.
+
+With an admin token, `GET /admin/quarantine/stats` returns a `capacity` object.
+It shows the pending count of each bucket and the usage of each principal against its limit.
 
 Bank capacity counts only items in the same bucket.
 Denied endpoints charge a principal bank only when the principal has a grant for that exact bank.
