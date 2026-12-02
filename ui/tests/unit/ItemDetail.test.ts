@@ -181,14 +181,14 @@ describe("ItemDetail subcomponents", () => {
       kind: "recalled_memory", reason: "suspicious_content", sha256: "h", status: "pending",
       postpone_count: 1, requarantine_count: 2,
     };
-    const bare = html(ItemMetadata, { item, record: item, onClose: noop });
+    const bare = html(ItemMetadata, { record: item, onClose: noop });
     expect(bare).not.toContain("Writer");
     expect(bare).not.toContain("Encrypted size");
     const full: QuarantineItemSummary = {
       ...item, writer_id: "w1", source: "openclaw", source_bank: "b1", source_memory_id: "m1",
       encrypted_bytes: 2048, expires_at: "2026-02-01T00:00:00Z",
     };
-    const out = html(ItemMetadata, { item: full, record: full, onClose: noop });
+    const out = html(ItemMetadata, { record: full, onClose: noop });
     for (const label of ["Writer", "Source", "Source bank", "Source memory", "Encrypted size", "Expires"]) {
       expect(out).toContain(`>${label}<`);
     }

@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, call
 
 import pytest
 
+from memory_router import rate_limit
 from memory_router.errors import HttpError
 from memory_router.rate_limit import (
     Bucket,
@@ -114,6 +115,190 @@ async def test_postgres_concurrency_limiter_rejects_full_bucket() -> None:
     assert throttled.value.code == "principal_concurrency_limited"
     assert throttled.value.headers == {"retry-after": "1"}
     operation.assert_not_awaited()
+
+
+async def test_postgres_queued_read_waits_for_peer_lease_release() -> None:
+    waiting = asyncio.Event()
+
+    class LeaseTx(FakeRateLimitTx):
+        occupied = False
+
+        async def fetchone(self, sql: str, params: object = None) -> dict[str, int] | None:
+            if "COUNT(*)" not in sql:
+                return await super().fetchone(sql, params)
+            if self.occupied:
+                waiting.set()
+            return {"count": int(self.occupied)}
+
+        async def execute(self, sql: str, params: object = None) -> None:
+            await super().execute(sql, params)
+            if sql.startswith("INSERT INTO principal_concurrency_leases"):
+                assert not self.occupied
+                self.occupied = True
+            elif sql.endswith("AND lease_id=?"):
+                self.occupied = False
+
+    tx = LeaseTx()
+    holder = PostgresConcurrencyLimiter(FakeDatabase(tx))
+    peer = PostgresConcurrencyLimiter(FakeDatabase(tx))
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def hold() -> None:
+        entered.set()
+        await release.wait()
+
+    operation = AsyncMock(return_value="admitted")
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        tasks.create_task(holder.run("agent:config", 1, hold))
+        await entered.wait()
+        queued = tasks.create_task(peer.run("agent:config", 1, operation, wait=True))
+        await waiting.wait()
+        operation.assert_not_awaited()
+        release.set()
+    assert queued.result() == "admitted"
+    operation.assert_awaited_once()
+    assert not tx.occupied
+
+
+async def test_postgres_concurrent_reads_bound_initial_lease_acquisitions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_PER_BUCKET", 2)
+    monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_TOTAL", 3)
+    acquisitions: asyncio.Queue[object] = asyncio.Queue()
+    release = asyncio.Event()
+
+    class SlowTx(FakeRateLimitTx):
+        async def fetchone(self, sql: str, params: object = None) -> dict[str, int] | None:
+            if "COUNT(*)" in sql:
+                acquisitions.put_nowait(params)
+                await release.wait()
+            return await super().fetchone(sql, params)
+
+    limiter = PostgresConcurrencyLimiter(FakeDatabase(SlowTx()))
+    operation = AsyncMock(return_value="admitted")
+    async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(limiter.run("agent:config", 2, operation, wait=True))
+        assert await acquisitions.get() == ("agent:config",)
+        second = tasks.create_task(limiter.run("agent:config", 2, operation, wait=True))
+        await asyncio.sleep(0)
+        assert acquisitions.empty()
+
+        with pytest.raises(HttpError) as bucket_full:
+            await limiter.run("agent:config", 2, operation, wait=True)
+        assert bucket_full.value.code == "principal_concurrency_limited"
+
+        independent = tasks.create_task(limiter.run("other:config", 2, operation, wait=True))
+        assert await acquisitions.get() == ("other:config",)
+        with pytest.raises(HttpError) as queue_full:
+            await limiter.run("third:config", 2, operation, wait=True)
+        assert queue_full.value.code == "principal_concurrency_limited"
+        operation.assert_not_awaited()
+        release.set()
+
+    assert [task.result() for task in (first, second, independent)] == ["admitted"] * 3
+    assert acquisitions.get_nowait() == ("agent:config",)
+    assert acquisitions.empty()
+    assert limiter._queue.count == 0
+    assert limiter._queue.buckets == {}
+
+
+async def test_postgres_read_releases_lease_acquired_after_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_TIMEOUT", 0.05)
+
+    class SlowTx(FakeRateLimitTx):
+        async def fetchone(self, sql: str, params: object = None) -> dict[str, int] | None:
+            if "COUNT(*)" in sql:
+                try:
+                    await asyncio.Future[None]()
+                except asyncio.CancelledError:
+                    # Simulate a database result returned as the cancellation arrives.
+                    pass
+            return await super().fetchone(sql, params)
+
+    tx = SlowTx()
+    limiter = PostgresConcurrencyLimiter(FakeDatabase(tx))
+    operation = AsyncMock()
+    async with asyncio.timeout(2):
+        with pytest.raises(HttpError) as busy:
+            await limiter.run("agent:config", 1, operation, wait=True)
+    assert busy.value.code == "principal_concurrency_limited"
+    assert busy.value.headers == {"retry-after": "1"}
+
+    operation.assert_not_awaited()
+    lease = next(params for sql, params in tx.executed if sql.startswith("INSERT INTO"))
+    assert isinstance(lease, tuple)
+    assert (
+        "DELETE FROM principal_concurrency_leases WHERE bucket=? AND lease_id=?",
+        lease[:2],
+    ) in tx.executed
+
+
+async def test_postgres_read_deadline_cancels_acquisition_and_cleans_up_uncertain_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_TIMEOUT", 0.05)
+
+    class StalledTx(FakeRateLimitTx):
+        async def execute(self, sql: str, params: object = None) -> None:
+            await super().execute(sql, params)
+            if sql.startswith("INSERT INTO principal_concurrency_leases"):
+                await asyncio.Future[None]()
+
+    tx = StalledTx()
+    limiter = PostgresConcurrencyLimiter(FakeDatabase(tx))
+    operation = AsyncMock()
+    async with asyncio.timeout(2):
+        with pytest.raises(HttpError) as busy:
+            await limiter.run("agent:config", 1, operation, wait=True)
+    assert busy.value.code == "principal_concurrency_limited"
+    assert busy.value.headers == {"retry-after": "1"}
+    operation.assert_not_awaited()
+    lease = next(params for sql, params in tx.executed if sql.startswith("INSERT INTO"))
+    assert isinstance(lease, tuple)
+    assert (
+        "DELETE FROM principal_concurrency_leases WHERE bucket=? AND lease_id=?",
+        lease[:2],
+    ) in tx.executed
+    assert not limiter._queue.buckets
+
+
+async def test_postgres_cancellation_during_queued_acquisition_releases_waiter() -> None:
+    retrying = asyncio.Event()
+
+    class BusyTx(FakeRateLimitTx):
+        attempts = 0
+
+        async def fetchone(self, sql: str, params: object = None) -> dict[str, int] | None:
+            if "COUNT(*)" not in sql:
+                return await super().fetchone(sql, params)
+            self.attempts += 1
+            if self.attempts > 1:
+                retrying.set()
+                await asyncio.Future[None]()
+            return {"count": 1}
+
+    tx = BusyTx()
+    limiter = PostgresConcurrencyLimiter(FakeDatabase(tx))
+    operation = AsyncMock()
+    task = asyncio.create_task(limiter.run("agent:config", 1, operation, wait=True))
+    try:
+        async with asyncio.timeout(2):
+            await retrying.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    operation.assert_not_awaited()
+    assert limiter._queue.count == 0
+    assert limiter._queue.buckets == {}
+    assert not any(
+        sql.startswith("INSERT INTO principal_concurrency_leases") for sql, _ in tx.executed
+    )
 
 
 @pytest.mark.asyncio
@@ -242,6 +427,39 @@ async def test_in_memory_concurrency_releases_after_operation_failure() -> None:
     with pytest.raises(ValueError, match="operation failed"):
         await limiter.run("agent:retain", 1, AsyncMock(side_effect=ValueError("operation failed")))
     assert await limiter.run("agent:retain", 1, AsyncMock(return_value="recovered")) == "recovered"
+
+
+async def test_queued_principal_admission_stays_bounded_and_reclaims_cancelled_slots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_PER_BUCKET", 2)
+    monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_TOTAL", 2)
+    monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_TIMEOUT", 0.1)
+    limiter = InMemoryConcurrencyLimiter()
+    limiter.active = {"agent:config": 1, "other:config": 1}
+    operation = AsyncMock(return_value="admitted")
+    first = asyncio.create_task(limiter.run("agent:config", 1, operation, wait=True))
+    second = asyncio.create_task(limiter.run("agent:config", 1, operation, wait=True))
+    try:
+        await asyncio.sleep(0)
+        with pytest.raises(HttpError, match="too many concurrent requests"):
+            await limiter.run("other:config", 1, operation, wait=True)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        del limiter.active["other:config"]
+        assert await limiter.run("other:config", 1, operation, wait=True) == "admitted"
+        with pytest.raises(HttpError) as busy:
+            await second
+        assert busy.value.code == "principal_concurrency_limited"
+        assert busy.value.headers == {"retry-after": "1"}
+        operation.assert_awaited_once()
+    finally:
+        first.cancel()
+        second.cancel()
+        await asyncio.gather(first, second, return_exceptions=True)
+    assert limiter._queue.count == 0
+    assert limiter._queue.buckets == {}
 
 
 @pytest.mark.asyncio

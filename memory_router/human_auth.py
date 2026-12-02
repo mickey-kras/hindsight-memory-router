@@ -21,6 +21,7 @@ from .lifecycle import cleanup_result
 from .logging import log_event
 from .principals import Authentication, PrincipalGrant, PrincipalResolver, PrincipalSession
 from .rate_limit import Bucket, ConcurrencyLimiter, RateLimiter
+from .request_outcomes import RejectionResponse
 
 logger = logging.getLogger(__name__)
 HUMAN_TOKEN = re.compile(r"^Bearer mrh_([0-9a-f]{32})_([0-9a-f]{64})$")
@@ -166,7 +167,7 @@ class HumanAuth:
         log_event(
             logger,
             "error",
-            "request_failed",
+            "human_auth_unavailable",
             operation="authenticate",
             error_kind="storage",
             error=error,
@@ -207,8 +208,11 @@ class HumanAuth:
         except Exception as exc:
             self._log_unavailable(exc)
             error = unavailable()
-        return JSONResponse(
-            error.body(), status_code=error.status, headers={**error.headers, **_NO_STORE}
+        return RejectionResponse(
+            error.body(),
+            status_code=error.status,
+            error_code=error.code,
+            headers={**error.headers, **_NO_STORE},
         )
 
     async def start(self, login: StartLogin) -> dict[str, str]:

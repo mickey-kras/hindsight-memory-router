@@ -2,12 +2,16 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { QuarantineItemResponse } from "../../src/lib/types";
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), "../fixtures");
 const PRIVATE_PEM = readFileSync(path.join(FIXTURES, "quarantine-private.pem"), "utf8");
 const RETAIN_ID = "q_retain_0123456789abcdef";
 const RECALL_ID = "q_recall_aaaabbbbccccdddd";
 const QUERY_ID = "q_query_f00df00df00df00d";
+const RECALL_SHA = (JSON.parse(
+  readFileSync(path.join(FIXTURES, `${RECALL_ID}.envelope.json`), "utf8"),
+) as { sha256: string }).sha256;
 
 const READ = "e2e-read-token";
 const REVIEW = "e2e-review-token";
@@ -111,7 +115,9 @@ test("reject flow removes the item from the reviewable queue", async ({ page }, 
     .getByTestId(`${testInfo.project.name === "phone" ? "card" : "row"}-${RECALL_ID}`)
     .click();
   await page.getByTestId("reject-open").click();
+  const rejectRequest = page.waitForRequest(`**/admin/quarantine/items/${RECALL_ID}/reject`);
   await page.getByTestId("confirm-action").click();
+  expect((await rejectRequest).postDataJSON()).toEqual({ expected_sha256: RECALL_SHA });
   await expect(page.getByText(`rejected ${RECALL_ID}`)).toBeVisible();
   const actions = await mockActions(page);
   expect(actions.some((a) => a["action"] === "reject" && a["quarantine_id"] === RECALL_ID)).toBe(true);
@@ -122,10 +128,59 @@ test("postpone keeps the item and increments the count", async ({ page }, testIn
   await page
     .getByTestId(`${testInfo.project.name === "phone" ? "card" : "row"}-${RECALL_ID}`)
     .click();
+  const postponeRequest = page.waitForRequest(`**/admin/quarantine/items/${RECALL_ID}/postpone`);
   await page.getByTestId("postpone").click();
+  expect((await postponeRequest).postDataJSON()).toEqual({ expected_sha256: RECALL_SHA });
   await expect(page.getByText(`postponed ${RECALL_ID}`)).toBeVisible();
   const actions = await mockActions(page);
   expect(actions.some((a) => a["action"] === "postpone")).toBe(true);
+});
+
+test("review actions stay bound to the evidence shown in the detail", async ({ page }, testInfo) => {
+  const detailHash = "b".repeat(64);
+  const latestHash = "c".repeat(64);
+  let releaseDetail!: () => void;
+  const delayedDetail = new Promise<void>((resolve) => { releaseDetail = resolve; });
+  let detailReads = 0;
+  await page.route(`**/admin/quarantine/items/${RECALL_ID}`, async (route) => {
+    const firstRead = ++detailReads === 1;
+    if (firstRead) await delayedDetail;
+    const response = await route.fetch();
+    const detail = await response.json() as QuarantineItemResponse;
+    detail.record.sha256 = firstRead ? detailHash : latestHash;
+    await route.fulfill({ response, json: detail });
+  });
+  await page.route(`**/admin/quarantine/items/${RECALL_ID}/postpone`, async (route) => {
+    await route.fulfill({
+      status: 409,
+      json: { error: "quarantine_review_changed", message: "quarantine item changed before review could be claimed" },
+    });
+  });
+
+  await connect(page);
+  await page
+    .getByTestId(`${testInfo.project.name === "phone" ? "card" : "row"}-${RECALL_ID}`)
+    .click();
+  const drawer = page.getByTestId("item-detail");
+  await expect(drawer.getByText(RECALL_SHA, { exact: true })).toBeVisible();
+  await drawer.getByTestId("reject-open").click();
+  await expect(drawer.getByTestId("confirm-action")).toBeVisible();
+  releaseDetail();
+  await expect(drawer.getByText(detailHash, { exact: true })).toBeVisible();
+  await expect(drawer.getByTestId("confirm-action")).toHaveCount(0);
+  expect(await mockActions(page)).toEqual([]);
+
+  const postpone = page.waitForRequest(`**/admin/quarantine/items/${RECALL_ID}/postpone`);
+  await drawer.getByTestId("postpone").click();
+  expect((await postpone).postDataJSON()).toEqual({ expected_sha256: detailHash });
+  await expect(drawer.getByRole("alert")).toContainText("quarantine_review_changed");
+  await expect(drawer.getByText(latestHash, { exact: true })).toBeVisible();
+  await expect(drawer.getByTestId("reject-open")).toBeEnabled();
+  await drawer.getByTestId("reject-open").click();
+  const reject = page.waitForRequest(`**/admin/quarantine/items/${RECALL_ID}/reject`);
+  await drawer.getByTestId("confirm-action").click();
+  expect((await reject).postDataJSON()).toEqual({ expected_sha256: latestHash });
+  await expect(page.getByText(`rejected ${RECALL_ID}`)).toBeVisible();
 });
 
 test("reconcile returns a stuck side-effect item to postponed", async ({ page }, testInfo) => {

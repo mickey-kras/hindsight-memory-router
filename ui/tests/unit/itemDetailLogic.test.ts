@@ -68,7 +68,7 @@ describe("executeAction", () => {
     const onAction = vi.fn();
     await expect(
       logic.executeAction("approve", {
-        tokens: TOKENS, item: summary("retain_request"), detail: null, decrypted: null, onAction,
+        tokens: TOKENS, item: summary("retain_request"), decrypted: null, onAction,
       }),
     ).rejects.toThrow("decrypt the item before approving");
     expect(api.approveItem).not.toHaveBeenCalled();
@@ -83,7 +83,7 @@ describe("executeAction", () => {
     vi.mocked(api.approveItem).mockResolvedValue(result);
     const onAction = vi.fn();
     await logic.executeAction("approve", {
-      tokens: TOKENS, item: summary(kind), detail: null, decrypted: plaintext, onAction,
+      tokens: TOKENS, item: summary(kind), decrypted: plaintext, onAction,
     });
     expect(api.approveItem).toHaveBeenCalledWith(TOKENS, "q_1", plaintext);
     expect(onAction).toHaveBeenCalledWith(message);
@@ -95,18 +95,18 @@ describe("executeAction", () => {
   ] as const)("rejects %s", async (kind, message) => {
     const onAction = vi.fn();
     await logic.executeAction("reject", {
-      tokens: TOKENS, item: summary(kind), detail: null, decrypted: null, onAction,
+      tokens: TOKENS, item: summary(kind), decrypted: null, onAction,
     });
-    expect(api.rejectItem).toHaveBeenCalledWith(TOKENS, "q_1");
+    expect(api.rejectItem).toHaveBeenCalledWith(TOKENS, "q_1", "summary-hash");
     expect(onAction).toHaveBeenCalledWith(message);
   });
 
   it("postpones", async () => {
     const onAction = vi.fn();
     await logic.executeAction("postpone", {
-      tokens: "host", item: summary("retain_request"), detail: null, decrypted: null, onAction,
+      tokens: "host", item: detailWith().record, decrypted: null, onAction,
     });
-    expect(api.postponeItem).toHaveBeenCalledWith("host", "q_1");
+    expect(api.postponeItem).toHaveBeenCalledWith("host", "q_1", "record-hash");
     expect(onAction).toHaveBeenCalledWith("postponed q_1");
   });
 
@@ -114,10 +114,10 @@ describe("executeAction", () => {
     ["retain_request", { decision: "approve" }],
     ["recalled_memory", { decision: "reject" }],
     ["blocked_content", {}],
-  ] as const)("reconciles %s against the freshest record", async (kind, decision) => {
+  ] as const)("reconciles %s against the displayed record", async (kind, decision) => {
     const onAction = vi.fn();
     await logic.executeAction("confirmed_applied", {
-      tokens: TOKENS, item: summary(kind), detail: detailWith(), decrypted: null, onAction,
+      tokens: TOKENS, item: { ...detailWith().record, kind }, decrypted: null, onAction,
     });
     expect(api.reconcileItem).toHaveBeenCalledWith(TOKENS, "q_1", {
       action: "confirmed_applied",
@@ -130,7 +130,7 @@ describe("executeAction", () => {
 
   it("reconciles against the summary when no detail has loaded", async () => {
     await logic.executeAction("confirmed_not_applied", {
-      tokens: TOKENS, item: summary("retain_request"), detail: null, decrypted: null, onAction: vi.fn(),
+      tokens: TOKENS, item: summary("retain_request"), decrypted: null, onAction: vi.fn(),
     });
     expect(api.reconcileItem).toHaveBeenCalledWith(TOKENS, "q_1", expect.objectContaining({
       expected_sha256: "summary-hash",

@@ -479,23 +479,38 @@ async def test_pair_intersection_and_current_bank_policy(
 
 
 async def test_storage_failure_denies_and_redacts(
-    service: HumanAuth, caplog: pytest.LogCaptureFixture
+    service: HumanAuth, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await service.store.db.close()
-    response = await service.dispatch(
-        request(
-            "POST",
+    monkeypatch.setattr(app_module.runtime, "human_auth", service)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_module.app), base_url="http://router"
+    ) as client:
+        response = await client.post(
             "/auth/human/start",
-            body={
+            json={
                 "redirect_uri": REDIRECT,
                 "state": STATE,
                 "code_challenge": CHALLENGE,
             },
-        ),
-        "start",
-    )
+        )
     assert response.status_code == 503
-    assert STATE not in caplog.text and CHALLENGE not in caplog.text
+    outcomes = [
+        vars(record)
+        for record in caplog.records
+        if record.msg in {"request_failed", "request_rejected"}
+    ]
+    assert len(outcomes) == 1
+    assert (outcomes[0]["msg"], outcomes[0]["error_code"]) == (
+        "request_rejected",
+        "human_auth_unavailable",
+    )
+    diagnostic = next(
+        vars(record) for record in caplog.records if record.msg == "human_auth_unavailable"
+    )
+    assert diagnostic["error_kind"] == "storage"
+    records = repr([*outcomes, diagnostic])
+    assert STATE not in records and CHALLENGE not in records
 
 
 async def test_http_dispatch_disabled_enabled_and_human_admin_denial(

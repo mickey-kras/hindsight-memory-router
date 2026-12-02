@@ -24,6 +24,7 @@
   "overrides": {
     "postcss": {
       "nanoid": "5.1.16"
-    }
+    },
+    "tar": "8.0.5"
   }
 }

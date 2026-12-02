@@ -29,6 +29,7 @@ from .repository import (
 )
 from .review_repository import (
     REVIEW_STALE_SECONDS,
+    assert_review_snapshot,
     claim_review,
     classify_blocked_content,
     complete_side_effect,
@@ -396,8 +397,11 @@ class QuarantineAdminService:
             "source_memory_id": result["id"],
         }
 
-    async def reject(self, quarantine_id: str, actor: AdminActor) -> dict[str, Any]:
+    async def reject(
+        self, quarantine_id: str, actor: AdminActor, *, expected_sha256: str | None = None
+    ) -> dict[str, Any]:
         item = await self._require_claim_candidate(quarantine_id)
+        assert_review_snapshot(item, expected_sha256)
         if item["kind"] == "blocked_content":
             result = await self._classify_blocked_content(item, "true_positive", actor.label)
         elif item["kind"] == "recalled_memory":
@@ -458,12 +462,15 @@ class QuarantineAdminService:
                 iso_now(),
                 self.review_stale_seconds,
                 actor=actor.label,
+                expected_sha256=expected_sha256,
             )
             result = {"rejected": True, "quarantine_id": quarantine_id}
         _log_admin_action("reject", actor, quarantine_id)
         return result
 
-    async def postpone(self, quarantine_id: str, actor: AdminActor) -> dict[str, Any]:
+    async def postpone(
+        self, quarantine_id: str, actor: AdminActor, *, expected_sha256: str | None = None
+    ) -> dict[str, Any]:
         await self._require_claim_candidate(quarantine_id)
         next_item = await postpone_item(
             self.repository,
@@ -472,6 +479,7 @@ class QuarantineAdminService:
             self.review_stale_seconds,
             self.max_postpones,
             actor=actor.label,
+            expected_sha256=expected_sha256,
         )
         _log_admin_action("postpone", actor, quarantine_id)
         return {

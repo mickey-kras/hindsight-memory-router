@@ -27,7 +27,7 @@ def _route_class(request: Request) -> str:
         return "admin"
     if MEMORY_ROUTE.fullmatch(path):
         return "memory"
-    if path.startswith("/v1/default/banks/"):
+    if path == "/v1/default/banks" or path.startswith("/v1/default/banks/"):
         return "openclaw"
     return "unmatched"
 

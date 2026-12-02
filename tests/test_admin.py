@@ -312,7 +312,7 @@ async def test_reject_memory_and_request_paths(monkeypatch: pytest.MonkeyPatch) 
     hindsight.invalidate_memory.side_effect = None
     assert (await svc.reject(QID, ACTOR))["rejected"] is True
     remove.assert_awaited_once()
-    assert remove.await_args.kwargs == {"actor": "review"}
+    assert remove.await_args.kwargs == {"actor": "review", "expected_sha256": None}
 
 
 @pytest.mark.asyncio
@@ -324,7 +324,7 @@ async def test_postpone_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (await svc.postpone(QID, ACTOR))["count"] == 1
     postpone.assert_awaited_once()
     assert postpone.await_args.args[3:] == (300, 2)
-    assert postpone.await_args.kwargs == {"actor": "review"}
+    assert postpone.await_args.kwargs == {"actor": "review", "expected_sha256": None}
 
 
 @pytest.mark.asyncio

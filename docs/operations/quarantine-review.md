@@ -21,6 +21,12 @@ private-key-command | memory-router-decrypt-quarantine encrypted-response.json
 
 Approval must have the complete decrypted object with no changes. Modified content returns `409 quarantine_hash_mismatch`.
 
+For reject or postpone, send a JSON object with `expected_sha256` set to the `record.sha256` from the item you reviewed.
+The review console sends this value automatically.
+If the evidence changes, the router returns `409 quarantine_review_changed`.
+Fetch and inspect the updated item before you try again.
+Older API clients can omit the body or hash to act on the current item without a hash precondition.
+
 ## Blocked-content findings
 
 `blocked_content` items hold bounded blocked recall and OpenClaw content for inspection.

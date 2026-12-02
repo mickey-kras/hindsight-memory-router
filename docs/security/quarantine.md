@@ -168,7 +168,11 @@ It excludes bodies, credentials, query values, and unbounded paths.
 
 ## Deduplication
 
-If two retain or recall quarantine requests are the same, they share one pending item. The dedupe key covers request kind, writer, policy target, and canonical JSON payload. Object key order and JSON formatting do not matter. String content must be exact.
+Blocked retains whose items all replace the same explicit document ID share one pending item per writer, bank, and authentication mode. Each replacement updates the encrypted body and review hash.
+
+Requests that append, target multiple documents, or omit a document ID use exact request deduplication. Recall requests also use exact deduplication. The exact key covers request kind, writer, policy target, and canonical JSON payload. Object key order and JSON formatting do not matter. String content must be exact.
+
+After an upgrade, an exact retry can attach an older retain to its document identity. If a client does not resend the original body, the older item remains in the queue until review or expiry.
 
 A repeated request refreshes the item, increases `requarantine_count`, and records `requarantined`.
 A `blocked_content` item that can receive an exception uses the exception key as its dedupe key.
@@ -218,6 +222,8 @@ Limit failures stay fail-closed:
 - `413`: The encrypted item is too large.
 - `429`: Too many quarantine writes in the configured time window.
 - `507`: The quarantine has no capacity.
+
+Each capacity rejection increments `memory_router_quarantine_admission_capacity_rejections_total` for the limiting scope, including optional captures that fail during an otherwise successful request. The throttled `quarantine_capacity_rejected` warning includes the writer and bank where known, the projected usage, and the configured limit.
 
 All router replicas share the quarantine rate limits in PostgreSQL. These limits use the PostgreSQL clock. SQLite and in-memory limits are process-local.
 

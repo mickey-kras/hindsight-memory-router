@@ -190,6 +190,7 @@ async def test_audit_failure_never_releases_unsafe_aggregate(
     assert vars(event)["operation"] == "recall"
     assert vars(event)["outcome"] == "degraded"
     assert vars(event)["route_class"] == "memory"
+    assert vars(event)["reason"] == "recalled-suspicious-aggregate"
     expected = (
         ("capacity", 507, "HttpError")
         if isinstance(error, HttpError)
@@ -200,6 +201,9 @@ async def test_audit_failure_never_releases_unsafe_aggregate(
         vars(event).get("http_status"),
         vars(event)["error_fingerprint"],
     ) == expected
+    assert vars(event).get("exception_type") == (
+        None if isinstance(error, HttpError) else "RuntimeError"
+    )
     assert event.exc_info is None
     assert not any(record.msg == "logging_contract_violation" for record in caplog.records)
     logged = repr(vars(event))
@@ -592,6 +596,7 @@ async def test_blocked_aggregate_with_rate_limited_capture_is_marked_and_logged(
     blocked = events["recall_aggregate_blocked"]
     assert (blocked["reason"], blocked["detector"]) == ("secret-like", "sensitive_data")
     capture = events["blocked_content_capture_unavailable"]
+    assert capture["reason"] == "recalled-suspicious-aggregate"
     assert (capture["error_kind"], capture["http_status"], capture["error_fingerprint"]) == (
         "rate-limit",
         429,

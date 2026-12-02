@@ -70,6 +70,22 @@ async def test_facade_audit_junk_cannot_consume_another_principals_capacity(
     assert (await repository.stats(AT))["pending_items"] == 2
 
 
+@pytest.mark.parametrize("reason", ["unknown_writer", "openclaw_unknown_writer"])
+async def test_capacity_warning_omits_unverified_writer(
+    repository: QuarantineRepository, caplog: pytest.LogCaptureFixture, reason: str
+) -> None:
+    store = make_store(repository, max_pending_items=1)
+    await store.put(event("first"))
+    with pytest.raises(HttpError) as full:
+        await store.put({**event("second", "untrusted-path", None), "reason": reason})
+    assert full.value.code == "quarantine_capacity_exceeded"
+    warning = next(
+        record for record in caplog.records if record.msg == "quarantine_capacity_rejected"
+    )
+    assert vars(warning)["writer_id"] == "unknown-writer"
+    assert "untrusted-path" not in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_event_refresh_keeps_exact_principal_and_bank_scopes(
     repository: QuarantineRepository,

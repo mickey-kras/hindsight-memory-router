@@ -7,6 +7,7 @@ CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 AUTH_FAILURES_TOTAL = "memory_router_auth_failures_total"
 RATE_LIMITED_TOTAL = "memory_router_rate_limited_responses_total"
 CAPACITY_REJECTIONS_TOTAL = "memory_router_quarantine_capacity_rejections_total"
+ADMISSION_CAPACITY_REJECTIONS_TOTAL = "memory_router_quarantine_admission_capacity_rejections_total"
 RECALL_DEGRADED_BANKS_TOTAL = "memory_router_recall_degraded_banks_total"
 SWEEPER_FAILURES_TOTAL = "memory_router_sweeper_failures_total"
 REVIEW_SIDE_EFFECT_STARTED_ITEMS = "memory_router_review_side_effect_started_items"
@@ -18,6 +19,11 @@ _DEFINITIONS = (
         CAPACITY_REJECTIONS_TOTAL,
         "counter",
         "Quarantine admissions rejected with HTTP 507 by route class.",
+    ),
+    (
+        ADMISSION_CAPACITY_REJECTIONS_TOTAL,
+        "counter",
+        "Quarantine admissions rejected by capacity scope, including degraded operations.",
     ),
     (
         RECALL_DEGRADED_BANKS_TOTAL,
@@ -46,6 +52,10 @@ def record_rate_limited(route_class: str) -> None:
 
 def record_capacity_rejection(route_class: str) -> None:
     _increment(CAPACITY_REJECTIONS_TOTAL, (("route_class", route_class),))
+
+
+def record_admission_capacity_rejection(scope: str) -> None:
+    _increment(ADMISSION_CAPACITY_REJECTIONS_TOTAL, (("scope", scope),))
 
 
 def record_recall_degraded_bank() -> None:

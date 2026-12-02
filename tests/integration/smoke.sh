@@ -461,7 +461,16 @@ begin_check "unknown-writer recall degrades to empty results and can be postpone
 unknown_recall="$(post_router "/v1/default/banks/${unknown_recall_writer}/memories/recall" '{"query":"unknown writer recall"}')"
 printf '%s' "$unknown_recall" | python3 -c 'import json,sys; assert json.load(sys.stdin)["results"] == []'
 unknown_recall_id="$(admin_get "/admin/quarantine/queue" | python3 -c 'import json,sys; items=json.load(sys.stdin)["items"]; print(next(item["quarantine_id"] for item in items if item["kind"] == "recall_request" and item["writer_id"] == "'"${unknown_recall_writer}"'"))')"
-postponed="$(admin_review_post "/admin/quarantine/items/${unknown_recall_id}/postpone")"
+unknown_recall_sha="$(admin_get "/admin/quarantine/items/${unknown_recall_id}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["record"]["sha256"])')"
+for review_action in reject postpone; do
+  stale_review_status="$(curl --max-time 5 -sS -o "$tmp_dir/stale-review.json" -w '%{http_code}' \
+    -H "Authorization: Bearer ${admin_review_token}" -H "Content-Type: application/json" \
+    -X POST "${router_url}/admin/quarantine/items/${unknown_recall_id}/${review_action}" \
+    -d '{"expected_sha256":"stale"}')"
+  [[ "$stale_review_status" == "409" ]] || fail_check "stale $review_action did not return 409"
+  python3 -c 'import json,sys; assert json.load(sys.stdin)["error"] == "quarantine_review_changed"' < "$tmp_dir/stale-review.json"
+done
+postponed="$(admin_review_post "/admin/quarantine/items/${unknown_recall_id}/postpone" "{\"expected_sha256\":\"${unknown_recall_sha}\"}")"
 printf '%s' "$postponed" | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["postponed"] is True and data["count"] == 1'
 admin_get "/admin/quarantine/queue" | grep -q "$unknown_recall_id" || fail_check "postponed item disappeared from review queue"
 admin_review_post "/admin/quarantine/items/${unknown_recall_id}/reject" >/dev/null
@@ -520,7 +529,7 @@ unwrap_status="$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' -H "Author
 pass_check
 
 # The postgres peer principal router loads its registry from MEMORY_ROUTER_PRINCIPALS_JSON.
-# integration-behavior-sha256: dbe6d26b1204e61cbb26292ed735d924499118bd0bf1f2240f43e98576a3bccc
+# integration-behavior-sha256: a9f1dff546c7848634277f2fba24c94c021eee8c0f51a029355db9472e3434f2
 if [[ "$mode" == "fake" ]]; then
   begin_check "per-agent principal grants are enforced"
   principals_url="http://127.0.0.1:${principals_port}"
@@ -559,9 +568,17 @@ if [[ "$mode" == "fake" ]]; then
       sleep 0.05
     done
     [[ "$delay_started" == "true" ]] || fail_check "delayed principal request did not reach Hindsight"
-    shared_concurrency_status="$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' -H "$alpha_auth" "${peer_principals_url}/v1/default/banks")"
-    [[ "$shared_concurrency_status" == "429" ]] || fail_check "principal concurrency limit was not shared across replicas: ${shared_concurrency_status}"
+    shared_concurrency_status="$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' -H "$alpha_auth" "${peer_principals_url}/v1/default/banks?q=integration-peer")"
+    [[ "$shared_concurrency_status" == "200" ]] || fail_check "queued peer bank listing failed: ${shared_concurrency_status}"
     wait "$slow_pid" || fail_check "delayed principal request failed"
+    python3 - "$state_file" <<'PY' || fail_check "peer bank listing did not wait for the shared concurrency slot"
+import json
+import sys
+
+with open(sys.argv[1]) as log:
+    events = [json.loads(line)["kind"] for line in log]
+assert events.index("integration_delay_finished") < events.index("integration_peer_started")
+PY
     peer_banks_status="$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' -H "$alpha_auth" "${peer_principals_url}/v1/default/banks")"
     [[ "$peer_banks_status" == "200" ]] || fail_check "peer principal request failed: ${peer_banks_status}"
     # Four earlier bank.list requests consume this principal's 4/60s config bucket.

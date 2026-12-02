@@ -172,6 +172,29 @@ describe("ItemDetail actions", () => {
     expect(api.approveItem).toHaveBeenCalledWith("host", "q_1", PLAINTEXT);
   });
 
+  it("clears stale plaintext and refreshes evidence after an approval hash mismatch", async () => {
+    const original = summary("retain_request");
+    const updated = { ...original, sha256: "new-hash" };
+    vi.mocked(api.fetchItem)
+      .mockResolvedValueOnce(detail(original))
+      .mockResolvedValueOnce(detail(updated));
+    vi.mocked(api.approveItem).mockRejectedValueOnce(
+      new api.ApiError(409, "quarantine_hash_mismatch", "quarantine item changed"),
+    );
+    const { onAction } = mount(original);
+    await decryptLocally();
+    fireEvent.click(screen.getByTestId("approve-open"));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+
+    expect(await screen.findByText("new-hash")).toBeTruthy();
+    expect(screen.getByText(/quarantine_hash_mismatch/)).toBeTruthy();
+    expect(screen.queryByTestId("payload")).toBeNull();
+    expect(screen.queryByTestId("confirm-bar")).toBeNull();
+    expect(screen.getByTestId<HTMLButtonElement>("approve-open").disabled).toBe(true);
+    expect(api.approveItem).toHaveBeenCalledOnce();
+    expect(onAction).not.toHaveBeenCalled();
+  });
+
   it("cancels a pending confirmation", async () => {
     vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
     mount(summary("retain_request"));

@@ -103,6 +103,7 @@ class AuthFailureAuditor:
                 request_id=current_request_id(),
                 operation="security_audit",
                 error_kind="unexpected",
+                reason="auth-failed",
                 outcome="failed",
                 route_class=route_class or "unmatched",
             )
