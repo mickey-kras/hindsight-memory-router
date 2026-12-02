@@ -372,7 +372,12 @@ async def _admin_step_up(
     key_id = _decrypt_key_id(body, item) if action == "approve" else None
     audit_details = {"decrypt_key_id": key_id} if key_id else None
     reference = await _confirm(session, body, binding, quarantine_id, deps, audit_details)
-    return AdminActor(credential_ref=reference, step_up=True, decrypt_key_id=key_id)
+    return AdminActor(
+        credential_ref=reference,
+        step_up=True,
+        decrypt_key_id=key_id,
+        confirmed_sha256=binding.sha256,
+    )
 
 
 async def admin_gate(

@@ -316,6 +316,33 @@ async def test_reject_memory_and_request_paths(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.asyncio
+async def test_step_up_digest_binds_the_mutated_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    item, decrypted = exact_item("retain_request", {})
+    svc, _, _, _ = service(item)
+    remove = AsyncMock()
+    postpone = AsyncMock(return_value={"postpone_count": 1})
+    monkeypatch.setattr(admin_module, "remove", remove)
+    monkeypatch.setattr(admin_module, "postpone_item", postpone)
+    stale = AdminActor(credential_ref="k", step_up=True, confirmed_sha256="0" * 64)
+
+    for attempt in (
+        svc.reject(QID, stale),
+        svc.approve(QID, {"decrypted": decrypted}, stale),
+        svc.reject(QID, AdminActor(confirmed_sha256=str(item["sha256"])), expected_sha256="1" * 64),
+    ):
+        with pytest.raises(HttpError) as error:
+            await attempt
+        assert error.value.code == "quarantine_review_changed"
+    remove.assert_not_awaited()
+
+    confirmed = AdminActor(credential_ref="k", step_up=True, confirmed_sha256=str(item["sha256"]))
+    await svc.reject(QID, confirmed)
+    assert remove.await_args.kwargs["expected_sha256"] == item["sha256"]
+    await svc.postpone(QID, confirmed)
+    assert postpone.await_args.kwargs["expected_sha256"] == item["sha256"]
+
+
+@pytest.mark.asyncio
 async def test_postpone_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     item, _ = exact_item("retain_request", {})
     svc, _, _, _ = service(item)

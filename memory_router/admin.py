@@ -61,6 +61,20 @@ class AdminActor:
     step_up: bool = False
     # Recipient key id the console reports for the decrypt that preceded an approval.
     decrypt_key_id: str | None = None
+    # Item digest a hardware-key step-up confirmed; the mutation must act on that snapshot.
+    confirmed_sha256: str | None = None
+
+    def bound_sha256(self, expected_sha256: str | None) -> str | None:
+        """The digest a mutation must match: the confirmed one when a step-up bound it."""
+        if self.confirmed_sha256 is None:
+            return expected_sha256
+        if expected_sha256 is not None and expected_sha256 != self.confirmed_sha256:
+            raise HttpError(
+                409,
+                "quarantine_review_changed",
+                "quarantine item changed before review could be claimed",
+            )
+        return self.confirmed_sha256
 
     @property
     def label(self) -> str:
@@ -159,6 +173,7 @@ class QuarantineAdminService:
         self, quarantine_id: str, body: dict[str, Any], actor: AdminActor
     ) -> dict[str, Any]:
         item = await self._require_claim_candidate(quarantine_id)
+        assert_review_snapshot(item, actor.bound_sha256(None))
         decrypted = self._verify_exact(item, body.get("decrypted"))
         if item["kind"] == "blocked_content":
             result = await self._classify_blocked_content(item, "false_positive", actor.label)
@@ -214,6 +229,7 @@ class QuarantineAdminService:
                 raise HttpError(
                     409, "invalid_review_action", "item has no active blocked-content exception"
                 )
+            assert_review_snapshot({"sha256": item["sha256"]}, actor.bound_sha256(None))
             await tx.execute(
                 "DELETE FROM quarantine_items WHERE kind='blocked_content' AND source_content_sha256=?",
                 (item["source_content_sha256"],),
@@ -420,6 +436,7 @@ class QuarantineAdminService:
     async def reject(
         self, quarantine_id: str, actor: AdminActor, *, expected_sha256: str | None = None
     ) -> dict[str, Any]:
+        expected_sha256 = actor.bound_sha256(expected_sha256)
         item = await self._require_claim_candidate(quarantine_id)
         assert_review_snapshot(item, expected_sha256)
         if item["kind"] == "blocked_content":
@@ -491,6 +508,7 @@ class QuarantineAdminService:
     async def postpone(
         self, quarantine_id: str, actor: AdminActor, *, expected_sha256: str | None = None
     ) -> dict[str, Any]:
+        expected_sha256 = actor.bound_sha256(expected_sha256)
         await self._require_claim_candidate(quarantine_id)
         next_item = await postpone_item(
             self.repository,
@@ -532,6 +550,7 @@ class QuarantineAdminService:
             raise HttpError(
                 400, "invalid_request", "expected_sha256 and expected_updated_at are required"
             )
+        actor.bound_sha256(expected_sha256)
         item = await self._require_item(quarantine_id)
         if item["status"] != REVIEW_SIDE_EFFECT_STARTED:
             raise HttpError(
