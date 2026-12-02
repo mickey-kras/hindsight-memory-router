@@ -13,7 +13,7 @@ dependencies = [
   "Pebble==5.2.3",
   "cryptography==50.0.2",
   "fastapi==0.165.0",
-  "httpx==0.28.1",
+  "httpx==0.29.0",
   "joserfc==1.8.0",
   "psycopg[binary]==3.3.9",
   "psycopg-pool==3.3.3",
@@ -22,7 +22,7 @@ dependencies = [
   "rfc8785==0.1.4",
   "starlette==1.10.0",
   "structlog==26.1.0",
-  "uvicorn==0.54.0",
+  "uvicorn==0.55.0",
 ]
 
 [project.optional-dependencies]
