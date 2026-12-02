@@ -1398,7 +1398,11 @@ async def test_facade_response_preserves_fractional_scores_and_counters(number: 
     [
         ("mental-models", "exclude_pages=true", {"items": []}),
         ("mental-models", "exclude_knowledge_pages=true", {"items": []}),
+        ("mental-models", "detail=basic", {"items": []}),
+        ("pages/tree", "detail=basic", {}),
         ("llm-requests", "call_type=decision", {}),
+        ("llm-requests", "operation_id=op-1", {}),
+        ("llm-requests", "otel_trace_id=4bf92f3577b34da6a3ce929d0e0e4736", {}),
         ("llm-requests/stats", "call_type=embedding", {}),
         ("llm-requests/stats", "split_by=model", {}),
         ("llm-requests/stats", "split_by=operation", {}),
