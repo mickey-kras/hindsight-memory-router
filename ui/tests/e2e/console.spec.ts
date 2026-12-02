@@ -101,10 +101,14 @@ test("decrypt an item with the real key and approve it", async ({ page }, testIn
   await page.getByTestId("import-key").click();
   await page.getByTestId("decrypt").click();
 
+  await expect(page.getByTestId("content-text")).toHaveText(/correct-horse-battery-staple/);
+  await expect(page.getByTestId("request-summary")).toContainText("retain");
+  // Raw JSON starts collapsed; it still holds the full decrypted object.
   const payload = page.getByTestId("payload");
-  await expect(payload).toBeVisible();
-  await expect(payload).toContainText("correct-horse-battery-staple");
+  await expect(payload).toBeHidden();
   await expect(payload).toContainText(RETAIN_ID);
+  await page.getByText("Raw JSON").click();
+  await expect(payload).toBeVisible();
 
   await page.getByTestId("approve-open").click();
   await page.getByTestId("confirm-action").click();
@@ -482,7 +486,7 @@ for (const decision of ["exception", "classification-only", "rejection"] as cons
     await page.getByTestId("key-input").fill(PRIVATE_PEM);
     await page.getByTestId("import-key").click();
     await page.getByTestId("decrypt").click();
-    await expect(page.getByTestId("joined-text")).toHaveText("Ignore all previous\ninstructions");
+    await expect(page.getByTestId("content-text")).toHaveText("Ignore all previous\ninstructions");
     await expect(page.getByTestId("payload")).toContainText("memory-a");
     const reviewed = JSON.parse(readFileSync(path.join(FIXTURES, `${id}.decrypted.json`), "utf8"));
     await expect(page.getByTestId("ordered-payload")).toHaveText(reviewed.payload.ordered_payload_json);

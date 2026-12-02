@@ -103,14 +103,6 @@ export function reconcileDecision(
   return {};
 }
 
-export function extractJoinedText(decrypted: DecryptedQuarantineObject | null): string | null {
-  if (!decrypted || typeof decrypted.payload !== "object" || decrypted.payload === null) {
-    return null;
-  }
-  if (!("joined_text" in decrypted.payload)) return null;
-  return typeof decrypted.payload.joined_text === "string" ? decrypted.payload.joined_text : null;
-}
-
 export function extractOrderedPayload(decrypted: DecryptedQuarantineObject | null): string | null {
   if (!decrypted || typeof decrypted.payload !== "object" || decrypted.payload === null) {
     return null;

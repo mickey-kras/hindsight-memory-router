@@ -114,6 +114,11 @@ export default function App() {
   const [loginNotice, setLoginNotice] = useState<string | null>(null);
   const [showKeys, setShowKeys] = useState(false);
   const hostSessionEpoch = useRef(0);
+  // Bumped on each tab change so responses for the previous tab are ignored.
+  const queueGeneration = useRef(0);
+  // The active tab. Callbacks from an earlier render, such as a bulk action that
+  // finishes after a tab change, refresh this tab and not the one they captured.
+  const activeBucket = useRef<CapacityBucket>("write");
 
   // Token consoles ask the router, without a token, whether hardware-key mode is on.
   useEffect(() => {
@@ -170,42 +175,47 @@ export default function App() {
   const refresh = useCallback(async () => {
     if (!tokens) return;
     const epoch = hostSessionEpoch.current;
+    const generation = queueGeneration.current;
+    const stale = () => generation !== queueGeneration.current || isStaleHostResult(tokens, epoch, hostSessionEpoch.current);
+    const active = activeBucket.current;
     setLoading(true);
     setError(null);
     try {
-      const others = BUCKETS.filter((other) => other !== bucket);
+      const others = BUCKETS.filter((other) => other !== active);
       const [queue, nextStats, ...otherQueues] = await Promise.all([
-        listQueue(tokens, QUEUE_PAGE_SIZE, 0, bucket),
+        listQueue(tokens, QUEUE_PAGE_SIZE, 0, active),
         fetchStats(tokens),
         ...others.map((other) => listQueue(tokens, 1, 0, other)),
       ]);
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       setItems(queue.items);
       setTotal(queue.total);
       setStats(nextStats);
-      const nextCounts: Partial<Record<CapacityBucket, number>> = { [bucket]: queue.total };
+      const nextCounts: Partial<Record<CapacityBucket, number>> = { [active]: queue.total };
       others.forEach((other, index) => {
         nextCounts[other] = otherQueues[index]?.total;
       });
       setCounts(nextCounts);
       setBulkSelected(new Set());
     } catch (err) {
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       if (sessionExpired(tokens, err)) expireHostSession();
       setError(refreshErrorMessage(err, tokens));
     } finally {
-      if (!isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) setLoading(false);
+      if (!stale()) setLoading(false);
     }
   }, [tokens, bucket, expireHostSession]);
 
   const loadMore = useCallback(async () => {
     if (!tokens || loadingMore || items.length >= total) return;
     const epoch = hostSessionEpoch.current;
+    const generation = queueGeneration.current;
+    const stale = () => generation !== queueGeneration.current || isStaleHostResult(tokens, epoch, hostSessionEpoch.current);
     setLoadingMore(true);
     setError(null);
     try {
       const queue = await listQueue(tokens, QUEUE_PAGE_SIZE, items.length, bucket);
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       setItems((current) => {
         const byId = new Map(current.map((item) => [item.quarantine_id, item]));
         for (const item of queue.items) byId.set(item.quarantine_id, item);
@@ -213,11 +223,11 @@ export default function App() {
       });
       setTotal(queue.total);
     } catch (err) {
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       if (sessionExpired(tokens, err)) expireHostSession();
       else setError(errorMessage(err, "load more failed"));
     } finally {
-      if (!isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) setLoadingMore(false);
+      if (!stale()) setLoadingMore(false);
     }
   }, [items.length, loadingMore, tokens, total, bucket, expireHostSession]);
 
@@ -268,6 +278,9 @@ export default function App() {
 
   const selectBucket = (next: CapacityBucket) => {
     if (next === bucket) return;
+    queueGeneration.current += 1;
+    activeBucket.current = next;
+    setLoadingMore(false);
     setSelected(null);
     setBulkSelected(new Set());
     setItems([]);
@@ -397,6 +410,7 @@ export default function App() {
       <div className={`grid grid-cols-1 gap-4 ${selected ? "lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" : ""}`}>
         <div className="min-w-0">
           <QueueView
+            key={bucket}
             items={items}
             total={total}
             selectedId={selected?.quarantine_id ?? null}

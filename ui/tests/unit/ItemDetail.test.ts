@@ -6,10 +6,10 @@ import {
   ActionButtons,
   ConfirmBar,
   DecryptControls,
-  DecryptedView,
   ItemDetail,
   ItemMetadata,
 } from "../../src/components/ItemDetail";
+import { DecryptedView } from "../../src/components/DecryptedView";
 import type {
   DecryptedQuarantineObject,
   QuarantineItemResponse,
@@ -136,14 +136,14 @@ describe("ItemDetail subcomponents", () => {
     expect(out).toMatch(/disabled=""[^>]*data-testid="confirm-action"/);
   });
 
-  it("shows review fields only for review-only items", () => {
-    const decrypted = { quarantine_id: "q_1", payload: { joined_text: "joined" } } as unknown as DecryptedQuarantineObject;
-    const review = html(DecryptedView, { reviewOnly: true, orderedPayload: "{\"a\":1}", joinedText: "joined", decrypted });
+  it("shows the ordered payload only for review-only items", () => {
+    const decrypted = { quarantine_id: "q_1", created_at: "2026-01-01T00:00:00Z", reason: "suspicious_content", payload: { joined_text: "joined", ordered_payload_json: "{\"a\":1}" } } as unknown as DecryptedQuarantineObject;
+    const record = { quarantine_id: "q_1", created_at: "2026-01-01T00:00:00Z", reason: "suspicious_content", kind: "blocked_content" } as unknown as QuarantineItemSummary;
+    const review = html(DecryptedView, { record, decrypted });
     expect(review).toContain('data-testid="ordered-payload"');
-    expect(review).toContain('data-testid="joined-text"');
-    const plain = html(DecryptedView, { reviewOnly: false, orderedPayload: "{}", joinedText: "joined", decrypted });
+    expect(review).toContain("Joined text under review");
+    const plain = html(DecryptedView, { record: { ...record, kind: "retain_request" }, decrypted });
     expect(plain).not.toContain('data-testid="ordered-payload"');
-    expect(plain).not.toContain('data-testid="joined-text"');
     expect(plain).toContain("q_1");
   });
 

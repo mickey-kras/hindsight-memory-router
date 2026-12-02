@@ -6,6 +6,7 @@ import { REASONS } from "./types";
 import type {
   DecryptedQuarantineObject,
   EncryptedQuarantineEnvelope,
+  QuarantineScanFinding,
   RecipientWrappedKey,
   ReviewReason,
 } from "./types";
@@ -173,6 +174,34 @@ function aad(envelope: EncryptedQuarantineEnvelope): Uint8Array {
   return new TextEncoder().encode(canonicalJson(aadObject));
 }
 
+const FINDING_KEYS = new Set(["rule", "category", "path", "excerpts"]);
+
+// Mirrors validate_scan_findings: the digest covers scan_findings, so the
+// object must keep them exactly; the shape check keeps the view safe.
+function parseScanFindings(value: unknown): QuarantineScanFinding[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new DecryptError("scan_findings must be a non-empty array");
+  }
+  return value.map((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      throw new DecryptError("scan finding must be an object");
+    }
+    const finding = entry as Record<string, unknown>;
+    const { rule, category, path, excerpts } = finding;
+    if (
+      Object.keys(finding).some((key) => !FINDING_KEYS.has(key)) ||
+      typeof rule !== "string" ||
+      typeof category !== "string" ||
+      (path !== undefined && typeof path !== "string") ||
+      !Array.isArray(excerpts) ||
+      !excerpts.every((excerpt: unknown) => typeof excerpt === "string")
+    ) {
+      throw new DecryptError("invalid scan finding");
+    }
+    return { rule, category, ...(path === undefined ? {} : { path }), excerpts };
+  });
+}
+
 function parseDecrypted(value: unknown): DecryptedQuarantineObject {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new DecryptError("decrypted quarantine object must be an object");
@@ -199,6 +228,7 @@ function parseDecrypted(value: unknown): DecryptedQuarantineObject {
     ...(obj["writer_id"] === undefined ? {} : { writer_id: obj["writer_id"] as string }),
     ...(obj["source"] === undefined ? {} : { source: obj["source"] as string }),
     payload: obj["payload"],
+    ...("scan_findings" in obj ? { scan_findings: parseScanFindings(obj["scan_findings"]) } : {}),
   };
 }
 
@@ -211,6 +241,7 @@ function canonicalDecrypted(value: DecryptedQuarantineObject): string {
   if (value.writer_id !== undefined) result["writer_id"] = value.writer_id;
   if (value.source !== undefined) result["source"] = value.source;
   result["payload"] = value.payload;
+  if (value.scan_findings !== undefined) result["scan_findings"] = value.scan_findings;
   return canonicalJson(result);
 }
 
