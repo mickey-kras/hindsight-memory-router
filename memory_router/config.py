@@ -23,6 +23,14 @@ from pydantic_core import PydanticUseDefault
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .envelope import KEY_WRAP_TOKEN_RE
+from .hardware_key_settings import (
+    DEFAULT_SESSION_TTL_SECONDS,
+    MAX_SESSION_TTL_SECONDS,
+    MIN_SESSION_TTL_SECONDS,
+    WebAuthnSettings,
+    parse_webauthn_origins,
+    validate_rp_id,
+)
 from .key_wrap import (
     ADDITIONAL_PUBLIC_KEYS_SETTING,
     DEFAULT_SIDECAR_NAME,
@@ -240,6 +248,21 @@ class RouterSettings(BaseSettings):
     quarantine_wrap_sidecar_wrapped_key_bytes: PositiveInt = Field(
         512, validation_alias="QUARANTINE_WRAP_SIDECAR_WRAPPED_KEY_BYTES"
     )
+    quarantine_hardware_key_mode: ExactBool = Field(
+        False, validation_alias="QUARANTINE_HARDWARE_KEY_MODE"
+    )
+    quarantine_hardware_key_session_ttl_seconds: Annotated[
+        int,
+        BeforeValidator(_exact_integer),
+        Field(ge=MIN_SESSION_TTL_SECONDS, le=MAX_SESSION_TTL_SECONDS),
+    ] = Field(
+        DEFAULT_SESSION_TTL_SECONDS, validation_alias="QUARANTINE_HARDWARE_KEY_SESSION_TTL_SECONDS"
+    )
+    quarantine_hardware_key_postpone_step_up: ExactBool = Field(
+        False, validation_alias="QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP"
+    )
+    webauthn_rp_id: str = Field("", validation_alias="WEBAUTHN_RP_ID")
+    webauthn_origins: str = Field("", validation_alias="WEBAUTHN_ORIGINS")
 
     hindsight_base_url: str = Field("http://hindsight:8888", validation_alias="HINDSIGHT_BASE_URL")
     hindsight_api_key: SecretStr | None = Field(None, validation_alias="HINDSIGHT_API_KEY")
@@ -313,6 +336,7 @@ class RouterSettings(BaseSettings):
             raise ValueError(
                 "cluster deployment requires MEMORY_ROUTER_EXTERNAL_ADMIN_RATE_LIMIT=true"
             )
+        _validate_hardware_key_settings(self)
         if self.quarantine_wrap_provider == "https-sidecar":
             _validate_sidecar_settings(self)
             return self
@@ -348,7 +372,38 @@ class RouterSettings(BaseSettings):
         if additional:
             # Fail closed at startup: every recipient must parse, be RSA >= 2048 and distinct.
             decode_recipient_public_keys(self.quarantine_public_key, additional)
+        elif self.quarantine_hardware_key_mode:
+            # https-sidecar owns its keys, so only rsa-oaep needs a second recipient here.
+            raise ValueError(
+                "QUARANTINE_HARDWARE_KEY_MODE=true with QUARANTINE_WRAP_PROVIDER=rsa-oaep "
+                f"requires at least 2 decrypt recipients; set {ADDITIONAL_PUBLIC_KEYS_SETTING}"
+            )
         return self
+
+
+def _validate_hardware_key_settings(settings: RouterSettings) -> None:
+    rp_id, origins = settings.webauthn_rp_id, settings.webauthn_origins
+    if settings.quarantine_hardware_key_mode and not (rp_id and origins.strip()):
+        raise ValueError(
+            "QUARANTINE_HARDWARE_KEY_MODE=true requires WEBAUTHN_RP_ID and WEBAUTHN_ORIGINS"
+        )
+    if bool(rp_id) != bool(origins.strip()):
+        raise ValueError("WEBAUTHN_RP_ID and WEBAUTHN_ORIGINS must be set together")
+    if rp_id:
+        parse_webauthn_origins(validate_rp_id(rp_id), origins)
+
+
+def webauthn_settings(settings: RouterSettings) -> WebAuthnSettings | None:
+    """WebAuthn relying-party settings; None keeps the console enrollment routes absent."""
+    if not settings.webauthn_rp_id:
+        return None
+    return WebAuthnSettings(
+        rp_id=settings.webauthn_rp_id,
+        origins=parse_webauthn_origins(settings.webauthn_rp_id, settings.webauthn_origins),
+        mode=settings.quarantine_hardware_key_mode,
+        session_ttl_seconds=settings.quarantine_hardware_key_session_ttl_seconds,
+        postpone_step_up=settings.quarantine_hardware_key_postpone_step_up,
+    )
 
 
 def additional_public_keys(settings: RouterSettings) -> tuple[str, ...]:

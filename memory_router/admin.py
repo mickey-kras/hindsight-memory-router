@@ -56,9 +56,17 @@ class AdminActor:
     token_scope: str | None = None
     principal: str | None = None
     token_key_id: str | None = None
+    # Hardware-key mode: the enrolled credential behind the console session or step-up.
+    credential_ref: str | None = None
+    step_up: bool = False
+    # Recipient key id the console reports for the decrypt that preceded an approval.
+    decrypt_key_id: str | None = None
 
     @property
     def label(self) -> str:
+        if self.credential_ref is not None:
+            kind = "hardware_key" if self.step_up else "hardware_key_session"
+            return f"{kind}:{self.credential_ref}"
         return self.principal or self.token_scope or "unknown"
 
 
@@ -71,19 +79,28 @@ class ReconcileContext:
     actor: str
 
 
-def _log_admin_action(action: str, actor: AdminActor, quarantine_id: str | None = None) -> None:
+_ACTION_OPERATIONS = {
+    "cleanup": "quarantine_maintenance",
+    "enroll_key": "configuration",
+    "remove_key": "configuration",
+}
+
+
+def log_admin_action(action: str, actor: AdminActor, quarantine_id: str | None = None) -> None:
     log_event(
         logger,
         "info",
         "admin_action",
         request_id=current_request_id(),
-        operation="quarantine_maintenance" if action == "cleanup" else "quarantine_review",
+        operation=_ACTION_OPERATIONS.get(action, "quarantine_review"),
         route_class="admin",
         action=action,
         quarantine_id=quarantine_id,
         admin_token_scope=actor.token_scope,
         principal=actor.principal,
         token_key_id=actor.token_key_id,
+        credential_ref=actor.credential_ref,
+        decrypt_key_id=actor.decrypt_key_id,
         source="http",
         outcome="healthy",
     )
@@ -155,7 +172,7 @@ class QuarantineAdminService:
             raise HttpError(
                 409, "invalid_review_action", "this quarantine item cannot be approved into memory"
             )
-        _log_admin_action("approve", actor, quarantine_id)
+        log_admin_action("approve", actor, quarantine_id)
         return result
 
     async def _classify_blocked_content(
@@ -209,7 +226,7 @@ class QuarantineAdminService:
                 {"sha256": item["sha256"]},
                 actor=actor.label,
             )
-        _log_admin_action("revoke", actor, quarantine_id)
+        log_admin_action("revoke", actor, quarantine_id)
         return {"revoked": True, "exception_id": quarantine_id}
 
     async def _approve_retain(
@@ -468,7 +485,7 @@ class QuarantineAdminService:
                 expected_sha256=expected_sha256,
             )
             result = {"rejected": True, "quarantine_id": quarantine_id}
-        _log_admin_action("reject", actor, quarantine_id)
+        log_admin_action("reject", actor, quarantine_id)
         return result
 
     async def postpone(
@@ -484,7 +501,7 @@ class QuarantineAdminService:
             actor=actor.label,
             expected_sha256=expected_sha256,
         )
-        _log_admin_action("postpone", actor, quarantine_id)
+        log_admin_action("postpone", actor, quarantine_id)
         return {
             POSTPONED: True,
             "quarantine_id": quarantine_id,
@@ -545,7 +562,7 @@ class QuarantineAdminService:
                     actor=actor.label,
                 ),
             )
-        _log_admin_action("reconcile", actor, quarantine_id)
+        log_admin_action("reconcile", actor, quarantine_id)
         return {
             "reconciled": True,
             "action": action,
@@ -636,7 +653,7 @@ class QuarantineAdminService:
         result = await cleanup(
             self.repository, scope, reasons, older_than, expected, iso_now(), actor=actor.label
         )
-        _log_admin_action("cleanup", actor)
+        log_admin_action("cleanup", actor)
         return {"dry_run": False, **result}
 
     async def _require_reviewable(self, quarantine_id: str) -> dict[str, Any]:
