@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, fetchItem, type AdminSession } from "../lib/api";
 import {
   DecryptError,
@@ -54,7 +54,8 @@ interface Props {
   readonly onClose: () => void;
   // The imported local key is kept for the session; it stays non-extractable.
   readonly localKey?: ImportedKey | null;
-  readonly onKeyImported?: (imported: ImportedKey) => void;
+  // null clears the session key (Replace key).
+  readonly onKeyImported?: (imported: ImportedKey | null) => void;
   readonly onAddReviewToken?: (token: string) => void;
 }
 
@@ -93,6 +94,14 @@ export function ItemDetail({
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const selectionGeneration = useRef(0);
+  // An import that finishes after this detail closes (disconnect, expired session) is dropped.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const record = detail?.record ?? item;
 
   const loadDetail = useCallback(async (generation: number) => {
@@ -127,15 +136,24 @@ export function ItemDetail({
     try {
       const key = await importDecryptionKeyPem(keyPem);
       const keyId = await recipientKeyIdFromPem(keyPem);
+      if (!mounted.current) return;
       keyIdRef.current = keyId;
       keyRef.current = key;
       setKeyLoaded(true);
       onKeyImported?.({ key, keyId });
       setKeyPem(""); // drop the PEM text immediately; the CryptoKey is non-extractable
     } catch (error) {
-      setDecryptError(error instanceof DecryptError ? error.message : "key import failed");
+      if (mounted.current) setDecryptError(error instanceof DecryptError ? error.message : "key import failed");
     }
   }, [keyPem, onKeyImported]);
+
+  const replaceKey = useCallback(() => {
+    keyRef.current = null;
+    keyIdRef.current = undefined;
+    setKeyLoaded(false);
+    setDecryptError(null);
+    onKeyImported?.(null);
+  }, [onKeyImported]);
 
   const decrypt = useCallback(async () => {
     if (!detail) return;
@@ -257,6 +275,7 @@ export function ItemDetail({
           authorized={authorized}
           onImport={handleImport}
           onDecrypt={handleDecrypt}
+          onReplaceKey={replaceKey}
         />
       )}
 
@@ -486,6 +505,7 @@ interface DecryptControlsProps {
   readonly authorized: boolean;
   readonly onImport: () => void;
   readonly onDecrypt: () => void;
+  readonly onReplaceKey: () => void;
 }
 
 function envelopeHint(needsAgent: boolean, keyLoaded: boolean): string {
@@ -496,7 +516,7 @@ function envelopeHint(needsAgent: boolean, keyLoaded: boolean): string {
 
 export function DecryptControls({
   detail, needsAgent, useAgent, setUseAgent, agentCredential, setAgentCredential,
-  keyPem, setKeyPem, keyLoaded, busy, authorized, onImport, onDecrypt,
+  keyPem, setKeyPem, keyLoaded, busy, authorized, onImport, onDecrypt, onReplaceKey,
 }: DecryptControlsProps) {
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3">
@@ -558,13 +578,22 @@ export function DecryptControls({
         </>
       )}
       {!needsAgent && keyLoaded && (
-        <button
-          onClick={onDecrypt}
-          data-testid="decrypt"
-          className="self-start rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
-        >
-          Decrypt item
-        </button>
+        <div className="flex gap-2">
+          <button
+            onClick={onDecrypt}
+            data-testid="decrypt"
+            className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+          >
+            Decrypt item
+          </button>
+          <button
+            onClick={onReplaceKey}
+            data-testid="replace-key"
+            className="rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+          >
+            Replace key
+          </button>
+        </div>
       )}
     </div>
   );

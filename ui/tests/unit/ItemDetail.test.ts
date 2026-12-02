@@ -150,7 +150,7 @@ describe("ItemDetail subcomponents", () => {
   const controls = {
     useAgent: false, setUseAgent: noop, agentCredential: "", setAgentCredential: noop,
     keyPem: "", setKeyPem: noop, keyLoaded: false, busy: false, authorized: true,
-    onImport: noop, onDecrypt: noop,
+    onImport: noop, onDecrypt: noop, onReplaceKey: noop,
   };
   const localDetail = { encrypted: { encryption: {} } } as unknown as QuarantineItemResponse;
 
