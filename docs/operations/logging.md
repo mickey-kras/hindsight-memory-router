@@ -23,8 +23,9 @@ For a quarantine write failure, `error_kind` and `http_status` come from the err
 
 Each rejected request from an authenticated principal emits one unthrottled `request_rejected` event.
 For a request without a principal, the router throttles `request_rejected` by route class, HTTP status, and error identifier.
+
 Unhandled exceptions use `request_failed`.
-Both record the route class, HTTP status, and a fixed error identifier.
+`request_rejected` and `request_failed` record the route class, HTTP status, and a fixed error identifier.
 For legacy text responses, the log uses a diagnostic identifier such as `denied_endpoint` or `internal_error`.
 The record includes an authenticated principal and a bank from trusted configuration when available.
 The router includes `body_bytes` only when it receives the complete request body during normal processing, including for invalid JSON.
