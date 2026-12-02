@@ -91,7 +91,7 @@ Never copy that private key to the router host.
 `QUARANTINE_ADDITIONAL_PUBLIC_KEYS` lists more `rsa-oaep` recipient public keys.
 For `.env`/Compose, use base64-encoded PEM entries separated by commas or whitespace.
 Startup fails when an entry is not an RSA public key of at least 2048 bits, when keys repeat, or when there are more than 8 recipients in total.
-It also fails when the setting is used with `QUARANTINE_WRAP_PROVIDER=https-sidecar`.
+It also fails when you use the setting with `QUARANTINE_WRAP_PROVIDER=https-sidecar`.
 New recipients apply to new items only.
 
 Any environment variable beginning with `QUARANTINE_PRIVATE_KEY` causes router startup to fail.

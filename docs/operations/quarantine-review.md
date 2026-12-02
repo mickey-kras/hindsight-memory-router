@@ -197,7 +197,7 @@ Upgrade them before you enable additional recipients on the router.
 Recipient changes apply to new items only. The router does not wrap existing items again, and there is no re-wrap tool.
 
 1. List pending and postponed items before you remove or replace a recipient key.
-2. Review, reject, or clean up those items with a key that they were wrapped to. You can also keep that private key available until the items are reviewed or expire.
+2. Review, reject, or clean up those items with a key that is one of their recipients. You can also keep that private key available until a reviewer closes the items or they expire.
 3. Then change `QUARANTINE_PUBLIC_KEY` or `QUARANTINE_ADDITIONAL_PUBLIC_KEYS` and restart the router.
 
 A newly added recipient key cannot decrypt items that the router stored before the change.

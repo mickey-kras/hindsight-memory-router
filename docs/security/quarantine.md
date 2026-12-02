@@ -108,7 +108,7 @@ The value is a list of public keys:
 
 Startup fails closed when an entry does not parse as an RSA public key, when a key has fewer than 2048 bits, or when a key repeats `QUARANTINE_PUBLIC_KEY` or another entry.
 The total, including `QUARANTINE_PUBLIC_KEY`, is at most 8 recipients.
-The setting requires `QUARANTINE_WRAP_PROVIDER=rsa-oaep`; `https-sidecar` startup fails when it is set.
+The setting requires `QUARANTINE_WRAP_PROVIDER=rsa-oaep`. If you also set `https-sidecar`, startup fails.
 Error messages name the entry, never the key material.
 
 With additional recipients, the router writes `version: 2` envelopes.
@@ -167,7 +167,7 @@ The router never wraps stored envelopes again, and there is no re-wrap tool.
 A stored item stays readable only with the keys that were recipients when the router stored it. Single-key `version: 1` items need the old `QUARANTINE_PUBLIC_KEY` private key.
 
 Before you remove or replace a recipient key, review or clean up the pending and postponed items with the old key.
-Alternatively, keep the old private key available until those items are reviewed or expire.
+Alternatively, keep the old private key available until a reviewer closes those items or they expire.
 Adding a recipient does not make older items readable with the new key.
 
 ## Stored state and audit history
