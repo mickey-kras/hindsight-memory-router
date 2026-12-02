@@ -114,10 +114,11 @@ export function requestSummary(payload: unknown): Field[] {
   return fields;
 }
 
+// Text blocks show their text. Other blocks (tool_use, tool_result, ...) show as JSON so no content is hidden.
 function blockText(block: unknown): string {
   if (typeof block === "string") return block;
   if (isObject(block) && block.type === "text" && typeof block.text === "string") return block.text;
-  return `[${isObject(block) && typeof block.type === "string" ? block.type : "block"}]`;
+  return JSON.stringify(block, null, 2);
 }
 
 // Reads JSON-lines conversations ({"role", "content", "timestamp"} per line). null for other text.
@@ -187,8 +188,11 @@ export function contentCards(payload: unknown): ContentCard[] {
   return cards;
 }
 
+// True when one pointer equals or contains the other, compared on RFC 6901 segment boundaries.
+const within = (inner: string, outer: string): boolean => inner === outer || inner.startsWith(`${outer}/`);
+
 function appliesTo(finding: QuarantineScanFinding, path: string): boolean {
-  return finding.path === undefined || path.startsWith(finding.path) || finding.path.startsWith(path);
+  return finding.path === undefined || within(path, finding.path) || within(finding.path, path);
 }
 
 export function findingNeedles(findings: readonly QuarantineScanFinding[], path: string): Needle[] {
