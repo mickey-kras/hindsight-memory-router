@@ -27,6 +27,12 @@ If the evidence changes, the router returns `409 quarantine_review_changed`.
 Fetch and inspect the updated item before you try again.
 Older API clients can omit the body or hash to act on the current item without a hash precondition.
 
+In [hardware-key console mode](../security/hardware-key-console.md), the review token does not work on admin routes.
+Sign in to the console with an enrolled security key.
+Each approve, reject, reconcile, and cleanup then needs a PIN entry and a touch on the key.
+A bulk action asks for one touch for each item.
+To recover from lost keys, turn the mode off and restart the router.
+
 ## Blocked-content findings
 
 `blocked_content` items hold bounded blocked recall and OpenClaw content for inspection.

@@ -5,7 +5,7 @@
 The logger writes one bounded JSON object to stdout per event.
 The mandatory fields are `event`, `level`, `logger`, and `timestamp`.
 
-Optional fields include `request_id`, `operation`, `maintenance_phase`, `request_method`, `upstream_method`, `error_kind`, `error_code`, `error_fingerprint`, `exception_type`, `body_bytes`, `upstream_status`, `http_status`, `outcome`, `request_duration_ms`, `operation_duration_ms`, `route_class`, `principal`, `bank`, `writer_id`, `reason`, `detector`, `timeout_ms`, and `suppressed`.
+Optional fields include `request_id`, `operation`, `maintenance_phase`, `request_method`, `upstream_method`, `error_kind`, `error_code`, `error_fingerprint`, `exception_type`, `body_bytes`, `upstream_status`, `http_status`, `outcome`, `request_duration_ms`, `operation_duration_ms`, `route_class`, `principal`, `bank`, `writer_id`, `reason`, `detector`, `timeout_ms`, `suppressed`, `credential_ref`, and `decrypt_key_id`.
 
 Text caps are 128 for request IDs, writer IDs, and logger names, 64 for operation names, and 16 for methods.
 `request_id` accepts `[A-Za-z0-9._:-]` from the client.
@@ -33,6 +33,12 @@ The router includes `body_bytes` only when it receives the complete request body
 `quarantine_capacity_rejected` records the limiting scope in `reason`, the projected usage in `capacity_requested`, and the limit in `capacity_limit`.
 The record includes the writer and bank when available.
 
+`admin_action` records `credential_ref` when a security key confirmed the action.
+`credential_ref` is the SHA-256 of the WebAuthn credential ID.
+`decrypt_key_id` is the SHA-256 key ID of the recipient key that decrypted the approved item.
+The logger accepts only 64 lowercase hex characters for both fields.
+Logs never contain WebAuthn challenges, assertions, public keys, or console session tokens.
+
 The logger drops unknown fields and invalid numbers.
 Invalid enums use their safe fallback.
 The logger drops records that it cannot safely format.
@@ -47,7 +53,7 @@ The marker has a monotonic per-process count and no event fields.
 - `route_class`: `readiness`, `liveness`, `version`, `admin`, `metrics`, `memory`, `openclaw`, `unmatched`
 - `operation`: values in `memory_router/logging_contract.py`, plus `facade_scan` and `openclaw_<allowlist operation>`
 - `maintenance_phase`: `session-prune`, `review-recovery`, `expiry`, `event-retention`. The logger drops other values.
-- `reason`: `admin-cleanup-token-missing`, `admin-read-token-missing`, `admin-review-token-missing`, `anonymous-mode`, `application-shutdown`, `application-startup`, `asgi-application-error`, `direct-stdlib-log`, `http-protocol-error`, `legacy-admin-token`, `legacy-router-token`, `openclaw-suspicious-provider-response`, `openclaw-suspicious-request`, `openclaw-unknown-writer`, `reserved-field`, `router-token-missing`, `runtime-other`, `server-finished`, `server-running`, `server-started`, `server-stopping`, `unregistered-event`. Blocked recall aggregates also use the scanner finding reasons: `confusable-unicode`, `encoded-payload`, `excessive-autonomy`, `invisible-unicode`, `permission-rewrite`, `prompt-injection`, `secret-like`, `span-limit`, `split-instruction`, `tool-abuse`
+- `reason`: `admin-cleanup-token-missing`, `admin-read-token-missing`, `admin-review-token-missing`, `anonymous-mode`, `application-shutdown`, `application-startup`, `asgi-application-error`, `direct-stdlib-log`, `hardware-key-assertion-invalid`, `hardware-key-binding-mismatch`, `hardware-key-mode-off-with-credentials`, `hardware-key-registration-invalid`, `hardware-key-session-required`, `hardware-key-sign-count-conflict`, `hardware-key-unknown-credential`, `http-protocol-error`, `legacy-admin-token`, `legacy-router-token`, `openclaw-suspicious-provider-response`, `openclaw-suspicious-request`, `openclaw-unknown-writer`, `reserved-field`, `router-token-missing`, `runtime-other`, `server-finished`, `server-running`, `server-started`, `server-stopping`, `unregistered-event`. Blocked recall aggregates also use the scanner finding reasons: `confusable-unicode`, `encoded-payload`, `excessive-autonomy`, `invisible-unicode`, `permission-rewrite`, `prompt-injection`, `secret-like`, `span-limit`, `split-instruction`, `tool-abuse`
 - `detector`: the scanner detector or fixed limit label. Values are in `memory_router/logging_contract.py`. The logger drops other values, so matched content never goes into the log.
 
 The `REASONS` set in `memory_router/logging_contract.py` also lists the fixed audit and capacity categories.
@@ -55,7 +61,7 @@ The `REASONS` set in `memory_router/logging_contract.py` also lists the fixed au
 ## Events
 
 - Level `info`: `application_started`, `hindsight_readiness_recovered`, `storage_readiness_recovered`
-- Level `warning`: `authentication_failed`, `bank_unavailable`, `configuration_warning`, `facade_scan_failed`, `hindsight_readiness_failed`, `hindsight_request_failed`, `principal_throttled`, `blocked_content_capture_unavailable`, `recall_aggregate_blocked`, `quarantine_capacity_rejected`, `quarantine_placeholder_unavailable`, `quarantine_write_unavailable`, `readiness_orchestration_failed`, `request_rejected`, `storage_readiness_failed`
+- Level `warning`: `authentication_failed`, `bank_unavailable`, `configuration_warning`, `facade_scan_failed`, `hardware_key_mode_disabled`, `hardware_key_rejected`, `hindsight_readiness_failed`, `hindsight_request_failed`, `principal_throttled`, `blocked_content_capture_unavailable`, `recall_aggregate_blocked`, `quarantine_capacity_rejected`, `quarantine_placeholder_unavailable`, `quarantine_write_unavailable`, `readiness_orchestration_failed`, `request_rejected`, `storage_readiness_failed`
 - Level `error`: `application_start_failed`, `application_stop_failed`, `authentication_audit_failed`, `human_auth_unavailable`, `logging_contract_violation`, `openclaw_security_audit_failed`, `principal_concurrency_release_failed`, `principal_concurrency_unavailable`, `principal_rate_unavailable`, `quarantine_sweeper_failed`, `recall_aggregate_audit_unavailable`, `recall_supplemental_audit_unavailable`, `request_failed`
 - Uvicorn: `runtime_message` with a bounded `reason`. The logger drops the original text.
 

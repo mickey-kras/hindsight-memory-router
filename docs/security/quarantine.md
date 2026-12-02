@@ -179,6 +179,10 @@ The actor is the matched admin token scope (`read`, `review`, `cleanup`, or `leg
 Each mutation also emits an `admin_action` log event. This event contains the same actor identity, the action, and the quarantine id.
 Log throttling never suppresses this audit event.
 
+In [hardware-key console mode](hardware-key-console.md), the actor is `hardware_key:<credential>`.
+Each confirmed action also writes a `hardware_key_confirmed` event.
+This event records the security key and the recipient key that decrypted the item.
+
 There is no Hindsight quarantine bank.
 
 ## Blocked-content review
