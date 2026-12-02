@@ -1,0 +1,280 @@
+// Hardware-key console mode for the e2e mock router. It verifies real ES256
+// assertions from the Chromium virtual authenticator with node:crypto, binds
+// each step-up challenge to one action, and refuses admin tokens when on.
+
+import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
+
+const ORIGIN = `http://localhost:${process.env.UI_PORT ?? 4173}`;
+const RP_ID = "localhost";
+const SESSION_RE = /^Bearer (mrhk_[0-9a-f]{32}\.[A-Za-z0-9_-]{43})$/;
+const ITEM_ACTION = /^\/admin\/quarantine\/items\/([^/]+)\/(approve|reject|postpone|reconcile)$/;
+
+const sha256 = (value) => createHash("sha256").update(value).digest();
+const reference = (rawId) => sha256(Buffer.from(rawId, "base64url")).toString("hex");
+const canonical = (value) =>
+  JSON.stringify(value, (_key, entry) =>
+    entry && typeof entry === "object" && !Array.isArray(entry)
+      ? Object.fromEntries(Object.keys(entry).sort().map((key) => [key, entry[key] ?? null]))
+      : entry,
+  );
+
+export function createHardwareKeyMock() {
+  let state;
+  const reset = () => {
+    state = {
+      configured: false,
+      mode: false,
+      postponeStepUp: false,
+      credentials: new Map(),
+      challenges: new Map(),
+      sessions: new Map(),
+      confirmations: [],
+    };
+  };
+  reset();
+
+  const fail = (status, error, message = error) => ({ status, body: { error, message } });
+
+  const options = (purpose, binding, session) => {
+    const id = randomBytes(16).toString("hex");
+    const challenge = randomBytes(32).toString("base64url");
+    state.challenges.set(id, { purpose, binding, session, challenge });
+    return {
+      challenge_id: id,
+      public_key: {
+        challenge,
+        timeout: 60000,
+        rpId: RP_ID,
+        allowCredentials: [...state.credentials.values()].map((entry) => ({ id: entry.id, type: "public-key" })),
+        userVerification: "required",
+      },
+    };
+  };
+
+  // Checks clientData, rpIdHash, UP+UV flags and the ES256 signature.
+  const verifyAssertion = (challenge, credential) => {
+    const stored = state.credentials.get(reference(credential?.rawId ?? ""));
+    if (!stored) return null;
+    const response = credential.response ?? {};
+    const clientData = Buffer.from(response.clientDataJSON ?? "", "base64url");
+    const authData = Buffer.from(response.authenticatorData ?? "", "base64url");
+    let parsed;
+    try {
+      parsed = JSON.parse(clientData.toString("utf8"));
+    } catch {
+      return null;
+    }
+    if (parsed.type !== "webauthn.get" || parsed.challenge !== challenge || parsed.origin !== ORIGIN) return null;
+    if (authData.length < 37 || !authData.subarray(0, 32).equals(sha256(RP_ID))) return null;
+    if ((authData[32] & 0x05) !== 0x05) return null;
+    const signed = Buffer.concat([authData, sha256(clientData)]);
+    const signature = Buffer.from(response.signature ?? "", "base64url");
+    if (!verify("sha256", signed, { key: stored.publicKey, dsaEncoding: "der" }, signature)) return null;
+    const count = authData.readUInt32BE(33);
+    if ((count !== 0 || stored.signCount !== 0) && count <= stored.signCount) return null;
+    stored.signCount = count;
+    return stored;
+  };
+
+  const consume = (challengeId, purpose, session) => {
+    const entry = state.challenges.get(challengeId);
+    state.challenges.delete(challengeId);
+    if (!entry || entry.purpose !== purpose || entry.session !== session) return null;
+    return entry;
+  };
+
+  const sessionOf = (req) => {
+    const token = SESSION_RE.exec(req.headers.authorization ?? "")?.[1];
+    return token && state.sessions.has(token) ? token : null;
+  };
+
+  // Returns an error, or the credential reference that confirmed the binding.
+  const confirm = (session, stepUp, binding) => {
+    if (!stepUp || typeof stepUp.challenge_id !== "string" || typeof stepUp.credential !== "object") {
+      return fail(400, "hardware_key_step_up_required", "a fresh security key confirmation is required");
+    }
+    const entry = consume(stepUp.challenge_id, "step_up", session);
+    if (!entry) return fail(401, "hardware_key_challenge_invalid");
+    if (entry.binding !== canonical(binding)) return fail(409, "hardware_key_binding_mismatch");
+    const stored = verifyAssertion(entry.challenge, stepUp.credential);
+    if (!stored) return fail(401, "hardware_key_assertion_invalid");
+    state.confirmations.push({ ...binding, credential: stored.ref });
+    return { ref: stored.ref };
+  };
+
+  const itemBinding = (action, quarantineId, item, detail = {}) => ({
+    action,
+    quarantine_id: quarantineId,
+    sha256: item?.record.sha256 ?? null,
+    detail,
+  });
+
+  const cleanupDetail = (body) => ({
+    scope: body.scope ?? "pending",
+    reasons: body.reasons ?? null,
+    older_than: body.older_than ?? null,
+    expected_count: body.expected_count ?? null,
+  });
+
+  const requestedBinding = (body, items) => {
+    if (body.action === "cleanup") return { action: "cleanup", quarantine_id: null, sha256: null, detail: cleanupDetail(body.cleanup ?? {}) };
+    if (body.action === "enroll_key") return { action: "enroll_key", quarantine_id: null, sha256: null, detail: { credential_id: body.credential_id } };
+    if (body.action === "remove_key") return { action: "remove_key", quarantine_id: null, sha256: null, detail: { credential: body.credential } };
+    const item = items.get(body.quarantine_id);
+    if (!item) return null;
+    if (item.record.sha256 !== body.expected_sha256) return "changed";
+    const detail = body.action === "reconcile" ? { reconcile_action: body.reconcile_action, decision: body.decision ?? null } : {};
+    return itemBinding(body.action, body.quarantine_id, item, detail);
+  };
+
+  const credentialsList = () => ({
+    credentials: [...state.credentials.values()].map((entry) => ({
+      credential: entry.ref,
+      label: entry.label,
+      created_at: entry.createdAt,
+      last_used_at: null,
+    })),
+    hardware_key_mode: state.mode,
+  });
+
+  // /auth/console/* routes; body is the parsed JSON body (or {}).
+  const handleConsole = (req, operation, body, items, adminAuthorized) => {
+    if (!state.configured) return fail(404, "not_found");
+    if (req.method === "GET" && operation === "mode") {
+      return { status: 200, body: { hardware_key_mode: state.mode, postpone_step_up: state.mode && state.postponeStepUp } };
+    }
+    if (operation === "login/options" && req.method === "POST") {
+      return state.mode ? { status: 200, body: options("login", "{}", null) } : fail(409, "hardware_key_mode_off");
+    }
+    if (operation === "login" && req.method === "POST") {
+      const entry = consume(body.challenge_id, "login", null);
+      const stored = entry && verifyAssertion(entry.challenge, body.credential);
+      if (!stored) return fail(401, "hardware_key_assertion_invalid");
+      const token = `mrhk_${randomBytes(16).toString("hex")}.${randomBytes(32).toString("base64url")}`;
+      state.sessions.set(token, stored.ref);
+      return { status: 200, body: { token, expires_at: new Date(Date.now() + 900_000).toISOString(), credential: stored.ref } };
+    }
+    const session = sessionOf(req);
+    if (state.mode && !session) return fail(401, "hardware_key_session_required");
+    if (!state.mode && !adminAuthorized(req.method === "GET" ? "read" : "review")) return fail(401, "unauthorized");
+    if (operation === "logout" && req.method === "POST") {
+      state.sessions.delete(session);
+      return { status: 200, body: { signed_out: true } };
+    }
+    if (operation === "step-up/options" && req.method === "POST") {
+      const binding = requestedBinding(body, items);
+      if (binding === "changed") return fail(409, "quarantine_review_changed");
+      if (!binding) return fail(404, "quarantine_not_found");
+      return { status: 200, body: options("step_up", canonical(binding), session) };
+    }
+    if (operation === "credentials" && req.method === "GET") return { status: 200, body: credentialsList() };
+    if (operation === "credentials/options" && req.method === "POST") {
+      const challenge = randomBytes(32).toString("base64url");
+      const id = randomBytes(16).toString("hex");
+      state.challenges.set(id, { purpose: "register", binding: body.label, session, challenge });
+      return {
+        status: 200,
+        body: {
+          challenge_id: id,
+          public_key: {
+            rp: { name: "Memory Router", id: RP_ID },
+            user: { id: Buffer.from("memory-router-quarantine-console").toString("base64url"), name: "quarantine-console", displayName: "quarantine-console" },
+            challenge,
+            pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+            timeout: 60000,
+            authenticatorSelection: { residentKey: "discouraged", userVerification: "required" },
+            attestation: "none",
+          },
+        },
+      };
+    }
+    if (operation === "credentials" && req.method === "POST") {
+      const entry = consume(body.challenge_id, "register", session);
+      if (!entry || entry.binding !== body.label) return fail(401, "hardware_key_challenge_invalid");
+      const clientData = JSON.parse(Buffer.from(body.credential?.response?.clientDataJSON ?? "", "base64url").toString("utf8") || "{}");
+      if (clientData.type !== "webauthn.create" || clientData.challenge !== entry.challenge || clientData.origin !== ORIGIN) {
+        return fail(400, "hardware_key_registration_invalid");
+      }
+      if (state.mode) {
+        const confirmed = confirm(session, body.step_up, {
+          action: "enroll_key", quarantine_id: null, sha256: null, detail: { credential_id: body.credential.rawId },
+        });
+        if (!confirmed.ref) return confirmed;
+      }
+      const publicKey = createPublicKey({ key: Buffer.from(body.credential.response.publicKey, "base64url"), format: "der", type: "spki" });
+      const ref = reference(body.credential.rawId);
+      state.credentials.set(ref, { ref, id: body.credential.rawId, publicKey, signCount: 0, label: body.label, createdAt: new Date().toISOString() });
+      return { status: 201, body: { enrolled: true, credential: ref, label: body.label, created_at: new Date().toISOString(), last_used_at: null } };
+    }
+    const removal = /^credentials\/([0-9a-f]{64})\/remove$/.exec(operation);
+    if (removal && req.method === "POST") {
+      if (state.mode) {
+        const confirmed = confirm(session, body.step_up, {
+          action: "remove_key", quarantine_id: null, sha256: null, detail: { credential: removal[1] },
+        });
+        if (!confirmed.ref) return confirmed;
+      }
+      if (!state.credentials.has(removal[1])) return fail(404, "hardware_key_not_found");
+      if (state.credentials.size - 1 < 2) return fail(409, "hardware_key_minimum");
+      state.credentials.delete(removal[1]);
+      return { status: 200, body: { removed: true, credential: removal[1] } };
+    }
+    return fail(404, "not_found");
+  };
+
+  // Gate for /admin/quarantine/* while the mode is on: a session, and a bound step-up per action.
+  const gateAdmin = (req, pathname, body, items) => {
+    const session = sessionOf(req);
+    if (!session) {
+      return fail(401, "hardware_key_session_required", "hardware-key mode is on: sign in to the console with an enrolled security key");
+    }
+    if (req.method !== "POST") return null;
+    if (pathname === "/admin/quarantine/cleanup") {
+      if (body.dry_run !== false) return null;
+      const result = confirm(session, body.step_up, { action: "cleanup", quarantine_id: null, sha256: null, detail: cleanupDetail(body) });
+      return result.ref ? null : result;
+    }
+    const match = ITEM_ACTION.exec(pathname);
+    if (!match || (match[2] === "postpone" && !state.postponeStepUp)) return null;
+    const item = items.get(match[1]);
+    const detail = match[2] === "reconcile" ? { reconcile_action: body.action, decision: body.decision ?? null } : {};
+    const result = confirm(session, body.step_up, itemBinding(match[2], match[1], item, detail));
+    return result.ref ? null : result;
+  };
+
+  // Test hook: configure the mode and seed credentials ({ id, publicKey: SPKI base64url }).
+  const configure = (body) => {
+    reset();
+    state.configured = true;
+    state.mode = body.mode === true;
+    state.postponeStepUp = body.postpone_step_up === true;
+    for (const seed of body.credentials ?? []) {
+      const ref = reference(seed.id);
+      state.credentials.set(ref, {
+        ref,
+        id: seed.id,
+        publicKey: createPublicKey({ key: Buffer.from(seed.publicKey, "base64url"), format: "der", type: "spki" }),
+        signCount: 0,
+        label: seed.label ?? "seeded",
+        createdAt: new Date().toISOString(),
+      });
+    }
+  };
+
+  const snapshot = () => ({
+    mode: state.mode,
+    confirmations: state.confirmations,
+    credentials: credentialsList().credentials,
+    sessions: state.sessions.size,
+  });
+
+  return {
+    reset,
+    configure,
+    snapshot,
+    handleConsole,
+    gateAdmin,
+    expireSessions: () => state.sessions.clear(),
+    active: () => state.mode,
+  };
+}

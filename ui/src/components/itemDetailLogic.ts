@@ -5,8 +5,10 @@ import {
   rejectItem,
   type AdminSession,
 } from "../lib/api";
+import { isHardwareSession } from "../lib/hardwareKey";
+import { hasScope } from "../lib/sessionAccess";
 import { DecryptError, decryptEnvelope } from "../lib/quarantineCrypto";
-import { decryptWithReviewAgent } from "../lib/reviewAgent";
+import { decryptWithReviewAgentKeyId } from "../lib/reviewAgent";
 import type {
   DecryptedQuarantineObject,
   QuarantineItemResponse,
@@ -27,6 +29,8 @@ export interface ActionContext {
   readonly item: QuarantineItemSummary;
   readonly decrypted: DecryptedQuarantineObject | null;
   readonly onAction: (message: string) => void;
+  // Recipient key id that decrypted the item; a hardware-key approval reports it.
+  readonly keyId?: string;
 }
 
 export async function executeAction(action: RunnableAction, ctx: ActionContext): Promise<void> {
@@ -47,7 +51,12 @@ export async function executeAction(action: RunnableAction, ctx: ActionContext):
 
 export async function approveAction(ctx: ActionContext): Promise<void> {
   if (!ctx.decrypted) throw new Error("decrypt the item before approving");
-  const result = await approveItem(ctx.tokens, ctx.item.quarantine_id, ctx.decrypted);
+  const result = isHardwareSession(ctx.tokens)
+    ? await approveItem(ctx.tokens, ctx.item.quarantine_id, ctx.decrypted, {
+        expectedSha256: ctx.item.sha256,
+        ...(ctx.keyId ? { keyId: ctx.keyId } : {}),
+      })
+    : await approveItem(ctx.tokens, ctx.item.quarantine_id, ctx.decrypted);
   ctx.onAction(approvalMessage(ctx.item, result));
 }
 
@@ -210,17 +219,32 @@ export interface DecryptOptions {
   readonly localKeyId?: string;
 }
 
+export interface ItemDecryption {
+  readonly decrypted: DecryptedQuarantineObject;
+  readonly keyId?: string;
+}
+
 // Returns null when no local key is loaded yet; nothing to decrypt with.
 export async function decryptItem(
   detail: QuarantineItemResponse,
   options: DecryptOptions,
 ): Promise<DecryptedQuarantineObject | null> {
+  return (await decryptItemWithKeyId(detail, options))?.decrypted ?? null;
+}
+
+// Also returns the recipient key id that opened a version 2 envelope.
+export async function decryptItemWithKeyId(
+  detail: QuarantineItemResponse,
+  options: DecryptOptions,
+): Promise<ItemDecryption | null> {
   if (needsReviewAgent(detail, options.useAgent)) {
-    if (options.tokens !== "host" && !options.tokens.review) {
+    if (!hasScope(options.tokens, "review")) {
       throw new DecryptError("review token required");
     }
-    return decryptWithReviewAgent(detail.encrypted, options.agentCredential);
+    return decryptWithReviewAgentKeyId(detail.encrypted, options.agentCredential);
   }
   if (!options.localKey) return null;
-  return decryptEnvelope(detail.encrypted, options.localKey, options.localKeyId);
+  const decrypted = await decryptEnvelope(detail.encrypted, options.localKey, options.localKeyId);
+  const multiRecipient = detail.encrypted.version === 2 && options.localKeyId !== undefined;
+  return multiRecipient ? { decrypted, keyId: options.localKeyId } : { decrypted };
 }

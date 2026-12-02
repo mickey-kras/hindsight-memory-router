@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { ApiError, fetchItem, type AdminSession } from "../lib/api";
+import { ApiError, fetchItem, hasScope, sessionExpired, type AdminSession } from "../lib/api";
+import { HardwareKeyError } from "../lib/hardwareKey";
 import {
   DecryptError,
   importDecryptionKeyPem,
@@ -35,7 +36,7 @@ import {
   confirmButtonClass,
   confirmLabel,
   confirmPrompt,
-  decryptItem,
+  decryptItemWithKeyId,
   executeAction,
   extractJoinedText,
   extractOrderedPayload,
@@ -87,6 +88,8 @@ export function ItemDetail({
   const [useAgent, setUseAgent] = useState(false);
   const [agentCredential, setAgentCredential] = useState("");
   const [decrypted, setDecrypted] = useState<DecryptedQuarantineObject | null>(null);
+  // Recipient key id that opened a version 2 envelope; a hardware-key approval reports it.
+  const decryptKeyIdRef = useRef<string | undefined>(undefined);
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<{
     action: OpenAction;
@@ -102,7 +105,7 @@ export function ItemDetail({
       if (generation === selectionGeneration.current) setDetail(response);
     } catch (error) {
       if (generation !== selectionGeneration.current) return;
-      if (tokens === "host" && error instanceof ApiError && error.status === 401) onUnauthorized();
+      if (sessionExpired(tokens, error)) onUnauthorized();
       setLoadError(error instanceof ApiError ? `${error.code}: ${error.message}` : "load failed");
     }
   }, [item.quarantine_id, tokens, onUnauthorized]);
@@ -112,6 +115,7 @@ export function ItemDetail({
     const generation = ++selectionGeneration.current;
     setDetail(null);
     setDecrypted(null);
+    decryptKeyIdRef.current = undefined;
     setDecryptError(null);
     setConfirmation(null);
     setLoadError(null);
@@ -143,15 +147,16 @@ export function ItemDetail({
     const generation = selectionGeneration.current;
     setDecryptError(null);
     try {
-      const plaintext = await decryptItem(detail, {
+      const opened = await decryptItemWithKeyId(detail, {
         useAgent,
         agentCredential,
         tokens,
         localKey: keyRef.current,
         localKeyId: keyIdRef.current,
       });
-      if (plaintext && generation === selectionGeneration.current) {
-        setDecrypted(plaintext);
+      if (opened && generation === selectionGeneration.current) {
+        decryptKeyIdRef.current = opened.keyId;
+        setDecrypted(opened.decrypted);
         setDecryptedWith(needsReviewAgent(detail, useAgent) ? "review agent" : "local key");
       }
     } catch (error) {
@@ -167,13 +172,21 @@ export function ItemDetail({
       setBusy(true);
       setDecryptError(null);
       try {
-        await executeAction(action, { tokens, item: record, decrypted, onAction });
+        await executeAction(action, {
+          tokens,
+          item: record,
+          decrypted,
+          onAction,
+          ...(decryptKeyIdRef.current ? { keyId: decryptKeyIdRef.current } : {}),
+        });
       } catch (error) {
         if (generation !== selectionGeneration.current) return;
-        if (tokens === "host" && error instanceof ApiError && error.status === 401) onUnauthorized();
+        if (sessionExpired(tokens, error)) onUnauthorized();
         setConfirmation(null);
         setDecryptError(
-          error instanceof ApiError ? `${error.code}: ${error.message}` : "action failed",
+          error instanceof ApiError || error instanceof HardwareKeyError
+            ? `${error.code}: ${error.message}`
+            : "action failed",
         );
         if (
           error instanceof ApiError &&
@@ -226,7 +239,7 @@ export function ItemDetail({
   const orderedPayload = extractOrderedPayload(decrypted);
   const canReconcile = record.status === "review_side_effect_started";
   const needsAgent = detail ? needsReviewAgent(detail, useAgent) : useAgent;
-  const authorized = tokens === "host" || Boolean(tokens.review);
+  const authorized = hasScope(tokens, "review");
 
   return (
     <section
@@ -241,7 +254,7 @@ export function ItemDetail({
         </p>
       )}
       {explanation && <Banner kind="info" text={explanation} />}
-      {tokens !== "host" && !tokens.review && onAddReviewToken && (
+      {!authorized && onAddReviewToken && (
         <TokenPrompt scope="review" onSubmit={onAddReviewToken} />
       )}
 
