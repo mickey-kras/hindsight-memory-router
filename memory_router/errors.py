@@ -21,3 +21,7 @@ def rate_limit_error(
     *, code: str, message: str, headers: dict[str, str] | None = None
 ) -> HttpError:
     return HttpError(429, code, message, headers if headers is not None else {})
+
+
+def payload_too_large_error() -> HttpError:
+    return HttpError(413, "payload_too_large", "payload too large")

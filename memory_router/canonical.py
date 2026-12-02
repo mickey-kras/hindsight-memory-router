@@ -47,6 +47,11 @@ def _rfc8785_safe(value: Any) -> Any:
             raise ValueError(_JSON_VALUES_ONLY)
 
 
+def reject_json_constant(value: str) -> None:
+    """json.loads parse_constant hook: NaN and Infinity are not JSON."""
+    raise ValueError(f"non-finite JSON number is not allowed: {value}")
+
+
 def assert_json_depth(value: Any, *, max_depth: int) -> None:
     stack: list[tuple[Any, int]] = [(value, 1)]
     while stack:

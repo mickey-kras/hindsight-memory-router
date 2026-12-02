@@ -21,7 +21,7 @@ from .auth import (
     admin_token_scope,
     router_authorized,
 )
-from .canonical import assert_json_depth
+from .canonical import assert_json_depth, reject_json_constant
 from .config import (
     RouterSettings,
     assert_auth_environment,
@@ -34,7 +34,7 @@ from .config import (
     webauthn_settings,
 )
 from .db import Database, PostgresDatabase, create_backend, validate_storage
-from .errors import HttpError, rate_limit_error
+from .errors import HttpError, payload_too_large_error, rate_limit_error
 from .hardware_key import HardwareKeyService, start_hardware_key_mode
 from .hindsight import HindsightGateway, HindsightGatewayError, hindsight_log_fields
 from .human_auth import HumanAuth
@@ -503,10 +503,6 @@ async def unhandled_handler(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"error": "internal error"}, status_code=500)
 
 
-def _payload_too_large() -> HttpError:
-    return HttpError(413, "payload_too_large", "payload too large")
-
-
 async def _json_body(
     request: Request, *, empty_as_none: bool = False, max_bytes: int | None = None
 ) -> Any:
@@ -515,7 +511,7 @@ async def _json_body(
     )
     content_length = request.headers.get("content-length")
     if content_length and content_length.isdigit() and int(content_length) > body_limit:
-        raise _payload_too_large()
+        raise payload_too_large_error()
     # The hardware-key admin gate reads the body before the admin handler does.
     cached: bytes | None = getattr(request.state, "memory_router_body", None)
     body = bytearray(cached or b"")
@@ -523,22 +519,18 @@ async def _json_body(
         async for chunk in request.stream():
             body.extend(chunk)
             if len(body) > body_limit:
-                raise _payload_too_large()
+                raise payload_too_large_error()
         request.state.memory_router_body = bytes(body)
     elif len(body) > body_limit:
-        raise _payload_too_large()
+        raise payload_too_large_error()
     if not body:
         return EMPTY_BODY if empty_as_none else {}
     try:
-        value = json.loads(bytes(body), parse_constant=_reject_json_constant)
+        value = json.loads(bytes(body), parse_constant=reject_json_constant)
     except (ValueError, RecursionError) as exc:
         raise HttpError(400, "invalid_json", "invalid JSON body") from exc
     _assert_json_depth(value)
     return value
-
-
-def _reject_json_constant(raw: str) -> None:
-    raise ValueError(raw)
 
 
 async def _auth_failure_rate(route_group: str) -> None:
