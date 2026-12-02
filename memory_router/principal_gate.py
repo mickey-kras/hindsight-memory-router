@@ -22,6 +22,7 @@ from .principals import (
     PrincipalResolver,
     PrincipalSession,
 )
+from .request_outcomes import request_outcome
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,7 @@ async def authenticate_principal(
     result = await resolver.authenticate_request(request.headers.get("authorization"))
     if result.status == "ok" and result.session is not None:
         session = result.session
+        request_outcome(request.scope).principal = session.principal_id
         claimed = request.headers.get(CLAIMED_AGENT_HEADER)
         if claimed is not None and claimed != session.principal_id:
             auditor.log_failure(route_class, reason="agent-claim-mismatch")
@@ -104,13 +106,19 @@ def require_grant(
     log_authorization_decision(
         route_class=route_class,
         session=session,
-        bank=bank,
+        bank=granted_bank(session, bank) or "-",
         scope=scope,
         allowed=allowed,
         latency_ms=latency_ms,
     )
     if not allowed:
         raise HttpError(403, "authorization_denied", "principal lacks the required grant")
+
+
+def granted_bank(session: PrincipalSession, requested_bank: str | None) -> str | None:
+    # The requested bank, only when the session holds a grant for it.
+    granted = any(grant.bank == requested_bank for grant in session.grants)
+    return requested_bank if granted else None
 
 
 _AUTHENTICATION_REQUIRED = {
@@ -156,6 +164,7 @@ async def principal_admin_metadata_response(
     bank_id = request.query_params.get("bank_id")
     scoped: tuple[str, ...]
     if bank_id is not None:
+        request_outcome(request.scope).bank = granted_bank(principal, bank_id)
         require_grant(
             resolver=deps.resolver,
             session=principal,
@@ -174,6 +183,8 @@ async def principal_admin_metadata_response(
                 route_class=route_class,
             )
         scoped = tuple(banks)
+        if len(scoped) == 1:
+            request_outcome(request.scope).bank = scoped[0]
     await deps.principal_rate(principal, SCOPE_QUARANTINE_REVIEW, route_class)
     if pathname == "/admin/quarantine/stats":
         return JSONResponse(await deps.admin.bank_stats(scoped))

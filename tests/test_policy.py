@@ -143,6 +143,29 @@ async def test_unknown_writer_recall_quarantine_keeps_openclaw_source() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("oversized", [False, True])
+async def test_unknown_writer_recall_quarantine_failure_masks_identifier(
+    oversized: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    router, _, store, _ = policy(FakeHindsight())
+    if oversized:
+        store.errors = [HttpError(413, "quarantine_item_too_large", "too large")]
+    store.error = HttpError(507, "quarantine_writer_capacity_exceeded", "capacity exceeded")
+    writer = "private-unregistered-writer"
+
+    assert await router.recall(writer, {"query": "status"}) == {"results": []}
+
+    event = "quarantine_placeholder_unavailable" if oversized else "quarantine_write_unavailable"
+    record = next(vars(record) for record in caplog.records if record.msg == event)
+    assert (record["writer_id"], record["error_kind"], record["http_status"]) == (
+        "unknown-writer",
+        "capacity",
+        507,
+    )
+    assert writer not in repr(record)
+
+
+@pytest.mark.asyncio
 async def test_all_recall_request_strings_are_scanned() -> None:
     hindsight = FakeHindsight()
     router, limits, store, _ = policy(hindsight)

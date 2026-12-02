@@ -1,0 +1,192 @@
+"""Fixed Hindsight response positions whose values have a generated form."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+
+from .facade_routes import FacadeResponseProfile
+from .openclaw_contracts import _generated_uuid
+
+
+class FacadeStructuralField(str):
+    """Schema structure that consumes a scan field without entering text reassembly."""
+
+
+class FacadeIdentifier(str):
+    """A generated identifier that receives the normal direct scan in isolation."""
+
+
+@dataclass(frozen=True, slots=True)
+class ResponseScalar:
+    matches: Callable[[object], bool]
+    scan_directly: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ResponseObject:
+    fields: Mapping[str, ResponseShape | None]
+
+
+@dataclass(frozen=True, slots=True)
+class ResponseArray:
+    item: ResponseShape
+
+
+type ResponseShape = ResponseObject | ResponseArray | ResponseScalar
+
+_DATE = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}"
+    r"(?::[0-9]{2}(?:\.[0-9]{6})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?"
+)
+
+
+def _timestamp(value: object) -> bool:
+    if not isinstance(value, str) or _DATE.fullmatch(value) is None:
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _literal(*values: str) -> ResponseScalar:
+    allowed = frozenset(values)
+    return ResponseScalar(lambda value: isinstance(value, str) and value in allowed)
+
+
+_FACT_TYPE = _literal("world", "experience", "observation")
+_LINK_TYPE = _literal(
+    "temporal", "semantic", "entity", "caused_by", "causes", "enables", "prevents"
+)
+_UUID = ResponseScalar(_generated_uuid, scan_directly=True)
+_TIMESTAMP = ResponseScalar(_timestamp)
+
+
+def _graph_edge_id(value: object) -> bool:
+    # The memory graph composes its edge IDs from two UUIDs and a link kind.
+    return (
+        isinstance(value, str)
+        and 80 <= len(value) <= 83
+        and value[36:37] == value[73:74] == "-"
+        and _generated_uuid(value[:36])
+        and _generated_uuid(value[37:73])
+        and _LINK_TYPE.matches(value[74:])
+    )
+
+
+_MEMORY_FIELDS: dict[str, ResponseShape | None] = {
+    "id": _UUID,
+    "text": None,
+    "context": None,
+    "date": _TIMESTAMP,
+    "entities": None,
+    "document_id": None,
+    "chunk_id": None,
+    "fact_type": _FACT_TYPE,
+    "tags": None,
+    "proof_count": None,
+    "occurred_start": _TIMESTAMP,
+    "occurred_end": _TIMESTAMP,
+    "mentioned_at": _TIMESTAMP,
+}
+
+_GRAPH_NODE = ResponseObject(
+    {
+        "id": _UUID,
+        "text": None,
+        "label": None,
+        "date": ResponseScalar(lambda value: value == "" or _timestamp(value)),
+        "context": None,
+        "entities": None,
+        "color": _literal("#e0e0e0", "#90caf9", "#42a5f5"),
+    }
+)
+_GRAPH_EDGE = ResponseObject(
+    {
+        "id": ResponseScalar(_graph_edge_id, scan_directly=True),
+        "source": _UUID,
+        "target": _UUID,
+        "linkType": _LINK_TYPE,
+        "weight": None,
+        "entityName": None,
+        "color": _literal("#00bcd4", "#ff69b4", "#ffd700", "#999999"),
+        "lineStyle": _literal("dashed", "solid"),
+    }
+)
+_MEMORY_LIST_ITEM = ResponseObject(
+    {
+        **_MEMORY_FIELDS,
+        "metadata": None,
+        "consolidated_at": _TIMESTAMP,
+        "consolidation_failed_at": _TIMESTAMP,
+        "state": _literal("valid", "invalidated"),
+        "invalidation_reason": None,
+        "invalidated_at": _TIMESTAMP,
+        "edited_at": _TIMESTAMP,
+        "updated_at": _TIMESTAMP,
+        "source_memory_ids": ResponseArray(_UUID),
+    }
+)
+_OPERATION_TYPE = _literal(
+    "retain", "consolidation", "refresh_mental_model", "file_convert_retain", "webhook_delivery"
+)
+_OPERATION = ResponseObject(
+    {
+        "id": _UUID,
+        "task_type": _OPERATION_TYPE,
+        "operation_id": _UUID,
+        "operation_type": _OPERATION_TYPE,
+        "items_count": None,
+        "document_id": None,
+        "filename": None,
+        "mental_model_id": None,
+        "details": None,
+        "created_at": _TIMESTAMP,
+        "updated_at": _TIMESTAMP,
+        "status": _literal("pending", "processing", "completed", "failed", "cancelled"),
+        "error_message": None,
+        "retry_count": None,
+        "next_retry_at": _TIMESTAMP,
+        "progress": ResponseObject(
+            {"stage": None, "at": _TIMESTAMP, "processed": None, "total": None, "detail": None}
+        ),
+    }
+)
+
+RESPONSE_SHAPES: Mapping[FacadeResponseProfile, ResponseObject] = {
+    "graph": ResponseObject(
+        {
+            "nodes": ResponseArray(ResponseObject({"data": _GRAPH_NODE})),
+            "edges": ResponseArray(ResponseObject({"data": _GRAPH_EDGE})),
+            "table_rows": ResponseArray(
+                ResponseObject(
+                    {
+                        **_MEMORY_FIELDS,
+                        # Hindsight 1.3 emits these placeholders for missing table values.
+                        "date": ResponseScalar(lambda value: value == "N/A" or _timestamp(value)),
+                        "context": _literal("N/A"),
+                        "created_at": _TIMESTAMP,
+                    }
+                )
+            ),
+            "total_units": None,
+            "limit": None,
+        }
+    ),
+    "memory_list": ResponseObject(
+        {"items": ResponseArray(_MEMORY_LIST_ITEM), "total": None, "limit": None, "offset": None}
+    ),
+    "operations": ResponseObject(
+        {
+            "bank_id": None,
+            "operations": ResponseArray(_OPERATION),
+            "total": None,
+            "limit": None,
+            "offset": None,
+        }
+    ),
+}

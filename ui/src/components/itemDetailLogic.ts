@@ -24,7 +24,6 @@ export type RunnableAction = OpenAction | "postpone";
 export interface ActionContext {
   readonly tokens: AdminSession;
   readonly item: QuarantineItemSummary;
-  readonly detail: QuarantineItemResponse | null;
   readonly decrypted: DecryptedQuarantineObject | null;
   readonly onAction: (message: string) => void;
 }
@@ -60,7 +59,7 @@ export function approvalMessage(item: QuarantineItemSummary, result: Record<stri
 }
 
 export async function rejectAction(ctx: ActionContext): Promise<void> {
-  await rejectItem(ctx.tokens, ctx.item.quarantine_id);
+  await rejectItem(ctx.tokens, ctx.item.quarantine_id, ctx.item.sha256);
   ctx.onAction(rejectionMessage(ctx.item));
 }
 
@@ -72,17 +71,16 @@ export function rejectionMessage(item: QuarantineItemSummary): string {
 }
 
 export async function postponeAction(ctx: ActionContext): Promise<void> {
-  await postponeItem(ctx.tokens, ctx.item.quarantine_id);
+  await postponeItem(ctx.tokens, ctx.item.quarantine_id, ctx.item.sha256);
   ctx.onAction(`postponed ${ctx.item.quarantine_id}`);
 }
 
 export async function reconcileAction(action: ReconcileAction, ctx: ActionContext): Promise<void> {
-  const current = ctx.detail?.record ?? ctx.item;
   await reconcileItem(ctx.tokens, ctx.item.quarantine_id, {
     action,
     ...reconcileDecision(ctx.item.kind),
-    expected_sha256: current.sha256,
-    expected_updated_at: current.updated_at,
+    expected_sha256: ctx.item.sha256,
+    expected_updated_at: ctx.item.updated_at,
   });
   ctx.onAction(`reconciled ${ctx.item.quarantine_id} (${action})`);
 }

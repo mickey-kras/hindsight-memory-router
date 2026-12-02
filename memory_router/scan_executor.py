@@ -5,6 +5,7 @@ import json
 import logging
 import multiprocessing
 from contextlib import suppress
+from contextvars import ContextVar
 from functools import partial
 from threading import BoundedSemaphore, Lock
 from typing import Any, Literal, cast
@@ -12,6 +13,7 @@ from typing import Any, Literal, cast
 from pebble import ProcessExpired, ProcessPool
 
 from .errors import HttpError
+from .facade_routes import FacadeResponseProfile
 from .hindsight import MAX_FACADE_RESPONSE_BYTES, _HindsightRecallResult
 from .logging import log_event
 from .observability import current_request_id
@@ -36,6 +38,9 @@ DEFAULT_SCAN_CONCURRENCY = 4
 MAX_SCAN_CONCURRENCY = 16
 FACADE_SCAN_TASK_SECONDS = MAX_FACADE_SCAN_SECONDS + 1.0
 FACADE_SCAN_WAIT_SECONDS = FACADE_SCAN_TASK_SECONDS + 1.0
+WAIT_FOR_SCAN_CAPACITY: ContextVar[bool] = ContextVar("wait_for_scan_capacity", default=False)
+_SCAN_QUEUE_TIMEOUT = 2.0
+_SCAN_QUEUE_MAX = 32
 
 
 class _ScannerShutdown(RuntimeError):
@@ -62,10 +67,16 @@ _SCAN_CAPACITY = BoundedSemaphore(value=_SCAN_CONCURRENCY)
 _SCAN_GENERATION = 0
 _SCAN_SHUTDOWN = False
 _SCAN_FUTURES: set[Any] = set()
+_SCAN_WAITERS: dict[asyncio.Event, asyncio.AbstractEventLoop] = {}
 
 
 def scan_unavailable(
-    message: str, *, error_kind: str, writer_id: str | None = None, kind: ScanKind = "response"
+    message: str,
+    *,
+    error_kind: str,
+    writer_id: str | None = None,
+    kind: ScanKind = "response",
+    error: Exception | None = None,
 ) -> HttpError:
     operation = "facade_scan" if kind == "response" else f"{kind}_scan"
     log_event(
@@ -75,6 +86,7 @@ def scan_unavailable(
         request_id=current_request_id(),
         operation=operation,
         error_kind=error_kind,
+        error=error,
         outcome="failed",
         route_class={"response": "openclaw", "retain_response": "memory"}.get(kind),
         writer_id=writer_id,
@@ -140,14 +152,56 @@ def start_scan_executor(concurrency: int = DEFAULT_SCAN_CONCURRENCY) -> None:
         raise RuntimeError("safety scanner failed to start")
 
 
-def _acquire_scan_capacity() -> tuple[int, BoundedSemaphore] | None:
+def _acquire_scan_capacity(
+    expected_generation: int | None = None,
+) -> tuple[int, BoundedSemaphore] | None:
     with _SCAN_EXECUTOR_LOCK:
-        if _SCAN_SHUTDOWN:
+        if _SCAN_SHUTDOWN or (
+            expected_generation is not None and expected_generation != _SCAN_GENERATION
+        ):
             raise _ScannerShutdown(_SCANNER_SHUT_DOWN)
         capacity = _SCAN_CAPACITY
         if not capacity.acquire(blocking=False):
             return None
         return _SCAN_GENERATION, capacity
+
+
+async def _wait_for_scan_capacity(generation: int) -> tuple[int, BoundedSemaphore] | None:
+    loop = asyncio.get_running_loop()
+    signal = asyncio.Event()
+    with _SCAN_EXECUTOR_LOCK:
+        if _SCAN_SHUTDOWN or generation != _SCAN_GENERATION:
+            raise _ScannerShutdown(_SCANNER_SHUT_DOWN)
+        if len(_SCAN_WAITERS) >= _SCAN_QUEUE_MAX:
+            return None
+        _SCAN_WAITERS[signal] = loop
+    try:
+        async with asyncio.timeout(_SCAN_QUEUE_TIMEOUT):
+            while (admission := _acquire_scan_capacity(generation)) is None:
+                await signal.wait()
+                signal.clear()
+            return admission
+    except TimeoutError:
+        if _scan_stopped(generation):
+            raise _ScannerShutdown(_SCANNER_SHUT_DOWN) from None
+        return None
+    finally:
+        with _SCAN_EXECUTOR_LOCK:
+            _SCAN_WAITERS.pop(signal, None)
+
+
+def _wake_scan_waiters() -> None:
+    # Called under the executor lock, potentially from a Pebble worker callback.
+    for signal, loop in _SCAN_WAITERS.items():
+        with suppress(RuntimeError):
+            loop.call_soon_threadsafe(signal.set)
+
+
+def _release_scan_capacity(generation: int, capacity: BoundedSemaphore) -> None:
+    with _SCAN_EXECUTOR_LOCK:
+        capacity.release()
+        if generation == _SCAN_GENERATION:
+            _wake_scan_waiters()
 
 
 def shutdown_scan_executor() -> None:
@@ -158,6 +212,8 @@ def shutdown_scan_executor() -> None:
         executor = _SCAN_EXECUTOR
         _SCAN_EXECUTOR = None
         futures = tuple(_SCAN_FUTURES)
+        _wake_scan_waiters()
+        _SCAN_WAITERS.clear()
     for future in futures:
         with suppress(Exception):
             future.cancel()
@@ -187,9 +243,16 @@ async def _scan_in_worker(  # NOSONAR
     writer_id: str | None,
     separate_page_ids: bool = False,
     include_numbers: bool = False,
+    profile: FacadeResponseProfile | None = None,
 ) -> SafetyResult:
     try:
-        admission = _acquire_scan_capacity()
+        if WAIT_FOR_SCAN_CAPACITY.get():
+            generation = _scan_generation()
+            admission = _acquire_scan_capacity(generation)
+            if admission is None:
+                admission = await _wait_for_scan_capacity(generation)
+        else:
+            admission = _acquire_scan_capacity()
     except _ScannerShutdown as exc:
         raise _scanner_shutdown(writer_id, kind) from exc
     if admission is None:
@@ -215,11 +278,14 @@ async def _scan_in_worker(  # NOSONAR
             "request": _scan_request_payload,
             "recall": _scan_recalled_payload,
         }[kind]
-        if kind in {"response", "retain_response"} and (separate_page_ids or include_numbers):
+        if kind in {"response", "retain_response"} and (
+            separate_page_ids or include_numbers or profile is not None
+        ):
             scanner = partial(
                 scan_facade_payload,
                 separate_page_ids=separate_page_ids,
                 include_numbers=include_numbers,
+                profile=profile,
             )
         future = executor.schedule(
             scanner,
@@ -232,16 +298,17 @@ async def _scan_in_worker(  # NOSONAR
                 raise _ScannerShutdown(_SCANNER_SHUT_DOWN)
             _SCAN_FUTURES.add(future)
     except (HttpError, asyncio.CancelledError):
-        capacity.release()
+        _release_scan_capacity(generation, capacity)
         raise
     except _ScannerShutdown as exc:
-        capacity.release()
+        _release_scan_capacity(generation, capacity)
         raise _scanner_shutdown(writer_id, kind) from exc
     except Exception as exc:
-        capacity.release()
+        _release_scan_capacity(generation, capacity)
         raise scan_unavailable(
             f"{kind} safety scanner failed",
             error_kind="unexpected",
+            error=exc,
             writer_id=writer_id,
             kind=kind,
         ) from exc
@@ -249,7 +316,7 @@ async def _scan_in_worker(  # NOSONAR
     def release(done: Any) -> None:
         with _SCAN_EXECUTOR_LOCK:
             _SCAN_FUTURES.discard(done)
-        capacity.release()
+        _release_scan_capacity(generation, capacity)
 
     future.add_done_callback(release)
     try:
@@ -278,6 +345,7 @@ async def _scan_in_worker(  # NOSONAR
         raise scan_unavailable(
             f"{kind} safety scanner failed",
             error_kind="unexpected",
+            error=exc,
             writer_id=writer_id,
             kind=kind,
         ) from exc
@@ -319,6 +387,7 @@ async def scan_facade_response(
     separate_page_ids: bool = False,
     include_numbers: bool = False,
     native_retain: bool = False,
+    profile: FacadeResponseProfile | None = None,
 ) -> SafetyResult:
     return await _scan_in_worker(
         value,
@@ -328,6 +397,7 @@ async def scan_facade_response(
         writer_id=writer_id,
         separate_page_ids=separate_page_ids,
         include_numbers=include_numbers,
+        profile=profile,
     )
 
 

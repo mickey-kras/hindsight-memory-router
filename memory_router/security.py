@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import math
 import time
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -13,10 +12,15 @@ from . import (
     security_screen,
     security_windows,
 )
-from .facade_routes import facade_route
+from .facade_response_structure import (
+    RESPONSE_SHAPES,
+    FacadeIdentifier,
+    FacadeStructuralField,
+)
+from .facade_routes import FacadeResponseProfile, facade_route
 from .openclaw_contracts import facade_response_scan_input
 from .recall_identifiers import mask_recall_identifiers
-from .recall_structure import StructuralKey, response_keys_view
+from .recall_structure import response_keys_view
 from .scan_windows import bounded_skip_fragments
 from .security_base64 import MAX_BASE64_DECODED_BYTES as MAX_BASE64_DECODED_BYTES
 from .security_base64 import MAX_BASE64_SPANS as MAX_BASE64_SPANS
@@ -48,9 +52,11 @@ from .security_models import (
     _QueryWindowContext,
     _WindowScanContext,
 )
-from .security_provenance import ReviewedText, _ReviewedKey, _ReviewedNumber
+from .security_provenance import ReviewedText, _ReviewedKey
 from .security_rules import MAX_NON_ASCII_CODEPOINTS as MAX_NON_ASCII_CODEPOINTS
 from .security_rules import MAX_SCAN_FIELD_BYTES as MAX_SCAN_FIELD_BYTES
+from .security_values import _IsolatedNumber
+from .security_values import _walk_strings as _walk_strings
 from .security_windows import MAX_SPLIT_WINDOW_BYTES as MAX_SPLIT_WINDOW_BYTES
 from .unicode_security import (
     UnicodeScanDeadlineExceeded,
@@ -161,7 +167,11 @@ def scan_recall_response(
 
 
 def scan_facade_result(
-    result: Any, *, separate_page_ids: bool = False, include_numbers: bool = False
+    result: Any,
+    *,
+    separate_page_ids: bool = False,
+    include_numbers: bool = False,
+    profile: FacadeResponseProfile | None = None,
 ) -> SafetyResult:
     """Scan facade responses in bounded batches.
 
@@ -196,6 +206,7 @@ def scan_facade_result(
                 "facade_response",
                 include_numbers=include_numbers,
                 isolated_numbers=not include_numbers,
+                shape=RESPONSE_SHAPES[profile] if profile is not None else None,
             ),
             operation="read",
             max_fields=MAX_FACADE_SCAN_FIELDS,
@@ -210,10 +221,17 @@ def scan_facade_result(
 
 
 def scan_facade_payload(
-    payload: bytes, *, separate_page_ids: bool = False, include_numbers: bool = False
+    payload: bytes,
+    *,
+    separate_page_ids: bool = False,
+    include_numbers: bool = False,
+    profile: FacadeResponseProfile | None = None,
 ) -> SafetyResult:
     return scan_facade_result(
-        json.loads(payload), separate_page_ids=separate_page_ids, include_numbers=include_numbers
+        json.loads(payload),
+        separate_page_ids=separate_page_ids,
+        include_numbers=include_numbers,
+        profile=profile,
     )
 
 
@@ -541,87 +559,6 @@ def _decoded_query_values(decoded: object) -> Iterator[tuple[str, str]]:
         yield (value, "") if is_key else ("", value)
 
 
-class _IsolatedNumber(str):
-    """A JSON numeric scalar scanned directly, without text reassembly."""
-
-
-def _walk_strings(
-    value: Any,
-    path: str,
-    *,
-    is_key: bool = False,
-    include_numbers: bool = False,
-    isolated_numbers: bool = False,
-    integral_fractions: bool = False,
-) -> Iterator[tuple[str, str, bool]]:
-    stack: list[Iterator[tuple[Any, str, bool]]] = [iter(((value, path, is_key),))]
-    while stack:
-        try:
-            current, current_path, current_is_key = next(stack[-1])
-        except StopIteration:
-            stack.pop()
-            continue
-        if current_is_key and isinstance(current, StructuralKey):
-            continue
-        spellings = _leaf_spellings(current, include_numbers, isolated_numbers, integral_fractions)
-        if spellings is None:
-            stack.append(_walk_children(current, current_path))
-            continue
-        for spelling in spellings:
-            yield current_path, spelling, current_is_key
-
-
-def _leaf_spellings(
-    value: Any, include_numbers: bool, isolated_numbers: bool, integral_fractions: bool
-) -> Iterable[str] | None:
-    if isinstance(value, _ReviewedNumber):
-        return [
-            security_provenance.ReviewedText(spelling, value.origin)
-            for spelling in _numeric_spellings(value.value, integral_fractions)
-        ]
-    if isinstance(value, str):
-        return (value,)
-    number = isinstance(value, (int, float)) and not isinstance(value, bool)
-    if number and include_numbers:
-        return _numeric_spellings(value, integral_fractions)
-    if number and isolated_numbers:
-        return (_isolated_numeric_spelling(value),)
-    return None
-
-
-def _isolated_numeric_spelling(value: int | float) -> _IsolatedNumber:
-    # A fraction must not become a card number without its decimal point. Empty fields still count.
-    integral = isinstance(value, int) or (math.isfinite(value) and value.is_integer())
-    return _IsolatedNumber(str(int(value)) if integral else "")
-
-
-def _numeric_spellings(value: int | float, integral_fractions: bool = False) -> Iterator[str]:
-    if integral_fractions and isinstance(value, float) and not value.is_integer():
-        # Recall scores are fractions: scan the integral part, not the decimal digits.
-        yield str(int(value)) if math.isfinite(value) else str(value)
-        return
-    original = str(value)
-    yield original
-    if isinstance(value, float) and math.isfinite(value) and value.is_integer():
-        # A finite Python float has at most 309 decimal integer digits.
-        # Keep the original spelling; each alternate consumes the same budgets.
-        decimal = str(int(value))
-        if decimal != original:
-            yield decimal
-
-
-def _walk_children(value: Any, path: str) -> Iterator[tuple[Any, str, bool]]:
-    if isinstance(value, list):
-        for index, entry in enumerate(value):
-            yield entry, f"{path}.{index}", False
-    elif isinstance(value, dict):
-        for key, entry in value.items():
-            child = f"{path}.{key}" if isinstance(key, str) else path
-            if isinstance(key, str):
-                yield key, child, True
-            yield entry, child, False
-
-
 def _scan_fields(
     fields: Iterable[tuple[str, str, bool]],
     *,
@@ -714,6 +651,8 @@ def _scan_direct_fields(  # NOSONAR
         if security_rules._string_exceeds_scan_limit(raw):
             result.add(SafetyFinding("field_size_limit", "span_limit"))
             break
+        if isinstance(raw, FacadeStructuralField):
+            continue
         if security_rules._exceeds_non_ascii_budget(
             raw, max_codepoints=security_rules.MAX_NON_ASCII_CODEPOINTS
         ):
@@ -736,9 +675,9 @@ def _scan_direct_fields(  # NOSONAR
                 # A reviewed key keeps its marker, so batch carry does not reset its trust.
                 marker = _ReviewedKey if isinstance(raw, _ReviewedKey) else ReviewedText
                 canonical = marker(canonical, trusted)
-            # Numeric fields consume the source/batch field budgets and receive
-            # direct scans, but must not evict text from reassembly carry.
-            if not isinstance(raw, _IsolatedNumber):
+            # Isolated fields receive a direct scan and do not evict text from carry.
+            isolated = isinstance(raw, (_IsolatedNumber, FacadeIdentifier))
+            if not isolated:
                 canonical_fields.append((key, canonical, is_key))
                 if options.canonical_output is not None:
                     options.canonical_output.append((key, canonical, is_key))
@@ -768,7 +707,7 @@ def _scan_direct_fields(  # NOSONAR
                 direct_detector_matches.add(finding.detector or finding.matched)
             state = (
                 _EncodedState()
-                if options.isolated_encoded_fields or isinstance(raw, _IsolatedNumber)
+                if options.isolated_encoded_fields or isolated
                 else direct_encoded_state
             )
             security_base64._scan_encoded(

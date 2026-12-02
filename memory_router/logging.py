@@ -341,7 +341,14 @@ def _log_event(
     if not _admit_event(event, safe_fields):
         return
     if isinstance(error, BaseException):
-        safe_fields["error_fingerprint"] = error_fingerprint(error)
+        if "error_fingerprint" not in safe_fields:
+            safe_fields["error_fingerprint"] = error_fingerprint(error)
+        if safe_fields.get("error_kind") == "unexpected":
+            exception_type = sanitize_output_field(
+                "exception_type", type.__getattribute__(type(error), "__name__")
+            )
+            if exception_type is not None:
+                safe_fields["exception_type"] = exception_type
     safe_fields["_memory_router_event"] = _MEMORY_ROUTER_EVENT
     numeric_level = LEVELS.get(level, logging.ERROR) if isinstance(level, str) else logging.ERROR
     logger.log(numeric_level, event, extra=safe_fields, stacklevel=2)
@@ -369,15 +376,27 @@ def _prepare_event(
 
 
 def _admit_event(event: str, fields: dict[str, Any]) -> bool:
-    if event not in THROTTLED_EVENTS:
+    key: _ThrottleKey
+    if event == "request_rejected" and "principal" not in fields:
+        # Authenticated rejections keep one line each; anonymous callers cannot drive log volume.
+        key = (
+            event,
+            fields["route_class"],
+            str(fields.get("http_status", "")),
+            str(fields.get("error_code", "")),
+        )
+    elif event not in THROTTLED_EVENTS:
         return True
-    key: _ThrottleKey = (
-        event,
-        fields["route_class"],
-        safe_text(fields.get("error_kind", "unexpected"), fallback="unexpected", limit=32),
-    )
+    else:
+        key = (
+            event,
+            fields["route_class"],
+            safe_text(fields.get("error_kind", "unexpected"), fallback="unexpected", limit=32),
+        )
     if event == "quarantine_sweeper_failed" and "maintenance_phase" in fields:
         key = (*key, fields["maintenance_phase"])
+    if event == "quarantine_capacity_rejected":
+        key = (*key, str(fields.get("reason", "")))
     if event == "recall_aggregate_blocked":
         key = (*key, str(fields.get("reason", "")), str(fields.get("detector", "")))
     now = time.monotonic()

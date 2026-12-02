@@ -6,9 +6,11 @@ import time
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, Protocol
 
 from .errors import HttpError
+from .lifecycle import finish_before_cancelling
 from .logging import log_event
 
 if TYPE_CHECKING:
@@ -200,25 +202,110 @@ class InMemoryRateLimiter:
 
 class ConcurrencyLimiter(Protocol):
     async def run[T](
-        self, bucket: str, maximum: int, operation: Callable[[], Awaitable[T]]
+        self,
+        bucket: str,
+        maximum: int,
+        operation: Callable[[], Awaitable[T]],
+        *,
+        wait: bool = False,
     ) -> T: ...
+
+
+_PRINCIPAL_QUEUE_TIMEOUT = 2.0
+_PRINCIPAL_QUEUE_POLL_SECONDS = 0.05
+_PRINCIPAL_QUEUE_PER_BUCKET = 32
+_PRINCIPAL_QUEUE_TOTAL = 128
+
+
+def _concurrency_limited() -> HttpError:
+    return HttpError(
+        429,
+        "principal_concurrency_limited",
+        "too many concurrent requests for principal",
+        headers={"retry-after": "1"},
+    )
+
+
+@dataclass(slots=True)
+class _ConcurrencyWaiters:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    count: int = 0
+
+
+class _ConcurrencyQueue:
+    def __init__(self) -> None:
+        self.buckets: dict[str, _ConcurrencyWaiters] = {}
+        self.count = 0
+
+    async def acquire(
+        self, bucket: str, try_acquire: Callable[[], Awaitable[bool]], *, wait: bool
+    ) -> bool:
+        """Acquire a slot and return whether the caller can use it before the deadline."""
+        if not wait:
+            if not await try_acquire():
+                raise _concurrency_limited()
+            return True
+        if self.count >= _PRINCIPAL_QUEUE_TOTAL:
+            raise _concurrency_limited()
+
+        pending = self.buckets.setdefault(bucket, _ConcurrencyWaiters())
+        if pending.count >= _PRINCIPAL_QUEUE_PER_BUCKET:
+            raise _concurrency_limited()
+        pending.count += 1
+        self.count += 1
+        try:
+            return await self._wait_for_slot(pending.lock, try_acquire)
+        finally:
+            self.count -= 1
+            pending.count -= 1
+            if not pending.count:
+                del self.buckets[bucket]
+
+    async def _wait_for_slot(
+        self, lock: asyncio.Lock, try_acquire: Callable[[], Awaitable[bool]]
+    ) -> bool:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _PRINCIPAL_QUEUE_TIMEOUT
+        timeout = asyncio.timeout_at(deadline)
+        try:
+            # Only the head waiter checks the authoritative limiter.
+            async with timeout, lock:
+                while loop.time() < deadline:
+                    if await try_acquire():
+                        # The caller releases a slot acquired after the deadline.
+                        return loop.time() < deadline
+                    await asyncio.sleep(_PRINCIPAL_QUEUE_POLL_SECONDS)
+                raise _concurrency_limited()
+        except TimeoutError as exc:
+            if not timeout.expired():
+                raise
+            raise _concurrency_limited() from exc
 
 
 class InMemoryConcurrencyLimiter:
     def __init__(self) -> None:
         self.active: dict[str, int] = {}
+        self._queue = _ConcurrencyQueue()
 
-    async def run[T](self, bucket: str, maximum: int, operation: Callable[[], Awaitable[T]]) -> T:
-        active = self.active.get(bucket, 0)
-        if active >= maximum:
-            raise HttpError(
-                429,
-                "principal_concurrency_limited",
-                "too many concurrent requests for principal",
-                headers={"retry-after": "1"},
-            )
-        self.active[bucket] = active + 1
+    async def run[T](
+        self,
+        bucket: str,
+        maximum: int,
+        operation: Callable[[], Awaitable[T]],
+        *,
+        wait: bool = False,
+    ) -> T:
+        async def try_acquire() -> bool:
+            active = self.active.get(bucket, 0)
+            if active >= maximum:
+                return False
+            self.active[bucket] = active + 1
+            return True
+
+        acquired_in_time = await self._queue.acquire(bucket, try_acquire, wait=wait)
         try:
+            if not acquired_in_time:
+                raise _concurrency_limited()
             return await operation()
         finally:
             remaining = self.active[bucket] - 1
@@ -477,6 +564,7 @@ class PostgresConcurrencyLimiter:
         self.cleanup_timeout_seconds = cleanup_timeout_seconds
         self.clock = clock
         self.sleep = sleep
+        self._queue = _ConcurrencyQueue()
 
     async def initialize(self) -> None:
         async with self.database.transaction() as tx:
@@ -494,10 +582,27 @@ class PostgresConcurrencyLimiter:
                 "ON principal_concurrency_leases(bucket, expires_at_ms)"
             )
 
-    async def run[T](self, bucket: str, maximum: int, operation: Callable[[], Awaitable[T]]) -> T:
+    async def run[T](
+        self,
+        bucket: str,
+        maximum: int,
+        operation: Callable[[], Awaitable[T]],
+        *,
+        wait: bool = False,
+    ) -> T:
         lease_id = str(uuid.uuid4())
+
+        async def try_acquire() -> bool:
+            try:
+                return await self._acquire(bucket, lease_id, maximum)
+            except asyncio.CancelledError:
+                if wait:
+                    # Cancellation can interrupt the acknowledgement of a committed lease.
+                    await finish_before_cancelling(self._release_lease(bucket, lease_id))
+                raise
+
         try:
-            await self._acquire(bucket, lease_id, maximum)
+            acquired_in_time = await self._queue.acquire(bucket, try_acquire, wait=wait)
         except HttpError:
             raise
         except Exception as exc:
@@ -507,6 +612,8 @@ class PostgresConcurrencyLimiter:
         operation_task: asyncio.Future[T] | None = None
         heartbeat: asyncio.Task[None] | None = None
         try:
+            if not acquired_in_time:
+                raise _concurrency_limited()
             operation_task = asyncio.ensure_future(operation())
             heartbeat = asyncio.create_task(self._heartbeat(bucket, lease_id))
             tasks: set[asyncio.Future[Any]] = {operation_task, heartbeat}
@@ -519,22 +626,25 @@ class PostgresConcurrencyLimiter:
             for task in tasks_to_stop:
                 task.cancel()
             await asyncio.gather(*tasks_to_stop, return_exceptions=True)
-            try:
-                await asyncio.wait_for(
-                    self._release(bucket, lease_id), timeout=self.cleanup_timeout_seconds
-                )
-            except Exception as exc:
-                log_event(
-                    logger,
-                    "error",
-                    "principal_concurrency_release_failed",
-                    operation="release-concurrency-lease",
-                    error_kind="storage",
-                    error=exc,
-                    outcome="degraded",
-                )
+            await self._release_lease(bucket, lease_id)
 
-    async def _acquire(self, bucket: str, lease_id: str, maximum: int) -> None:
+    async def _release_lease(self, bucket: str, lease_id: str) -> None:
+        try:
+            await asyncio.wait_for(
+                self._release(bucket, lease_id), timeout=self.cleanup_timeout_seconds
+            )
+        except Exception as exc:
+            log_event(
+                logger,
+                "error",
+                "principal_concurrency_release_failed",
+                operation="release-concurrency-lease",
+                error_kind="storage",
+                error=exc,
+                outcome="degraded",
+            )
+
+    async def _acquire(self, bucket: str, lease_id: str, maximum: int) -> bool:
         async with self.database.transaction() as tx:
             await tx.execute(
                 ADVISORY_LOCK_SQL,
@@ -553,17 +663,13 @@ class PostgresConcurrencyLimiter:
                 or {}
             )
             if int(row.get("count") or 0) >= maximum:
-                raise HttpError(
-                    429,
-                    "principal_concurrency_limited",
-                    "too many concurrent requests for principal",
-                    headers={"retry-after": "1"},
-                )
+                return False
             await tx.execute(
                 "INSERT INTO principal_concurrency_leases(bucket,lease_id,expires_at_ms) "
                 "VALUES(?,?,?)",
                 (bucket, lease_id, now + self.lease_ms),
             )
+        return True
 
     async def _heartbeat(self, bucket: str, lease_id: str) -> NoReturn:
         interval = self.lease_ms / 3000

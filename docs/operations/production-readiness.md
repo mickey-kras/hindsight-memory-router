@@ -101,6 +101,7 @@ It must have admin read scope or a principal with a `quarantine.review` grant.
 - Authentication failures by route class.
 - HTTP 429 responses by route class.
 - Quarantine 507 admission rejections by route class.
+- Quarantine capacity rejections by limiting scope, including best-effort captures that return a degraded response.
 - Failed or degraded Hindsight recall bank calls.
 - Maintenance and sweeper failures.
 - Review items in `review_side_effect_started` (a gauge that the router refreshes at scrape time).
@@ -114,7 +115,7 @@ Still recommended on top of that minimum set:
 Alert on sustained `review_side_effect_started` items so an operator can investigate and reconcile them.
 
 Use metrics for quarantine 413/429/507 responses, general 429 responses, and aged `review_side_effect_started` items.
-Per-request logs do not cover these events.
+Capacity rejections also emit throttled warnings with the limiting scope, projected usage, and configured limit.
 
 ## Scanner concurrency
 
@@ -126,8 +127,10 @@ The value sets the number of scanner worker processes.
 It also sets the number of concurrent scans that the router admits.
 The two limits always have the same value, also after a shutdown and a restart of the scanner.
 
-When all slots are in use, the router does not queue the scan.
-It returns `503` with `Retry-After: 1`. Clients try again after that time.
+When all slots are in use, the router queues up to 32 scans from authenticated principal `GET` requests.
+Each scan can wait for a slot for up to two seconds.
+The router returns `503` with `Retry-After: 1` when this queue fills or the wait expires.
+Other scans return the same error immediately when all slots are in use.
 
 The value applies to each router process.
 A host that runs three router processes with the value `4` can run twelve scanner workers.

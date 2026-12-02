@@ -254,7 +254,9 @@ def test_quarantine_reason_vocabulary_covers_producers() -> None:
                     for key, value in zip(node.keys, node.values, strict=True)
                     if isinstance(key, ast.Constant) and key.value == "reason"
                 )
-            if isinstance(node, ast.Call):
+            if isinstance(node, ast.Call) and not (
+                isinstance(node.func, ast.Name) and node.func.id == "log_event"
+            ):
                 values.extend(keyword.value for keyword in node.keywords if keyword.arg == "reason")
                 if (
                     isinstance(node.func, ast.Attribute)

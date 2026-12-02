@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +18,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from memory_router import app as app_module
-from memory_router import request_dispatch
+from memory_router import request_dispatch, scan_executor
 from memory_router.blocked_exceptions import AUTHORIZATION_CONTEXT
 from memory_router.config import (
     RouterSettings,
@@ -681,6 +682,95 @@ async def test_retain_and_recall_follow_grants() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [507, 500])
+async def test_rejected_retain_logs_one_outcome_per_request(
+    status: int,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    code = "quarantine_writer_capacity_exceeded" if status == 507 else "internal_error"
+    app_module.runtime.policy.retain_bank.side_effect = (
+        HttpError(507, code, "private failure")
+        if status == 507
+        else RuntimeError("private failure")
+    )
+    body = b'{"items":[{"content":"private body"}]}'
+    async with AsyncClient(
+        transport=ASGITransport(app=app_module.app, raise_app_exceptions=False),
+        base_url="http://router",
+    ) as client:
+        for _ in range(2):
+            response = await client.post(
+                "/v1/default/banks/shared/memories?query=private-query",
+                headers={"authorization": _bearer("alpha-1", ALPHA_SECRET)},
+                content=body,
+            )
+            assert response.status_code == status
+            assert response.json()["error"] == (code if status == 507 else "internal error")
+
+    outcomes = [
+        vars(record)
+        for record in caplog.records
+        if record.msg in {"request_rejected", "request_failed"}
+    ]
+    assert len(outcomes) == 2
+    for outcome in outcomes:
+        assert outcome["msg"] == ("request_rejected" if status == 507 else "request_failed")
+        assert outcome["route_class"] == "memory"
+        assert outcome["principal"] == "agent-alpha"
+        assert outcome["bank"] == "shared"
+        assert outcome["http_status"] == status
+        assert outcome["error_code"] == code
+        assert outcome["body_bytes"] == len(body)
+        assert outcome.get("exception_type") == (None if status == 507 else "RuntimeError")
+        assert "private" not in str(outcome)
+
+
+@pytest.mark.asyncio
+async def test_request_rejection_omits_untrusted_identity_and_measures_consumed_body(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def invalid_json() -> AsyncIterator[bytes]:
+        yield b'{"items":'
+        yield b"private-body"
+
+    allowed = {"authorization": _bearer("alpha-1", ALPHA_SECRET)}
+    async with AsyncClient(
+        transport=ASGITransport(app=app_module.app), base_url="http://router"
+    ) as client:
+        untrusted_target = "/v1/default/banks/private-path/memories"
+        unauthenticated = await client.post(untrusted_target, content=b"unread")
+        unauthorized = await client.post(untrusted_target, headers=allowed, content=b"unread")
+        malformed = await client.post(
+            "/v1/default/banks/shared/memories", headers=allowed, content=invalid_json()
+        )
+        accepted = await client.post(
+            "/v1/default/banks/shared/memories",
+            headers=allowed,
+            json={"items": [{"content": "accepted"}]},
+        )
+
+    assert (unauthenticated.status_code, unauthorized.status_code, malformed.status_code) == (
+        401,
+        403,
+        400,
+    )
+    assert accepted.status_code == 200
+    outcomes = [vars(record) for record in caplog.records if record.msg == "request_rejected"]
+    assert [entry["error_code"] for entry in outcomes] == [
+        "unauthorized",
+        "authorization_denied",
+        "invalid_json",
+    ]
+    assert not {"principal", "bank", "body_bytes"} & outcomes[0].keys()
+    assert outcomes[1]["principal"] == "agent-alpha"
+    assert not {"bank", "body_bytes"} & outcomes[1].keys()
+    assert outcomes[2]["bank"] == "shared"
+    assert outcomes[2]["body_bytes"] == len(b'{"items":private-body')
+    assert "private-path" not in repr([vars(record) for record in caplog.records])
+    assert "private-body" not in repr(outcomes)
+
+
+@pytest.mark.asyncio
 async def test_ungranted_bank_or_scope_is_denied_before_policy(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -841,6 +931,31 @@ async def test_principal_rate_limit_returns_429() -> None:
 
 
 @pytest.mark.asyncio
+async def test_rate_limited_bank_list_logs_the_sole_granted_bank(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _grant_facade_scope("bank.list")
+    app_module.runtime.principal_limiter = SimpleNamespace(
+        consume_many=AsyncMock(side_effect=HttpError(429, "rate_limited", "limited"))
+    )
+    async with AsyncClient(
+        transport=ASGITransport(app=app_module.app), base_url="http://router"
+    ) as client:
+        response = await client.get(
+            "/v1/default/banks", headers={"authorization": _bearer("reader-1", READER_SECRET)}
+        )
+
+    assert response.status_code == 429
+    app_module.runtime.hindsight.list_banks.assert_not_awaited()
+    outcome = next(vars(record) for record in caplog.records if record.msg == "request_rejected")
+    assert (outcome["principal"], outcome["bank"], outcome["error_code"]) == (
+        "agent-reader",
+        "shared",
+        "principal_rate_limited",
+    )
+
+
+@pytest.mark.asyncio
 async def test_principal_rate_storage_failure_returns_503(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -896,6 +1011,46 @@ async def test_principal_concurrency_limit_returns_429(tmp_path: Path) -> None:
     app_module.runtime.policy.retain_bank.assert_not_awaited()
 
 
+async def test_bank_page_read_burst_succeeds_with_default_limits(tmp_path: Path) -> None:
+    # Measure request admission separately from process initialization on a loaded test host.
+    await asyncio.gather(*(scan_executor.scan_request({}, operation="recall") for _ in range(4)))
+    value = _registry_value()
+    value["principals"]["agent-alpha"]["grants"][0]["scopes"].append("bank.config.read")  # type: ignore[index]
+    app_module.runtime.principal_resolver = PrincipalResolver(
+        load_principal_registry(_write_registry(tmp_path, value))
+    )
+    bank_list = app_module.runtime.hindsight.list_banks.return_value
+
+    async def list_banks(*args: object, **kwargs: object) -> dict[str, object]:
+        await asyncio.sleep(0.025)
+        return bank_list
+
+    async def read_bank(*args: object, **kwargs: object) -> dict[str, object]:
+        await asyncio.sleep(0.025)
+        return {"items": [{"text": "Project status is green"}]}
+
+    app_module.runtime.hindsight.list_banks.side_effect = list_banks
+    app_module.runtime.policy.hindsight = SimpleNamespace(
+        openclaw_request=AsyncMock(side_effect=read_bank)
+    )
+    paths = [
+        "/v1/default/banks",
+        "/v1/default/banks/shared/config",
+        "/v1/default/banks/shared/documents",
+        "/v1/default/banks/shared/memories/list",
+    ]
+    async with AsyncClient(
+        transport=ASGITransport(app=app_module.app),
+        base_url="http://test",
+        headers={"authorization": _bearer("alpha-1", ALPHA_SECRET)},
+    ) as client:
+        responses = await asyncio.gather(*(client.get(path) for path in paths * 5))
+
+    assert [response.status_code for response in responses] == [200] * 20
+    assert responses[0].json() == bank_list
+    assert responses[3].json() == {"items": [{"text": "Project status is green"}]}
+
+
 @pytest.mark.asyncio
 async def test_distributed_principal_concurrency_limit_returns_429() -> None:
     app_module.runtime.principal_concurrency_limiter = SimpleNamespace(
@@ -930,7 +1085,9 @@ async def test_distributed_concurrency_preserves_operation_429() -> None:
     upstream = HttpError(429, "hindsight_rate_limited", "too many recalls", {"retry-after": "9"})
     app_module.runtime.policy.recall_bank.side_effect = upstream
 
-    async def run(_: str, __: int, operation: Callable[[], Awaitable[Any]]) -> object:
+    async def run(
+        _: str, __: int, operation: Callable[[], Awaitable[Any]], *, wait: bool
+    ) -> object:
         return await operation()
 
     app_module.runtime.principal_concurrency_limiter = SimpleNamespace(run=run)
@@ -985,7 +1142,9 @@ async def test_distributed_concurrency_maps_lost_lease_to_503(
 
 @pytest.mark.asyncio
 async def test_distributed_principal_concurrency_wraps_operation() -> None:
-    async def run(bucket: str, maximum: int, operation: Callable[[], Awaitable[Any]]) -> object:
+    async def run(
+        bucket: str, maximum: int, operation: Callable[[], Awaitable[Any]], *, wait: bool
+    ) -> object:
         assert bucket == "agent-alpha:retain"
         assert maximum == 2
         return await operation()

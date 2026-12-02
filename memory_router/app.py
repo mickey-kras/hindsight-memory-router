@@ -43,7 +43,7 @@ from .lifecycle import cleanup_result, finish_before_cancelling
 from .limits import HindsightLimitConfig, HindsightLimits
 from .logging import configure_logging, log_event
 from .maintenance import prune_events_before, sweep_expired
-from .observability import current_duration_ms, current_request_id
+from .observability import current_request_id
 from .paths import _decode_path_segment, _raw_pathname, _route_class
 from .policy import RouterPolicy
 from .principal_gate import (
@@ -72,8 +72,10 @@ from .request_dispatch import (
     AuthenticatedRequestDispatcher,
     DispatchDependencies,
 )
+from .request_outcomes import RejectionResponse, RequestOutcomeMiddleware, request_outcome
 from .review_repository import REVIEW_STALE_SECONDS, recover_interrupted
 from .scan_executor import (
+    WAIT_FOR_SCAN_CAPACITY,
     shutdown_scan_executor_async,
     start_scan_executor,
 )
@@ -457,6 +459,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(RequestOutcomeMiddleware, route_class=_route_class)
 
 
 @app.exception_handler(HttpError)
@@ -476,25 +479,26 @@ async def http_error_handler(request: Request, exc: HttpError) -> JSONResponse:
             outcome="failed",
             route_class=route_class,
         )
-    return JSONResponse(exc.body(), status_code=exc.status, headers=exc.headers)
+    return RejectionResponse(
+        exc.body(), status_code=exc.status, error_code=exc.code, headers=exc.headers
+    )
 
 
 @app.exception_handler(Exception)
 async def unhandled_handler(request: Request, exc: Exception) -> JSONResponse:
-    log_event(
-        logger,
-        "error",
-        "request_failed",
-        request_id=current_request_id(),
-        operation="request",
-        request_method=request.method,
-        error_kind="unexpected",
-        error=exc,
-        http_status=500,
-        outcome="failed",
-        request_duration_ms=current_duration_ms(),
-        route_class=_route_class(request),
-    )
+    # Starlette handles unhandled exceptions outside application middleware.
+    outcome = request_outcome(request.scope)
+    if not outcome.response_started:
+        outcome.error_code = "internal_error"
+        log_event(
+            logger,
+            "error",
+            "request_failed",
+            error_kind="unexpected",
+            error=exc,
+            route_class=_route_class(request),
+            **outcome.fields(request, 500),
+        )
     return JSONResponse({"error": "internal error"}, status_code=500)
 
 
@@ -643,9 +647,11 @@ async def _with_principal_concurrency[T](
 ) -> T:
     operation_name = scope_limit_operation(scope)
     bucket = f"{session.principal_id}:{operation_name}"
+    interactive_read = request.method == "GET"
+    scan_admission = WAIT_FOR_SCAN_CAPACITY.set(interactive_read)
     try:
         return await runtime.principal_concurrency_limiter.run(
-            bucket, session.limits[operation_name].concurrency_max, operation
+            bucket, session.limits[operation_name].concurrency_max, operation, wait=interactive_read
         )
     except HttpError as exc:
         if exc.code != "principal_concurrency_limited":
@@ -689,6 +695,8 @@ async def _with_principal_concurrency[T](
             "principal concurrency control is temporarily unavailable",
             headers={"retry-after": "1"},
         ) from exc
+    finally:
+        WAIT_FOR_SCAN_CAPACITY.reset(scan_admission)
 
 
 async def _router_auth(request: Request) -> bool:
@@ -798,10 +806,21 @@ async def _approve_item_response(
     return JSONResponse(await admin.approve(item_id, body, actor))
 
 
+async def _optional_review_hash(request: Request, action: str) -> str | None:
+    body = await _admin_body(request, action)
+    if "expected_sha256" not in body:
+        return None
+    expected_sha256 = body["expected_sha256"]
+    if not isinstance(expected_sha256, str) or not expected_sha256:
+        raise HttpError(400, "invalid_request", "expected_sha256 must be a non-empty string")
+    return expected_sha256
+
+
 async def _reject_item_response(
     request: Request, admin: QuarantineAdminService, item_id: str, actor: AdminActor
 ) -> Response:
-    return JSONResponse(await admin.reject(item_id, actor))
+    expected_sha256 = await _optional_review_hash(request, "reject")
+    return JSONResponse(await admin.reject(item_id, actor, expected_sha256=expected_sha256))
 
 
 async def _revoke_item_response(
@@ -813,7 +832,8 @@ async def _revoke_item_response(
 async def _postpone_item_response(
     request: Request, admin: QuarantineAdminService, item_id: str, actor: AdminActor
 ) -> Response:
-    return JSONResponse(await admin.postpone(item_id, actor))
+    expected_sha256 = await _optional_review_hash(request, "postpone")
+    return JSONResponse(await admin.postpone(item_id, actor, expected_sha256=expected_sha256))
 
 
 async def _reconcile_item_response(
@@ -870,7 +890,11 @@ async def _authorized_admin_response(
         response = await _admin_item_response(request, admin, method, match, actor)
         if response is not None:
             return response
-    return JSONResponse({"error": "admin_endpoint_not_found"}, status_code=404)
+    return RejectionResponse(
+        {"error": "admin_endpoint_not_found"},
+        status_code=404,
+        error_code="admin_endpoint_not_found",
+    )
 
 
 async def _principal_admin_response(request: Request, pathname: str, method: str) -> Response:

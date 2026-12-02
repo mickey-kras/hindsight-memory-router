@@ -536,7 +536,7 @@ async def test_admin_dispatch_all_routes_and_validation() -> None:
         )["rejected"]
         is True
     )
-    admin.reject.assert_awaited_once_with("q", actor)
+    admin.reject.assert_awaited_once_with("q", actor, expected_sha256=None)
     assert (
         payload(
             await app_module.dispatch(
@@ -546,7 +546,7 @@ async def test_admin_dispatch_all_routes_and_validation() -> None:
         )["postponed"]
         is True
     )
-    admin.postpone.assert_awaited_once_with("q", actor)
+    admin.postpone.assert_awaited_once_with("q", actor, expected_sha256=None)
     admin.reconcile = AsyncMock(return_value={"reconciled": True})
     assert (
         payload(
@@ -718,7 +718,11 @@ async def test_admin_mutation_actor_reflects_matched_token_scope(
     )
     assert response.status_code == 200
     assert "Deprecation" not in response.headers
-    admin.postpone.assert_awaited_once_with("q", AdminActor(token_scope="review"))  # noqa: S106 - label, not a secret
+    admin.postpone.assert_awaited_once_with(
+        "q",
+        AdminActor(token_scope="review"),  # noqa: S106 - label, not a secret
+        expected_sha256=None,
+    )
 
     response = await app_module.dispatch(
         "admin/quarantine/cleanup",
@@ -752,6 +756,27 @@ async def test_authorized_admin_without_matching_token_slot_fails_loud(
             ),
         )
     app_module.runtime.admin.postpone.assert_not_awaited()
+
+
+@pytest.mark.parametrize("action", ["reject", "postpone"])
+async def test_admin_review_action_parses_optional_hash(action: str) -> None:
+    mutation = AsyncMock(return_value={"ok": True})
+    app_module.runtime.admin = SimpleNamespace(**{action: mutation})
+    path = f"/admin/quarantine/items/q/{action}"
+    headers = {"authorization": "Bearer admin"}
+    response = await app_module.dispatch(
+        path.lstrip("/"), request("POST", path, headers=headers, body={"expected_sha256": "hash"})
+    )
+    assert response.status_code == 200
+    assert mutation.await_args.kwargs == {"expected_sha256": "hash"}
+
+    for body in ({"expected_sha256": None}, {"expected_sha256": ""}, {"expected_sha256": 1}, []):
+        with pytest.raises(HttpError) as invalid:
+            await app_module.dispatch(
+                path.lstrip("/"), request("POST", path, headers=headers, body=body)
+            )
+        assert invalid.value.status == 400
+    assert mutation.await_count == 1
 
 
 @pytest.mark.asyncio

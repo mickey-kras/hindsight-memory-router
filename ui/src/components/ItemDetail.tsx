@@ -44,35 +44,40 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
   const [agentCredential, setAgentCredential] = useState("");
   const [decrypted, setDecrypted] = useState<DecryptedQuarantineObject | null>(null);
   const [decryptError, setDecryptError] = useState<string | null>(null);
-  const [pendingAction, setPendingAction] = useState<PendingAction>(null);
+  const [confirmation, setConfirmation] = useState<{
+    action: OpenAction;
+    record: QuarantineItemSummary;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const selectionGeneration = useRef(0);
+  const record = detail?.record ?? item;
+
+  const loadDetail = useCallback(async (generation: number) => {
+    try {
+      const response = await fetchItem(tokens, item.quarantine_id);
+      if (generation === selectionGeneration.current) setDetail(response);
+    } catch (error) {
+      if (generation !== selectionGeneration.current) return;
+      if (tokens === "host" && error instanceof ApiError && error.status === 401) onUnauthorized();
+      setLoadError(error instanceof ApiError ? `${error.code}: ${error.message}` : "load failed");
+    }
+  }, [item.quarantine_id, tokens, onUnauthorized]);
 
   // Invalidate old crypto completions and clear plaintext before selection can paint.
   useLayoutEffect(() => {
-    selectionGeneration.current += 1;
+    const generation = ++selectionGeneration.current;
     setDetail(null);
     setDecrypted(null);
     setDecryptError(null);
-    setPendingAction(null);
+    setConfirmation(null);
     setLoadError(null);
     setAgentCredential("");
-    let active = true;
-    fetchItem(tokens, item.quarantine_id)
-      .then((response) => {
-        if (active) setDetail(response);
-      })
-      .catch((error: unknown) => {
-        if (active) {
-          if (tokens === "host" && error instanceof ApiError && error.status === 401) onUnauthorized();
-          setLoadError(error instanceof ApiError ? `${error.code}: ${error.message}` : "load failed");
-        }
-      });
+    setBusy(false);
+    loadDetail(generation).catch(() => undefined);
     return () => {
-      active = false;
       selectionGeneration.current += 1;
     };
-  }, [item.quarantine_id, tokens, onUnauthorized]);
+  }, [loadDetail]);
 
   const importKey = useCallback(async () => {
     setDecryptError(null);
@@ -106,20 +111,32 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
 
   const runAction = useCallback(
     async (action: RunnableAction) => {
+      let generation = selectionGeneration.current;
       setBusy(true);
+      setDecryptError(null);
       try {
-        await executeAction(action, { tokens, item, detail, decrypted, onAction });
+        await executeAction(action, { tokens, item: record, decrypted, onAction });
       } catch (error) {
+        if (generation !== selectionGeneration.current) return;
         if (tokens === "host" && error instanceof ApiError && error.status === 401) onUnauthorized();
-        setBusy(false);
-        setPendingAction(null);
+        setConfirmation(null);
         setDecryptError(
           error instanceof ApiError ? `${error.code}: ${error.message}` : "action failed",
         );
-        return;
+        if (
+          error instanceof ApiError &&
+          (error.code === "quarantine_review_changed" || error.code === "quarantine_hash_mismatch")
+        ) {
+          generation = ++selectionGeneration.current;
+          setDetail(null);
+          setDecrypted(null);
+          setLoadError(null);
+          await loadDetail(generation);
+        }
+        if (generation === selectionGeneration.current) setBusy(false);
       }
     },
-    [decrypted, detail, item, tokens, onAction, onUnauthorized],
+    [decrypted, record, tokens, onAction, onUnauthorized, loadDetail],
   );
 
   // importKey/decrypt/runAction handle their own errors internally; the catch is
@@ -139,7 +156,13 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
     [runAction],
   );
 
-  const record = detail?.record ?? item;
+  const pendingAction =
+    confirmation?.record.quarantine_id === record.quarantine_id &&
+    confirmation.record.sha256 === record.sha256 &&
+    confirmation.record.updated_at === record.updated_at &&
+    confirmation.record.status === record.status
+      ? confirmation.action
+      : null;
   const canFinalize = record.status === "review_side_effect_completed";
   const canApprove = canFinalize && record.kind === "retain_request";
   const canReject = canFinalize && record.kind === "recalled_memory";
@@ -157,7 +180,7 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
       data-testid="item-detail"
       className="flex flex-col gap-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4"
     >
-      <ItemMetadata item={item} record={record} onClose={onClose} />
+      <ItemMetadata record={record} onClose={onClose} />
 
       {record.audit_summary && (
         <p data-testid="audit-summary" className="break-words text-sm text-zinc-300">
@@ -225,8 +248,8 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
         authorized={authorized}
         busy={busy}
         pendingAction={pendingAction}
-        onOpenAction={(action) => setPendingAction(action)}
-        onCancel={() => setPendingAction(null)}
+        onOpenAction={(action) => setConfirmation({ action, record })}
+        onCancel={() => setConfirmation(null)}
         onRunAction={handleRunAction}
       />
     </section>
@@ -534,23 +557,22 @@ export function DecryptControls({
   );
 }
 
-export function ItemMetadata({ item, record, onClose }: {
-  readonly item: QuarantineItemSummary;
+export function ItemMetadata({ record, onClose }: {
   readonly record: QuarantineItemSummary;
   readonly onClose: () => void;
 }) {
   const meta: Array<[string, string]> = [
-    ["Kind", KIND_LABEL[item.kind]],
-    ["Created", formatTime(item.created_at)],
-    ["Updated", formatTime(item.updated_at)],
-    ["SHA-256", item.sha256],
-    ["Postponed", String(item.postpone_count)],
-    ["Requarantined", String(item.requarantine_count)],
+    ["Kind", KIND_LABEL[record.kind]],
+    ["Created", formatTime(record.created_at)],
+    ["Updated", formatTime(record.updated_at)],
+    ["SHA-256", record.sha256],
+    ["Postponed", String(record.postpone_count)],
+    ["Requarantined", String(record.requarantine_count)],
   ];
-  if (item.writer_id) meta.push(["Writer", item.writer_id]);
-  if (item.source) meta.push(["Source", item.source]);
-  if (item.source_bank) meta.push(["Source bank", item.source_bank]);
-  if (item.source_memory_id) meta.push(["Source memory", item.source_memory_id]);
+  if (record.writer_id) meta.push(["Writer", record.writer_id]);
+  if (record.source) meta.push(["Source", record.source]);
+  if (record.source_bank) meta.push(["Source bank", record.source_bank]);
+  if (record.source_memory_id) meta.push(["Source memory", record.source_memory_id]);
   if (record.encrypted_bytes !== undefined)
     meta.push(["Encrypted size", formatBytes(record.encrypted_bytes)]);
   if (record.expires_at) meta.push(["Expires", formatTime(record.expires_at)]);
@@ -559,13 +581,13 @@ export function ItemMetadata({ item, record, onClose }: {
     <>
       <div className="flex items-start justify-between gap-2">
         <div>
-          <div className="mono text-sm text-zinc-200">{item.quarantine_id}</div>
+          <div className="mono text-sm text-zinc-200">{record.quarantine_id}</div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
-            <span className={`rounded-md border px-1.5 py-0.5 text-[11px] ${REASON_STYLE[item.reason]}`}>
-              {item.reason}
+            <span className={`rounded-md border px-1.5 py-0.5 text-[11px] ${REASON_STYLE[record.reason]}`}>
+              {record.reason}
             </span>
-            <span className={`rounded-md border px-1.5 py-0.5 text-[11px] ${STATUS_STYLE[item.status]}`}>
-              {item.status}
+            <span className={`rounded-md border px-1.5 py-0.5 text-[11px] ${STATUS_STYLE[record.status]}`}>
+              {record.status}
             </span>
           </div>
         </div>

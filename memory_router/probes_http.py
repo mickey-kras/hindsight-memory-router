@@ -16,6 +16,7 @@ from .logging import log_event
 from .principal_gate import authenticate_principal
 from .principals import PrincipalResolver
 from .repository import QuarantineRepository
+from .request_outcomes import RejectionResponse
 
 logger = logging.getLogger(__name__)
 _REFRESH_TIMEOUT_SECONDS = 15.0
@@ -149,4 +150,6 @@ def version_failure(error: HindsightGatewayError) -> Response:
         outcome="failed",
         route_class="version",
     )
-    return JSONResponse(error.body(), status_code=error.status, headers=error.headers)
+    return RejectionResponse(
+        error.body(), status_code=error.status, error_code=error.code, headers=error.headers
+    )

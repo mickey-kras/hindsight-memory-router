@@ -97,7 +97,9 @@ class QuarantineStore:
             )
         elif input_["kind"] in {"retain_request", "recall_request"} and input_.get("dedupeKey"):
             mode = "request"
-            existing_for_charge = await self.repository.find_request_state(input_["dedupeKey"])
+            existing_for_charge = await self.repository.find_request_state(
+                input_["dedupeKey"], legacy_dedupe_key=input_.get("legacyDedupeKey")
+            )
         else:
             existing_for_charge = await self.repository.get(quarantine_id)
         snapshot = AdmissionSnapshot.capture(existing_for_charge)
@@ -227,6 +229,7 @@ class QuarantineStore:
             "source_memory_id": input_.get("sourceMemoryId"),
             "source_content_sha256": input_.get("sourceContentSha256"),
             "dedupe_key": input_.get("dedupeKey"),
+            "legacy_dedupe_key": input_.get("legacyDedupeKey"),
             "bank_id": input_.get("bankId"),
             "audit_summary": security_audit_summary(input_),
             "review_banks": input_.get("reviewBanks", []),
