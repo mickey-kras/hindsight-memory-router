@@ -10,8 +10,6 @@ interface Props {
   readonly onSignedIn: (session: HardwareSession) => void;
 }
 
-// Hardware-key mode replaces the token form: an enrolled security key (PIN and
-// touch) opens a short console session. Admin tokens are not accepted.
 export function HardwareLogin({ mode, embed = false, notice = null, onSignedIn }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

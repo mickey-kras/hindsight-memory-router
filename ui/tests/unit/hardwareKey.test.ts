@@ -125,7 +125,15 @@ describe("base64url helpers", () => {
     expect(creation.authenticatorSelection).toEqual({ residentKey: "discouraged", userVerification: "required" });
     expect(creation.attestation).toBe("none");
     expect(creation.excludeCredentials?.[0]?.transports).toEqual(["usb"]);
+    expect(creation.rp).toEqual({ name: "Memory Router", id: "localhost" });
     expect(() => creationOptions({ challenge: CHALLENGE })).toThrow(HardwareKeyError);
+    const user = { id: "Bw", name: "console" };
+    expect(() => creationOptions({ rp: { id: "localhost" }, user, challenge: CHALLENGE })).toThrow(
+      "invalid relying party",
+    );
+    expect(creationOptions({ rp: { name: "Memory Router" }, user, challenge: CHALLENGE }).rp).toEqual({
+      name: "Memory Router",
+    });
     expect(() => requestOptions({})).toThrow("missing challenge");
   });
 });

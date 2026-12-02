@@ -145,9 +145,13 @@ export function creationOptions(options: Record<string, unknown>): PublicKeyCred
   if (typeof user.id !== "string" || typeof user.name !== "string") {
     throw new HardwareKeyError("hardware_key_failed", "invalid enrollment user");
   }
+  const rp = record(options.rp);
+  if (typeof rp.name !== "string" || (rp.id !== undefined && typeof rp.id !== "string")) {
+    throw new HardwareKeyError("hardware_key_failed", "invalid relying party");
+  }
   const selection = record(options.authenticatorSelection ?? {});
   return {
-    rp: record(options.rp) as unknown as PublicKeyCredentialRpEntity,
+    rp: typeof rp.id === "string" ? { id: rp.id, name: rp.name } : { name: rp.name },
     user: {
       id: base64urlToBytes(user.id),
       name: user.name,
