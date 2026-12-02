@@ -232,7 +232,7 @@ The workflow pins its npm CLI and uses no npm token secret.
    | Environment | `release-automation` |
    | Allowed action | Direct `npm publish` |
 
-   npm checks the caller `release.yml`.
+   The npm registry checks the caller `release.yml`.
    Cosign's signing identity is the reusable `publish.yml`.
    Restrict publication access to accounts with 2FA.
    Disallow tokens.

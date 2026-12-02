@@ -12,14 +12,14 @@ vi.mock("../../src/lib/api", () => ({
   postponeItem: vi.fn(),
   reconcileItem: vi.fn(),
 }));
-vi.mock("../../src/lib/reviewAgent", () => ({ decryptWithReviewAgent: vi.fn() }));
+vi.mock("../../src/lib/reviewAgent", () => ({ decryptWithReviewAgentKeyId: vi.fn() }));
 vi.mock("../../src/lib/quarantineCrypto", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/quarantineCrypto")>()),
   decryptEnvelope: vi.fn(),
 }));
 
 const api = await import("../../src/lib/api");
-const { decryptWithReviewAgent } = await import("../../src/lib/reviewAgent");
+const { decryptWithReviewAgentKeyId: decryptWithReviewAgent } = await import("../../src/lib/reviewAgent");
 const { DecryptError, decryptEnvelope } = await import("../../src/lib/quarantineCrypto");
 const logic = await import("../../src/components/itemDetailLogic");
 
@@ -144,7 +144,7 @@ describe("decryptItem", () => {
   const plaintext = decryptedWith({});
 
   it("uses the review agent for provider-backed envelopes", async () => {
-    vi.mocked(decryptWithReviewAgent).mockResolvedValue(plaintext);
+    vi.mocked(decryptWithReviewAgent).mockResolvedValue({ decrypted: plaintext });
     const detail = detailWith("pkcs11");
     await expect(logic.decryptItem(detail, {
       useAgent: false, agentCredential: "cred", tokens: "host", localKey: null,
@@ -154,7 +154,7 @@ describe("decryptItem", () => {
   });
 
   it("uses the review agent when the reviewer opts in", async () => {
-    vi.mocked(decryptWithReviewAgent).mockResolvedValue(plaintext);
+    vi.mocked(decryptWithReviewAgent).mockResolvedValue({ decrypted: plaintext });
     await logic.decryptItem(detailWith(), {
       useAgent: true, agentCredential: "cred", tokens: TOKENS, localKey: key,
     });

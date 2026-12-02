@@ -18,7 +18,7 @@ vi.mock("../../src/lib/api", async (importOriginal) => ({
   postponeItem: vi.fn(),
   reconcileItem: vi.fn(),
 }));
-vi.mock("../../src/lib/reviewAgent", () => ({ decryptWithReviewAgent: vi.fn() }));
+vi.mock("../../src/lib/reviewAgent", () => ({ decryptWithReviewAgentKeyId: vi.fn() }));
 vi.mock("../../src/lib/quarantineCrypto", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/quarantineCrypto")>()),
   importDecryptionKeyPem: vi.fn(),
@@ -27,7 +27,7 @@ vi.mock("../../src/lib/quarantineCrypto", async (importOriginal) => ({
 }));
 
 const api = await import("../../src/lib/api");
-const { decryptWithReviewAgent } = await import("../../src/lib/reviewAgent");
+const { decryptWithReviewAgentKeyId: decryptWithReviewAgent } = await import("../../src/lib/reviewAgent");
 const crypto = await import("../../src/lib/quarantineCrypto");
 const { ItemDetail } = await import("../../src/components/ItemDetail");
 
@@ -185,7 +185,7 @@ describe("ItemDetail decryption", () => {
 
   it("decrypts through the opted-in review agent", async () => {
     vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
-    vi.mocked(decryptWithReviewAgent).mockResolvedValue(PLAINTEXT);
+    vi.mocked(decryptWithReviewAgent).mockResolvedValue({ decrypted: PLAINTEXT });
     mount(summary("retain_request"));
     fireEvent.click(await screen.findByTestId("use-agent"));
     fireEvent.change(screen.getByTestId("agent-credential"), { target: { value: "x".repeat(32) } });

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ApiError, runCleanup, type AdminSession } from "../lib/api";
+import { ApiError, hasScope, runCleanup, sessionExpired, type AdminSession } from "../lib/api";
+import { HardwareKeyError } from "../lib/hardwareKey";
 import { REASONS } from "../lib/types";
 import type { CleanupResponse, ReviewReason } from "../lib/types";
 import { formatBytes } from "../lib/format";
@@ -20,6 +21,7 @@ export function CleanupPanel({ tokens, onDone, onUnauthorized, onAddToken }: Pro
   const [preview, setPreview] = useState<CleanupResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const canClean = hasScope(tokens, "cleanup");
 
   const toggleReason = (reason: ReviewReason) => {
     setReasons((current) =>
@@ -51,9 +53,9 @@ export function CleanupPanel({ tokens, onDone, onUnauthorized, onAddToken }: Pro
         onDone(`cleanup removed ${result.count} items (${formatBytes(result.encrypted_bytes)})`);
       }
     } catch (err) {
-      if (tokens === "host" && err instanceof ApiError && err.status === 401) onUnauthorized();
+      if (sessionExpired(tokens, err)) onUnauthorized();
       if (!dryRun && err instanceof ApiError && err.status === 409) setPreview(null);
-      setError(err instanceof ApiError ? `${err.code}: ${err.message}` : "cleanup failed");
+      setError(err instanceof ApiError || err instanceof HardwareKeyError ? `${err.code}: ${err.message}` : "cleanup failed");
     } finally {
       setBusy(false);
     }
@@ -118,7 +120,7 @@ export function CleanupPanel({ tokens, onDone, onUnauthorized, onAddToken }: Pro
 
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}
 
-      {tokens !== "host" && !tokens.cleanup && onAddToken && (
+      {!canClean && onAddToken && (
         <TokenPrompt scope="cleanup" onSubmit={onAddToken} />
       )}
 
@@ -131,9 +133,9 @@ export function CleanupPanel({ tokens, onDone, onUnauthorized, onAddToken }: Pro
       <div className="flex gap-2">
         <button
           onClick={() => void run(true)}
-          disabled={busy || (tokens !== "host" && !tokens.cleanup)}
+          disabled={busy || !canClean}
           data-testid="cleanup-preview-run"
-          title={(tokens !== "host" && !tokens.cleanup) ? "cleanup token required" : ""}
+          title={canClean ? "" : "cleanup token required"}
           className="rounded-lg border border-zinc-600 px-4 py-2 text-sm font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
         >
           Preview

@@ -18,6 +18,7 @@ Configure [authentication and bank grants](security/authentication.md) before yo
 - [Authentication and grants](security/authentication.md)
 - [Quarantine encryption, capacity and retention](security/quarantine.md)
 - [Review quarantined content](operations/quarantine-review.md)
+- [Hardware-key console mode](security/hardware-key-console.md)
 - [Clean up records](operations/cleanup.md) and [migrate legacy quarantine](operations/legacy-migration.md)
 - [Logging](operations/logging.md) and [production-readiness findings](operations/production-readiness.md)
 - [Quarantine console](../ui/README.md) and [security policy](../SECURITY.md)

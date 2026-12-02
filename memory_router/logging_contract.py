@@ -47,6 +47,8 @@ SAFE_FIELDS = frozenset(
         "capacity_requested",
         "capacity_limit",
         "capacity_bucket",
+        "credential_ref",
+        "decrypt_key_id",
     }
 )
 OUTPUT_FIELDS = frozenset({"event", "level", "timestamp", "logger", *SAFE_FIELDS})
@@ -69,6 +71,8 @@ EVENTS = frozenset(
         "bank_unavailable",
         "configuration_warning",
         "facade_scan_failed",
+        "hardware_key_mode_disabled",
+        "hardware_key_rejected",
         "retain_response_scan_failed",
         "request_scan_failed",
         "recall_scan_failed",
@@ -160,6 +164,13 @@ REASONS = frozenset(
         "agent-claim-mismatch",
         "auth-failed",
         "expired-token",
+        "hardware-key-assertion-invalid",
+        "hardware-key-binding-mismatch",
+        "hardware-key-mode-off-with-credentials",
+        "hardware-key-registration-invalid",
+        "hardware-key-session-required",
+        "hardware-key-sign-count-conflict",
+        "hardware-key-unknown-credential",
         "invalid-token-format",
         "refresh-token-reuse",
         "revoked-token",
@@ -243,6 +254,7 @@ THROTTLED_EVENTS = EVENTS - {
     "application_started",
     "authorization_decision",
     "configuration_warning",
+    "hardware_key_mode_disabled",
     "principal_throttled",
     "hindsight_readiness_failed",
     "logging_contract_violation",
@@ -286,7 +298,18 @@ INTEGER_FIELDS = frozenset(
 DURATION_FIELDS = frozenset({"request_duration_ms", "operation_duration_ms", "latency_ms"})
 BOOLEAN_FIELDS = frozenset({"partial"})
 DECISIONS = frozenset({"allow", "deny"})
-ADMIN_ACTIONS = frozenset({"approve", "reject", "postpone", "reconcile", "cleanup", "revoke"})
+ADMIN_ACTIONS = frozenset(
+    {
+        "approve",
+        "reject",
+        "postpone",
+        "reconcile",
+        "cleanup",
+        "revoke",
+        "enroll_key",
+        "remove_key",
+    }
+)
 ADMIN_TOKEN_SCOPES = frozenset({"read", "review", "cleanup", "legacy"})
 CAPACITY_BUCKETS = frozenset({"write", "read", "security"})
 FINGERPRINT_PATTERN = re.compile(r"^(?:[A-Za-z][A-Za-z0-9.]{0,63}|site:[0-9a-f]{16})$")
@@ -311,6 +334,9 @@ def safe_text(value: Any, *, fallback: str, limit: int) -> str:
 
 _VOCABULARY_OUTPUT_FIELDS = {"maintenance_phase": MAINTENANCE_PHASES, "detector": DETECTORS}
 _PATTERN_OUTPUT_FIELDS = {
+    # SHA-256 identifiers of a security key credential and of a decrypt recipient key.
+    "credential_ref": re.compile(r"[0-9a-f]{64}"),
+    "decrypt_key_id": re.compile(r"[0-9a-f]{64}"),
     "error_code": re.compile(r"[a-z][a-z0-9_]{0,79}"),
     "exception_type": re.compile(r"[A-Za-z_]\w{0,79}", re.ASCII),
 }
