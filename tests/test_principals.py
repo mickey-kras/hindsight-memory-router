@@ -1685,8 +1685,8 @@ async def test_blocked_bank_list_review_respects_authorized_bank_capacity(
                 {
                     "timestamp": iso_now(),
                     "writerId": "prefill",
-                    "kind": "retain_request",
-                    "reason": "suspicious_content",
+                    "kind": "recall_request",
+                    "reason": "suspicious_query",
                     "bankId": banks[0],
                     "payload": {},
                 }

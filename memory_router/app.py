@@ -43,6 +43,7 @@ from .lifecycle import cleanup_result, finish_before_cancelling
 from .limits import HindsightLimitConfig, HindsightLimits
 from .logging import configure_logging, log_event
 from .maintenance import prune_events_before, sweep_expired
+from .models import WriterRegistry
 from .observability import current_request_id
 from .paths import _decode_path_segment, _raw_pathname, _route_class
 from .policy import RouterPolicy
@@ -53,6 +54,10 @@ from .principal_gate import (
     principal_token_present,
 )
 from .principals import (
+    SCOPE_MEMORY_RECALL,
+    SCOPE_MEMORY_REFLECT,
+    SCOPE_MEMORY_RETAIN,
+    PrincipalRegistry,
     PrincipalResolver,
     PrincipalSession,
     scope_limit_operation,
@@ -125,6 +130,24 @@ def _assert_json_depth(value: Any) -> None:
         assert_json_depth(value, max_depth=_MAX_JSON_DEPTH)
     except ValueError as exc:
         raise HttpError(400, "json_too_deep", "JSON nesting depth exceeds limit") from exc
+
+
+_READ_SCOPES = frozenset({SCOPE_MEMORY_RECALL, SCOPE_MEMORY_REFLECT})
+
+
+def capacity_principals(
+    principals: PrincipalRegistry | None, writers: WriterRegistry
+) -> tuple[int, int]:
+    """Principals that can retain and that can read, for the automatic capacity split."""
+    if principals is None:
+        return len(writers.writers), len(writers.writers)
+    scopes = {
+        principal_id: {scope for grant in principal.grants for scope in grant.scopes}
+        for principal_id, principal in principals.principals.items()
+    }
+    retain = sum(SCOPE_MEMORY_RETAIN in granted for granted in scopes.values())
+    read = sum(bool(granted & _READ_SCOPES) for granted in scopes.values())
+    return retain, read
 
 
 class Runtime:
@@ -231,27 +254,7 @@ class Runtime:
                 self.principal_concurrency_limiter,
             )
             resolver.human_authenticate = self.human_auth.authenticate
-        limits = QuarantineLimits(
-            max_item_bytes=settings.quarantine_max_item_bytes,
-            max_pending_items=settings.quarantine_max_pending_items,
-            max_pending_items_per_writer=settings.quarantine_max_pending_items_per_writer,
-            max_pending_items_per_bank=settings.quarantine_max_pending_items_per_bank,
-            max_encrypted_bytes=settings.quarantine_max_encrypted_bytes,
-            rate_limit_max=settings.quarantine_rate_limit_max,
-            rate_limit_window_ms=settings.quarantine_rate_limit_window_ms,
-            rate_limit_global_max=settings.quarantine_rate_limit_global_max,
-            distinct_family_limit_max=settings.quarantine_distinct_family_limit_max,
-            requarantine_ops_max=settings.quarantine_requarantine_ops_max,
-            item_ttl_days=settings.quarantine_item_ttl_days,
-        )
         self.wrap_provider = _build_wrap_provider(settings)
-        store = QuarantineStore(
-            settings.quarantine_public_key,
-            self.repository,
-            limits,
-            self.quarantine_limiter,
-            self.wrap_provider,
-        )
         hindsight = HindsightGateway(
             settings.hindsight_base_url,
             secret_value(settings.hindsight_api_key),
@@ -271,6 +274,30 @@ class Runtime:
             max_recall_max_tokens=settings.hindsight_recall_max_tokens,
         )
         registry = load_registry(settings.memory_router_registry)
+        principal_registry = self.principal_resolver.registry if self.principal_resolver else None
+        retain_principals, read_principals = capacity_principals(principal_registry, registry)
+        limits = QuarantineLimits(
+            max_item_bytes=settings.quarantine_max_item_bytes,
+            max_pending_items=settings.quarantine_max_pending_items,
+            max_pending_items_per_writer=settings.quarantine_max_pending_items_per_writer,
+            max_pending_items_per_bank=settings.quarantine_max_pending_items_per_bank,
+            max_encrypted_bytes=settings.quarantine_max_encrypted_bytes,
+            rate_limit_max=settings.quarantine_rate_limit_max,
+            rate_limit_window_ms=settings.quarantine_rate_limit_window_ms,
+            rate_limit_global_max=settings.quarantine_rate_limit_global_max,
+            distinct_family_limit_max=settings.quarantine_distinct_family_limit_max,
+            requarantine_ops_max=settings.quarantine_requarantine_ops_max,
+            item_ttl_days=settings.quarantine_item_ttl_days,
+            retain_principals=retain_principals,
+            read_principals=read_principals,
+        )
+        store = QuarantineStore(
+            settings.quarantine_public_key,
+            self.repository,
+            limits,
+            self.quarantine_limiter,
+            self.wrap_provider,
+        )
         hindsight_limiter = backend.create_limiter()
         hindsight_limits = HindsightLimits(hconfig, hindsight_limiter)
         self.policy = RouterPolicy(registry, hindsight, hindsight_limits, store, self.repository)
@@ -282,6 +309,7 @@ class Runtime:
             settings.quarantine_max_postpones,
             self.review_stale_seconds,
             self.principal_resolver,
+            store.capacity,
         )
         self.auditor = AuthFailureAuditor(store)
         interval = settings.quarantine_sweep_interval_seconds

@@ -454,6 +454,14 @@
             "schema": {
               "$ref": "#/components/schemas/QuarantineStatus"
             }
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "description": "Only items in this capacity bucket.",
+            "schema": {
+              "$ref": "#/components/schemas/QuarantineCapacityBucket"
+            }
           }
         ],
         "responses": {
@@ -1560,7 +1568,7 @@
         }
       },
       "QuarantineCapacityExceeded": {
-        "description": "Quarantine use is at a capacity limit. Limits apply to persistent items, writers or principals, banks, ciphertext, and global security-event identities. Security-event admission permits a maximum of 64 stored identities across replicas. At this limit, the router returns quarantine_security_event_capacity_exceeded. The router rejects the operation.",
+        "description": "Quarantine use is at a capacity limit, and the router rejects the operation. The message names the bucket: blocked writes, blocked reads, or security events. Each bucket has its own pending-item and ciphertext limits. Writers and principals each have a share of their bucket. Security-event admission permits a maximum of 64 stored identities across replicas. At this limit, the router returns quarantine_security_event_capacity_exceeded.",
         "content": {
           "application/json": {
             "schema": {
@@ -2478,6 +2486,10 @@
             "items": {
               "$ref": "#/components/schemas/QuarantineBankStats"
             }
+          },
+          "capacity": {
+            "$ref": "#/components/schemas/QuarantineCapacity",
+            "description": "Present for admin-token sessions only."
           }
         }
       },
@@ -2880,6 +2892,116 @@
           }
         },
         "additionalProperties": false
+      },
+      "QuarantineCapacityBucket": {
+        "type": "string",
+        "enum": [
+          "write",
+          "read",
+          "security"
+        ],
+        "description": "Capacity bucket: blocked writes, blocked reads, or security events."
+      },
+      "QuarantineCapacity": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Live pending usage of each capacity bucket and of each principal against its limit.",
+        "required": [
+          "buckets",
+          "max_pending_items_per_writer",
+          "max_pending_reads_per_principal",
+          "unknown_writer_reserve",
+          "security_event_identities",
+          "security_event_identity_limit",
+          "principals"
+        ],
+        "properties": {
+          "buckets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bucket",
+                "pending_items",
+                "max_pending_items"
+              ],
+              "properties": {
+                "bucket": {
+                  "$ref": "#/components/schemas/QuarantineCapacityBucket"
+                },
+                "pending_items": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "max_pending_items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "max_pending_items_per_writer": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Blocked-write share of each writer. 0 means no writer limit."
+          },
+          "max_pending_reads_per_principal": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Blocked-read share of each principal. 0 means no read limit."
+          },
+          "unknown_writer_reserve": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Blocked writes that unknown writers share. 0 means unknown writers share the writer limit."
+          },
+          "security_event_identities": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "security_event_identity_limit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "principals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bucket",
+                "pending_items"
+              ],
+              "properties": {
+                "bucket": {
+                  "type": "string",
+                  "enum": [
+                    "write",
+                    "read"
+                  ]
+                },
+                "principal_id": {
+                  "type": "string",
+                  "description": "Absent for the shared unknown-writer entry."
+                },
+                "unknown_writer": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "pending_items": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "description": "Absent when no limit applies."
+                }
+              }
+            }
+          }
+        }
       }
     }
   }

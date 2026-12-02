@@ -521,9 +521,9 @@ async def test_runtime_start_uses_dedicated_postgres_rate_limit_pool(
         db_module, "PostgresConcurrencyLimiter", lambda database: concurrency_limiter
     )
 
-    store = object()
+    store = SimpleNamespace(capacity=None)
     hindsight = SimpleNamespace(close=AsyncMock())
-    registry = object()
+    registry = SimpleNamespace(writers={})
     hindsight_limits = object()
     policy = object()
     admin = object()
@@ -675,7 +675,7 @@ async def test_postgres_runtime_shares_admin_and_auth_failure_limits(
     concurrency_limiter = SimpleNamespace(initialize=AsyncMock())
     monkeypatch.setattr(db_module, "PostgresConcurrencyLimiter", lambda _: concurrency_limiter)
 
-    store = object()
+    store = SimpleNamespace(capacity=None)
     hindsight = SimpleNamespace(close=AsyncMock())
     registry = SimpleNamespace(writers={})
     monkeypatch.setattr(app_module, "QuarantineStore", lambda *args: store)
