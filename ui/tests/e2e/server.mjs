@@ -1,5 +1,5 @@
-// E2E server: serves the built UI from dist/ and proxies /admin, /health,
-// /version to the mock router - the same shape as the production nginx
+// E2E server: serves the built UI from dist/ and proxies /admin, /auth/console,
+// /health, /version to the mock router - the same shape as the production nginx
 // (static UI same-origin with the router admin API, no CORS).
 
 import { createServer } from "node:http";
@@ -64,6 +64,7 @@ const server = createServer((req, res) => {
 
   if (
     url.pathname.startsWith("/admin") ||
+    url.pathname.startsWith("/auth/console/") ||
     url.pathname.startsWith("/health") ||
     url.pathname.startsWith("/version")
   ) {

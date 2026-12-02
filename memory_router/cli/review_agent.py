@@ -50,13 +50,23 @@ class ReviewAudit:
                 "id INTEGER PRIMARY KEY, timestamp TEXT NOT NULL, reviewer TEXT NOT NULL, "
                 "quarantine_id TEXT, outcome TEXT NOT NULL)"
             )
+            # Recipient key id that decrypted the item; NULL for version 1 envelopes.
+            columns = {row[1] for row in db.execute("PRAGMA table_info(review_audit)")}
+            if "key_id" not in columns:
+                db.execute("ALTER TABLE review_audit ADD COLUMN key_id TEXT")
 
-    def record(self, reviewer: str, quarantine_id: str | None, outcome: str) -> None:
+    def record(
+        self,
+        reviewer: str,
+        quarantine_id: str | None,
+        outcome: str,
+        key_id: str | None = None,
+    ) -> None:
         with self._lock, sqlite3.connect(self._path) as db:
             db.execute(
-                "INSERT INTO review_audit(timestamp, reviewer, quarantine_id, outcome) "
-                "VALUES (?, ?, ?, ?)",
-                (datetime.now(UTC).isoformat(), reviewer, quarantine_id, outcome),
+                "INSERT INTO review_audit(timestamp, reviewer, quarantine_id, outcome, key_id) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (datetime.now(UTC).isoformat(), reviewer, quarantine_id, outcome, key_id),
             )
             # Untrusted traffic must never evict authenticated review history.
             for unauthorized, limit in (
@@ -177,8 +187,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
         try:
             # Serialize hardware operations to honor token session/PIN/touch policies.
             with self.server.unwrap_lock:
-                decrypted = self.server.providers.decrypt(envelope)
-            self.server.audit.record(self.server.reviewer, quarantine_id, "verified")
+                decrypted, key_id = self.server.providers.decrypt_with_key_id(envelope)
+            self.server.audit.record(self.server.reviewer, quarantine_id, "verified", key_id)
         except RecipientKeyMismatchError:
             # The held key is not a recipient of this multi-recipient envelope.
             self.server.audit.record(self.server.reviewer, quarantine_id, "failed")
@@ -188,7 +198,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self.server.audit.record(self.server.reviewer, quarantine_id, "failed")
             self._respond(422, {"error": "review_decrypt_failed"})
             return
-        self._respond(200, {"decrypted": decrypted})
+        # key_id names the recipient wrap of a version 2 envelope; the console reports it.
+        self._respond(200, {"decrypted": decrypted, **({"key_id": key_id} if key_id else {})})
 
 
 def _read_credential(path: Path) -> str:

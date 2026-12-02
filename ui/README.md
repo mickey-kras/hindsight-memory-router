@@ -121,6 +121,15 @@ The host or proxy must:
 This package adds no router cookie authentication or new token type. Deploy it
 behind that boundary. The standalone nginx example below does not give it.
 
+### Hardware-key console mode
+
+In `auth: "token"` mode, the console asks `GET /auth/console/mode` at startup.
+When the router reports the [hardware-key console mode](../docs/security/hardware-key-console.md), the console shows a security key sign-in in place of the token form.
+The console keeps the short session token in sessionStorage only.
+Each review action asks for a PIN and a touch on the key.
+Host mode does not support hardware-key mode, because the router refuses injected admin tokens in this mode.
+The proxy must forward `/auth/console/` to the router.
+
 `chrome.embed: true` removes the full-viewport shell and product header.
 It keeps Refresh, Cleanup and review actions.
 Token mode also keeps Disconnect.
@@ -180,6 +189,7 @@ server {
     add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' http://127.0.0.1:8765; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'" always;
     add_header Referrer-Policy no-referrer always;
     location /admin/  { proxy_pass http://memory-router:8890; }
+    location /auth/console/ { proxy_pass http://memory-router:8890; }
     location = /health { proxy_pass http://memory-router:8890; }
     location /health/ { proxy_pass http://memory-router:8890; }
     location /version { proxy_pass http://memory-router:8890; }

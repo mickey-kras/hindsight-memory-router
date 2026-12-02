@@ -73,6 +73,11 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `QUARANTINE_WRAP_SIDECAR_NAME`             |               `https-sidecar` | Provider name in envelope metadata. Format: `[A-Za-z0-9._-]{1,64}` |
 | `QUARANTINE_WRAP_SIDECAR_VERSION`          |                           `1` | Provider version recorded in envelope metadata                  |
 | `QUARANTINE_WRAP_SIDECAR_WRAPPED_KEY_BYTES` |                        `512` | Maximum wrapped-DEK size. It sets the 413 size charge           |
+| `QUARANTINE_HARDWARE_KEY_MODE`             |                       `false` | When `true`, admin quarantine routes need a security key session. See [hardware-key console mode](../security/hardware-key-console.md) |
+| `QUARANTINE_HARDWARE_KEY_SESSION_TTL_SECONDS` |                       `900` | Lifetime of a console session. Range: `60` to `3600`           |
+| `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP` |                       `false` | When `true`, postpone also needs a new security key touch       |
+| `WEBAUTHN_RP_ID`                           |                       unset | WebAuthn relying party ID: the console host name, without a port |
+| `WEBAUTHN_ORIGINS`                         |                       unset | Comma-separated exact console origins, with the port            |
 
 The router binds `127.0.0.1` by default.
 Set `MEMORY_ROUTER_HOST` to expose it on other interfaces. `MEMORY_ROUTER_ALLOW_ANONYMOUS=true` fails startup when the bind address is not loopback.
@@ -93,6 +98,16 @@ For `.env`/Compose, use base64-encoded PEM entries separated by commas or whites
 Startup fails when an entry is not an RSA public key of at least 2048 bits. It also fails when keys repeat or when there are more than 8 recipients in total.
 It also fails when you use the setting with `QUARANTINE_WRAP_PROVIDER=https-sidecar`.
 New recipients apply to new items only.
+
+`WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS` add the console security key routes under `/auth/console/`.
+Set both values or neither.
+Each origin must use HTTPS, with an exception for `http://localhost`.
+The host of each origin must be the RP ID or a subdomain of the RP ID.
+`QUARANTINE_HARDWARE_KEY_MODE=true` needs both values.
+With `rsa-oaep`, the mode also needs `QUARANTINE_ADDITIONAL_PUBLIC_KEYS`.
+
+With the mode on, startup fails when the router has fewer than 2 enrolled security keys.
+See [hardware-key console mode](../security/hardware-key-console.md) for enrollment and recovery.
 
 Any environment variable beginning with `QUARANTINE_PRIVATE_KEY` causes router startup to fail.
 Any `QUARANTINE*` variable containing `UNWRAP` also causes startup to fail.

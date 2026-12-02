@@ -4,6 +4,13 @@ import type { DecryptedQuarantineObject, EncryptedQuarantineEnvelope } from "./t
 // Fixed loopback target: the console cannot send an envelope to a user-supplied URL.
 export const REVIEW_AGENT_URL = "http://127.0.0.1:8765/decrypt";
 const NOT_RECIPIENT = "review_key_not_recipient";
+const KEY_ID_RE = /^[0-9a-f]{64}$/;
+
+export interface AgentDecryption {
+  readonly decrypted: DecryptedQuarantineObject;
+  // Recipient key id the agent used for a version 2 envelope.
+  readonly keyId?: string;
+}
 
 async function agentErrorCode(response: Response): Promise<string | null> {
   try {
@@ -21,6 +28,13 @@ export async function decryptWithReviewAgent(
   envelope: EncryptedQuarantineEnvelope,
   credential: string,
 ): Promise<DecryptedQuarantineObject> {
+  return (await decryptWithReviewAgentKeyId(envelope, credential)).decrypted;
+}
+
+export async function decryptWithReviewAgentKeyId(
+  envelope: EncryptedQuarantineEnvelope,
+  credential: string,
+): Promise<AgentDecryption> {
   validateEnvelope(envelope);
   if (credential.length < 32) throw new DecryptError("local review agent credential is required");
   let response: Response;
@@ -56,5 +70,10 @@ export async function decryptWithReviewAgent(
   if (typeof value !== "object" || value === null || !("decrypted" in value)) {
     throw new DecryptError("invalid local review agent response");
   }
-  return verifyReviewedObject(envelope, value.decrypted);
+  const decrypted = await verifyReviewedObject(envelope, value.decrypted);
+  const keyId = "key_id" in value ? value.key_id : undefined;
+  if (keyId !== undefined && (typeof keyId !== "string" || !KEY_ID_RE.test(keyId))) {
+    throw new DecryptError("invalid local review agent key id");
+  }
+  return keyId === undefined ? { decrypted } : { decrypted, keyId };
 }

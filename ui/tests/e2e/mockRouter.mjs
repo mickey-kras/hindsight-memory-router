@@ -4,8 +4,10 @@
 
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { createHardwareKeyMock } from "./mockHardwareKey.mjs";
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), "../fixtures");
 
@@ -62,6 +64,7 @@ export function startMockRouter(port = 8899) {
   let items;
   let actions;
   let eventCount;
+  const hardware = createHardwareKeyMock();
 
   const reset = () => {
     items = new Map();
@@ -75,6 +78,7 @@ export function startMockRouter(port = 8899) {
     }
     actions = [];
     eventCount = 12;
+    hardware.reset();
   };
   reset();
 
@@ -121,7 +125,56 @@ export function startMockRouter(port = 8899) {
       : header === `Bearer ${TOKENS[scope]}`;
   };
 
-  const server = createServer((req, res) => {
+  const readBody = (req) =>
+    new Promise((resolve) => {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => resolve(Buffer.concat(chunks)));
+    });
+  const parseBody = (raw) => {
+    try {
+      const value = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    } catch {
+      return {};
+    }
+  };
+
+  // Hardware-key hooks, /auth/console routes, and the /admin gate run before the admin mock.
+  const entry = (req, res) => {
+    const url = new URL(req.url, "http://mock");
+    const finish = (status, body) => send(res, status, body);
+    if (url.pathname === "/__hardware" && req.method === "GET") return finish(200, hardware.snapshot());
+    if (url.pathname === "/__hardware/expire" && req.method === "POST") {
+      hardware.expireSessions();
+      return finish(200, { expired: true });
+    }
+    const consoleRoute = url.pathname.startsWith("/auth/console/");
+    const gated = hardware.active() && url.pathname.startsWith("/admin/quarantine");
+    if (url.pathname !== "/__hardware" && !consoleRoute && !gated) return handle(req, res);
+    readBody(req).then((raw) => {
+      const body = parseBody(raw);
+      if (url.pathname === "/__hardware") {
+        hardware.configure(body);
+        return finish(200, hardware.snapshot());
+      }
+      if (consoleRoute) {
+        const result = hardware.handleConsole(req, url.pathname.slice("/auth/console/".length), body, items, (scope) => authorized(req, scope));
+        return finish(result.status, result.body);
+      }
+      const refused = hardware.gateAdmin(req, url.pathname, body, items);
+      if (refused) return finish(refused.status, refused.body);
+      const replay = Object.assign(Readable.from(raw.length ? [raw] : []), {
+        headers: req.headers,
+        method: req.method,
+        url: req.url,
+        hardwareGated: true,
+      });
+      return handle(replay, res);
+    });
+  };
+
+  const handle = (req, res) => {
     const url = new URL(req.url, "http://mock");
     const finish = (status, body) => send(res, status, body);
 
@@ -186,7 +239,7 @@ export function startMockRouter(port = 8899) {
 
     const isCleanup = url.pathname === "/admin/quarantine/cleanup";
     const scope = isCleanup ? "cleanup" : req.method === "GET" ? "read" : "review";
-    if (!authorized(req, scope)) {
+    if (!req.hardwareGated && !authorized(req, scope)) {
       return finish(401, { error: "unauthorized", message: "invalid or missing admin token" });
     }
 
@@ -540,7 +593,9 @@ export function startMockRouter(port = 8899) {
     }
 
     return finish(405, { error: "method_not_allowed", message: "method not allowed" });
-  });
+  };
+
+  const server = createServer(entry);
 
   return new Promise((resolve) => {
     server.listen(port, "127.0.0.1", () => resolve({ server, actions, tokens: TOKENS }));

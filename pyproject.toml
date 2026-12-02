@@ -23,6 +23,7 @@ dependencies = [
   "starlette==1.10.0",
   "structlog==26.1.0",
   "uvicorn==0.55.0",
+  "webauthn==3.0.1",
 ]
 
 [project.optional-dependencies]

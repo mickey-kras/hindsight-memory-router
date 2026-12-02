@@ -1,9 +1,12 @@
 // Typed client for the router admin API. Same-origin by default (nginx
 // proxies /admin to the router); a host may inject a base URL via
 // window.__MEMORY_ROUTER_UI_CONFIG__ (see lib/config.ts). Tokens are supplied
-// per request, never stored here.
+// per request, never stored here. A hardware-key session adds a fresh security
+// key confirmation (step-up) to each review action.
 
 import { apiUrl, resolveUiConfig } from "./config";
+import { confirmWithKey, isHardwareSession, type HardwareSession, type StepUpRequest } from "./hardwareKey";
+import { ApiError, sendJson } from "./http";
 
 import type {
   CapacityBucket,
@@ -15,19 +18,12 @@ import type {
   QuarantineStats,
   ReconcileRequest,
   ReconcileResponse,
-  RouterError,
   LivenessResponse,
 } from "./types";
 
-export class ApiError extends Error {
-  constructor(
-    public readonly status: number,
-    public readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
+export { ApiError };
+export { hasScope, sessionExpired } from "./sessionAccess";
+export type { HardwareSession };
 
 export interface AdminTokens {
   read: string;
@@ -35,7 +31,7 @@ export interface AdminTokens {
   cleanup: string;
 }
 
-export type AdminSession = AdminTokens | "host";
+export type AdminSession = AdminTokens | "host" | HardwareSession;
 
 type TokenScope = keyof AdminTokens;
 
@@ -45,36 +41,22 @@ async function request<T>(
   tokens: AdminSession,
   init?: RequestInit,
 ): Promise<T> {
-  const config = resolveUiConfig();
-  const hostAuth = config.auth === "host";
-  const token = hostAuth || tokens === "host" ? "" : tokens[scope];
-  if (!hostAuth && !token) throw new ApiError(0, "token_missing", `no ${scope} token configured`);
-  let response: Response;
-  try {
-    response = await fetch(apiUrl(path), {
-      ...init,
-      ...(hostAuth ? { credentials: "same-origin" as const, mode: "same-origin" as const, redirect: "error" as const } : {}),
-      headers: {
-        ...(hostAuth ? {} : { Authorization: `Bearer ${token}` }),
-        ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      },
-    });
-  } catch {
-    throw new ApiError(0, "network_error", "router unreachable");
-  }
-  if (!response.ok) {
-    let code = `http_${response.status}`;
-    let message = `request failed with status ${response.status}`;
-    try {
-      const body = (await response.json()) as RouterError;
-      if (typeof body.error === "string") code = body.error;
-      if (typeof body.message === "string") message = body.message;
-    } catch {
-      // Non-JSON error body; keep the generic message.
-    }
-    throw new ApiError(response.status, code, message);
-  }
-  return (await response.json()) as T;
+  if (resolveUiConfig().auth === "host") return sendJson<T>(path, null, init, true);
+  let token = "";
+  if (isHardwareSession(tokens)) token = tokens.token;
+  else if (tokens !== "host") token = tokens[scope];
+  if (!token) throw new ApiError(0, "token_missing", `no ${scope} token configured`);
+  return sendJson<T>(path, `Bearer ${token}`, init);
+}
+
+// Adds a fresh, bound security key confirmation when the session is a hardware-key one.
+async function withStepUp(
+  session: AdminSession,
+  confirm: StepUpRequest | null,
+  body: Record<string, unknown>,
+): Promise<string> {
+  if (!isHardwareSession(session) || confirm === null) return JSON.stringify(body);
+  return JSON.stringify({ ...body, step_up: await confirmWithKey(session, confirm) });
 }
 
 export async function fetchLiveness(): Promise<LivenessResponse> {
@@ -105,30 +87,50 @@ export function fetchItem(tokens: AdminSession, quarantineId: string): Promise<Q
   return request(`/admin/quarantine/items/${encodeURIComponent(quarantineId)}`, "read", tokens);
 }
 
-export function approveItem(
+export interface ApprovalReview {
+  readonly expectedSha256: string;
+  // Recipient key id that decrypted a version 2 envelope; the router checks and records it.
+  readonly keyId?: string;
+}
+
+export async function approveItem(
   tokens: AdminSession,
   quarantineId: string,
   decrypted: DecryptedQuarantineObject,
+  review?: ApprovalReview,
 ): Promise<Record<string, unknown>> {
+  const confirm =
+    review === undefined
+      ? null
+      : ({ action: "approve", quarantine_id: quarantineId, expected_sha256: review.expectedSha256 } as const);
+  if (isHardwareSession(tokens) && confirm === null) {
+    throw new ApiError(0, "hardware_key_step_up_required", "approval needs the item digest for confirmation");
+  }
+  const body = {
+    decrypted,
+    ...(isHardwareSession(tokens) && review?.keyId ? { key_id: review.keyId } : {}),
+  };
   return request(
     `/admin/quarantine/items/${encodeURIComponent(quarantineId)}/approve`,
     "review",
     tokens,
-    { method: "POST", body: JSON.stringify({ decrypted }) },
+    { method: "POST", body: await withStepUp(tokens, confirm, body) },
   );
 }
 
-function reviewItem(
+async function reviewItem(
   tokens: AdminSession,
   quarantineId: string,
   action: "reject" | "postpone",
   expectedSha256: string,
 ): Promise<Record<string, unknown>> {
+  const confirmed = action === "reject" || (isHardwareSession(tokens) && tokens.postponeStepUp);
+  const confirm = confirmed ? { action, quarantine_id: quarantineId, expected_sha256: expectedSha256 } : null;
   return request(
     `/admin/quarantine/items/${encodeURIComponent(quarantineId)}/${action}`,
     "review",
     tokens,
-    { method: "POST", body: JSON.stringify({ expected_sha256: expectedSha256 }) },
+    { method: "POST", body: await withStepUp(tokens, confirm, { expected_sha256: expectedSha256 }) },
   );
 }
 
@@ -148,22 +150,31 @@ export function postponeItem(
   return reviewItem(tokens, quarantineId, "postpone", expectedSha256);
 }
 
-export function reconcileItem(
+export async function reconcileItem(
   tokens: AdminSession,
   quarantineId: string,
   body: ReconcileRequest,
 ): Promise<ReconcileResponse> {
+  const confirm: StepUpRequest = {
+    action: "reconcile",
+    quarantine_id: quarantineId,
+    expected_sha256: body.expected_sha256,
+    reconcile_action: body.action,
+    ...(body.decision !== undefined ? { decision: body.decision } : {}),
+  };
   return request(
     `/admin/quarantine/items/${encodeURIComponent(quarantineId)}/reconcile`,
     "review",
     tokens,
-    { method: "POST", body: JSON.stringify(body) },
+    { method: "POST", body: await withStepUp(tokens, confirm, { ...body }) },
   );
 }
 
-export function runCleanup(tokens: AdminSession, body: CleanupRequest): Promise<CleanupResponse> {
+// A dry run needs no confirmation; an execution binds the step-up to the previewed selection.
+export async function runCleanup(tokens: AdminSession, body: CleanupRequest): Promise<CleanupResponse> {
+  const confirm = body.dry_run === false ? ({ action: "cleanup", cleanup: { ...body } } as const) : null;
   return request("/admin/quarantine/cleanup", "cleanup", tokens, {
     method: "POST",
-    body: JSON.stringify(body),
+    body: await withStepUp(tokens, confirm, { ...body }),
   });
 }

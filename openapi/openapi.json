@@ -31,6 +31,10 @@
     {
       "name": "Human authentication",
       "description": "Optional interactive OIDC login. Login is off unless you configure it."
+    },
+    {
+      "name": "Console security keys",
+      "description": "Optional hardware-key console mode (QUARANTINE_HARDWARE_KEY_MODE). The routes exist only when you set WEBAUTHN_RP_ID and WEBAUTHN_ORIGINS. Each security key must have a PIN (user verification) and a touch (user presence)."
     }
   ],
   "paths": {
@@ -45,6 +49,9 @@
         "security": [
           {
             "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
           }
         ],
         "requestBody": {
@@ -94,6 +101,9 @@
         "security": [
           {
             "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
           }
         ],
         "parameters": [
@@ -141,6 +151,9 @@
         "security": [
           {
             "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
           }
         ],
         "parameters": [
@@ -211,6 +224,9 @@
         "security": [
           {
             "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
           }
         ],
         "parameters": [
@@ -271,6 +287,9 @@
         "security": [
           {
             "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
           }
         ],
         "parameters": [
@@ -331,6 +350,9 @@
         "security": [
           {
             "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
           }
         ],
         "parameters": [
@@ -391,6 +413,9 @@
           },
           {
             "PrincipalToken": []
+          },
+          {
+            "ConsoleSession": []
           }
         ],
         "parameters": [
@@ -504,6 +529,9 @@
           },
           {
             "PrincipalToken": []
+          },
+          {
+            "ConsoleSession": []
           }
         ],
         "responses": {
@@ -1320,6 +1348,9 @@
         "security": [
           {
             "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
           }
         ],
         "parameters": [
@@ -1369,6 +1400,530 @@
           }
         }
       }
+    },
+    "/auth/console/mode": {
+      "get": {
+        "operationId": "getConsoleMode",
+        "summary": "Get the console sign-in mode",
+        "description": "The review console calls this route without a token. The response tells the console to show the token form or the security key sign-in. Without WEBAUTHN_RP_ID, the router has no console routes, and this path gives the usual error of an unknown route.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsoleMode"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The router has no console routes. The console uses admin tokens.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/console/login/options": {
+      "post": {
+        "operationId": "startConsoleLogin",
+        "summary": "Start a security key sign-in",
+        "description": "Returns a single-use WebAuthn challenge that expires after two minutes. The challenge accepts any enrolled key.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnCeremony"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Hardware-key mode is off (hardware_key_mode_off), or the router has no enrolled key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many open challenges (hardware_key_challenge_capacity).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/console/login": {
+      "post": {
+        "operationId": "finishConsoleLogin",
+        "summary": "Finish a security key sign-in",
+        "description": "The router verifies the assertion, the origin, the RP ID, the PIN flag, and the touch flag. The signature counter must increase. A valid assertion gives a console session. QUARANTINE_HARDWARE_KEY_SESSION_TTL_SECONDS sets its lifetime.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StepUpProof"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsoleLoginResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "description": "The assertion or the challenge is not valid (hardware_key_assertion_invalid, hardware_key_challenge_invalid).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Hardware-key mode is off (hardware_key_mode_off), or the router has no enrolled key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many open sessions, or too many failed sign-ins.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/console/logout": {
+      "post": {
+        "operationId": "endConsoleSession",
+        "summary": "End a console session",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "signed_out"
+                  ],
+                  "properties": {
+                    "signed_out": {
+                      "const": true
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "409": {
+            "description": "Hardware-key mode is off (hardware_key_mode_off), or the router has no enrolled key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/auth/console/step-up/options": {
+      "post": {
+        "operationId": "startConsoleStepUp",
+        "summary": "Get a challenge that confirms one action",
+        "description": "Each approve, reject, reconcile, revoke, and cleanup execution needs a fresh assertion. Postpone needs one only when QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP is true. The router binds the challenge to the action, the item, and the item SHA-256. For cleanup, the router binds the selection and the expected count. The challenge works one time, for this session only.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StepUpRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnCeremony"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The item changed after the review (quarantine_review_changed), or the mode is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/auth/console/credentials": {
+      "get": {
+        "operationId": "listConsoleKeys",
+        "summary": "List the enrolled security keys",
+        "description": "With the mode off, the read or review admin token lists the keys. With the mode on, a console session lists them.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "credentials",
+                    "hardware_key_mode"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "credentials": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ConsoleCredential"
+                      }
+                    },
+                    "hardware_key_mode": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      },
+      "post": {
+        "operationId": "enrollConsoleKey",
+        "summary": "Enroll a security key",
+        "description": "With the mode off, the review admin token enrolls keys. Use this to enroll the first keys. With the mode on, an assertion from an enrolled key must confirm the enrollment. The key must do user verification (PIN) and user presence (touch). The router keeps the public key in its database.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrollKeyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The router enrolled the key. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsoleCredential"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The registration is not valid (hardware_key_registration_invalid), or a field is missing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "409": {
+            "description": "The router already has this key, the key limit applies, or the confirmation is for another action.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/auth/console/credentials/options": {
+      "post": {
+        "operationId": "startConsoleKeyEnrollment",
+        "summary": "Start a security key enrollment",
+        "description": "Returns the WebAuthn options to create a key. The options exclude the enrolled keys.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "label"
+                ],
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnCeremony"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/auth/console/credentials/{credential}/remove": {
+      "post": {
+        "operationId": "removeConsoleKey",
+        "summary": "Remove a security key",
+        "description": "The router always keeps at least 2 enrolled keys. With the mode on, an assertion from an enrolled key must confirm the removal. The removal also ends the sessions of the removed key.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "credential",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConsoleCredentialRef"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "step_up": {
+                    "$ref": "#/components/schemas/StepUpProof"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "removed",
+                    "credential"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "removed": {
+                      "const": true
+                    },
+                    "credential": {
+                      "$ref": "#/components/schemas/ConsoleCredentialRef"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "description": "The router has no enrolled key with this reference (hardware_key_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Fewer than 2 keys would stay enrolled (hardware_key_minimum).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1396,6 +1951,12 @@
         "scheme": "bearer",
         "bearerFormat": "mrh_<key-id>_<secret>",
         "description": "Interactive OIDC login returns a short-lived human session that permits revocation. Bank operations must have the related configured human grant. The session excludes admin operations, metrics, bank administration, and configuration writes."
+      },
+      "ConsoleSession": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "mrhk_<session-id>.<secret>",
+        "description": "Short-lived console session from a security key sign-in at `/auth/console/login`. Only hardware-key mode issues it. In this mode, admin quarantine routes accept only this session. Admin tokens and principal tokens do not work on these routes."
       }
     },
     "parameters": {
@@ -1442,7 +2003,7 @@
         }
       },
       "AdminUnauthorized": {
-        "description": "Admin token is missing or invalid.",
+        "description": "The admin token is missing or not valid. In hardware-key mode, the router returns hardware_key_session_required when the console session is missing or not valid. The router returns the same error for admin and principal tokens in that mode. A failed security key confirmation returns hardware_key_assertion_invalid or hardware_key_challenge_invalid.",
         "content": {
           "application/json": {
             "schema": {
@@ -2327,6 +2888,15 @@
         "properties": {
           "decrypted": {
             "$ref": "#/components/schemas/DecryptedQuarantineObject"
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode. Send a fresh security key assertion for this action."
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Optional recipient key ID that decrypted a version 2 envelope. The value is the lowercase hex SHA-256 of the DER SubjectPublicKeyInfo of the key. In hardware-key mode, the router makes sure that the envelope has a wrap for this key. Then the router records the key ID in the audit trail. In other modes, the router does not use this field."
           }
         }
       },
@@ -2424,6 +2994,10 @@
             "type": "string",
             "minLength": 1,
             "description": "SHA-256 from the reviewed quarantine item."
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode for reject and revoke. Postpone needs it only when QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP is true."
           }
         }
       },
@@ -2481,6 +3055,10 @@
             "type": "string",
             "format": "date-time",
             "description": "updated_at snapshot observed when the operator decided to reconcile."
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode. Send a fresh security key assertion for this action."
           }
         }
       },
@@ -2663,6 +3241,10 @@
             "type": "integer",
             "minimum": 0,
             "description": "Necessary when dry_run is false. Use the count from a previous preview."
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode when dry_run is false. Bind the confirmation to the same scope, reasons, older_than, and expected_count."
           }
         }
       },
@@ -3090,6 +3672,200 @@
                 }
               }
             }
+          }
+        }
+      },
+      "StepUpProof": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "challenge_id",
+          "credential"
+        ],
+        "description": "A fresh security key assertion for one action. Get the challenge from `/auth/console/step-up/options`. The router accepts each challenge one time only. The router binds the challenge to the action, the quarantine item, and its SHA-256.",
+        "properties": {
+          "challenge_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "credential": {
+            "type": "object",
+            "description": "The PublicKeyCredential from navigator.credentials.get, in the WebAuthn JSON form with base64url values."
+          }
+        }
+      },
+      "ConsoleMode": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "hardware_key_mode",
+          "postpone_step_up"
+        ],
+        "properties": {
+          "hardware_key_mode": {
+            "type": "boolean"
+          },
+          "postpone_step_up": {
+            "type": "boolean",
+            "description": "True when postpone also needs a security key confirmation."
+          }
+        }
+      },
+      "WebAuthnCeremony": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "challenge_id",
+          "public_key"
+        ],
+        "properties": {
+          "challenge_id": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "object",
+            "description": "WebAuthn options in the JSON form with base64url values. Decode them and give them to navigator.credentials.get or navigator.credentials.create."
+          }
+        }
+      },
+      "ConsoleLoginResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "token",
+          "expires_at",
+          "credential"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Console session token. Keep it in sessionStorage only."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "credential": {
+            "$ref": "#/components/schemas/ConsoleCredentialRef"
+          }
+        }
+      },
+      "ConsoleCredentialRef": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$",
+        "description": "Lowercase hex SHA-256 of the WebAuthn credential ID."
+      },
+      "ConsoleCredential": {
+        "type": "object",
+        "required": [
+          "credential",
+          "label",
+          "created_at",
+          "last_used_at"
+        ],
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/ConsoleCredentialRef"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "enrolled": {
+            "const": true
+          }
+        }
+      },
+      "StepUpRequest": {
+        "type": "object",
+        "required": [
+          "action"
+        ],
+        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview.",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject",
+              "postpone",
+              "reconcile",
+              "revoke",
+              "cleanup",
+              "enroll_key",
+              "remove_key"
+            ]
+          },
+          "quarantine_id": {
+            "$ref": "#/components/schemas/QuarantineId"
+          },
+          "expected_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "reconcile_action": {
+            "type": "string",
+            "enum": [
+              "confirmed_applied",
+              "confirmed_not_applied"
+            ]
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject"
+            ]
+          },
+          "cleanup": {
+            "type": "object",
+            "description": "The scope, reasons, older_than, and expected_count of the cleanup execution."
+          },
+          "credential_id": {
+            "type": "string",
+            "description": "The base64url rawId of the new key (enroll_key)."
+          },
+          "credential": {
+            "$ref": "#/components/schemas/ConsoleCredentialRef"
+          }
+        }
+      },
+      "EnrollKeyRequest": {
+        "type": "object",
+        "required": [
+          "label",
+          "challenge_id",
+          "credential"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "challenge_id": {
+            "type": "string"
+          },
+          "credential": {
+            "type": "object",
+            "description": "The PublicKeyCredential from navigator.credentials.create, in the WebAuthn JSON form."
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode. An enrolled key confirms the enrollment."
           }
         }
       }

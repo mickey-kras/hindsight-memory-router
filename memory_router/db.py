@@ -98,6 +98,9 @@ class Tx:
     async def column_exists(self, table: str, column: str) -> bool:
         raise NotImplementedError
 
+    async def table_exists(self, table: str) -> bool:
+        raise NotImplementedError
+
     async def execute(self, sql: str, params: Iterable[Any] = ()) -> None:
         raise NotImplementedError
 
@@ -135,6 +138,13 @@ class SqliteTx(Tx):
         return bool(
             await self.fetchone(
                 "SELECT 1 present FROM pragma_table_info(?) WHERE name=?", (table, column)
+            )
+        )
+
+    async def table_exists(self, table: str) -> bool:
+        return bool(
+            await self.fetchone(
+                "SELECT 1 present FROM sqlite_master WHERE type='table' AND name=?", (table,)
             )
         )
 
@@ -220,6 +230,14 @@ class PostgresTx(Tx):
             await self.fetchone(
                 "SELECT 1 present FROM information_schema.columns WHERE table_schema=current_schema() AND table_name=? AND column_name=?",
                 (table, column),
+            )
+        )
+
+    async def table_exists(self, table: str) -> bool:
+        return bool(
+            await self.fetchone(
+                "SELECT 1 present FROM information_schema.tables WHERE table_schema=current_schema() AND table_name=?",
+                (table,),
             )
         )
 
