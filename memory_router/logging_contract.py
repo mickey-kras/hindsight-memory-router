@@ -308,7 +308,7 @@ def safe_text(value: Any, *, fallback: str, limit: int) -> str:
 _VOCABULARY_OUTPUT_FIELDS = {"maintenance_phase": MAINTENANCE_PHASES, "detector": DETECTORS}
 _PATTERN_OUTPUT_FIELDS = {
     "error_code": re.compile(r"[a-z][a-z0-9_]{0,79}"),
-    "exception_type": re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}"),
+    "exception_type": re.compile(r"[A-Za-z_]\w{0,79}", re.ASCII),
 }
 _SHORT_TEXT_OUTPUT_FIELDS = frozenset(
     {"error_kind", "error_fingerprint", "outcome", "route_class", "reason"}

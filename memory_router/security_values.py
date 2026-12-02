@@ -42,16 +42,7 @@ def _walk_strings(
             continue
         if current_is_key and isinstance(current, StructuralKey):
             continue
-        if (
-            isinstance(current, str)
-            and isinstance(current_shape, ResponseScalar)
-            and current_shape.matches(current)
-        ):
-            current = (
-                FacadeIdentifier(current)
-                if current_shape.scan_directly
-                else FacadeStructuralField(current)
-            )
+        current = _typed_scalar(current, current_shape)
         spellings = _leaf_spellings(current, include_numbers, isolated_numbers, integral_fractions)
         if spellings is None:
             stack.append(_walk_children(current, current_path, current_shape))
@@ -100,15 +91,36 @@ def _numeric_spellings(value: int | float, integral_fractions: bool = False) -> 
             yield decimal
 
 
+def _typed_scalar(value: object, shape: ResponseShape | None) -> object:
+    if not (isinstance(value, str) and isinstance(shape, ResponseScalar) and shape.matches(value)):
+        return value
+    return FacadeIdentifier(value) if shape.scan_directly else FacadeStructuralField(value)
+
+
 def _walk_children(value: object, path: str, shape: ResponseShape | None) -> Iterator[_ScanNode]:
     if isinstance(value, list):
-        item_shape = shape.item if isinstance(shape, ResponseArray) else None
-        for index, entry in enumerate(value):
-            yield entry, f"{path}.{index}", False, item_shape
+        yield from _list_children(value, path, shape)
     elif isinstance(value, dict):
-        fields = shape.fields if isinstance(shape, ResponseObject) else {}
-        for key, entry in value.items():
-            child = f"{path}.{key}" if isinstance(key, str) else path
-            if isinstance(key, str):
-                yield FacadeStructuralField(key) if key in fields else key, child, True, None
-            yield entry, child, False, fields.get(key)
+        yield from _dict_children(value, path, shape)
+
+
+def _list_children(
+    value: list[object], path: str, shape: ResponseShape | None
+) -> Iterator[_ScanNode]:
+    item_shape = shape.item if isinstance(shape, ResponseArray) else None
+    for index, entry in enumerate(value):
+        yield entry, f"{path}.{index}", False, item_shape
+
+
+def _dict_children(
+    value: dict[object, object], path: str, shape: ResponseShape | None
+) -> Iterator[_ScanNode]:
+    fields = shape.fields if isinstance(shape, ResponseObject) else {}
+    for key, entry in value.items():
+        if not isinstance(key, str):
+            # Response shapes name string keys only.
+            yield entry, path, False, None
+            continue
+        child = f"{path}.{key}"
+        yield FacadeStructuralField(key) if key in fields else key, child, True, None
+        yield entry, child, False, fields.get(key)
