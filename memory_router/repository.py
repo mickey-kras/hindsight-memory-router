@@ -641,11 +641,7 @@ class QuarantineRepository:
             or {}
         )
         self._assert_security_event_capacity(item, existing, totals)
-        existing_live = existing if existing and not _expired(existing, at) else None
-        if existing_live and capacity_bucket(existing_live["kind"], existing_live["reason"]) != (
-            bucket
-        ):
-            existing_live = None  # the existing row is counted in another bucket
+        existing_live = _live_in_bucket(existing, bucket, at)
         existing_pending = _is_pending(existing_live)
         next_pending = int(totals.get("pending_count") or 0) - int(existing_pending) + 1
         existing_bytes = int(existing_live.get("encrypted_bytes") or 0) if existing_live else 0
@@ -808,6 +804,15 @@ def is_expired(item: dict[str, Any], at: str) -> bool:
 
 def _expired(item: dict[str, Any], at: str) -> bool:
     return item.get("status") in REVIEWABLE_STATUSES and is_expired(item, at)
+
+
+def _live_in_bucket(existing: dict[str, Any] | None, bucket: str, at: str) -> dict[str, Any] | None:
+    """The existing row when it is live and counted in this bucket, else None."""
+    if existing is None or _expired(existing, at):
+        return None
+    if capacity_bucket(existing["kind"], existing["reason"]) != bucket:
+        return None
+    return existing
 
 
 def _same_scope(left: dict[str, Any], right: dict[str, Any]) -> bool:
