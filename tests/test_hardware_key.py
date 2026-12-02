@@ -392,13 +392,49 @@ async def test_open_challenges_are_capped(
 ) -> None:
     import memory_router.hardware_key_store as store_module
 
-    monkeypatch.setattr(store_module, "MAX_OPEN_CHALLENGES", 2)
+    key = SoftKey()
+    await enroll(service, key)
     await enroll(service, SoftKey())
+    session = await service.store.authenticate(f"Bearer {await login(service, key)}")
+    assert session is not None
+    monkeypatch.setattr(store_module, "MAX_OPEN_CHALLENGES", 2)
+    binding = StepUpBinding("reject", "q_1", "a" * 64)
+    await service.step_up_options(session, binding)
+    await service.step_up_options(session, binding)
+    with pytest.raises(HttpError) as error:
+        await service.step_up_options(session, binding)
+    assert error.value.status == 429
+    assert (await service.login_options())["challenge_id"]
+
+
+async def test_login_challenges_cannot_starve_step_up(
+    service: HardwareKeyService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import memory_router.hardware_key_store as store_module
+
+    key = SoftKey()
+    await enroll(service, key)
+    await enroll(service, SoftKey())
+    session = await service.store.authenticate(f"Bearer {await login(service, key)}")
+    assert session is not None
+    monkeypatch.setattr(store_module, "MAX_OPEN_LOGIN_CHALLENGES", 2)
     await service.login_options()
     await service.login_options()
     with pytest.raises(HttpError) as error:
         await service.login_options()
-    assert error.value.status == 429
+    assert error.value.code == "hardware_key_challenge_capacity"
+    options = await service.step_up_options(session, StepUpBinding("reject", "q_1", "a" * 64))
+    assert options["challenge_id"]
+
+
+async def test_no_session_for_a_key_removed_during_login(service: HardwareKeyService) -> None:
+    keys = [SoftKey(), SoftKey(), SoftKey()]
+    references = [await enroll(service, key) for key in keys]
+    audit = AuditRecord(CREDENTIAL_AUDIT_ID, "credential_removed", {}, OWNER)
+    await service.store.remove_credential(references[0], "now", audit)
+    with pytest.raises(HttpError) as error:
+        await service.store.create_session(references[0], 60_000)
+    assert error.value.code == "hardware_key_assertion_invalid"
 
 
 async def test_removal_never_goes_below_two_and_ends_sessions(

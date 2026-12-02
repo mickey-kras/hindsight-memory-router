@@ -18,6 +18,9 @@ SESSION_TOKEN_PREFIX = "mrhk_"  # noqa: S105  # nosec B105 - token format prefix
 MIN_ENROLLED_KEYS = 2
 MAX_ENROLLED_KEYS = 32
 MAX_OPEN_CHALLENGES = 64
+# Anonymous login challenges have their own, smaller pool, so they cannot starve step-up.
+MAX_OPEN_LOGIN_CHALLENGES = 16
+LOGIN_PURPOSE = "login"
 MAX_OPEN_SESSIONS = 64
 # Pseudo item ids for audit events that belong to no quarantine item.
 CREDENTIAL_AUDIT_ID = "console_credentials"
@@ -238,8 +241,14 @@ class HardwareKeyStore:
         async with self.db.transaction(capacity_lock=True) as tx:
             now = await now_ms(tx)
             await tx.execute("DELETE FROM console_challenges WHERE expires_at_ms<=?", (now,))
-            row = await tx.fetchone("SELECT COUNT(*) AS count FROM console_challenges")
-            if row is not None and int(row["count"]) >= MAX_OPEN_CHALLENGES:
+            login = purpose == LOGIN_PURPOSE
+            if login:
+                query = "SELECT COUNT(*) AS count FROM console_challenges WHERE purpose=?"
+            else:
+                query = "SELECT COUNT(*) AS count FROM console_challenges WHERE purpose<>?"
+            row = await tx.fetchone(query, (LOGIN_PURPOSE,))
+            limit = MAX_OPEN_LOGIN_CHALLENGES if login else MAX_OPEN_CHALLENGES
+            if row is not None and int(row["count"]) >= limit:
                 raise HttpError(
                     429,
                     "hardware_key_challenge_capacity",
@@ -287,6 +296,16 @@ class HardwareKeyStore:
         session_ref, secret = secrets.token_hex(16), secrets.token_urlsafe(32)
         digest = hashlib.sha256(secret.encode("ascii")).hexdigest()
         async with self.db.transaction(capacity_lock=True) as tx:
+            # remove_credential takes the same lock, so a key removed during login gets no session.
+            enrolled = await tx.fetchone(
+                "SELECT 1 AS present FROM console_credentials WHERE credential_ref=?", (reference,)
+            )
+            if enrolled is None:
+                raise HttpError(
+                    401,
+                    "hardware_key_assertion_invalid",
+                    "the security key assertion could not be verified",
+                )
             now = await now_ms(tx)
             await tx.execute("DELETE FROM console_sessions WHERE expires_at_ms<=?", (now,))
             row = await tx.fetchone("SELECT COUNT(*) AS count FROM console_sessions")

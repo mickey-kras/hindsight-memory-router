@@ -36,6 +36,7 @@ from .errors import HttpError
 from .hardware_key_settings import WebAuthnSettings
 from .hardware_key_store import (
     CREDENTIAL_AUDIT_ID,
+    LOGIN_PURPOSE,
     MIN_ENROLLED_KEYS,
     AuditRecord,
     ConsoleSession,
@@ -55,7 +56,7 @@ logger = logging.getLogger(__name__)
 CHALLENGE_TTL_MS = 120_000
 CEREMONY_TIMEOUT_MS = 60_000
 RP_NAME = "Memory Router"
-PURPOSE_LOGIN = "login"
+PURPOSE_LOGIN = LOGIN_PURPOSE
 PURPOSE_STEP_UP = "step_up"
 PURPOSE_REGISTER = "register"
 STEP_UP_EVENT = "hardware_key_confirmed"

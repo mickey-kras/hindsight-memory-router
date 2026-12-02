@@ -9,6 +9,7 @@ export default defineConfig({
   server: {
     proxy: {
       "/admin": "http://127.0.0.1:8899",
+      "/auth/console": "http://127.0.0.1:8899",
       "/health": "http://127.0.0.1:8899",
       "/version": "http://127.0.0.1:8899",
     },
