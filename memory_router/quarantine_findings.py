@@ -7,7 +7,7 @@ metric, metadata column or public response reads them.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import NotRequired, TypedDict
 
@@ -54,14 +54,8 @@ def quarantine_scan_findings(
     findings: list[QuarantineScanFinding] = []
     budget = MAX_EXCERPT_TOTAL_CHARS
     for finding in scan.findings[:MAX_SCAN_FINDINGS]:
-        excerpts: list[str] = []
-        for hit in finding.hits:
-            excerpt = hit[:MAX_EXCERPT_CHARS]
-            if len(excerpts) == MAX_FINDING_EXCERPTS or len(excerpt) > budget:
-                break
-            if excerpt and excerpt not in excerpts:
-                excerpts.append(excerpt)
-                budget -= len(excerpt)
+        excerpts = _excerpts(finding.hits, budget)
+        budget -= sum(len(excerpt) for excerpt in excerpts)
         entry: QuarantineScanFinding = {
             "rule": finding.matched[:MAX_FINDING_LABEL_CHARS],
             "category": finding.reason[:MAX_FINDING_LABEL_CHARS],
@@ -78,6 +72,19 @@ def quarantine_scan_findings(
     return findings
 
 
+def _excerpts(hits: Iterable[str], budget: int) -> list[str]:
+    """Distinct, truncated excerpts that fit the remaining character budget."""
+    excerpts: list[str] = []
+    for hit in hits:
+        excerpt = hit[:MAX_EXCERPT_CHARS]
+        if len(excerpts) == MAX_FINDING_EXCERPTS or len(excerpt) > budget:
+            break
+        if excerpt and excerpt not in excerpts:
+            excerpts.append(excerpt)
+            budget -= len(excerpt)
+    return excerpts
+
+
 def _pointer(location: ScanLocation, origin: str) -> str | None:
     """Map a dotted scan field key to a JSON pointer, only when exactly one field matches."""
     if origin == location.field_prefix:
@@ -88,30 +95,47 @@ def _pointer(location: ScanLocation, origin: str) -> str | None:
         return None
     if rest is not None and len(rest) > MAX_FINDING_PATH_CHARS:
         return None
+    match = _unique_match(location.value, rest)
+    if match is None:
+        return None
+    pointer = location.pointer + "".join(
+        "/" + segment.replace("~", "~0").replace("/", "~1") for segment in match
+    )
+    return pointer if len(pointer) <= MAX_FINDING_PATH_CHARS else None
+
+
+def _unique_match(root: object, rest: str | None) -> tuple[str, ...] | None:
+    """Segments of the only scalar leaf that ``rest`` resolves to, else None."""
     matches: list[tuple[str, ...]] = []
-    stack: list[tuple[object, str | None, tuple[str, ...]]] = [(location.value, rest, ())]
+    stack: list[tuple[object, str | None, tuple[str, ...]]] = [(root, rest, ())]
     steps = 0
     while stack and len(matches) < 2:
         value, remaining, segments = stack.pop()
         if remaining is None:
-            if isinstance(value, str) or (
-                isinstance(value, int | float) and not isinstance(value, bool)
-            ):
+            if _is_scalar(value):
                 matches.append(segments)
             continue
-        for segment, tail in _splits(remaining):
-            steps += 1
-            if steps > _MAX_RESOLVE_STEPS:
-                return None
-            child = _child(value, segment)
-            if child is not _MISSING:
-                stack.append((child, tail, (*segments, segment)))
-    if len(matches) != 1:
-        return None
-    pointer = location.pointer + "".join(
-        "/" + segment.replace("~", "~0").replace("/", "~1") for segment in matches[0]
+        # _splits yields one candidate per dot plus the whole remainder.
+        steps += remaining.count(".") + 1
+        if steps > _MAX_RESOLVE_STEPS:
+            return None
+        stack.extend(_children(value, remaining, segments))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _is_scalar(value: object) -> bool:
+    return isinstance(value, str) or (
+        isinstance(value, int | float) and not isinstance(value, bool)
     )
-    return pointer if len(pointer) <= MAX_FINDING_PATH_CHARS else None
+
+
+def _children(
+    value: object, remaining: str, segments: tuple[str, ...]
+) -> Iterator[tuple[object, str | None, tuple[str, ...]]]:
+    for segment, tail in _splits(remaining):
+        child = _child(value, segment)
+        if child is not _MISSING:
+            yield child, tail, (*segments, segment)
 
 
 def _splits(remaining: str) -> Iterator[tuple[str, str | None]]:
@@ -151,7 +175,7 @@ def validate_scan_findings(value: object) -> list[QuarantineScanFinding]:
 
 
 def _validate_finding(value: object) -> QuarantineScanFinding:
-    if not isinstance(value, dict) or not value.keys() <= _FINDING_KEYS:
+    if not isinstance(value, dict) or value.keys() - _FINDING_KEYS:
         raise ValueError("scan finding must be an object with known fields only")
     rule, category = value.get("rule"), value.get("category")
     if not (isinstance(rule, str) and len(rule) <= MAX_FINDING_LABEL_CHARS) or not (

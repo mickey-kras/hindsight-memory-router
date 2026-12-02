@@ -339,45 +339,8 @@ class RouterSettings(BaseSettings):
         _validate_hardware_key_settings(self)
         if self.quarantine_wrap_provider == "https-sidecar":
             _validate_sidecar_settings(self)
-            return self
-        sidecar_overrides = {
-            "QUARANTINE_WRAP_SIDECAR_URL": self.quarantine_wrap_sidecar_url,
-            "QUARANTINE_WRAP_SIDECAR_TOKEN": secret_value(self.quarantine_wrap_sidecar_token),
-            "QUARANTINE_WRAP_SIDECAR_TIMEOUT_MS": (
-                None
-                if self.quarantine_wrap_sidecar_timeout_ms == DEFAULT_SIDECAR_TIMEOUT_MS
-                else self.quarantine_wrap_sidecar_timeout_ms
-            ),
-            "QUARANTINE_WRAP_SIDECAR_NAME": (
-                None
-                if self.quarantine_wrap_sidecar_name == DEFAULT_SIDECAR_NAME
-                else self.quarantine_wrap_sidecar_name
-            ),
-            "QUARANTINE_WRAP_SIDECAR_VERSION": (
-                None
-                if self.quarantine_wrap_sidecar_version == 1
-                else self.quarantine_wrap_sidecar_version
-            ),
-            "QUARANTINE_WRAP_SIDECAR_WRAPPED_KEY_BYTES": (
-                None
-                if self.quarantine_wrap_sidecar_wrapped_key_bytes
-                == DEFAULT_SIDECAR_WRAPPED_KEY_BYTES
-                else self.quarantine_wrap_sidecar_wrapped_key_bytes
-            ),
-        }
-        injected = next((name for name, value in sidecar_overrides.items() if value), None)
-        if injected:
-            raise ValueError(f"{injected} requires QUARANTINE_WRAP_PROVIDER=https-sidecar")
-        additional = additional_public_keys(self)
-        if additional:
-            # Fail closed at startup: every recipient must parse, be RSA >= 2048 and distinct.
-            decode_recipient_public_keys(self.quarantine_public_key, additional)
-        elif self.quarantine_hardware_key_mode:
-            # https-sidecar owns its keys, so only rsa-oaep needs a second recipient here.
-            raise ValueError(
-                "QUARANTINE_HARDWARE_KEY_MODE=true with QUARANTINE_WRAP_PROVIDER=rsa-oaep "
-                f"requires at least 2 decrypt recipients; set {ADDITIONAL_PUBLIC_KEYS_SETTING}"
-            )
+        else:
+            _validate_rsa_oaep_settings(self)
         return self
 
 
@@ -409,6 +372,47 @@ def webauthn_settings(settings: RouterSettings) -> WebAuthnSettings | None:
 def additional_public_keys(settings: RouterSettings) -> tuple[str, ...]:
     """Additional rsa-oaep recipients; empty keeps today's single-key envelopes."""
     return split_public_key_list(settings.quarantine_additional_public_keys)
+
+
+def _validate_rsa_oaep_settings(settings: RouterSettings) -> None:
+    sidecar_overrides = {
+        "QUARANTINE_WRAP_SIDECAR_URL": settings.quarantine_wrap_sidecar_url,
+        "QUARANTINE_WRAP_SIDECAR_TOKEN": secret_value(settings.quarantine_wrap_sidecar_token),
+        "QUARANTINE_WRAP_SIDECAR_TIMEOUT_MS": (
+            None
+            if settings.quarantine_wrap_sidecar_timeout_ms == DEFAULT_SIDECAR_TIMEOUT_MS
+            else settings.quarantine_wrap_sidecar_timeout_ms
+        ),
+        "QUARANTINE_WRAP_SIDECAR_NAME": (
+            None
+            if settings.quarantine_wrap_sidecar_name == DEFAULT_SIDECAR_NAME
+            else settings.quarantine_wrap_sidecar_name
+        ),
+        "QUARANTINE_WRAP_SIDECAR_VERSION": (
+            None
+            if settings.quarantine_wrap_sidecar_version == 1
+            else settings.quarantine_wrap_sidecar_version
+        ),
+        "QUARANTINE_WRAP_SIDECAR_WRAPPED_KEY_BYTES": (
+            None
+            if settings.quarantine_wrap_sidecar_wrapped_key_bytes
+            == DEFAULT_SIDECAR_WRAPPED_KEY_BYTES
+            else settings.quarantine_wrap_sidecar_wrapped_key_bytes
+        ),
+    }
+    injected = next((name for name, value in sidecar_overrides.items() if value), None)
+    if injected:
+        raise ValueError(f"{injected} requires QUARANTINE_WRAP_PROVIDER=https-sidecar")
+    additional = additional_public_keys(settings)
+    if additional:
+        # Fail closed at startup: every recipient must parse, be RSA >= 2048 and distinct.
+        decode_recipient_public_keys(settings.quarantine_public_key, additional)
+    elif settings.quarantine_hardware_key_mode:
+        # https-sidecar owns its keys, so only rsa-oaep needs a second recipient here.
+        raise ValueError(
+            "QUARANTINE_HARDWARE_KEY_MODE=true with QUARANTINE_WRAP_PROVIDER=rsa-oaep "
+            f"requires at least 2 decrypt recipients; set {ADDITIONAL_PUBLIC_KEYS_SETTING}"
+        )
 
 
 def _validate_sidecar_settings(settings: RouterSettings) -> None:

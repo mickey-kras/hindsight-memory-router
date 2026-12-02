@@ -104,7 +104,7 @@ _RSA_OAEP_SHA256 = padding.OAEP(
 )
 
 
-class RsaOaepWrapProvider:
+class RsaOaepWrapProvider(WrapProvider):
     def __init__(self, public_key: str, additional_public_keys: Sequence[str] = ()) -> None:
         keys = decode_recipient_public_keys(public_key, additional_public_keys)
         key = keys[0]
@@ -166,7 +166,7 @@ class _WrapSidecarResponse(BaseModel):
     wrapped_key_b64: StrictStr
 
 
-class SidecarWrapProvider:
+class SidecarWrapProvider(WrapProvider):
     def __init__(
         self,
         base_url: str,

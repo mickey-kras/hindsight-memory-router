@@ -90,7 +90,9 @@ function isEditable(target: EventTarget | null): boolean {
 }
 
 function unique(values: Array<string | undefined>): string[] {
-  return [...new Set(values.filter((value): value is string => value !== undefined))].sort();
+  return [...new Set(values.filter((value): value is string => value !== undefined))].sort((a, b) =>
+    a.localeCompare(b),
+  );
 }
 
 export function QueueView({
@@ -144,14 +146,15 @@ export function QueueView({
       if (step === undefined || visible.length === 0) return;
       event.preventDefault();
       const index = visible.findIndex((item) => item.quarantine_id === selectedId);
-      const next = index === -1 ? (step > 0 ? 0 : visible.length - 1) : index + step;
+      let next = index + step;
+      if (index === -1) next = step > 0 ? 0 : visible.length - 1;
       const item = visible[Math.min(Math.max(next, 0), visible.length - 1)];
       if (!item) return;
       navigate(item);
       document.querySelector(`[data-row-id="${CSS.escape(item.quarantine_id)}"]`)?.scrollIntoView({ block: "nearest" });
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    globalThis.addEventListener("keydown", onKey);
+    return () => globalThis.removeEventListener("keydown", onKey);
   }, [visible, selectedId, onNavigate]);
 
   if (items.length === 0) {
@@ -206,7 +209,7 @@ export function QueueView({
         {select("Reason", reason, setReason, unique(items.map((item) => item.reason)).map((value) => [value, REASON_LABEL[value as QuarantineItemSummary["reason"]]]))}
         {select("Writer", writer, setWriter, unique(items.map((item) => writerLabel(item))).map((value) => [value, value]))}
         <label className="flex items-center gap-1.5 text-xs text-zinc-400">
-          Age
+          <span>Age</span>
           <select
             value={order}
             onChange={(event) => setOrder(event.target.value as SortOrder)}
@@ -219,7 +222,7 @@ export function QueueView({
         </label>
         <label className="flex items-center gap-1.5 text-xs text-zinc-400">
           <input type="checkbox" checked={grouped} onChange={(event) => setGrouped(event.target.checked)} />
-          Group by kind, reason and writer
+          <span>Group by kind, reason and writer</span>
         </label>
         {onNavigate && <span className="ml-auto hidden text-[11px] text-zinc-600 md:inline">↑/↓ or j/k to move</span>}
       </div>

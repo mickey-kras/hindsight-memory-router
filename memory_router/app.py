@@ -503,6 +503,10 @@ async def unhandled_handler(request: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"error": "internal error"}, status_code=500)
 
 
+def _payload_too_large() -> HttpError:
+    return HttpError(413, "payload_too_large", "payload too large")
+
+
 async def _json_body(
     request: Request, *, empty_as_none: bool = False, max_bytes: int | None = None
 ) -> Any:
@@ -511,7 +515,7 @@ async def _json_body(
     )
     content_length = request.headers.get("content-length")
     if content_length and content_length.isdigit() and int(content_length) > body_limit:
-        raise HttpError(413, "payload_too_large", "payload too large")
+        raise _payload_too_large()
     # The hardware-key admin gate reads the body before the admin handler does.
     cached: bytes | None = getattr(request.state, "memory_router_body", None)
     body = bytearray(cached or b"")
@@ -519,10 +523,10 @@ async def _json_body(
         async for chunk in request.stream():
             body.extend(chunk)
             if len(body) > body_limit:
-                raise HttpError(413, "payload_too_large", "payload too large")
+                raise _payload_too_large()
         request.state.memory_router_body = bytes(body)
     elif len(body) > body_limit:
-        raise HttpError(413, "payload_too_large", "payload too large")
+        raise _payload_too_large()
     if not body:
         return EMPTY_BODY if empty_as_none else {}
     try:
@@ -928,34 +932,36 @@ def _console_deps(service: HardwareKeyService) -> hardware_key_http.ConsoleDeps:
     )
 
 
+async def _token_admin_actor(request: Request, pathname: str, method: str) -> AdminActor | Response:
+    authorization = request.headers.get("authorization")
+    scope = _scope(method, pathname)
+    if not admin_authorized(authorization, scope, runtime.admin_tokens):
+        if runtime.principal_resolver is not None and principal_token_present(authorization):
+            return await _principal_admin_response(request, pathname, method)
+        if not await _admin_auth(request, scope):
+            return JSONResponse(_AUTHENTICATION_REQUIRED, status_code=401)
+    token_scope = admin_token_scope(authorization, scope, runtime.admin_tokens)
+    if token_scope is None:
+        raise RuntimeError("admin request authorized without a matching admin token slot")
+    await _admin_rate(method)
+    return AdminActor(token_scope=token_scope)
+
+
 async def _dispatch_admin(request: Request, pathname: str, method: str) -> Response | None:
     if not pathname.startswith("/admin/"):
         return None
-    token_scope: str | None = None
     if runtime.hardware_key is not None and runtime.hardware_key.mode:
         # Hardware-key mode: no admin or principal bearer token reaches the admin service.
-        gate = await hardware_key_http.admin_gate(
+        actor = await hardware_key_http.admin_gate(
             request, pathname, method, _console_deps(runtime.hardware_key)
         )
-        if isinstance(gate, Response):
-            return gate
-        actor = gate
     else:
-        authorization = request.headers.get("authorization")
-        scope = _scope(method, pathname)
-        if not admin_authorized(authorization, scope, runtime.admin_tokens):
-            if runtime.principal_resolver is not None and principal_token_present(authorization):
-                return await _principal_admin_response(request, pathname, method)
-            if not await _admin_auth(request, scope):
-                return JSONResponse(_AUTHENTICATION_REQUIRED, status_code=401)
-        token_scope = admin_token_scope(authorization, scope, runtime.admin_tokens)
-        if token_scope is None:
-            raise RuntimeError("admin request authorized without a matching admin token slot")
-        await _admin_rate(method)
-        actor = AdminActor(token_scope=token_scope)
+        actor = await _token_admin_actor(request, pathname, method)
+    if isinstance(actor, Response):
+        return actor
     admin = _require_runtime(runtime.admin, "admin service")
     response = await _authorized_admin_response(request, admin, pathname, method, actor)
-    if token_scope == "legacy":  # noqa: S105  # nosec B105 - token scope label, not a credential
+    if actor.token_scope == "legacy":  # noqa: S105  # nosec B105 - token scope label, not a credential
         response.headers["Deprecation"] = "true"
     return response
 
@@ -978,14 +984,7 @@ async def _dispatch_metrics(request: Request, pathname: str, method: str) -> Res
     )
 
 
-@app.api_route(
-    "/{path:path}",
-    methods=["GET", "POST", "PATCH", "PUT", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"],
-)
-async def dispatch(path: str, request: Request) -> Response:
-    del path
-    pathname = _raw_pathname(request)
-    method = request.method
+async def _dispatch_human_or_console(request: Request, pathname: str) -> Response | None:
     if pathname.startswith("/auth/human/"):
         if runtime.human_auth is None:
             return JSONResponse(
@@ -998,13 +997,24 @@ async def dispatch(path: str, request: Request) -> Response:
             pathname[len(hardware_key_http.CONSOLE_PREFIX) :],
             _console_deps(runtime.hardware_key),
         )
-    admin_response = await _dispatch_admin(request, pathname, method)
-    if admin_response is not None:
-        return admin_response
+    return None
 
-    metrics_response = await _dispatch_metrics(request, pathname, method)
-    if metrics_response is not None:
-        return metrics_response
+
+@app.api_route(
+    "/{path:path}",
+    methods=["GET", "POST", "PATCH", "PUT", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"],
+)
+async def dispatch(path: str, request: Request) -> Response:
+    del path
+    pathname = _raw_pathname(request)
+    method = request.method
+    early_response = await _dispatch_human_or_console(request, pathname)
+    if early_response is None:
+        early_response = await _dispatch_admin(request, pathname, method)
+    if early_response is None:
+        early_response = await _dispatch_metrics(request, pathname, method)
+    if early_response is not None:
+        return early_response
 
     route_class = _route_class(request)
     principal: PrincipalSession | None = None

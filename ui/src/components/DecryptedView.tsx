@@ -183,6 +183,7 @@ export function DecryptedView({ decryptedWith = null, record, decrypted }: Props
   const cards = contentCards(decrypted.payload);
   const orderedPayload = record.kind === "blocked_content" ? extractOrderedPayload(decrypted) : null;
   const findings = decrypted.scan_findings ?? [];
+  const mismatchText = mismatches.map((entry) => `${entry.label}: ${entry.value}`).join("; ");
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-emerald-500/30 bg-zinc-950 p-3">
       <div className="text-xs font-medium text-emerald-300" data-testid="decrypted-with">
@@ -191,7 +192,7 @@ export function DecryptedView({ decryptedWith = null, record, decrypted }: Props
       {mismatches.length > 0 && (
         <Banner
           kind="error"
-          text={`Decrypted metadata differs from the stored record: ${mismatches.map((entry) => `${entry.label}: ${entry.value}`).join("; ")}`}
+          text={`Decrypted metadata differs from the stored record: ${mismatchText}`}
         />
       )}
       <Findings findings={decrypted.scan_findings} cards={cards} />
