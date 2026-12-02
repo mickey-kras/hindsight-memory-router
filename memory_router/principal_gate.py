@@ -106,7 +106,7 @@ def require_grant(
     log_authorization_decision(
         route_class=route_class,
         session=session,
-        bank=trusted_principal_bank(session, bank) or "-",
+        bank=granted_bank(session, bank) or "-",
         scope=scope,
         allowed=allowed,
         latency_ms=latency_ms,
@@ -115,8 +115,8 @@ def require_grant(
         raise HttpError(403, "authorization_denied", "principal lacks the required grant")
 
 
-def trusted_principal_bank(session: PrincipalSession, requested_bank: str | None) -> str | None:
-    # Return the caller's value, not the registry's, so logs never carry registry-derived data.
+def granted_bank(session: PrincipalSession, requested_bank: str | None) -> str | None:
+    # The requested bank, only when the session holds a grant for it.
     granted = any(grant.bank == requested_bank for grant in session.grants)
     return requested_bank if granted else None
 
@@ -164,7 +164,7 @@ async def principal_admin_metadata_response(
     bank_id = request.query_params.get("bank_id")
     scoped: tuple[str, ...]
     if bank_id is not None:
-        request_outcome(request.scope).bank = trusted_principal_bank(principal, bank_id)
+        request_outcome(request.scope).bank = granted_bank(principal, bank_id)
         require_grant(
             resolver=deps.resolver,
             session=principal,

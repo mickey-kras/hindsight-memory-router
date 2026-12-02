@@ -15,7 +15,7 @@ from .hindsight import HindsightGateway
 from .models import WriterRule
 from .openclaw import OpenClawFacade
 from .policy import RouterPolicy
-from .principal_gate import log_authorization_decision, require_grant, trusted_principal_bank
+from .principal_gate import granted_bank, log_authorization_decision, require_grant
 from .principals import (
     SCOPE_BANK_ADMIN,
     SCOPE_BANK_LIST,
@@ -191,7 +191,7 @@ class AuthenticatedRequestDispatcher:
             writer_id, action = self.deps.decode_path_segment(match.group(1)), match.group(2)
             if principal is None:
                 return await self._dispatch_legacy_memory(request, writer_id, action)
-            request_outcome(request.scope).bank = trusted_principal_bank(principal, writer_id)
+            request_outcome(request.scope).bank = granted_bank(principal, writer_id)
             scope = SCOPE_MEMORY_RECALL if action == "recall" else SCOPE_MEMORY_RETAIN
             await self.deps.principal_rate(principal, scope, route_class)
             require_grant(
@@ -260,7 +260,7 @@ class AuthenticatedRequestDispatcher:
         query = list(request.query_params.multi_items())
         scope = facade_scope(route, query=query) if principal is not None else facade_scope(route)
         if principal is not None:
-            request_outcome(request.scope).bank = trusted_principal_bank(principal, bank)
+            request_outcome(request.scope).bank = granted_bank(principal, bank)
             await self.deps.principal_rate(principal, scope, route_class)
             require_grant(
                 resolver=_require(self.deps.resolver, _PRINCIPAL_RESOLVER_COMPONENT),
@@ -345,7 +345,7 @@ class AuthenticatedRequestDispatcher:
         route_class: str,
     ) -> Response:
         if principal is not None:
-            bank = trusted_principal_bank(principal, self._bank_path_segment(pathname))
+            bank = granted_bank(principal, self._bank_path_segment(pathname))
             request_outcome(request.scope).bank = bank
             await self.deps.principal_rate(principal, SCOPE_BANK_ADMIN, route_class)
             denied = await self.deps.policy.deny_endpoint(
