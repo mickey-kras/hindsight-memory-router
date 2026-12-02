@@ -181,6 +181,31 @@ async def scoped_pending_count(tx: Tx, item: dict[str, Any], at: str) -> int:
     return int((row or {}).get("count") or 0)
 
 
+def _principal_usage(
+    row: dict[str, Any], bucket: str, pending: int, capacity: Capacity
+) -> dict[str, Any] | None:
+    """One principal's pending usage in a write or read bucket; None when not per principal."""
+    if bucket == "security":
+        return None
+    if bool(row.get("unknown_writer")):
+        limit = capacity.unknown_writer_reserve or capacity.max_pending_items_per_writer
+        usage: dict[str, Any] = {"bucket": bucket, "unknown_writer": True, "pending_items": pending}
+    elif row.get("principal_id") is None:
+        return None
+    else:
+        limit = (
+            capacity.max_pending_reads_per_principal
+            if bucket == "read"
+            else capacity.max_pending_items_per_writer
+        )
+        usage = {
+            "bucket": bucket,
+            "principal_id": str(row["principal_id"]),
+            "pending_items": pending,
+        }
+    return usage | ({"limit": limit} if limit > 0 else {})
+
+
 async def capacity_usage(db: Database, at: str, capacity: Capacity) -> dict[str, Any]:
     """Live pending usage per capacity bucket and per principal, against its limit."""
     bucket_case = (
@@ -208,30 +233,9 @@ async def capacity_usage(db: Database, at: str, capacity: Capacity) -> dict[str,
         bucket = str(row["bucket"])
         pending = int(row.get("pending_items") or 0)
         buckets[bucket] += pending
-        if bucket == "security":
-            continue
-        if bool(row.get("unknown_writer")):
-            limit = capacity.unknown_writer_reserve or capacity.max_pending_items_per_writer
-            principals.append(
-                {"bucket": bucket, "unknown_writer": True, "pending_items": pending}
-                | ({"limit": limit} if limit > 0 else {})
-            )
-            continue
-        if row.get("principal_id") is None:
-            continue
-        limit = (
-            capacity.max_pending_reads_per_principal
-            if bucket == "read"
-            else capacity.max_pending_items_per_writer
-        )
-        principals.append(
-            {
-                "bucket": bucket,
-                "principal_id": str(row["principal_id"]),
-                "pending_items": pending,
-            }
-            | ({"limit": limit} if limit > 0 else {})
-        )
+        usage = _principal_usage(row, bucket, pending, capacity)
+        if usage is not None:
+            principals.append(usage)
     principals.sort(
         key=lambda entry: (
             entry["bucket"],
