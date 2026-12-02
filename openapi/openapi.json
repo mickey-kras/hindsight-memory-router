@@ -2130,7 +2130,7 @@
             "type": "array",
             "minItems": 1,
             "maxItems": 8,
-            "description": "Version 2 only: the DEK wrapped once per recipient public key (QUARANTINE_PUBLIC_KEY first, then QUARANTINE_ADDITIONAL_PUBLIC_KEYS in order). The AES-GCM AAD binds the whole list. A review tool picks the entry whose key_id matches the key it holds.",
+            "description": "Version 2 only: one DEK wrap for each recipient public key (QUARANTINE_PUBLIC_KEY first, then QUARANTINE_ADDITIONAL_PUBLIC_KEYS in order). The AES-GCM AAD binds the whole list. A review tool picks the entry whose key_id matches the key it holds.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -2185,7 +2185,7 @@
               1,
               2
             ],
-            "description": "1 for single-wrap envelopes. 2 for multi-recipient envelopes written when QUARANTINE_ADDITIONAL_PUBLIC_KEYS is set."
+            "description": "1 for single-wrap envelopes. 2 for multi-recipient envelopes. The router writes them when QUARANTINE_ADDITIONAL_PUBLIC_KEYS has keys."
           },
           "quarantine_id": {
             "$ref": "#/components/schemas/QuarantineId"

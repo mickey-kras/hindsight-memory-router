@@ -180,7 +180,7 @@ See [multiple recipient keys](../security/quarantine.md#multiple-recipient-keys)
 Each wrap has a `key_id`, the SHA-256 of that recipient's public key.
 Any one recipient key decrypts the item:
 
-- **Review agent with PKCS#11/PIV.** The agent reads the public modulus and exponent of its token key one time and selects the matching wrap. Only the unwrap needs the PIN and touch. Run one agent for the token that is plugged in.
+- **Review agent with PKCS#11/PIV.** The agent reads the public modulus and exponent of its token key one time and selects the matching wrap. Only the unwrap needs the PIN and touch. Run one agent for the token that you connect.
 - **Console with an imported PKCS8 key.** The console computes the key ID from the imported PEM and selects the matching wrap.
 - **Offline CLI.** `memory-router-decrypt-quarantine` computes the key ID from the private key on stdin.
 
@@ -190,7 +190,7 @@ The console reports that the agent's key is not a recipient. The CLI and the imp
 Review tools never try other wraps and never fall back to a different key.
 
 Older review agents, consoles, and CLIs reject `version: 2` items.
-Upgrade them before you enable additional recipients on the router.
+Upgrade them before you add more recipients on the router.
 
 ### Before a key change
 
