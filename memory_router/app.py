@@ -24,6 +24,7 @@ from .auth import (
 from .canonical import assert_json_depth
 from .config import (
     RouterSettings,
+    additional_public_keys,
     assert_auth_environment,
     assert_no_private_key_environment,
     load_configured_principal_registry,
@@ -38,7 +39,7 @@ from .hindsight import HindsightGateway, HindsightGatewayError, hindsight_log_fi
 from .human_auth import HumanAuth
 from .human_auth_config import generation_for, load_human_config
 from .human_auth_store import HumanAuthStore, refresh_policy
-from .key_wrap import SidecarWrapProvider, WrapProvider
+from .key_wrap import RsaOaepWrapProvider, SidecarWrapProvider, WrapProvider
 from .lifecycle import cleanup_result, finish_before_cancelling
 from .limits import HindsightLimitConfig, HindsightLimits
 from .logging import configure_logging, log_event
@@ -112,7 +113,7 @@ def _require_runtime[T](value: T | None, component: str) -> T:
     return value
 
 
-def _build_wrap_provider(settings: RouterSettings) -> SidecarWrapProvider | None:
+def _build_wrap_provider(settings: RouterSettings) -> WrapProvider | None:
     if settings.quarantine_wrap_provider == "https-sidecar":
         return SidecarWrapProvider(
             settings.quarantine_wrap_sidecar_url,
@@ -122,6 +123,10 @@ def _build_wrap_provider(settings: RouterSettings) -> SidecarWrapProvider | None
             settings.quarantine_wrap_sidecar_version,
             settings.quarantine_wrap_sidecar_wrapped_key_bytes,
         )
+    additional = additional_public_keys(settings)
+    if additional:
+        return RsaOaepWrapProvider(settings.quarantine_public_key, additional)
+    # Without additional recipients the store builds today's single-key provider.
     return None
 
 

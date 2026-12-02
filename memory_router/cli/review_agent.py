@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from memory_router.envelope import parse_envelope
+from memory_router.envelope import RecipientKeyMismatchError, parse_envelope
 from memory_router.review_unwrap import (
     Pkcs11RsaOaepProvider,
     ReviewProviderRegistry,
@@ -179,6 +179,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
             with self.server.unwrap_lock:
                 decrypted = self.server.providers.decrypt(envelope)
             self.server.audit.record(self.server.reviewer, quarantine_id, "verified")
+        except RecipientKeyMismatchError:
+            # The held key is not a recipient of this multi-recipient envelope.
+            self.server.audit.record(self.server.reviewer, quarantine_id, "failed")
+            self._respond(422, {"error": "review_key_not_recipient"})
+            return
         except Exception:
             self.server.audit.record(self.server.reviewer, quarantine_id, "failed")
             self._respond(422, {"error": "review_decrypt_failed"})

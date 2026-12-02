@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
-import base64
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import import_module
 from importlib.metadata import entry_points
 from typing import Any, Protocol, cast
 
+from cryptography.hazmat.primitives.asymmetric import rsa
+
 from .envelope import (
     DEFAULT_KEY_WRAP,
-    ENVELOPE_WRAPPED_FIELD,
     KEY_WRAP_TOKEN_RE,
     decrypt_unwrapped_envelope,
     parse_envelope,
+    recipient_key_id,
+    wrapped_key_for,
 )
 
 
@@ -26,6 +29,10 @@ class ReviewProviderId:
 
 
 class ReviewUnwrapProvider(Protocol):
+    """Unwraps a DEK. Native RSA providers may also define ``recipient_key_id() -> str``
+    (lowercase hex SHA-256 of the held key's DER SubjectPublicKeyInfo) to select their
+    wrap from a multi-recipient (version 2) envelope."""
+
     identity: ReviewProviderId
 
     def unwrap(self, wrapped_dek: bytes, envelope: Mapping[str, Any]) -> bytes: ...
@@ -69,11 +76,24 @@ class ReviewProviderRegistry:
         provider = self._providers.get(identity)
         if provider is None:
             raise ValueError("no matching review unwrap provider")
-        wrapped = base64.b64decode(encryption[ENVELOPE_WRAPPED_FIELD], validate=True)
+        wrapped = wrapped_key_for(encryption, _recipient_key_id_source(provider))
         dek = provider.unwrap(wrapped, envelope)
         if not isinstance(dek, bytes) or len(dek) != 32:
             raise ValueError("invalid decrypted quarantine key length")
         return decrypt_unwrapped_envelope(envelope, dek)
+
+
+def _recipient_key_id_source(provider: ReviewUnwrapProvider) -> Callable[[], str]:
+    def key_id() -> str:
+        source = getattr(provider, "recipient_key_id", None)
+        if not callable(source):
+            raise ValueError("review unwrap provider cannot select a recipient wrapped key")
+        value = source()
+        if not isinstance(value, str):
+            raise ValueError("review unwrap provider returned an invalid recipient key id")
+        return value
+
+    return key_id
 
 
 class Pkcs11RsaOaepProvider:
@@ -88,21 +108,41 @@ class Pkcs11RsaOaepProvider:
         self._token_label = token_label
         self._key_label = key_label
         self._pin = pin
+        self._key_id: str | None = None
+
+    @contextmanager
+    def _private_key(self) -> Iterator[tuple[Any, Any]]:
+        # Load the optional python-pkcs11 distribution only in the reviewer process.
+        pkcs11 = import_module("pkcs11")
+        token = pkcs11.lib(self._module).get_token(token_label=self._token_label)
+        with token.open(user_pin=self._pin) as session:
+            yield (
+                pkcs11,
+                session.get_key(
+                    object_class=pkcs11.ObjectClass.PRIVATE_KEY,
+                    key_type=pkcs11.KeyType.RSA,
+                    label=self._key_label,
+                ),
+            )
+
+    def recipient_key_id(self) -> str:
+        """Key id of the token-held key, from its public modulus and exponent (no touch)."""
+        if self._key_id is None:
+            with self._private_key() as (pkcs11, key):
+                modulus = key[pkcs11.Attribute.MODULUS]
+                exponent = key[pkcs11.Attribute.PUBLIC_EXPONENT]
+            public = rsa.RSAPublicNumbers(
+                int.from_bytes(exponent, "big"), int.from_bytes(modulus, "big")
+            ).public_key()
+            self._key_id = recipient_key_id(public)
+        return self._key_id
 
     def unwrap(self, wrapped_dek: bytes, envelope: Mapping[str, Any]) -> bytes:
         if "provider" in envelope["encryption"]:
             raise ValueError("PKCS#11 adapter only supports native RSA envelopes")
-        # Load the optional python-pkcs11 distribution only in the reviewer process.
-        pkcs11 = import_module("pkcs11")
         mgf = import_module("pkcs11.mechanisms").MGF
 
-        token = pkcs11.lib(self._module).get_token(token_label=self._token_label)
-        with token.open(user_pin=self._pin) as session:
-            key = session.get_key(
-                object_class=pkcs11.ObjectClass.PRIVATE_KEY,
-                key_type=pkcs11.KeyType.RSA,
-                label=self._key_label,
-            )
+        with self._private_key() as (pkcs11, key):
             # python-pkcs11 performs context-specific login after DecryptInit for
             # keys whose policy requires fresh authentication for each operation.
             auth = {"pin": self._pin} if key[pkcs11.Attribute.ALWAYS_AUTHENTICATE] else {}

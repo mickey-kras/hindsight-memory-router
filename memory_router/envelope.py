@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import hmac
 import json
 import os
 import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
@@ -20,6 +22,12 @@ from .canonical import canonical_json, sha256_hex
 
 AAD_FORMAT = "metadata-v1"
 ENVELOPE_WRAPPED_FIELD = "wrapped_key_b64"
+# Version 2 envelopes wrap one DEK to several RSA recipients. Each wrap carries the
+# recipient key id: the lowercase hex SHA-256 of the recipient's DER SubjectPublicKeyInfo.
+ENVELOPE_RECIPIENTS_FIELD = "wrapped_keys"
+RECIPIENT_ENVELOPE_VERSION = 2
+MAX_QUARANTINE_RECIPIENTS = 8
+RECIPIENT_KEY_ID_RE = re.compile(r"[0-9a-f]{64}")
 DEFAULT_KEY_WRAP = "RSA-OAEP-SHA256"
 KEY_WRAP_TOKEN_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 QUARANTINE_ID_RE = re.compile(r"^q_[0-9A-Za-z]+_[0-9a-f]{16}$")
@@ -38,6 +46,25 @@ QuarantineReason = Literal[
 ]
 _REASONS = frozenset(get_args(QuarantineReason))
 _INVALID_WRAP_PROVIDER = "invalid quarantine key wrap provider"
+_INVALID_RECIPIENTS = "invalid quarantine recipient wrapped keys"
+_OAEP = padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
+
+
+@dataclass(frozen=True, slots=True)
+class RecipientWrap:
+    key_id: str
+    wrapped_key: bytes
+
+
+class RecipientKeyMismatchError(ValueError):
+    """The envelope has no wrapped DEK for the key the reviewer holds."""
+
+    def __init__(self, key_id: str) -> None:
+        super().__init__(
+            f"quarantine envelope has no wrapped key for recipient key id {key_id}; "
+            "this key is not a recipient of this item"
+        )
+        self.key_id = key_id
 
 
 class DecryptedQuarantine(BaseModel):
@@ -125,19 +152,27 @@ def _pem_bytes(trimmed: str, *, marker: str) -> bytes:
     return base64.b64decode(trimmed, validate=True)
 
 
-def decode_public_key(value: str) -> rsa.RSAPublicKey:
+def decode_public_key(value: str, *, name: str = "QUARANTINE_PUBLIC_KEY") -> rsa.RSAPublicKey:
     trimmed = value.strip()
     if not trimmed:
-        raise ValueError("QUARANTINE_PUBLIC_KEY is required")
+        raise ValueError(f"{name} is required")
     try:
         key = serialization.load_pem_public_key(_pem_bytes(trimmed, marker="BEGIN PUBLIC KEY"))
     except Exception as exc:
-        raise ValueError("QUARANTINE_PUBLIC_KEY must be PEM or base64-encoded PEM") from exc
+        raise ValueError(f"{name} must be PEM or base64-encoded PEM") from exc
     if not isinstance(key, rsa.RSAPublicKey):
-        raise ValueError("QUARANTINE_PUBLIC_KEY must be an RSA public key")
+        raise ValueError(f"{name} must be an RSA public key")
     if key.key_size < 2048:
-        raise ValueError("QUARANTINE_PUBLIC_KEY RSA key must be at least 2048 bits")
+        raise ValueError(f"{name} RSA key must be at least 2048 bits")
     return key
+
+
+def recipient_key_id(key: rsa.RSAPublicKey) -> str:
+    """Return the lowercase hex SHA-256 of the key's DER SubjectPublicKeyInfo."""
+    der = key.public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    )
+    return hashlib.sha256(der).hexdigest()
 
 
 def _load_private_key(value: str) -> rsa.RSAPrivateKey:
@@ -179,9 +214,15 @@ def _aad(envelope: dict[str, Any]) -> bytes:
         "algorithm": encryption["algorithm"],
         "key_wrap": encryption["key_wrap"],
         "aad": AAD_FORMAT,
-        ENVELOPE_WRAPPED_FIELD: encryption[ENVELOPE_WRAPPED_FIELD],
         "iv_b64": encryption["iv_b64"],
     }
+    if ENVELOPE_RECIPIENTS_FIELD in encryption:
+        result["encryption"][ENVELOPE_RECIPIENTS_FIELD] = [
+            {"key_id": entry["key_id"], ENVELOPE_WRAPPED_FIELD: entry[ENVELOPE_WRAPPED_FIELD]}
+            for entry in encryption[ENVELOPE_RECIPIENTS_FIELD]
+        ]
+    else:
+        result["encryption"][ENVELOPE_WRAPPED_FIELD] = encryption[ENVELOPE_WRAPPED_FIELD]
     if "provider" in encryption:
         result["encryption"]["provider"] = encryption["provider"]
     return canonical_json(result).encode("utf-8")
@@ -194,14 +235,16 @@ def _base64_length(byte_length: int) -> int:
 def _envelope_metadata(
     parsed: dict[str, Any],
     digest: str,
-    wrapped_key_b64: str,
+    wrapped: str | list[dict[str, str]],
     iv_b64: str,
     *,
     key_wrap: str = DEFAULT_KEY_WRAP,
     provider: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    """Build envelope metadata; a list of recipient wraps produces a version 2 envelope."""
+    recipients = isinstance(wrapped, list)
     envelope: dict[str, Any] = {
-        "version": 1,
+        "version": RECIPIENT_ENVELOPE_VERSION if recipients else 1,
         "quarantine_id": parsed["quarantine_id"],
         "created_at": parsed["created_at"],
         "reason": parsed["reason"],
@@ -215,7 +258,7 @@ def _envelope_metadata(
         "algorithm": "AES-256-GCM",
         "key_wrap": key_wrap,
         "aad": AAD_FORMAT,
-        ENVELOPE_WRAPPED_FIELD: wrapped_key_b64,
+        ENVELOPE_RECIPIENTS_FIELD if recipients else ENVELOPE_WRAPPED_FIELD: wrapped,
         "iv_b64": iv_b64,
     }
     if provider is not None:
@@ -245,14 +288,24 @@ def _estimate_prepared_envelope_size(
     *,
     key_wrap: str = DEFAULT_KEY_WRAP,
     provider: dict[str, Any] | None = None,
+    recipients: Sequence[tuple[str, int]] = (),
 ) -> int:
-    if wrapped_key_bytes <= 0:
+    """Size a v1 envelope, or a v2 envelope from (key id, wrapped bytes) recipients."""
+    if wrapped_key_bytes <= 0 or any(size <= 0 for _, size in recipients):
         raise ValueError("wrapped key size must be positive")
     plaintext_bytes = len(prepared.plaintext.encode("utf-8"))
+    wrapped: str | list[dict[str, str]] = (
+        [
+            {"key_id": key_id, ENVELOPE_WRAPPED_FIELD: "A" * _base64_length(size)}
+            for key_id, size in recipients
+        ]
+        if recipients
+        else "A" * _base64_length(wrapped_key_bytes)
+    )
     envelope = _envelope_metadata(
         dict(prepared.metadata),
         "0" * 64,
-        "A" * _base64_length(wrapped_key_bytes),
+        wrapped,
         "A" * _base64_length(12),
         key_wrap=key_wrap,
         provider=provider,
@@ -267,10 +320,7 @@ def create_envelope(value: dict[str, Any], public_key_input: str) -> dict[str, A
     plaintext = prepared.plaintext.encode("utf-8")
     key = AESGCM.generate_key(bit_length=256)
     iv = os.urandom(12)
-    wrapped = decode_public_key(public_key_input).encrypt(
-        key,
-        padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None),
-    )
+    wrapped = decode_public_key(public_key_input).encrypt(key, _OAEP)
     envelope = _envelope_metadata(
         dict(prepared.metadata),
         sha256_hex(prepared.plaintext),
@@ -303,6 +353,29 @@ async def _create_prepared_provider_envelope(
     return _seal_envelope(envelope, key, iv, plaintext)
 
 
+async def _create_prepared_recipient_envelope(
+    prepared: _PreparedDecrypted,
+    wrap_recipients: Callable[[bytes], Awaitable[Sequence[RecipientWrap]]],
+) -> dict[str, Any]:
+    plaintext = prepared.plaintext.encode("utf-8")
+    key = AESGCM.generate_key(bit_length=256)
+    iv = os.urandom(12)
+    wraps = await wrap_recipients(key)
+    envelope = _envelope_metadata(
+        dict(prepared.metadata),
+        sha256_hex(prepared.plaintext),
+        [
+            {
+                "key_id": wrap.key_id,
+                ENVELOPE_WRAPPED_FIELD: base64.b64encode(wrap.wrapped_key).decode("ascii"),
+            }
+            for wrap in wraps
+        ],
+        base64.b64encode(iv).decode("ascii"),
+    )
+    return _seal_envelope(envelope, key, iv, plaintext)
+
+
 def _seal_envelope(
     envelope: dict[str, Any], key: bytes, iv: bytes, plaintext: bytes
 ) -> dict[str, Any]:
@@ -328,7 +401,13 @@ def parse_envelope(value: Any) -> dict[str, Any]:
         r"[0-9a-f]{64}", envelope["sha256"]
     ):
         raise ValueError("invalid quarantine object digest")
-    for field in (ENVELOPE_WRAPPED_FIELD, "iv_b64", "tag_b64"):
+    if envelope["version"] == RECIPIENT_ENVELOPE_VERSION:
+        _validate_recipients(encryption)
+    elif ENVELOPE_RECIPIENTS_FIELD in encryption:
+        raise ValueError(_INVALID_RECIPIENTS)
+    else:
+        _validate_base64_field(encryption, ENVELOPE_WRAPPED_FIELD)
+    for field in ("iv_b64", "tag_b64"):
         _validate_base64_field(encryption, field)
     if len(base64.b64decode(encryption["iv_b64"], validate=True)) != 12:
         raise ValueError("invalid AES-GCM initialization vector length")
@@ -341,8 +420,10 @@ def parse_envelope(value: Any) -> dict[str, Any]:
 
 
 def _validate_encryption_metadata(envelope: dict[str, Any], encryption: dict[str, Any]) -> None:
+    version = envelope.get("version")
+    if isinstance(version, bool) or version not in (1, RECIPIENT_ENVELOPE_VERSION):
+        raise ValueError("unsupported quarantine envelope version")
     expected = {
-        "version": (envelope.get("version"), 1, "unsupported quarantine envelope version"),
         "algorithm": (
             encryption.get("algorithm"),
             "AES-256-GCM",
@@ -374,6 +455,48 @@ def _validate_wrap_provider(encryption: dict[str, Any]) -> None:
         raise ValueError(_INVALID_WRAP_PROVIDER)
 
 
+def _validate_recipients(encryption: dict[str, Any]) -> None:
+    # Multi-recipient envelopes are native RSA-OAEP only and always bind the AAD.
+    if (
+        "provider" in encryption
+        or ENVELOPE_WRAPPED_FIELD in encryption
+        or encryption.get("aad") != AAD_FORMAT
+    ):
+        raise ValueError(_INVALID_RECIPIENTS)
+    entries = encryption.get(ENVELOPE_RECIPIENTS_FIELD)
+    if not isinstance(entries, list) or not 0 < len(entries) <= MAX_QUARANTINE_RECIPIENTS:
+        raise ValueError(_INVALID_RECIPIENTS)
+    seen: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"key_id", ENVELOPE_WRAPPED_FIELD}:
+            raise ValueError(_INVALID_RECIPIENTS)
+        key_id = entry["key_id"]
+        if not isinstance(key_id, str) or not RECIPIENT_KEY_ID_RE.fullmatch(key_id):
+            raise ValueError(_INVALID_RECIPIENTS)
+        if key_id in seen:
+            raise ValueError(_INVALID_RECIPIENTS)
+        seen.add(key_id)
+        _validate_base64_field(entry, ENVELOPE_WRAPPED_FIELD)
+        if not entry[ENVELOPE_WRAPPED_FIELD]:
+            raise ValueError(_INVALID_RECIPIENTS)
+
+
+def wrapped_key_for(encryption: Mapping[str, Any], key_id: Callable[[], str]) -> bytes:
+    """Return the wrapped DEK for the reviewer's key from parsed encryption metadata.
+
+    Version 1 envelopes have one wrap and need no key id. Version 2 envelopes select
+    the wrap whose key id matches ``key_id()``, or raise RecipientKeyMismatchError.
+    """
+    entries = encryption.get(ENVELOPE_RECIPIENTS_FIELD)
+    if entries is None:
+        return base64.b64decode(encryption[ENVELOPE_WRAPPED_FIELD], validate=True)
+    wanted = key_id()
+    for entry in entries:
+        if entry["key_id"] == wanted:
+            return base64.b64decode(entry[ENVELOPE_WRAPPED_FIELD], validate=True)
+    raise RecipientKeyMismatchError(wanted)
+
+
 def _validate_base64_field(encryption: dict[str, Any], field: str) -> None:
     if not isinstance(encryption.get(field), str):
         raise ValueError(f"{field} must be valid base64")
@@ -388,10 +511,9 @@ def decrypt_envelope(value: Any, private_key_input: str) -> dict[str, Any]:
             "unsupported quarantine key wrap provider: unwrap requires the matching "
             "review-tool provider"
         )
-    key = _load_private_key(private_key_input).decrypt(
-        base64.b64decode(encryption[ENVELOPE_WRAPPED_FIELD]),
-        padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None),
-    )
+    private_key = _load_private_key(private_key_input)
+    wrapped = wrapped_key_for(encryption, lambda: recipient_key_id(private_key.public_key()))
+    key = private_key.decrypt(wrapped, _OAEP)
     return decrypt_unwrapped_envelope(envelope, key)
 
 

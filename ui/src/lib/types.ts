@@ -63,11 +63,20 @@ export interface WrapProviderMetadata {
   version: number;
 }
 
+// One RSA-OAEP wrap of the item DEK in a version 2 (multi-recipient) envelope.
+// key_id is the lowercase hex SHA-256 of the recipient's DER SubjectPublicKeyInfo.
+export interface RecipientWrappedKey {
+  key_id: string;
+  wrapped_key_b64: string;
+}
+
+// Version 1 envelopes carry wrapped_key_b64; version 2 envelopes carry wrapped_keys.
 export interface EncryptionMetadata {
   algorithm: string;
   key_wrap: string;
   aad?: string;
-  wrapped_key_b64: string;
+  wrapped_key_b64?: string;
+  wrapped_keys?: RecipientWrappedKey[];
   iv_b64: string;
   tag_b64: string;
   provider?: WrapProviderMetadata;

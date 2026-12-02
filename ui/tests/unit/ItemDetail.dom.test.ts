@@ -22,6 +22,7 @@ vi.mock("../../src/lib/reviewAgent", () => ({ decryptWithReviewAgent: vi.fn() })
 vi.mock("../../src/lib/quarantineCrypto", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/quarantineCrypto")>()),
   importDecryptionKeyPem: vi.fn(),
+  recipientKeyIdFromPem: vi.fn(),
   decryptEnvelope: vi.fn(),
 }));
 
@@ -31,6 +32,7 @@ const crypto = await import("../../src/lib/quarantineCrypto");
 const { ItemDetail } = await import("../../src/components/ItemDetail");
 
 const KEY = {} as CryptoKey;
+const KEY_ID = "a".repeat(64);
 const PLAINTEXT = {
   quarantine_id: "q_1",
   created_at: "2026-01-01T00:00:00Z",
@@ -75,6 +77,7 @@ async function decryptLocally(): Promise<void> {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(crypto.importDecryptionKeyPem).mockResolvedValue(KEY);
+  vi.mocked(crypto.recipientKeyIdFromPem).mockResolvedValue(KEY_ID);
   vi.mocked(crypto.decryptEnvelope).mockResolvedValue(PLAINTEXT);
 });
 afterEach(cleanup);
@@ -122,7 +125,8 @@ describe("ItemDetail decryption", () => {
     mount(summary("retain_request"));
     await decryptLocally();
     expect(crypto.importDecryptionKeyPem).toHaveBeenCalledWith("PEM");
-    expect(crypto.decryptEnvelope).toHaveBeenCalledWith(expect.anything(), KEY);
+    expect(crypto.recipientKeyIdFromPem).toHaveBeenCalledWith("PEM");
+    expect(crypto.decryptEnvelope).toHaveBeenCalledWith(expect.anything(), KEY, KEY_ID);
     expect(screen.getByTestId("payload").textContent).toContain("secret");
   });
 

@@ -1,6 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, fetchItem, type AdminSession } from "../lib/api";
-import { DecryptError, importDecryptionKeyPem } from "../lib/quarantineCrypto";
+import {
+  DecryptError,
+  importDecryptionKeyPem,
+  recipientKeyIdFromPem,
+} from "../lib/quarantineCrypto";
 import type {
   DecryptedQuarantineObject,
   QuarantineItemResponse,
@@ -48,13 +52,19 @@ interface Props {
   readonly onUnauthorized: () => void;
   readonly onAction: (message: string) => void;
   readonly onClose: () => void;
-  // The imported local key is shared with bulk review; it stays non-extractable.
-  readonly localKey?: CryptoKey | null;
-  readonly onKeyImported?: (key: CryptoKey) => void;
+  // The imported local key is kept for the session; it stays non-extractable.
+  readonly localKey?: ImportedKey | null;
+  readonly onKeyImported?: (imported: ImportedKey) => void;
   readonly onAddReviewToken?: (token: string) => void;
 }
 
 type DecryptPath = "local key" | "review agent";
+
+export interface ImportedKey {
+  readonly key: CryptoKey;
+  // Recipient key id of the imported key; selects its wrap in version 2 envelopes.
+  readonly keyId: string;
+}
 
 export function ItemDetail({
   item,
@@ -69,7 +79,8 @@ export function ItemDetail({
   const [detail, setDetail] = useState<QuarantineItemResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [keyPem, setKeyPem] = useState("");
-  const keyRef = useRef<CryptoKey | null>(localKey);
+  const keyRef = useRef<CryptoKey | null>(localKey?.key ?? null);
+  const keyIdRef = useRef<string | undefined>(localKey?.keyId);
   const [keyLoaded, setKeyLoaded] = useState(localKey !== null);
   const [decryptedWith, setDecryptedWith] = useState<DecryptPath | null>(null);
   const [useAgent, setUseAgent] = useState(false);
@@ -114,9 +125,12 @@ export function ItemDetail({
   const importKey = useCallback(async () => {
     setDecryptError(null);
     try {
-      keyRef.current = await importDecryptionKeyPem(keyPem);
+      const key = await importDecryptionKeyPem(keyPem);
+      const keyId = await recipientKeyIdFromPem(keyPem);
+      keyIdRef.current = keyId;
+      keyRef.current = key;
       setKeyLoaded(true);
-      onKeyImported?.(keyRef.current);
+      onKeyImported?.({ key, keyId });
       setKeyPem(""); // drop the PEM text immediately; the CryptoKey is non-extractable
     } catch (error) {
       setDecryptError(error instanceof DecryptError ? error.message : "key import failed");
@@ -133,6 +147,7 @@ export function ItemDetail({
         agentCredential,
         tokens,
         localKey: keyRef.current,
+        localKeyId: keyIdRef.current,
       });
       if (plaintext && generation === selectionGeneration.current) {
         setDecrypted(plaintext);
