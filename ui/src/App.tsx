@@ -81,6 +81,9 @@ export default function App() {
   const hostSessionEpoch = useRef(0);
   // Bumped on each tab change so responses for the previous tab are ignored.
   const queueGeneration = useRef(0);
+  // The active tab. Callbacks from an earlier render, such as a bulk action that
+  // finishes after a tab change, refresh this tab and not the one they captured.
+  const activeBucket = useRef<CapacityBucket>("write");
 
   useEffect(() => {
     if (!host.config) return;
@@ -111,12 +114,13 @@ export default function App() {
     const epoch = hostSessionEpoch.current;
     const generation = queueGeneration.current;
     const stale = () => generation !== queueGeneration.current || isStaleHostResult(tokens, epoch, hostSessionEpoch.current);
+    const active = activeBucket.current;
     setLoading(true);
     setError(null);
     try {
-      const others = BUCKETS.filter((other) => other !== bucket);
+      const others = BUCKETS.filter((other) => other !== active);
       const [queue, nextStats, ...otherQueues] = await Promise.all([
-        listQueue(tokens, QUEUE_PAGE_SIZE, 0, bucket),
+        listQueue(tokens, QUEUE_PAGE_SIZE, 0, active),
         fetchStats(tokens),
         ...others.map((other) => listQueue(tokens, 1, 0, other)),
       ]);
@@ -124,7 +128,7 @@ export default function App() {
       setItems(queue.items);
       setTotal(queue.total);
       setStats(nextStats);
-      const nextCounts: Partial<Record<CapacityBucket, number>> = { [bucket]: queue.total };
+      const nextCounts: Partial<Record<CapacityBucket, number>> = { [active]: queue.total };
       others.forEach((other, index) => {
         nextCounts[other] = otherQueues[index]?.total;
       });
@@ -199,6 +203,7 @@ export default function App() {
   const selectBucket = (next: CapacityBucket) => {
     if (next === bucket) return;
     queueGeneration.current += 1;
+    activeBucket.current = next;
     setLoadingMore(false);
     setSelected(null);
     setBulkSelected(new Set());

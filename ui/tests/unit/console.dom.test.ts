@@ -12,6 +12,7 @@ import type {
 vi.mock("../../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/api")>()),
   listQueue: vi.fn(),
+  rejectItem: vi.fn(),
   fetchStats: vi.fn(),
   fetchItem: vi.fn(),
   runCleanup: vi.fn(),
@@ -349,6 +350,29 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByTestId("row-q_w2")).toBeNull());
     expect(screen.queryByTestId("row-q_w3")).toBeNull();
     expect(screen.getByTestId("row-q_r1")).toBeTruthy();
+  });
+
+  it("refreshes the active tab when a bulk action ends after a tab change", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    const reject = deferred<unknown>();
+    vi.mocked(api.rejectItem).mockReturnValue(reject.promise as ReturnType<typeof api.rejectItem>);
+    const read = queue([item("q_r1", { kind: "recalled_memory", reason: "recalled_suspicious_memory" })]);
+    vi.mocked(api.listQueue).mockImplementation((_tokens, limit, _offset, bucket) => {
+      if (limit === 1) return Promise.resolve(queue([]));
+      return Promise.resolve(bucket === "read" ? read : queue([item("q_w1")]));
+    });
+    render(createElement(App));
+    fireEvent.click(await screen.findByLabelText("select q_w1 for bulk review"));
+    fireEvent.click(screen.getByTestId("bulk-reject"));
+    fireEvent.click(screen.getByTestId("bulk-confirm"));
+    fireEvent.click(screen.getByTestId("tab-read"));
+    expect(await screen.findByTestId("row-q_r1")).toBeTruthy();
+    vi.mocked(api.listQueue).mockClear();
+    reject.resolve({});
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "read"));
+    expect(api.listQueue).not.toHaveBeenCalledWith(TOKENS, 100, 0, "write");
+    expect(screen.getByTestId("row-q_r1")).toBeTruthy();
+    expect(screen.queryByTestId("row-q_w1")).toBeNull();
   });
 
   it("expires a host session on a 401 while loading more", async () => {
