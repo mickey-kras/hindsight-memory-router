@@ -376,13 +376,23 @@ def _prepare_event(
 
 
 def _admit_event(event: str, fields: dict[str, Any]) -> bool:
-    if event not in THROTTLED_EVENTS:
+    key: _ThrottleKey
+    if event == "request_rejected" and "principal" not in fields:
+        # Authenticated rejections keep one line each; anonymous callers cannot drive log volume.
+        key = (
+            event,
+            fields["route_class"],
+            str(fields.get("http_status", "")),
+            str(fields.get("error_code", "")),
+        )
+    elif event not in THROTTLED_EVENTS:
         return True
-    key: _ThrottleKey = (
-        event,
-        fields["route_class"],
-        safe_text(fields.get("error_kind", "unexpected"), fallback="unexpected", limit=32),
-    )
+    else:
+        key = (
+            event,
+            fields["route_class"],
+            safe_text(fields.get("error_kind", "unexpected"), fallback="unexpected", limit=32),
+        )
     if event == "quarantine_sweeper_failed" and "maintenance_phase" in fields:
         key = (*key, fields["maintenance_phase"])
     if event == "quarantine_capacity_rejected":

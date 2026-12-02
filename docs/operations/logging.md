@@ -21,7 +21,9 @@ When an exception causes an `unexpected` event, `exception_type` contains the bo
 Security audit failures use a fixed category in `reason` and can include an allowlisted `detector`.
 For a quarantine write failure, `error_kind` and `http_status` come from the error code.
 
-Each rejected HTTP request emits one unthrottled `request_rejected` event. Unhandled exceptions use `request_failed`.
+Each rejected request from an authenticated principal emits one unthrottled `request_rejected` event.
+For a request without a principal, the router throttles `request_rejected` by route class, HTTP status, and error identifier.
+Unhandled exceptions use `request_failed`.
 Both record the route class, HTTP status, and a fixed error identifier.
 For legacy text responses, the log uses a diagnostic identifier such as `denied_endpoint` or `internal_error`.
 The record includes an authenticated principal and a bank from trusted configuration when available.

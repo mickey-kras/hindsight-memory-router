@@ -116,7 +116,9 @@ def require_grant(
 
 
 def trusted_principal_bank(session: PrincipalSession, requested_bank: str | None) -> str | None:
-    return next((grant.bank for grant in session.grants if grant.bank == requested_bank), None)
+    # Return the caller's value, not the registry's, so logs never carry registry-derived data.
+    granted = any(grant.bank == requested_bank for grant in session.grants)
+    return requested_bank if granted else None
 
 
 _AUTHENTICATION_REQUIRED = {

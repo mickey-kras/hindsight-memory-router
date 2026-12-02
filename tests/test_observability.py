@@ -719,7 +719,8 @@ async def test_version_refresh_timeout_is_cached_and_logged(
     assert response.status_code == 504
     assert cached.status_code == 504
     outcomes = [vars(record) for record in caplog.records if record.msg == "request_rejected"]
-    assert [entry["error_code"] for entry in outcomes] == ["hindsight_timeout"] * 2
+    # Anonymous rejections are throttled per route, status and error code.
+    assert [entry["error_code"] for entry in outcomes] == ["hindsight_timeout"]
     assert any(
         record.msg == "hindsight_request_failed" and record.error_kind == "timeout"  # type: ignore[attr-defined]
         for record in caplog.records
@@ -1086,6 +1087,28 @@ def test_error_fingerprint_site_branch_and_invalid_fingerprint_drop(
         error_fingerprint="site:invalid",
     )
     assert not hasattr(caplog.records[-1], "error_fingerprint")
+
+
+def test_request_rejected_throttles_only_anonymous_callers(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import memory_router.logging as logging_module
+
+    logger = logging.getLogger("memory_router.test")
+    fields = {"route_class": "memory", "http_status": 401, "error_code": "unauthorized"}
+    for _ in range(3):
+        log_event(logger, "warning", "request_rejected", **fields)
+        log_event(logger, "warning", "request_rejected", principal="agent-reader", **fields)
+    key = ("request_rejected", "memory", "401", "unauthorized")
+    logging_module._last_emitted[key] -= LOG_THROTTLE_INTERVAL_SECONDS + 1
+    log_event(logger, "warning", "request_rejected", **fields)
+
+    records = [vars(record) for record in caplog.records if record.msg == "request_rejected"]
+    anonymous = [record for record in records if "principal" not in record]
+    assert len([record for record in records if record.get("principal") == "agent-reader"]) == 3
+    assert len(anonymous) == 2
+    assert "suppressed" not in anonymous[0]
+    assert anonymous[1]["suppressed"] == 2
 
 
 def test_error_fingerprint_is_computed_only_after_throttle(
