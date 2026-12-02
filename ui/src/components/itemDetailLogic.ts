@@ -206,6 +206,8 @@ export interface DecryptOptions {
   readonly agentCredential: string;
   readonly tokens: AdminSession;
   readonly localKey: CryptoKey | null;
+  // Recipient key id of localKey; selects its wrap in a multi-recipient envelope.
+  readonly localKeyId?: string;
 }
 
 // Returns null when no local key is loaded yet; nothing to decrypt with.
@@ -220,5 +222,5 @@ export async function decryptItem(
     return decryptWithReviewAgent(detail.encrypted, options.agentCredential);
   }
   if (!options.localKey) return null;
-  return decryptEnvelope(detail.encrypted, options.localKey);
+  return decryptEnvelope(detail.encrypted, options.localKey, options.localKeyId);
 }

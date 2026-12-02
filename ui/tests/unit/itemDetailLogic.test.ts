@@ -173,9 +173,9 @@ describe("decryptItem", () => {
     vi.mocked(decryptEnvelope).mockResolvedValue(plaintext);
     const detail = detailWith();
     await expect(logic.decryptItem(detail, {
-      useAgent: false, agentCredential: "", tokens: TOKENS, localKey: key,
+      useAgent: false, agentCredential: "", tokens: TOKENS, localKey: key, localKeyId: "kid",
     })).resolves.toBe(plaintext);
-    expect(decryptEnvelope).toHaveBeenCalledWith(detail.encrypted, key);
+    expect(decryptEnvelope).toHaveBeenCalledWith(detail.encrypted, key, "kid");
   });
 
   it("returns null without a local key", async () => {

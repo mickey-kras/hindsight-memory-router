@@ -24,11 +24,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .envelope import KEY_WRAP_TOKEN_RE
 from .key_wrap import (
+    ADDITIONAL_PUBLIC_KEYS_SETTING,
     DEFAULT_SIDECAR_NAME,
     DEFAULT_SIDECAR_TIMEOUT_MS,
     DEFAULT_SIDECAR_WRAPPED_KEY_BYTES,
     MAX_SIDECAR_TIMEOUT_MS,
     assert_sidecar_url,
+    decode_recipient_public_keys,
+    split_public_key_list,
 )
 from .logging import log_event
 from .logging_contract import WRITER_ID_PATTERN
@@ -173,6 +176,9 @@ class RouterSettings(BaseSettings):
         repr=False,
     )
     quarantine_public_key: str = Field("", validation_alias="QUARANTINE_PUBLIC_KEY")
+    quarantine_additional_public_keys: str = Field(
+        "", validation_alias=ADDITIONAL_PUBLIC_KEYS_SETTING
+    )
     quarantine_max_item_bytes: PositiveInt = Field(
         1_048_576, validation_alias="QUARANTINE_MAX_ITEM_BYTES"
     )
@@ -338,7 +344,16 @@ class RouterSettings(BaseSettings):
         injected = next((name for name, value in sidecar_overrides.items() if value), None)
         if injected:
             raise ValueError(f"{injected} requires QUARANTINE_WRAP_PROVIDER=https-sidecar")
+        additional = additional_public_keys(self)
+        if additional:
+            # Fail closed at startup: every recipient must parse, be RSA >= 2048 and distinct.
+            decode_recipient_public_keys(self.quarantine_public_key, additional)
         return self
+
+
+def additional_public_keys(settings: RouterSettings) -> tuple[str, ...]:
+    """Additional rsa-oaep recipients; empty keeps today's single-key envelopes."""
+    return split_public_key_list(settings.quarantine_additional_public_keys)
 
 
 def _validate_sidecar_settings(settings: RouterSettings) -> None:
@@ -350,6 +365,10 @@ def _validate_sidecar_settings(settings: RouterSettings) -> None:
         assert_sidecar_url(settings.quarantine_wrap_sidecar_url)
     except RuntimeError as exc:
         raise ValueError(str(exc)) from None
+    if settings.quarantine_additional_public_keys.strip():
+        raise ValueError(
+            f"{ADDITIONAL_PUBLIC_KEYS_SETTING} requires QUARANTINE_WRAP_PROVIDER=rsa-oaep"
+        )
     if not KEY_WRAP_TOKEN_RE.fullmatch(settings.quarantine_wrap_sidecar_name):
         raise ValueError("QUARANTINE_WRAP_SIDECAR_NAME must match [A-Za-z0-9._-]{1,64}")
 
