@@ -2003,7 +2003,7 @@
         }
       },
       "AdminUnauthorized": {
-        "description": "The admin token is missing or not valid. In hardware-key mode, the router returns hardware_key_session_required when the console session is missing or has expired. The router returns the same error for admin and principal tokens in that mode. A failed security key confirmation returns hardware_key_assertion_invalid or hardware_key_challenge_invalid.",
+        "description": "The admin token is missing or not valid. In hardware-key mode, the router returns hardware_key_session_required when the console session is missing or not valid. The router returns the same error for admin and principal tokens in that mode. A failed security key confirmation returns hardware_key_assertion_invalid or hardware_key_challenge_invalid.",
         "content": {
           "application/json": {
             "schema": {
