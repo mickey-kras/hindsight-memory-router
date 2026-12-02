@@ -14,6 +14,7 @@ from .db import Tx
 from .dedupe import request_family_identity, security_event_identity
 from .envelope import (
     _create_prepared_provider_envelope,
+    _create_prepared_recipient_envelope,
     _estimate_prepared_envelope_size,
     _prepare_decrypted,
     _PreparedDecrypted,
@@ -195,11 +196,13 @@ class QuarantineStore:
 
     def _assert_item_size(self, input_: dict[str, Any], quarantine_id: str) -> _PreparedDecrypted:
         prepared = _prepare_decrypted(self._decrypted(input_, quarantine_id))
+        recipient_provider = self._recipient_provider()
         encrypted_bytes = _estimate_prepared_envelope_size(
             prepared,
             self.wrap_provider.wrapped_key_bytes,
             key_wrap=self.wrap_provider.key_wrap,
             provider=provider_envelope_metadata(self.wrap_provider.envelope_provider()),
+            recipients=recipient_provider.recipients if recipient_provider else (),
         )
         if encrypted_bytes > self.limits.max_item_bytes:
             raise HttpError(
@@ -216,10 +219,18 @@ class QuarantineStore:
         *,
         prepared: _PreparedDecrypted | None = None,
     ) -> dict[str, Any]:
-        return await _create_prepared_provider_envelope(
-            prepared or _prepare_decrypted(self._decrypted(input_, quarantine_id)),
-            self.wrap_provider,
-        )
+        prepared = prepared or _prepare_decrypted(self._decrypted(input_, quarantine_id))
+        recipients = self._recipient_provider()
+        if recipients is not None:
+            return await _create_prepared_recipient_envelope(prepared, recipients.wrap_recipients)
+        return await _create_prepared_provider_envelope(prepared, self.wrap_provider)
+
+    def _recipient_provider(self) -> RsaOaepWrapProvider | None:
+        # Only the native RSA-OAEP provider with additional recipients writes v2 envelopes.
+        provider = self.wrap_provider
+        if isinstance(provider, RsaOaepWrapProvider) and provider.recipients:
+            return provider
+        return None
 
     def _build_item(
         self, input_: dict[str, Any], quarantine_id: str, encrypted: dict[str, Any]

@@ -52,6 +52,39 @@ describe("local review agent", () => {
     await expect(decryptWithReviewAgent(envelope, "s".repeat(32))).rejects.toThrow("unavailable");
   });
 
+  it("explains when the agent's key is not a recipient of the item", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ error: "review_key_not_recipient" }), { status: 422 },
+    )));
+    await expect(decryptWithReviewAgent(envelope, "s".repeat(32))).rejects.toThrow(
+      "not a recipient",
+    );
+    for (const body of [JSON.stringify({ error: "review_decrypt_failed" }), "not json"]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status: 422 })));
+      await expect(decryptWithReviewAgent(envelope, "s".repeat(32))).rejects.toThrow("rejected");
+    }
+  });
+
+  it("forwards multi-recipient envelopes and verifies the agent's object", async () => {
+    const multi = JSON.parse(
+      readFileSync(new URL("q_multi_0123456789abcdef.envelope.json", fixtures), "utf8"),
+    ) as EncryptedQuarantineEnvelope;
+    const multiDecrypted: DecryptedQuarantineObject = {
+      quarantine_id: "q_multi_0123456789abcdef",
+      created_at: "2026-12-01T09:00:00.000000+00:00",
+      reason: "suspicious_content",
+      writer_id: "main",
+      payload: { action: "retain", items: [{ content: "multi-recipient evidence" }] },
+    };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(
+      JSON.stringify({ decrypted: multiDecrypted }), { status: 200 },
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await decryptWithReviewAgent(multi, "s".repeat(32))).toEqual(multiDecrypted);
+    const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(options.body as string)).toEqual({ envelope: multi });
+  });
+
   it("rejects incorrect digest, metadata or response shape", async () => {
     for (const value of [
       { ...decrypted, payload: { altered: true } },

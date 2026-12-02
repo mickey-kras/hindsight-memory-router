@@ -1,6 +1,10 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, fetchItem, type AdminSession } from "../lib/api";
-import { DecryptError, importDecryptionKeyPem } from "../lib/quarantineCrypto";
+import {
+  DecryptError,
+  importDecryptionKeyPem,
+  recipientKeyIdFromPem,
+} from "../lib/quarantineCrypto";
 import type {
   DecryptedQuarantineObject,
   QuarantineItemResponse,
@@ -39,6 +43,7 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
   const [loadError, setLoadError] = useState<string | null>(null);
   const [keyPem, setKeyPem] = useState("");
   const keyRef = useRef<CryptoKey | null>(null);
+  const keyIdRef = useRef<string | undefined>(undefined);
   const [keyLoaded, setKeyLoaded] = useState(false);
   const [useAgent, setUseAgent] = useState(false);
   const [agentCredential, setAgentCredential] = useState("");
@@ -82,7 +87,9 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
   const importKey = useCallback(async () => {
     setDecryptError(null);
     try {
-      keyRef.current = await importDecryptionKeyPem(keyPem);
+      const key = await importDecryptionKeyPem(keyPem);
+      keyIdRef.current = await recipientKeyIdFromPem(keyPem);
+      keyRef.current = key;
       setKeyLoaded(true);
       setKeyPem(""); // drop the PEM text immediately; the CryptoKey is non-extractable
     } catch (error) {
@@ -100,6 +107,7 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
         agentCredential,
         tokens,
         localKey: keyRef.current,
+        localKeyId: keyIdRef.current,
       });
       if (plaintext && generation === selectionGeneration.current) setDecrypted(plaintext);
     } catch (error) {
