@@ -3,40 +3,31 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
-from . import metrics
 from .canonical import canonical_json, sha256_hex
+from .capacity import (
+    _BUCKET_SQL,
+    _CAPACITY_TOTALS_SQL,
+    SECURITY_EVENT_IDENTITY_LIMIT,
+    Capacity,
+    CapacityBucket,
+    capacity_bucket,
+    capacity_error,
+    capacity_usage,
+    principal_limit,
+    scoped_pending_count,
+)
 from .db import Database, Tx
 from .errors import HttpError
-from .logging import log_event
-from .observability import current_request_id
 from .timestamps import parse_iso
 
 logger = logging.getLogger(__name__)
-SECURITY_EVENT_IDENTITY_LIMIT = 64
 # Bound both bind count (400) and OR depth below SQLite's conservative limits.
 MEMORY_REVIEW_BATCH_SIZE = 200
 type MemoryIdentity = tuple[str, str]
-type CapacityScope = Literal["pending", "bytes", "security-event", "writer", "bank"]
-
-_GLOBAL_CAPACITY_ERROR = ("quarantine_capacity_exceeded", "quarantine capacity is exhausted")
-_CAPACITY_ERRORS: dict[CapacityScope, tuple[str, str]] = {
-    "pending": _GLOBAL_CAPACITY_ERROR,
-    "bytes": _GLOBAL_CAPACITY_ERROR,
-    "security-event": (
-        "quarantine_security_event_capacity_exceeded",
-        "security event identity capacity is exhausted",
-    ),
-    "writer": (
-        "quarantine_writer_capacity_exceeded",
-        "writer quarantine capacity is exhausted",
-    ),
-    "bank": ("quarantine_bank_capacity_exceeded", "bank quarantine capacity is exhausted"),
-}
-
 PENDING = "pending"
 POSTPONED = "postponed"
 REVIEW_IN_PROGRESS = "review_in_progress"
@@ -109,29 +100,6 @@ _SUMMARY_COLUMNS = (
     "bank_id",
     "audit_summary",
 )
-_PENDING_SCOPE_PREFIX = (
-    "SELECT COUNT(*) count FROM quarantine_items "
-    "WHERE status IN ('pending','postponed') "
-    "AND (expires_at IS NULL OR expires_at>?) AND "
-)
-_CAPACITY_TOTALS_SQL = """SELECT
-    (SELECT COUNT(*) FROM quarantine_items
-     WHERE status IN ('pending','postponed')
-     AND (expires_at IS NULL OR expires_at>?)) pending_count,
-    (SELECT COALESCE(SUM(encrypted_bytes),0) FROM quarantine_items
-     WHERE encrypted_bytes<>0
-     AND NOT(status IN ('pending','postponed')
-             AND expires_at IS NOT NULL AND expires_at<=?)) encrypted_bytes,
-    (SELECT COUNT(*) FROM quarantine_items
-     WHERE kind='security_event') security_event_count"""
-
-
-@dataclass(slots=True)
-class Capacity:
-    max_pending_items: int
-    max_pending_items_per_writer: int
-    max_encrypted_bytes: int
-    max_pending_items_per_bank: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +147,7 @@ class QueueFilter:
     principal_id: str | None = None
     kind: str | None = None
     status: str | None = None
+    bucket: CapacityBucket | None = None
 
     def active(self) -> bool:
         return any(
@@ -190,6 +159,7 @@ class QueueFilter:
                 self.principal_id,
                 self.kind,
                 self.status,
+                self.bucket,
             )
         )
 
@@ -200,10 +170,12 @@ class QueueFilter:
             principal_id=self.principal_id,
             kind=self.kind,
             status=self.status,
+            bucket=self.bucket,
         )
 
 
-QUEUE_FILTER_PARAMS = ("bank_id", "writer_id", "principal_id", "kind", "status")
+QUEUE_FILTER_PARAMS = ("bank_id", "writer_id", "principal_id", "kind", "status", "bucket")
+QUEUE_BUCKETS: frozenset[CapacityBucket] = frozenset({"write", "read", "security"})
 QUEUE_KINDS = frozenset(
     {"retain_request", "recall_request", "recalled_memory", "security_event", "blocked_content"}
 )
@@ -231,12 +203,16 @@ def parse_queue_filter(params: Any) -> QueueFilter:
         raise HttpError(400, "invalid_query", "kind is invalid")
     if values.get("status") is not None and values["status"] not in QUEUE_STATUSES:
         raise HttpError(400, "invalid_query", "status is invalid")
+    bucket = values.get("bucket")
+    if bucket is not None and bucket not in QUEUE_BUCKETS:
+        raise HttpError(400, "invalid_query", "bucket is invalid")
     return QueueFilter(
         bank_id=values.get("bank_id"),
         writer_id=values.get("writer_id"),
         principal_id=values.get("principal_id"),
         kind=values.get("kind"),
         status=values.get("status"),
+        bucket=bucket,
     )
 
 
@@ -265,6 +241,8 @@ def _filter_clause(filter_: QueueFilter) -> tuple[str, list[Any]]:
     if filter_.status is not None:
         conditions.append("status=?")
         params.append(filter_.status)
+    if filter_.bucket is not None:
+        conditions.append(f"({_BUCKET_SQL[filter_.bucket]})")
     if conditions:
         clause = " AND " + " AND ".join(conditions)
     return clause, params
@@ -407,6 +385,9 @@ class QuarantineRepository:
         return {key: int(row.get(key) or 0) for key in STAT_KEYS if key != "event_count"} | {
             "event_count": int(events.get("event_count") or 0)
         }
+
+    async def capacity_usage(self, at: str, capacity: Capacity) -> dict[str, Any]:
+        return await capacity_usage(self.db, at, capacity)
 
     async def bank_stats(
         self, at: str, bank_ids: tuple[str, ...] | None = None
@@ -651,15 +632,20 @@ class QuarantineRepository:
         capacity: Capacity,
         at: str,
     ) -> None:
+        bucket = capacity_bucket(item["kind"], item["reason"])
         totals = (
             await tx.fetchone(
-                _CAPACITY_TOTALS_SQL,
+                _CAPACITY_TOTALS_SQL[bucket],
                 (at, at),
             )
             or {}
         )
         self._assert_security_event_capacity(item, existing, totals)
         existing_live = existing if existing and not _expired(existing, at) else None
+        if existing_live and capacity_bucket(existing_live["kind"], existing_live["reason"]) != (
+            bucket
+        ):
+            existing_live = None  # the existing row is counted in another bucket
         existing_pending = _is_pending(existing_live)
         next_pending = int(totals.get("pending_count") or 0) - int(existing_pending) + 1
         existing_bytes = int(existing_live.get("encrypted_bytes") or 0) if existing_live else 0
@@ -668,17 +654,18 @@ class QuarantineRepository:
         )
         next_bytes = int(totals.get("encrypted_bytes") or 0) - existing_bytes + item_bytes
         if next_pending > capacity.max_pending_items:
-            raise _capacity_error(item, "pending", next_pending, capacity.max_pending_items)
+            raise capacity_error(item, "pending", next_pending, capacity.max_pending_items)
         if next_bytes > capacity.max_encrypted_bytes:
-            raise _capacity_error(item, "bytes", next_bytes, capacity.max_encrypted_bytes)
+            raise capacity_error(item, "bytes", next_bytes, capacity.max_encrypted_bytes)
         await self._assert_bank_capacity(tx, item, capacity, at)
-        if capacity.max_pending_items_per_writer <= 0:
+        scope, limit = principal_limit(item, capacity)
+        if scope is None or limit <= 0:
             return
-        scoped = await _scoped_pending_count(tx, item, at)
+        scoped = await scoped_pending_count(tx, item, at)
         if existing_pending and existing_live and _same_scope(item, existing_live):
             scoped -= 1
-        if scoped + 1 > capacity.max_pending_items_per_writer:
-            raise _capacity_error(item, "writer", scoped + 1, capacity.max_pending_items_per_writer)
+        if scoped + 1 > limit:
+            raise capacity_error(item, scope, scoped + 1, limit)
 
     @staticmethod
     def _assert_security_event_capacity(
@@ -690,7 +677,7 @@ class QuarantineRepository:
             and existing is None
             and count >= SECURITY_EVENT_IDENTITY_LIMIT
         ):
-            raise _capacity_error(item, "security-event", count + 1, SECURITY_EVENT_IDENTITY_LIMIT)
+            raise capacity_error(item, "security-event", count + 1, SECURITY_EVENT_IDENTITY_LIMIT)
 
     @staticmethod
     async def _assert_bank_capacity(
@@ -704,57 +691,26 @@ class QuarantineRepository:
         banks = set(item.get("review_banks") or [])
         if item.get("bank_id") is not None:
             banks.add(item["bank_id"])
+        bucket = _BUCKET_SQL[capacity_bucket(item["kind"], item["reason"])]
         for bank_id in sorted(banks):
             row = await tx.fetchone(
-                "SELECT COUNT(*) count FROM quarantine_items "
+                "SELECT COUNT(*) count FROM quarantine_items "  # nosec B608  # noqa: S608
                 "WHERE status IN ('pending','postponed') "
                 "AND (expires_at IS NULL OR expires_at>?) "
                 "AND (bank_id=? OR EXISTS (SELECT 1 FROM quarantine_review_banks b "
                 "WHERE b.quarantine_id=quarantine_items.quarantine_id AND b.bank_id=?)) "
-                "AND quarantine_id<>?",
+                f"AND {bucket} AND quarantine_id<>?",
                 (at, bank_id, bank_id, item["quarantine_id"]),
             )
             bank_pending = int((row or {}).get("count") or 0)
             if bank_pending + 1 > capacity.max_pending_items_per_bank:
-                raise _capacity_error(
+                raise capacity_error(
                     item,
                     "bank",
                     bank_pending + 1,
                     capacity.max_pending_items_per_bank,
                     bank=bank_id,
                 )
-
-
-def _capacity_error(
-    item: Mapping[str, object],
-    scope: CapacityScope,
-    requested: int,
-    limit: int,
-    *,
-    bank: str | None = None,
-) -> HttpError:
-    metrics.record_admission_capacity_rejection(scope)
-    log_event(
-        logger,
-        "warning",
-        "quarantine_capacity_rejected",
-        request_id=current_request_id(),
-        operation="quarantine_admission",
-        error_kind="capacity",
-        http_status=507,
-        outcome="failed",
-        writer_id=(
-            "unknown-writer"
-            if item["reason"] in {"unknown_writer", "openclaw_unknown_writer"}
-            else item.get("writer_id")
-        ),
-        bank=bank if bank is not None else item.get("bank_id"),
-        reason=f"quarantine-{scope}-capacity",
-        capacity_requested=requested,
-        capacity_limit=limit,
-    )
-    code, message = _CAPACITY_ERRORS[scope]
-    return HttpError(507, code, message)
 
 
 async def _find_request(
@@ -814,22 +770,6 @@ def _same_evidence(
 
 def _is_pending(item: dict[str, Any] | None) -> bool:
     return bool(item and item.get("status") in REVIEWABLE_STATUSES)
-
-
-async def _scoped_pending_count(tx: Tx, item: dict[str, Any], at: str) -> int:
-    if item.get("reason") == "unknown_writer":
-        row = await tx.fetchone(_PENDING_SCOPE_PREFIX + "reason='unknown_writer'", (at,))
-    elif item.get("writer_id") is not None:
-        row = await tx.fetchone(
-            _PENDING_SCOPE_PREFIX + "reason <> 'unknown_writer' AND writer_id=?",
-            (at, item["writer_id"]),
-        )
-    else:
-        row = await tx.fetchone(
-            _PENDING_SCOPE_PREFIX + "reason <> 'unknown_writer' AND writer_id IS NULL AND kind=?",
-            (at, item["kind"]),
-        )
-    return int((row or {}).get("count") or 0)
 
 
 def _params(item: dict[str, Any], envelope: str) -> tuple[Any, ...]:

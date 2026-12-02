@@ -615,10 +615,10 @@ async def test_repeated_blocked_aggregate_keeps_one_pending_review_item(
     router, _, _, _ = policy(FakeHindsight(results))
     repository = QuarantineRepository(await create_database(f"sqlite:{tmp_path / 'repeat.db'}"))
     router.repository = repository
-    limits = QuarantineLimits()
+    limits = QuarantineLimits(max_pending_items=60)
     router.store = QuarantineStore(rsa_keypair()[0], repository, limits, InMemoryRateLimiter())
-    # More repeats than the writer write rate and the writer pending capacity permit.
-    repeats = max(limits.rate_limit_max, limits.max_pending_items_per_writer) + 5
+    # More repeats than the writer rate and the principal's read capacity permit.
+    repeats = max(limits.rate_limit_max, router.store.capacity.max_pending_reads_per_principal) + 5
     try:
         for _ in range(repeats):
             assert await router.recall("main", {"query": "ordinary"}) == {

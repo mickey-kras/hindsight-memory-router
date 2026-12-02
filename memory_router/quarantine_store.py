@@ -9,6 +9,7 @@ from typing import Any, cast
 
 from .audit_summary import security_audit_summary
 from .canonical import canonical_json, sha256_hex
+from .capacity import Capacity
 from .db import Tx
 from .dedupe import request_family_identity, security_event_identity
 from .envelope import (
@@ -27,7 +28,6 @@ from .repository import (
     REVIEWABLE_STATUSES,
     AdmissionEvidence,
     AdmissionSnapshot,
-    Capacity,
     QuarantineRepository,
 )
 from .timestamps import iso_format, parse_iso
@@ -47,7 +47,8 @@ def _deduped_id(prefix: str, key: str) -> str:
 class QuarantineLimits:
     max_item_bytes: int = 1_048_576
     max_pending_items: int = 1_000
-    max_pending_items_per_writer: int = 50
+    # None splits max_pending_items across retain_principals; 0 disables the writer limit.
+    max_pending_items_per_writer: int | None = None
     max_pending_items_per_bank: int = 0
     max_encrypted_bytes: int = 104_857_600
     rate_limit_max: int = 30
@@ -56,6 +57,8 @@ class QuarantineLimits:
     distinct_family_limit_max: int = 10
     requarantine_ops_max: int = 1_000
     item_ttl_days: int = 0
+    retain_principals: int = 1
+    read_principals: int = 1
 
 
 class QuarantineStore:
@@ -79,6 +82,10 @@ class QuarantineStore:
             _effective_writer_limit(limits),
             limits.max_encrypted_bytes,
             limits.max_pending_items_per_bank,
+            max_pending_reads_per_principal=_bounded_share(
+                limits, max(1, limits.max_pending_items // max(1, limits.read_principals))
+            ),
+            unknown_writer_reserve=unknown_writer_reserve(limits),
         )
 
     async def put(self, input_: dict[str, Any]) -> dict[str, str]:
@@ -358,11 +365,28 @@ def _anonymous_auth_failure(input_: dict[str, Any]) -> bool:
     )
 
 
+UNKNOWN_WRITER_RESERVE = 10
+
+
+def unknown_writer_reserve(limits: QuarantineLimits) -> int:
+    """Pending slots for unregistered writers, taken off the top of an automatic split."""
+    if limits.max_pending_items_per_writer is not None:
+        return 0
+    return min(UNKNOWN_WRITER_RESERVE, limits.max_pending_items // 10)
+
+
 def _effective_writer_limit(limits: QuarantineLimits) -> int:
+    if limits.max_pending_items_per_writer is None:
+        shared = limits.max_pending_items - unknown_writer_reserve(limits)
+        return _bounded_share(limits, max(1, shared // max(1, limits.retain_principals)))
     if limits.max_pending_items_per_writer <= 0:
         return 0
+    return _bounded_share(limits, limits.max_pending_items_per_writer)
+
+
+def _bounded_share(limits: QuarantineLimits, requested: int) -> int:
     return min(
-        limits.max_pending_items_per_writer,
+        requested,
         max(0, limits.max_pending_items - 1),
         max(0, (limits.max_encrypted_bytes - 1) // limits.max_item_bytes),
     )

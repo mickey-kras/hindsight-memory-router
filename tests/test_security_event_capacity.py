@@ -102,13 +102,12 @@ async def test_event_refresh_keeps_exact_principal_and_bank_scopes(
     with pytest.raises(HttpError) as full:
         await store.put(event("another", writer="carol"))
     assert full.value.code == "quarantine_bank_capacity_exceeded"
-    with pytest.raises(HttpError) as writer_full:
-        await store.put(event("another", bank="beta"))
-    assert writer_full.value.code == "quarantine_writer_capacity_exceeded"
+    # Security events have their own identity limit, never the writer's cap.
+    await store.put(event("another", bank="beta"))
 
 
 @pytest.mark.asyncio
-async def test_anonymous_auth_exemption_does_not_apply_to_attributed_events(
+async def test_security_events_never_consume_writer_capacity(
     repository: QuarantineRepository,
 ) -> None:
     store = make_store(repository, max_pending_items_per_writer=1)
@@ -116,12 +115,21 @@ async def test_anonymous_auth_exemption_does_not_apply_to_attributed_events(
     await auditor.persist("router")
     await auditor.persist("admin")
     await store.put({**event("one"), "reason": "auth_failed"})
-    with pytest.raises(HttpError) as attributed:
-        await store.put({**event("two"), "reason": "auth_failed"})
-    assert attributed.value.code == "quarantine_writer_capacity_exceeded"
-    with pytest.raises(HttpError) as anonymous:
-        await store.put(event("anonymous-denied", None, None))
-    assert anonymous.value.code == "quarantine_writer_capacity_exceeded"
+    await store.put({**event("two"), "reason": "auth_failed"})
+    await store.put(event("anonymous-denied", None, None))
+    retain = {
+        "timestamp": AT,
+        "kind": "retain_request",
+        "reason": "suspicious_content",
+        "writerId": "alice",
+        "bankId": "alpha",
+        "payload": {"body": "x"},
+    }
+    await store.put(retain)
+    with pytest.raises(HttpError) as writer_full:
+        await store.put({**retain, "payload": {"body": "y"}})
+    assert writer_full.value.code == "quarantine_writer_capacity_exceeded"
+    assert "blocked writes" in writer_full.value.message
 
 
 @pytest.mark.asyncio
