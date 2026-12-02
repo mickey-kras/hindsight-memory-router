@@ -11,6 +11,7 @@ import type {
   DecryptedQuarantineObject,
   QuarantineItemResponse,
   QuarantineItemSummary,
+  QuarantineKind,
   ReconcileAction,
 } from "../lib/types";
 
@@ -111,16 +112,34 @@ export function extractOrderedPayload(decrypted: DecryptedQuarantineObject | nul
     : null;
 }
 
-export function approveLabel(canFinalize: boolean, reviewOnly: boolean): string {
+export function approveLabel(canFinalize: boolean, kind: QuarantineKind): string {
   if (canFinalize) return "Finalize approval";
-  if (reviewOnly) return "Mark false positive";
-  return "Approve";
+  if (kind === "blocked_content") return "Report false positive";
+  if (kind === "recalled_memory") return "Keep memory";
+  return "Approve into memory";
 }
 
-export function rejectLabel(canFinalize: boolean, reviewOnly: boolean): string {
+export function rejectLabel(canFinalize: boolean, kind: QuarantineKind): string {
   if (canFinalize) return "Finalize rejection";
-  if (reviewOnly) return "Mark true positive";
-  return "Reject";
+  if (kind === "blocked_content") return "Confirm block";
+  if (kind === "recalled_memory") return "Invalidate memory";
+  if (kind === "retain_request") return "Reject";
+  return "Dismiss";
+}
+
+const KIND_EXPLANATION: Record<QuarantineKind, string> = {
+  retain_request:
+    "A write was held before it reached memory. Approve stores the exact decrypted content; Reject drops it.",
+  recalled_memory:
+    "A stored memory looked unsafe when it was recalled. Keep memory lets it be returned again; Invalidate memory marks it invalid in Hindsight.",
+  blocked_content:
+    "Content was blocked before it reached the caller. Reporting a false positive can permit this exact content on later calls with the same identity, operation, banks, sources, and policy. Neither decision changes source memories or repeats a provider operation.",
+  recall_request: "A read was blocked. Nothing is replayed; Dismiss closes the record.",
+  security_event: "Audit record only: nothing was stored or returned. Dismiss closes it.",
+};
+
+export function kindExplanation(kind: QuarantineKind): string {
+  return KIND_EXPLANATION[kind];
 }
 
 export function approveTitle(hasDecrypted: boolean, authorized: boolean): string {
@@ -129,20 +148,34 @@ export function approveTitle(hasDecrypted: boolean, authorized: boolean): string
   return "";
 }
 
+// Visible reason shown next to disabled actions; title attributes are not discoverable.
+export function actionHint(canApprove: boolean, hasDecrypted: boolean, authorized: boolean): string | null {
+  if (!authorized) return "Actions need a review token.";
+  if (canApprove && !hasDecrypted) return "Decrypt the item to enable approval.";
+  return null;
+}
+
 export function reviewTokenTitle(authorized: boolean): string {
   return authorized ? "" : "review token required";
 }
 
-export function confirmPrompt(pendingAction: OpenAction, reviewOnly: boolean): string {
+export function confirmPrompt(pendingAction: OpenAction, kind: QuarantineKind): string {
   if (pendingAction === "approve") {
-    return reviewOnly
-      ? "Mark this exact finding as false positive? Eligible approvals permit matching later calls until expiry or revocation. Older review items remain blocked. Other findings still block."
-      : "Approve into memory? The exact decrypted object is submitted for hash verification.";
+    if (kind === "blocked_content") {
+      return "Report this exact finding as a false positive? Eligible approvals permit matching later calls until expiry or revocation. Older review items remain blocked. Other findings still block.";
+    }
+    if (kind === "recalled_memory") {
+      return "Keep this memory? It can be recalled again. The exact decrypted object is submitted for hash verification.";
+    }
+    return "Approve into memory? The exact decrypted object is submitted for hash verification.";
   }
   if (pendingAction === "reject") {
-    return reviewOnly
-      ? "Mark this finding as true positive? Content stays blocked and source memories do not change."
-      : "Reject this item?";
+    if (kind === "blocked_content") {
+      return "Confirm the block? Content stays blocked and source memories do not change.";
+    }
+    if (kind === "recalled_memory") return "Invalidate this memory in Hindsight?";
+    if (kind === "retain_request") return "Reject this write? It is not stored.";
+    return "Dismiss this record?";
   }
   if (pendingAction === "confirmed_applied") {
     return "Confirm the side effect reached Hindsight? The original decision is finalized without re-calling Hindsight.";
@@ -152,7 +185,7 @@ export function confirmPrompt(pendingAction: OpenAction, reviewOnly: boolean): s
 
 export function confirmLabel(busy: boolean, pendingAction: OpenAction): string {
   if (busy) return "working...";
-  if (pendingAction === "approve" || pendingAction === "reject") return `Confirm ${pendingAction}`;
+  if (pendingAction === "approve" || pendingAction === "reject") return "Confirm";
   return "Confirm reconcile";
 }
 

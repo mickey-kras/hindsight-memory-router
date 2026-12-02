@@ -56,8 +56,8 @@ describe("completed checkpoint controls", () => {
 
   it("explains exact later-call approval without offering a memory action", () => {
     const html = render("blocked_content", { status: "pending" });
-    expect(html).toContain("Mark false positive");
-    expect(html).toContain("Mark true positive");
+    expect(html).toContain("Report false positive");
+    expect(html).toContain("Confirm block");
     expect(html).toContain("this exact content on later calls");
     expect(html).toMatch(/disabled=""[^>]*data-testid="approve-open"/);
     expect(html).not.toContain("Approve into memory");
@@ -79,7 +79,7 @@ describe("ItemDetail subcomponents", () => {
     renderToStaticMarkup(createElement(type, props));
   const buttons = {
     canReview: false, canApprove: false, canReject: false, canReconcile: false, canFinalize: false,
-    reviewOnly: false, supportsApproval: true, hasDecrypted: true, authorized: true, busy: false,
+    kind: "retain_request" as const, supportsApproval: true, hasDecrypted: true, authorized: true, busy: false,
     onOpenAction: noop, onRunAction: noop,
   };
 
@@ -90,7 +90,7 @@ describe("ItemDetail subcomponents", () => {
   it("shows the confirmation instead of buttons while an action is pending", () => {
     const out = html(ActionBar, { ...buttons, visible: true, canReview: true, pendingAction: "reject", onCancel: noop });
     expect(out).toContain('data-testid="confirm-bar"');
-    expect(out).toContain("Reject this item?");
+    expect(out).toContain("Reject this write?");
     expect(out).not.toContain('data-testid="postpone"');
   });
 
@@ -101,9 +101,20 @@ describe("ItemDetail subcomponents", () => {
   });
 
   it("omits approval for kinds without an approval path", () => {
-    const out = html(ActionButtons, { ...buttons, canReview: true, supportsApproval: false });
+    const out = html(ActionButtons, { ...buttons, canReview: true, supportsApproval: false, kind: "security_event" });
     expect(out).not.toContain('data-testid="approve-open"');
     expect(out).toContain('data-testid="reject-open"');
+    expect(out).toContain("Dismiss");
+  });
+
+  it("states visibly why actions are disabled", () => {
+    expect(html(ActionButtons, { ...buttons, canReview: true, hasDecrypted: false })).toContain(
+      "Decrypt the item to enable approval.",
+    );
+    expect(html(ActionButtons, { ...buttons, canReview: true, authorized: false })).toContain(
+      "Actions need a review token.",
+    );
+    expect(html(ActionButtons, { ...buttons, canReview: true })).not.toContain('data-testid="action-hint"');
   });
 
   it("disables review actions without a review token", () => {
@@ -120,7 +131,7 @@ describe("ItemDetail subcomponents", () => {
   });
 
   it("disables confirmation while busy", () => {
-    const out = html(ConfirmBar, { pendingAction: "approve", reviewOnly: false, busy: true, onConfirm: noop, onCancel: noop });
+    const out = html(ConfirmBar, { pendingAction: "approve", kind: "retain_request", busy: true, onConfirm: noop, onCancel: noop });
     expect(out).toContain("working...");
     expect(out).toMatch(/disabled=""[^>]*data-testid="confirm-action"/);
   });
@@ -182,15 +193,17 @@ describe("ItemDetail subcomponents", () => {
       postpone_count: 1, requarantine_count: 2,
     };
     const bare = html(ItemMetadata, { record: item, onClose: noop });
-    expect(bare).not.toContain("Writer");
+    expect(bare).toContain(">none<");
     expect(bare).not.toContain("Encrypted size");
     const full: QuarantineItemSummary = {
       ...item, writer_id: "w1", source: "openclaw", source_bank: "b1", source_memory_id: "m1",
       encrypted_bytes: 2048, expires_at: "2026-02-01T00:00:00Z",
     };
     const out = html(ItemMetadata, { record: full, onClose: noop });
-    for (const label of ["Writer", "Source", "Source bank", "Source memory", "Encrypted size", "Expires"]) {
+    for (const label of ["Writer", "Source", "Source bank", "Source memory", "Encrypted size"]) {
       expect(out).toContain(`>${label}<`);
     }
+    expect(out).toContain(">Expires <");
+    expect(out).toContain('dateTime="2026-02-01T00:00:00Z"');
   });
 });

@@ -107,6 +107,32 @@ export interface QuarantineBankStats {
   encrypted_bytes: number;
 }
 
+export type CapacityBucket = "write" | "read" | "security";
+
+export interface QuarantineBucketUsage {
+  bucket: CapacityBucket;
+  pending_items: number;
+  max_pending_items: number;
+}
+
+export interface QuarantinePrincipalUsage {
+  bucket: "write" | "read";
+  principal_id?: string;
+  unknown_writer?: true;
+  pending_items: number;
+  limit?: number;
+}
+
+export interface QuarantineCapacity {
+  buckets: QuarantineBucketUsage[];
+  max_pending_items_per_writer: number;
+  max_pending_reads_per_principal: number;
+  unknown_writer_reserve: number;
+  security_event_identities: number;
+  security_event_identity_limit: number;
+  principals: QuarantinePrincipalUsage[];
+}
+
 export interface QuarantineStats {
   total_items: number;
   pending_items: number;
@@ -118,6 +144,8 @@ export interface QuarantineStats {
   encrypted_bytes: number;
   event_count: number;
   banks: QuarantineBankStats[];
+  // Present for admin-token sessions only.
+  capacity?: QuarantineCapacity;
 }
 
 export type ReconcileAction = "confirmed_applied" | "confirmed_not_applied";

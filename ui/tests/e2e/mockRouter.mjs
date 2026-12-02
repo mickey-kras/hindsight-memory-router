@@ -42,6 +42,21 @@ function deepEqual(a, b) {
   return false;
 }
 
+// Mirrors memory_router/capacity.py capacity_bucket.
+const READ_REASONS = new Set([
+  "suspicious_query",
+  "recalled_suspicious_memory",
+  "recalled_suspicious_supplemental",
+  "recalled_suspicious_aggregate",
+  "openclaw_suspicious_provider_response",
+]);
+
+function bucketOf(record) {
+  if (record.kind === "retain_request") return "write";
+  if (record.kind === "recall_request" || record.kind === "recalled_memory") return "read";
+  return READ_REASONS.has(record.reason) ? "read" : "security";
+}
+
 export function startMockRouter(port = 8899) {
   const index = JSON.parse(readFileSync(path.join(FIXTURES, "index.json"), "utf8"));
   let items;
@@ -178,7 +193,9 @@ export function startMockRouter(port = 8899) {
     if (url.pathname === "/admin/quarantine/queue" && req.method === "GET") {
       const limit = Math.min(500, Number(url.searchParams.get("limit") ?? 100));
       const offset = Number(url.searchParams.get("offset") ?? 0);
+      const bucket = url.searchParams.get("bucket");
       const list = reviewable()
+        .filter((i) => bucket === null || bucketOf(i.record) === bucket)
         .sort((a, b) => a.record.created_at.localeCompare(b.record.created_at))
         .map((i) => i.record);
       return finish(200, { items: list.slice(offset, offset + limit), total: list.length });

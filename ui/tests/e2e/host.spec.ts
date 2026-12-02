@@ -23,6 +23,7 @@ async function host(page: Page, session = "operator") {
 }
 
 async function openItem(page: Page, phone: boolean, item = ITEM) {
+  await page.getByTestId(`tab-${item.startsWith("q_retain_") ? "write" : "read"}`).click();
   await page.getByTestId(`${phone ? "card" : "row"}-${item}`).click();
   await expect(page.getByTestId("postpone")).toBeVisible();
 }
@@ -121,7 +122,7 @@ test("token embed preserves session restoration and Disconnect", async ({ page }
 test("expiration during pagination clears the queue", async ({ page }) => {
   await page.request.post(`${MOCK}/__seed-more`);
   await host(page);
-  await expect(page.getByText("100 shown / 105 reviewable")).toBeVisible();
+  await expect(page.getByText("100 shown / 103 in this list")).toBeVisible();
   await page.context().clearCookies();
   await page.getByTestId("load-more").click();
   await expect(page.getByRole("alert")).toContainText("sign in through the host");

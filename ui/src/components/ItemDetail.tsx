@@ -5,12 +5,29 @@ import type {
   DecryptedQuarantineObject,
   QuarantineItemResponse,
   QuarantineItemSummary,
+  QuarantineKind,
 } from "../lib/types";
-import { formatBytes, formatTime, KIND_LABEL, REASON_STYLE, STATUS_STYLE } from "../lib/format";
-import { Banner } from "./Banner";
 import {
+  BUCKET_LABEL,
+  bucketOf,
+  formatBytes,
+  formatTime,
+  KIND_LABEL,
+  REASON_LABEL,
+  REASON_STYLE,
+  STATUS_LABEL,
+  STATUS_STYLE,
+  timeAgo,
+  writerLabel,
+} from "../lib/format";
+import { Banner } from "./Banner";
+import { CopyId } from "./QueueView";
+import { TokenPrompt } from "./TokenPrompt";
+import {
+  actionHint,
   approveLabel,
   approveTitle,
+  kindExplanation,
   confirmButtonClass,
   confirmLabel,
   confirmPrompt,
@@ -32,14 +49,30 @@ interface Props {
   readonly onUnauthorized: () => void;
   readonly onAction: (message: string) => void;
   readonly onClose: () => void;
+  // The imported local key is shared with bulk review; it stays non-extractable.
+  readonly localKey?: CryptoKey | null;
+  readonly onKeyImported?: (key: CryptoKey) => void;
+  readonly onAddReviewToken?: (token: string) => void;
 }
 
-export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: Props) {
+type DecryptPath = "local key" | "review agent";
+
+export function ItemDetail({
+  item,
+  tokens,
+  onAction,
+  onClose,
+  onUnauthorized,
+  localKey = null,
+  onKeyImported,
+  onAddReviewToken,
+}: Props) {
   const [detail, setDetail] = useState<QuarantineItemResponse | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [keyPem, setKeyPem] = useState("");
-  const keyRef = useRef<CryptoKey | null>(null);
-  const [keyLoaded, setKeyLoaded] = useState(false);
+  const keyRef = useRef<CryptoKey | null>(localKey);
+  const [keyLoaded, setKeyLoaded] = useState(localKey !== null);
+  const [decryptedWith, setDecryptedWith] = useState<DecryptPath | null>(null);
   const [useAgent, setUseAgent] = useState(false);
   const [agentCredential, setAgentCredential] = useState("");
   const [decrypted, setDecrypted] = useState<DecryptedQuarantineObject | null>(null);
@@ -84,11 +117,12 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
     try {
       keyRef.current = await importDecryptionKeyPem(keyPem);
       setKeyLoaded(true);
+      onKeyImported?.(keyRef.current);
       setKeyPem(""); // drop the PEM text immediately; the CryptoKey is non-extractable
     } catch (error) {
       setDecryptError(error instanceof DecryptError ? error.message : "key import failed");
     }
-  }, [keyPem]);
+  }, [keyPem, onKeyImported]);
 
   const decrypt = useCallback(async () => {
     if (!detail) return;
@@ -101,7 +135,10 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
         tokens,
         localKey: keyRef.current,
       });
-      if (plaintext && generation === selectionGeneration.current) setDecrypted(plaintext);
+      if (plaintext && generation === selectionGeneration.current) {
+        setDecrypted(plaintext);
+        setDecryptedWith(needsReviewAgent(detail, useAgent) ? "review agent" : "local key");
+      }
     } catch (error) {
       if (generation !== selectionGeneration.current) return;
       setDecrypted(null);
@@ -169,6 +206,7 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
   const canReview = record.status === "pending" || record.status === "postponed";
   const reviewOnly = record.kind === "blocked_content";
   const supportsApproval = ["retain_request", "recalled_memory", "blocked_content"].includes(record.kind);
+  const explanation = kindExplanation(record.kind);
   const joinedText = extractJoinedText(decrypted);
   const orderedPayload = extractOrderedPayload(decrypted);
   const canReconcile = record.status === "review_side_effect_started";
@@ -187,8 +225,9 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
           {record.audit_summary}
         </p>
       )}
-      {reviewOnly && (
-        <Banner kind="info" text="False-positive approval can permit this exact content on later calls with the same identity, operation, banks, sources, and policy. Neither decision changes source memories or repeats a provider operation." />
+      {explanation && <Banner kind="info" text={explanation} />}
+      {tokens !== "host" && !tokens.review && onAddReviewToken && (
+        <TokenPrompt scope="review" onSubmit={onAddReviewToken} />
       )}
 
       {loadError && <Banner kind="error" text={loadError} />}
@@ -214,6 +253,7 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
 
       {decrypted && (
         <DecryptedView
+          decryptedWith={decryptedWith}
           reviewOnly={reviewOnly}
           orderedPayload={orderedPayload}
           joinedText={joinedText}
@@ -242,7 +282,7 @@ export function ItemDetail({ item, tokens, onAction, onClose, onUnauthorized }: 
         canReject={canReject}
         canReconcile={canReconcile}
         canFinalize={canFinalize}
-        reviewOnly={reviewOnly}
+        kind={record.kind}
         supportsApproval={supportsApproval}
         hasDecrypted={decrypted !== null}
         authorized={authorized}
@@ -274,7 +314,7 @@ export function ActionBar(props: ActionBarProps) {
           canReject={props.canReject}
           canReconcile={props.canReconcile}
           canFinalize={props.canFinalize}
-          reviewOnly={props.reviewOnly}
+          kind={props.kind}
           supportsApproval={props.supportsApproval}
           hasDecrypted={props.hasDecrypted}
           authorized={props.authorized}
@@ -285,7 +325,7 @@ export function ActionBar(props: ActionBarProps) {
       ) : (
         <ConfirmBar
           pendingAction={pendingAction}
-          reviewOnly={props.reviewOnly}
+          kind={props.kind}
           busy={props.busy}
           onConfirm={() => onRunAction(pendingAction)}
           onCancel={onCancel}
@@ -301,7 +341,7 @@ export interface ActionButtonsProps {
   readonly canReject: boolean;
   readonly canReconcile: boolean;
   readonly canFinalize: boolean;
-  readonly reviewOnly: boolean;
+  readonly kind: QuarantineKind;
   readonly supportsApproval: boolean;
   readonly hasDecrypted: boolean;
   readonly authorized: boolean;
@@ -316,7 +356,7 @@ export function ActionButtons({
   canReject,
   canReconcile,
   canFinalize,
-  reviewOnly,
+  kind,
   supportsApproval,
   hasDecrypted,
   authorized,
@@ -324,11 +364,13 @@ export function ActionButtons({
   onOpenAction,
   onRunAction,
 }: ActionButtonsProps) {
+  const showApprove = (canReview && supportsApproval) || canApprove;
+  const hint = actionHint(showApprove, hasDecrypted, authorized);
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       {(canReview || canApprove || canReject) && (
         <>
-          {((canReview && supportsApproval) || canApprove) && (
+          {showApprove && (
             <button
               onClick={() => onOpenAction("approve")}
               disabled={!hasDecrypted || busy || !authorized}
@@ -336,7 +378,7 @@ export function ActionButtons({
               title={approveTitle(hasDecrypted, authorized)}
               className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
             >
-              {approveLabel(canFinalize, reviewOnly)}
+              {approveLabel(canFinalize, kind)}
             </button>
           )}
           {(canReview || canReject) && (
@@ -346,7 +388,7 @@ export function ActionButtons({
               data-testid="reject-open"
               className="rounded-lg bg-red-600/80 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-40"
             >
-              {rejectLabel(canFinalize, reviewOnly)}
+              {rejectLabel(canFinalize, kind)}
             </button>
           )}
           {canReview && (
@@ -383,23 +425,28 @@ export function ActionButtons({
           </button>
         </>
       )}
+      {hint && (
+        <span data-testid="action-hint" className="text-xs text-amber-300">
+          {hint}
+        </span>
+      )}
     </div>
   );
 }
 
 interface ConfirmBarProps {
   readonly pendingAction: OpenAction;
-  readonly reviewOnly: boolean;
+  readonly kind: QuarantineKind;
   readonly busy: boolean;
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
 }
 
-export function ConfirmBar({ pendingAction, reviewOnly, busy, onConfirm, onCancel }: ConfirmBarProps) {
+export function ConfirmBar({ pendingAction, kind, busy, onConfirm, onCancel }: ConfirmBarProps) {
   return (
     <div className="flex flex-wrap items-center gap-2" data-testid="confirm-bar">
       <span className="text-sm text-zinc-300">
-        {confirmPrompt(pendingAction, reviewOnly)}
+        {confirmPrompt(pendingAction, kind)}
       </span>
       <button
         onClick={onConfirm}
@@ -421,17 +468,18 @@ export function ConfirmBar({ pendingAction, reviewOnly, busy, onConfirm, onCance
 }
 
 interface DecryptedViewProps {
+  readonly decryptedWith?: DecryptPath | null;
   readonly reviewOnly: boolean;
   readonly orderedPayload: string | null;
   readonly joinedText: string | null;
   readonly decrypted: DecryptedQuarantineObject;
 }
 
-export function DecryptedView({ reviewOnly, orderedPayload, joinedText, decrypted }: DecryptedViewProps) {
+export function DecryptedView({ decryptedWith = null, reviewOnly, orderedPayload, joinedText, decrypted }: DecryptedViewProps) {
   return (
     <div className="rounded-lg border border-emerald-500/30 bg-zinc-950 p-3">
-      <div className="mb-2 text-xs font-medium text-emerald-300">
-        Decrypted locally - digest verified against the stored envelope
+      <div className="mb-2 text-xs font-medium text-emerald-300" data-testid="decrypted-with">
+        {decryptedWith ? `Decrypted with ${decryptedWith}` : "Decrypted locally"} - digest verified against the stored envelope
       </div>
       {reviewOnly && orderedPayload !== null && (
         <div className="mb-3">
@@ -563,48 +611,69 @@ export function ItemMetadata({ record, onClose }: {
 }) {
   const meta: Array<[string, string]> = [
     ["Kind", KIND_LABEL[record.kind]],
-    ["Created", formatTime(record.created_at)],
-    ["Updated", formatTime(record.updated_at)],
     ["SHA-256", record.sha256],
     ["Postponed", String(record.postpone_count)],
     ["Requarantined", String(record.requarantine_count)],
+    ["Writer", writerLabel(record)],
   ];
-  if (record.writer_id) meta.push(["Writer", record.writer_id]);
+  const times: Array<[string, string]> = [
+    ["Created", record.created_at],
+    ["Updated", record.updated_at],
+  ];
+  if (record.expires_at) times.push(["Expires", record.expires_at]);
   if (record.source) meta.push(["Source", record.source]);
   if (record.source_bank) meta.push(["Source bank", record.source_bank]);
   if (record.source_memory_id) meta.push(["Source memory", record.source_memory_id]);
   if (record.encrypted_bytes !== undefined)
     meta.push(["Encrypted size", formatBytes(record.encrypted_bytes)]);
-  if (record.expires_at) meta.push(["Expires", formatTime(record.expires_at)]);
 
   return (
     <>
       <div className="flex items-start justify-between gap-2">
-        <div>
-          <div className="mono text-sm text-zinc-200">{record.quarantine_id}</div>
+        <div className="min-w-0">
+          <div className="text-sm text-zinc-200" data-testid="detail-id">
+            <CopyId id={record.quarantine_id} />
+          </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
-            <span className={`rounded-md border px-1.5 py-0.5 text-[11px] ${REASON_STYLE[record.reason]}`}>
-              {record.reason}
+            <span
+              className={`rounded-md border px-1.5 py-0.5 text-[11px] ${REASON_STYLE[record.reason]}`}
+              title={record.reason}
+            >
+              {REASON_LABEL[record.reason]}
             </span>
             <span className={`rounded-md border px-1.5 py-0.5 text-[11px] ${STATUS_STYLE[record.status]}`}>
-              {record.status}
+              {STATUS_LABEL[record.status]}
+            </span>
+            <span className="rounded-md border border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-400">
+              {BUCKET_LABEL[bucketOf(record)]}
             </span>
           </div>
         </div>
         <button
           onClick={onClose}
           aria-label="close detail"
-          className="rounded-lg border border-zinc-700 px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800"
+          className="shrink-0 rounded-lg border border-zinc-700 px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800"
         >
           close
         </button>
       </div>
 
-      <dl className="grid grid-cols-1 gap-x-6 gap-y-1.5 text-xs sm:grid-cols-2">
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+        {times.map(([label, iso]) => (
+          <span key={label} className="whitespace-nowrap">
+            <span className="text-zinc-500">{label} </span>
+            <time dateTime={iso} title={formatTime(iso)} className="text-zinc-300">
+              {timeAgo(iso)}
+            </time>
+          </span>
+        ))}
+      </div>
+
+      <dl className="grid grid-cols-1 gap-y-1.5 text-xs">
         {meta.map(([label, value]) => (
           <div key={label} className="flex gap-2">
             <dt className="w-28 shrink-0 text-zinc-500">{label}</dt>
-            <dd className="mono break-all text-zinc-300">{value}</dd>
+            <dd className="mono min-w-0 break-all text-zinc-300">{value}</dd>
           </div>
         ))}
       </dl>
