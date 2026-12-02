@@ -198,8 +198,8 @@ for case in CASES:
 
 (FIXTURE_DIR / "index.json").write_text(json.dumps({"items": items}, indent=2))
 
-# Scan findings stay inside the encrypted object. This case is not in index.json:
-# the console canonical form does not include scan_findings yet.
+# Scan findings stay inside the encrypted object. The case is left out of index.json
+# so the e2e queue counts stay fixed; the conformance tests read it by ID.
 findings_value = {
     "quarantine_id": "q_findings_0123456789abcdef",
     "created_at": "2026-12-02T05:47:00.000000+00:00",

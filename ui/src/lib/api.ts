@@ -6,6 +6,7 @@
 import { apiUrl, resolveUiConfig } from "./config";
 
 import type {
+  CapacityBucket,
   CleanupRequest,
   CleanupResponse,
   DecryptedQuarantineObject,
@@ -90,8 +91,10 @@ export function listQueue(
   tokens: AdminSession,
   limit = 100,
   offset = 0,
+  bucket?: CapacityBucket,
 ): Promise<QuarantineQueueResponse> {
-  return request(`/admin/quarantine/queue?limit=${limit}&offset=${offset}`, "read", tokens);
+  const filter = bucket === undefined ? "" : `&bucket=${bucket}`;
+  return request(`/admin/quarantine/queue?limit=${limit}&offset=${offset}${filter}`, "read", tokens);
 }
 
 export function fetchStats(tokens: AdminSession): Promise<QuarantineStats> {

@@ -58,28 +58,35 @@ export function ConnectScreen({ onConnect, embed = false }: Props) {
               placeholder="MEMORY_ROUTER_ADMIN_READ_TOKEN"
             />
           </label>
-          <label className="flex flex-col gap-1 text-sm">
-            <span className="text-zinc-300">Review token (approve / reject / postpone)</span>
-            <input
-              type="password"
-              autoComplete="off"
-              value={review}
-              onChange={(e) => setReview(e.target.value)}
-              className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm outline-none focus:border-sky-500"
-              placeholder="MEMORY_ROUTER_ADMIN_REVIEW_TOKEN"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-sm">
-            <span className="text-zinc-300">Cleanup token</span>
-            <input
-              type="password"
-              autoComplete="off"
-              value={cleanup}
-              onChange={(e) => setCleanup(e.target.value)}
-              className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm outline-none focus:border-sky-500"
-              placeholder="MEMORY_ROUTER_ADMIN_CLEANUP_TOKEN"
-            />
-          </label>
+          <details className="rounded-lg border border-zinc-800 px-3 py-2 text-sm" data-testid="optional-tokens">
+            <summary className="cursor-pointer text-zinc-400">
+              Review and cleanup tokens (optional, can be added later)
+            </summary>
+            <div className="mt-3 flex flex-col gap-3">
+              <label className="flex flex-col gap-1 text-sm">
+                <span className="text-zinc-300">Review token (approve, reject, postpone)</span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={review}
+                  onChange={(e) => setReview(e.target.value)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm outline-none focus:border-sky-500"
+                  placeholder="MEMORY_ROUTER_ADMIN_REVIEW_TOKEN"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-sm">
+                <span className="text-zinc-300">Cleanup token</span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={cleanup}
+                  onChange={(e) => setCleanup(e.target.value)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm outline-none focus:border-sky-500"
+                  placeholder="MEMORY_ROUTER_ADMIN_CLEANUP_TOKEN"
+                />
+              </label>
+            </div>
+          </details>
           <button
             type="submit"
             className="mt-2 rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-sky-500 active:bg-sky-700"

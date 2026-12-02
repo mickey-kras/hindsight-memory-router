@@ -188,27 +188,36 @@ describe("decryptItem", () => {
 
 describe("payload extraction", () => {
   it.each([
-    [null, null, null],
-    [decryptedWith("text"), null, null],
-    [decryptedWith(null), null, null],
-    [decryptedWith({}), null, null],
-    [decryptedWith({ joined_text: 1, ordered_payload_json: 2 }), null, null],
-    [decryptedWith({ joined_text: "a b", ordered_payload_json: "{}" }), "a b", "{}"],
-  ])("extracts review fields from %j", (decrypted, joined, ordered) => {
-    expect(logic.extractJoinedText(decrypted)).toBe(joined);
+    [null, null],
+    [decryptedWith("text"), null],
+    [decryptedWith(null), null],
+    [decryptedWith({}), null],
+    [decryptedWith({ ordered_payload_json: 2 }), null],
+    [decryptedWith({ ordered_payload_json: "{}" }), "{}"],
+  ])("extracts the ordered payload from %j", (decrypted, ordered) => {
     expect(logic.extractOrderedPayload(decrypted)).toBe(ordered);
   });
 });
 
 describe("labels and prompts", () => {
   it.each([
-    [true, false, "Finalize approval", "Finalize rejection"],
-    [false, true, "Mark false positive", "Mark true positive"],
-    [false, false, "Approve", "Reject"],
-  ])("labels finalize=%s reviewOnly=%s", (canFinalize, reviewOnly, approve, reject) => {
-    expect(logic.approveLabel(canFinalize, reviewOnly)).toBe(approve);
-    expect(logic.rejectLabel(canFinalize, reviewOnly)).toBe(reject);
+    [true, "retain_request", "Finalize approval", "Finalize rejection"],
+    [false, "blocked_content", "Report false positive", "Confirm block"],
+    [false, "recalled_memory", "Keep memory", "Invalidate memory"],
+    [false, "retain_request", "Approve into memory", "Reject"],
+    [false, "security_event", "Approve into memory", "Dismiss"],
+    [false, "recall_request", "Approve into memory", "Dismiss"],
+  ] as const)("labels finalize=%s kind=%s", (canFinalize, kind, approve, reject) => {
+    expect(logic.approveLabel(canFinalize, kind)).toBe(approve);
+    expect(logic.rejectLabel(canFinalize, kind)).toBe(reject);
   });
+
+  it.each(["retain_request", "recalled_memory", "blocked_content", "recall_request", "security_event"] as const)(
+    "explains %s",
+    (kind) => {
+      expect(logic.kindExplanation(kind).length).toBeGreaterThan(20);
+    },
+  );
 
   it("explains why approval is disabled", () => {
     expect(logic.approveTitle(false, true)).toBe("decrypt first");
@@ -216,22 +225,28 @@ describe("labels and prompts", () => {
     expect(logic.approveTitle(true, true)).toBe("");
     expect(logic.reviewTokenTitle(false)).toBe("review token required");
     expect(logic.reviewTokenTitle(true)).toBe("");
+    expect(logic.actionHint(true, false, true)).toBe("Decrypt the item to enable approval.");
+    expect(logic.actionHint(false, false, true)).toBeNull();
+    expect(logic.actionHint(true, true, false)).toBe("Actions need a review token.");
   });
 
   it.each([
-    ["approve", true, "Mark this exact finding as false positive?"],
-    ["approve", false, "Approve into memory?"],
-    ["reject", true, "Mark this finding as true positive?"],
-    ["reject", false, "Reject this item?"],
-    ["confirmed_applied", false, "Confirm the side effect reached Hindsight?"],
-    ["confirmed_not_applied", false, "Confirm the side effect never reached Hindsight?"],
-  ] as const)("prompts for %s (reviewOnly=%s)", (action, reviewOnly, prompt) => {
-    expect(logic.confirmPrompt(action, reviewOnly)).toContain(prompt);
+    ["approve", "blocked_content", "Report this exact finding as a false positive?"],
+    ["approve", "recalled_memory", "Keep this memory?"],
+    ["approve", "retain_request", "Approve into memory?"],
+    ["reject", "blocked_content", "Confirm the block?"],
+    ["reject", "recalled_memory", "Invalidate this memory in Hindsight?"],
+    ["reject", "retain_request", "Reject this write?"],
+    ["reject", "security_event", "Dismiss this record?"],
+    ["confirmed_applied", "retain_request", "Confirm the side effect reached Hindsight?"],
+    ["confirmed_not_applied", "retain_request", "Confirm the side effect never reached Hindsight?"],
+  ] as const)("prompts for %s (%s)", (action, kind, prompt) => {
+    expect(logic.confirmPrompt(action, kind)).toContain(prompt);
   });
 
   it.each([
-    ["approve", "Confirm approve", "bg-emerald-600"],
-    ["reject", "Confirm reject", "bg-red-600"],
+    ["approve", "Confirm", "bg-emerald-600"],
+    ["reject", "Confirm", "bg-red-600"],
     ["confirmed_applied", "Confirm reconcile", "bg-emerald-600"],
     ["confirmed_not_applied", "Confirm reconcile", "bg-zinc-600"],
   ] as const)("styles the %s confirmation", (action, label, style) => {

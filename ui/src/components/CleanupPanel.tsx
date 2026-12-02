@@ -4,14 +4,16 @@ import { REASONS } from "../lib/types";
 import type { CleanupResponse, ReviewReason } from "../lib/types";
 import { formatBytes } from "../lib/format";
 import { Banner } from "./Banner";
+import { TokenPrompt } from "./TokenPrompt";
 
 interface Props {
   readonly tokens: AdminSession;
   readonly onUnauthorized: () => void;
   readonly onDone: (message: string) => void;
+  readonly onAddToken?: (token: string) => void;
 }
 
-export function CleanupPanel({ tokens, onDone, onUnauthorized }: Props) {
+export function CleanupPanel({ tokens, onDone, onUnauthorized, onAddToken }: Props) {
   const [scope, setScope] = useState<"pending" | "all">("pending");
   const [reasons, setReasons] = useState<ReviewReason[]>([]);
   const [olderThan, setOlderThan] = useState("");
@@ -115,6 +117,10 @@ export function CleanupPanel({ tokens, onDone, onUnauthorized }: Props) {
       </div>
 
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}
+
+      {tokens !== "host" && !tokens.cleanup && onAddToken && (
+        <TokenPrompt scope="cleanup" onSubmit={onAddToken} />
+      )}
 
       {preview && (
         <div data-testid="cleanup-preview" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
