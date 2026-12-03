@@ -193,6 +193,20 @@ QUEUE_STATUSES = frozenset(
 )
 
 
+def parse_queue_page(params: Any) -> tuple[int, int]:
+    """Return the limit and the offset of a queue request."""
+    if len(params.getlist("limit")) > 1 or len(params.getlist("offset")) > 1:
+        raise HttpError(400, "invalid_query", "limit or offset is invalid")
+    try:
+        limit = int(params.get("limit", "100"))
+        offset = int(params.get("offset", "0"))
+    except ValueError as exc:
+        raise HttpError(400, "invalid_query", "invalid integer query parameter") from exc
+    if not 1 <= limit <= 500 or offset < 0:
+        raise HttpError(400, "invalid_query", "integer query parameter out of range")
+    return limit, offset
+
+
 def parse_queue_filter(params: Any) -> QueueFilter:
     values: dict[str, str] = {}
     for name in QUEUE_FILTER_PARAMS:

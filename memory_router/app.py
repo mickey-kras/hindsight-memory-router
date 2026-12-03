@@ -67,8 +67,9 @@ from .rate_limit import (
     InMemoryConcurrencyLimiter,
     InMemoryRateLimiter,
     RateLimiter,
+    rate_storage_unavailable,
 )
-from .repository import QuarantineRepository, parse_queue_filter
+from .repository import QuarantineRepository, parse_queue_filter, parse_queue_page
 from .request_dispatch import (
     EMPTY_BODY,
     AuthenticatedRequestDispatcher,
@@ -561,28 +562,7 @@ async def _auth_failure_rate(route_group: str) -> None:
             code="auth_rate_limited", message="too many authentication failures"
         ) from exc
     except Exception as exc:
-        raise _rate_storage_unavailable("auth", exc) from exc
-
-
-def _rate_storage_unavailable(scope: str, error: Exception) -> HttpError:
-    code = f"{scope}_rate_unavailable"
-    log_event(
-        logger,
-        "error",
-        code,
-        request_id=current_request_id(),
-        operation="authenticate" if scope == "auth" else "authorize",
-        error_kind="storage",
-        error=error,
-        http_status=503,
-        outcome="degraded",
-    )
-    return HttpError(
-        503,
-        code,
-        f"{scope} rate control is temporarily unavailable",
-        headers={"retry-after": "1"},
-    )
+        raise rate_storage_unavailable(logger, "auth", exc) from exc
 
 
 async def _principal_rate(session: PrincipalSession, scope: str, route_class: str) -> None:
@@ -744,7 +724,7 @@ async def _admin_rate(method: str) -> None:
             code="admin_rate_limited", message=f"too many admin {request_class} requests"
         ) from exc
     except Exception as exc:
-        raise _rate_storage_unavailable("admin", exc) from exc
+        raise rate_storage_unavailable(logger, "admin", exc) from exc
 
 
 def _probes_deps() -> probes_http.ProbesDeps:
@@ -778,17 +758,8 @@ async def ready(request: Request) -> Response:
 async def _admin_queue_response(
     request: Request, admin: QuarantineAdminService, scoped_banks: tuple[str, ...] | None = None
 ) -> Response:
-    params = request.query_params
-    if len(params.getlist("limit")) > 1 or len(params.getlist("offset")) > 1:
-        raise HttpError(400, "invalid_query", "limit or offset is invalid")
-    try:
-        limit = int(params.get("limit", "100"))
-        offset = int(params.get("offset", "0"))
-    except ValueError as exc:
-        raise HttpError(400, "invalid_query", "invalid integer query parameter") from exc
-    if not 1 <= limit <= 500 or offset < 0:
-        raise HttpError(400, "invalid_query", "integer query parameter out of range")
-    filter_ = parse_queue_filter(params)
+    limit, offset = parse_queue_page(request.query_params)
+    filter_ = parse_queue_filter(request.query_params)
     if scoped_banks is not None:
         filter_ = filter_.with_bank_scope(scoped_banks)
     return JSONResponse(
@@ -813,10 +784,8 @@ async def _approve_item_response(
 async def _reevaluate_item_response(
     request: Request, admin: QuarantineAdminService, item_id: str, actor: AdminActor
 ) -> Response:
-    body = await _admin_body(request, "reevaluate")
-    return JSONResponse(
-        await admin.reevaluate(item_id, body, actor), headers={"Cache-Control": "no-store"}
-    )
+    result = await admin.reevaluate(item_id, await _admin_body(request, "reevaluate"), actor)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 async def _optional_review_hash(request: Request, action: str) -> str | None:
@@ -856,9 +825,8 @@ async def _reconcile_item_response(
     return JSONResponse(await admin.reconcile(item_id, body, actor))
 
 
-_ADMIN_ITEM_ACTIONS: dict[
-    str, Callable[[Request, QuarantineAdminService, str, AdminActor], Awaitable[Response]]
-] = {
+type _ItemAction = Callable[[Request, QuarantineAdminService, str, AdminActor], Awaitable[Response]]
+_ADMIN_ITEM_ACTIONS: dict[str, _ItemAction] = {
     "revoke": _revoke_item_response,
     "approve": _approve_item_response,
     "reject": _reject_item_response,

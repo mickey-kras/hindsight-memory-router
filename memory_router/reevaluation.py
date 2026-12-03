@@ -7,6 +7,7 @@ vocabulary values only, never matched text or a payload pointer.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any, TypedDict
 
 from .blocked_exceptions import scanner_policy_digest
@@ -114,32 +115,48 @@ async def _scan_response_capture(
     return scan, ScanLocation("facade_response", "/response", value)
 
 
+async def _scan_recalled_aggregate(
+    payload: dict[str, Any], writer_id: str | None
+) -> tuple[SafetyResult, ScanLocation]:
+    response = payload.get("response")
+    if not isinstance(response, dict):
+        raise _payload_mismatch()
+    # The stored payload does not record reviewed positions, so no result is exempt.
+    scan = await scan_recalled(response, writer_id=writer_id, reviewed_result_positions=frozenset())
+    return scan, ScanLocation("recalled_response", "/response", response)
+
+
+async def _scan_recalled_supplemental(
+    payload: dict[str, Any], writer_id: str | None
+) -> tuple[SafetyResult, ScanLocation]:
+    field, key = payload.get("field"), payload.get("entry_key")
+    if not isinstance(field, str) or "entry" not in payload or not isinstance(key, str | None):
+        raise _payload_mismatch()
+    value = payload["entry"]
+    evidence = {field: value} if key is None else {field: {key: value}}
+    scan = await scan_recalled(evidence, writer_id=writer_id, structure="supplemental")
+    suffix = "" if key is None else f".{key}"
+    return scan, ScanLocation(f"recalled_memory.{field}{suffix}", "/entry", value)
+
+
+_BLOCKED_CONTENT_SCANS: dict[
+    str,
+    Callable[[dict[str, Any], str | None], Awaitable[tuple[SafetyResult, ScanLocation]]],
+] = {
+    "openclaw_suspicious_request": _scan_request_capture,
+    "openclaw_suspicious_provider_response": _scan_response_capture,
+    "recalled_suspicious_aggregate": _scan_recalled_aggregate,
+    "recalled_suspicious_supplemental": _scan_recalled_supplemental,
+}
+
+
 async def _scan_blocked_content(
     reason: object, payload: dict[str, Any], writer_id: str | None
 ) -> tuple[SafetyResult, ScanLocation]:
-    if reason == "openclaw_suspicious_request":
-        return await _scan_request_capture(payload, writer_id)
-    if reason == "openclaw_suspicious_provider_response":
-        return await _scan_response_capture(payload, writer_id)
-    if reason == "recalled_suspicious_aggregate":
-        response = payload.get("response")
-        if not isinstance(response, dict):
-            raise _payload_mismatch()
-        # The stored payload does not record reviewed positions, so no result is exempt.
-        scan = await scan_recalled(
-            response, writer_id=writer_id, reviewed_result_positions=frozenset()
-        )
-        return scan, ScanLocation("recalled_response", "/response", response)
-    if reason == "recalled_suspicious_supplemental":
-        field, key = payload.get("field"), payload.get("entry_key")
-        if not isinstance(field, str) or "entry" not in payload or not isinstance(key, str | None):
-            raise _payload_mismatch()
-        value = payload["entry"]
-        evidence = {field: value} if key is None else {field: {key: value}}
-        scan = await scan_recalled(evidence, writer_id=writer_id, structure="supplemental")
-        suffix = "" if key is None else f".{key}"
-        return scan, ScanLocation(f"recalled_memory.{field}{suffix}", "/entry", value)
-    raise _unsupported("this blocked content cannot be scanned again")
+    scan = _BLOCKED_CONTENT_SCANS.get(reason) if isinstance(reason, str) else None
+    if scan is None:
+        raise _unsupported("this blocked content cannot be scanned again")
+    return await scan(payload, writer_id)
 
 
 async def rescan(item: dict[str, Any], payload: object) -> tuple[SafetyResult, ScanLocation]:

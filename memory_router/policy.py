@@ -13,7 +13,7 @@ from .blocked_exceptions import (
 )
 from .canonical import sha256_hex
 from .dedupe import replacement_document_id, request_dedupe_key, security_event_dedupe_key
-from .errors import HttpError
+from .errors import QUARANTINE_ERRORS, HttpError
 from .hindsight import HindsightGateway, HindsightGatewayError, recall_score_certification
 from .limits import HindsightLimits
 from .logging import log_event
@@ -48,16 +48,6 @@ _RECALL_RESPONSE_MAP_FIELDS = tuple(
     if get_origin(field.annotation) is dict
     or any(get_origin(member) is dict for member in get_args(field.annotation))
 )
-_QUARANTINE_ERRORS: dict[str, tuple[int, str]] = {
-    "quarantine_capacity_exceeded": (507, "capacity"),
-    "quarantine_writer_capacity_exceeded": (507, "capacity"),
-    "quarantine_security_event_capacity_exceeded": (507, "capacity"),
-    "quarantine_rate_limited": (429, "rate-limit"),
-    "quarantine_item_too_large": (413, "payload-too-large"),
-    "quarantine_request_in_review": (409, "conflict"),
-    "quarantine_item_in_review": (409, "conflict"),
-    "quarantine_write_stale": (409, "conflict"),
-}
 
 
 def prepare_retain_body(
@@ -1006,7 +996,7 @@ class RouterPolicy:
 
     @staticmethod
     def _quarantine_unavailable(error: HttpError) -> bool:
-        expected_status, _ = _QUARANTINE_ERRORS.get(error.code, (None, None))
+        expected_status, _ = QUARANTINE_ERRORS.get(error.code, (None, None))
         return error.status in {507, 429} or error.status == expected_status
 
     @staticmethod
@@ -1021,7 +1011,7 @@ class RouterPolicy:
         if raw_error_kind is None and error is not None:
             raw_error_kind = "unexpected"
         fallback_kind = "capacity" if details.get("status") == 507 else raw_error_kind
-        _, error_kind = _QUARANTINE_ERRORS.get(str(raw_error_kind), (None, fallback_kind))
+        _, error_kind = QUARANTINE_ERRORS.get(str(raw_error_kind), (None, fallback_kind))
         log_event(
             logger,
             "error"
