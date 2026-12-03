@@ -141,6 +141,22 @@ async def test_reevaluation_needs_the_exact_held_plaintext(configured: Configure
     assert not [e for e in await _events(router, quarantine_id) if e["type"] == "reevaluated"]
 
 
+async def test_record_is_dropped_when_the_scanner_rules_change(
+    configured: Configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router, admin, private = configured
+    await router.retain("main", {"items": [{"content": _SUSPICIOUS}]})
+    item, decrypted = await _held(router, private, "retain_request", "suspicious_content")
+    await admin.reevaluate(item["quarantine_id"], {"decrypted": decrypted}, ACTOR)
+    assert (await router.repository.get(item["quarantine_id"]))["reevaluation"] is not None
+
+    monkeypatch.setattr("memory_router.repository.scanner_policy_digest", lambda: "0" * 64)
+
+    assert (await router.repository.get(item["quarantine_id"]))["reevaluation"] is None
+    [summary] = await router.repository.list_reviewable(10, 0, iso_now())
+    assert "reevaluation" not in summary
+
+
 async def test_record_is_dropped_when_the_held_content_changes(configured: Configured) -> None:
     router, admin, private = configured
     await router.retain("main", {"items": [{"content": _SUSPICIOUS}]})

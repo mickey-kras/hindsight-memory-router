@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .blocked_exceptions import scanner_policy_digest
 from .canonical import canonical_json, sha256_hex
 from .capacity import (
     _BUCKET_SQL,
@@ -277,12 +278,16 @@ def stored(row: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def current_reevaluation(row: dict[str, Any]) -> dict[str, Any] | None:
-    """The stored re-evaluation, only while it describes the content the item holds now."""
+    """The stored re-evaluation, only while it describes the held content and the current rules."""
     raw = row.get("reevaluation")
     if raw is None:
         return None
     record = json.loads(str(raw))
-    return record if record.get("sha256") == row.get("sha256") else None
+    current = (
+        record.get("sha256") == row.get("sha256")
+        and record.get("scanner_policy") == scanner_policy_digest()
+    )
+    return record if current else None
 
 
 async def insert_event(
