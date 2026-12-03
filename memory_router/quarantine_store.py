@@ -244,6 +244,9 @@ class QuarantineStore:
         if not isinstance(encryption, dict):
             return False
         recipients = self._recipient_provider()
+        if recipients is None and isinstance(self.wrap_provider, RsaOaepWrapProvider):
+            # A single-recipient envelope does not record its key. It can be from a replaced key.
+            return False
         stored_recipients = encryption.get(ENVELOPE_RECIPIENTS_FIELD, [])
         return (
             encryption.get("key_wrap") == self.wrap_provider.key_wrap

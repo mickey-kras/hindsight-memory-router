@@ -290,6 +290,8 @@ The evidence is the same when only the admission timestamp differs from the pend
 The routing metadata, the security metadata, and the review banks must also be the same.
 The router wraps and refreshes the item when the evidence changed or the item expired.
 It also does this when the key wrap, the wrap provider, or the recipient key IDs changed.
+An envelope for one `rsa-oaep` recipient does not record its key.
+Thus, with only `QUARANTINE_PUBLIC_KEY`, the router wraps and refreshes the item on each repeat.
 
 Repeats return `409` while the matching item is under review.
 

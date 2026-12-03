@@ -531,11 +531,16 @@ def _recover_base64_edge_fragments(  # NOSONAR
             near_decodable = _viable_base64_prefix(candidate)
         return False
 
+    truncated = False
+
     def keep(candidate: str) -> None:
-        # Never evict the true payload by ranking: excess candidates trip the
-        # encoded span limit in _scan_encoded, which fails closed.
+        # Never evict the true payload by ranking. A candidate that does not
+        # fit can be the true payload, so the caller fails closed.
+        nonlocal truncated
         if len(found) < MAX_BASE64_SPANS + 1:
             found[candidate] = None
+        elif candidate not in found:
+            truncated = True
 
     # Linear evidence pass: any cleanly decodable prefix across the part stream
     # marks this join as near-decodable even when elimination never recovers it.
@@ -623,10 +628,10 @@ def _recover_base64_edge_fragments(  # NOSONAR
                 break
 
     if clean_join:
-        return tuple(dict.fromkeys(found)), False
+        return tuple(dict.fromkeys(found)), truncated
     evidence = near_decodable if token_run else credible_prefix
     fail_closed = not found and count >= 8 and evidence and (cut_short or pairs_skipped)
-    return tuple(dict.fromkeys(found)), fail_closed
+    return tuple(dict.fromkeys(found)), fail_closed or truncated
 
 
 def _normalized_base64_fragment(

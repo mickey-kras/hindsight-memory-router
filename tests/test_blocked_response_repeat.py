@@ -72,7 +72,10 @@ async def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncItera
     router, _, _, _ = policy(FakeHindsight())
     repository = QuarantineRepository(await create_database(f"sqlite:{tmp_path / 'repeat.db'}"))
     public, private = rsa_keypair()
+    backup, _ = rsa_keypair(identity="backup-recipient")
     store = QuarantineStore(public, repository, QuarantineLimits(), InMemoryRateLimiter())
+    # Recipient key IDs let the store know that a stored envelope is for the current keys.
+    store.wrap_provider = RsaOaepWrapProvider(public, [backup])
     wraps: list[str] = []
     encrypt = store._encrypt
 
@@ -190,6 +193,21 @@ async def test_changed_evidence_on_one_identity_is_wrapped_and_recorded(
     assert saved["sha256"] == changed["sha256"] and saved["requarantine_count"] == 1
     assert decrypt_envelope(saved["encrypted"], harness.private_key)["payload"]["path"] == "/second"
     assert await harness.events() == ["quarantined", "requarantined"]
+
+
+async def test_single_recipient_repeat_is_wrapped_again(harness: Harness) -> None:
+    public, private = rsa_keypair(identity="replacement")
+    harness.store.wrap_provider = RsaOaepWrapProvider(public)
+    await harness.poll()
+    first = await harness.rows()
+
+    await harness.poll()
+
+    repeated = await harness.rows()
+    for kind, original in first.items():
+        assert repeated[kind]["sha256"] != original["sha256"]
+        decrypt_envelope(repeated[kind]["encrypted"], private)
+    assert len(harness.wraps) == 4
 
 
 async def test_repeat_is_wrapped_again_when_the_recipients_changed(harness: Harness) -> None:
