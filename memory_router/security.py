@@ -905,9 +905,16 @@ def _scan_split_base64(  # NOSONAR
         [field for field in materialized if field[2]],
         materialized,
     )
-    seen_groups: set[tuple[tuple[str, str, bool], ...]] = set()
-    for group in field_groups:
-        group_key = tuple(group)
+    # A backslash before n, r or t is a line break or a separator before an
+    # encoded letter. The second reading adds candidates and never fails closed.
+    passes: list[tuple[bool, dict[str, tuple[str | None, bool]]]] = [(True, normalized_fragments)]
+    if any(security_base64._JSON_WHITESPACE_ESCAPE.search(field[1]) for field in materialized):
+        passes.append((False, {}))
+    seen_groups: set[tuple[bool, tuple[tuple[str, str, bool], ...]]] = set()
+    for escapes, fragments, group in (
+        (escapes, fragments, group) for escapes, fragments in passes for group in field_groups
+    ):
+        group_key = (escapes, tuple(group))
         if not group or group_key in seen_groups:
             continue
         seen_groups.add(group_key)
@@ -916,12 +923,13 @@ def _scan_split_base64(  # NOSONAR
         encoded_candidates, encoded_exhausted = security_base64._split_base64_candidates(
             group,
             deadline=deadline,
-            normalized_fragments=normalized_fragments,
+            normalized_fragments=fragments,
             max_work_bytes=security_base64.MAX_SPLIT_BASE64_WORK_BYTES,
+            escapes=escapes,
         )
         if security_rules._deadline_reached(result, deadline, time_limit_match):
             return
-        exhausted |= encoded_exhausted
+        exhausted |= encoded_exhausted and escapes
         for candidate in encoded_candidates:
             if security_rules._deadline_reached(result, deadline, time_limit_match):
                 return
@@ -940,12 +948,13 @@ def _scan_split_base64(  # NOSONAR
         decoded_candidates, decoded_exhausted = security_base64._split_decoded_base64_candidates(
             group,
             deadline=deadline,
-            normalized_fragments=normalized_fragments,
+            normalized_fragments=fragments,
             max_work_bytes=security_base64.MAX_SPLIT_BASE64_WORK_BYTES,
+            escapes=escapes,
         )
         if security_rules._deadline_reached(result, deadline, time_limit_match):
             return
-        exhausted |= decoded_exhausted
+        exhausted |= decoded_exhausted and escapes
         for compact, spaced in decoded_candidates:
             for candidate in dict.fromkeys((compact, spaced)):
                 if security_rules._deadline_reached(result, deadline, time_limit_match):
