@@ -13,6 +13,7 @@ from .capacity import Capacity
 from .db import Tx
 from .dedupe import request_family_identity, security_event_identity
 from .envelope import (
+    ENVELOPE_RECIPIENTS_FIELD,
     _create_prepared_provider_envelope,
     _create_prepared_recipient_envelope,
     _estimate_prepared_envelope_size,
@@ -121,10 +122,20 @@ class QuarantineStore:
         await self._charge(input_, known, self.rate_limiter, family=family)
         self._assert_writable(input_, existing_for_charge)
 
+        evidence = AdmissionEvidence(prepared.plaintext)
+        # The digest covers only the plaintext; the envelope is set after the wrap.
+        item = self._build_item(input_, quarantine_id, {"sha256": sha256_hex(prepared.plaintext)})
+        if existing_for_charge is not None and mode == "id":
+            # A repeated security event or blocked content keeps the envelope a reviewer read.
+            repeated = await self.repository.count_repeat(
+                item, evidence, input_["timestamp"], self._wrap_is_current
+            )
+            if repeated is not None:
+                return {"quarantine_id": quarantine_id, "sha256": repeated}
+
         async with self._wrap_slots:
-            evidence = AdmissionEvidence(prepared.plaintext)
             encrypted = await self._encrypt(input_, quarantine_id, prepared=prepared)
-        item = self._build_item(input_, quarantine_id, encrypted)
+        item["encrypted"] = encrypted
 
         async def operation(_session: RateLimitConsumer) -> dict[str, str]:
             existing = await self.repository.get(quarantine_id)
@@ -226,6 +237,22 @@ class QuarantineStore:
         if recipients is not None:
             return await _create_prepared_recipient_envelope(prepared, recipients.wrap_recipients)
         return await _create_prepared_provider_envelope(prepared, self.wrap_provider)
+
+    def _wrap_is_current(self, envelope: dict[str, Any] | None) -> bool:
+        """Whether a stored envelope has the key wrap, provider, and recipients in use now."""
+        encryption = envelope.get("encryption") if envelope is not None else None
+        if not isinstance(encryption, dict):
+            return False
+        recipients = self._recipient_provider()
+        stored_recipients = encryption.get(ENVELOPE_RECIPIENTS_FIELD, [])
+        return (
+            encryption.get("key_wrap") == self.wrap_provider.key_wrap
+            and encryption.get("provider")
+            == provider_envelope_metadata(self.wrap_provider.envelope_provider())
+            and isinstance(stored_recipients, list)
+            and [entry.get("key_id") for entry in stored_recipients if isinstance(entry, dict)]
+            == [key_id for key_id, _ in (recipients.recipients if recipients else ())]
+        )
 
     def _recipient_provider(self) -> RsaOaepWrapProvider | None:
         # Only the native RSA-OAEP provider with additional recipients writes v2 envelopes.

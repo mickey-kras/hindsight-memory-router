@@ -457,6 +457,37 @@ class QuarantineRepository:
                 return
             await self._update_existing(tx, item, existing, mode=mode, at=at)
 
+    async def count_repeat(
+        self,
+        item: dict[str, Any],
+        evidence: AdmissionEvidence,
+        at: str,
+        wrap_is_current: Callable[[dict[str, Any] | None], bool],
+    ) -> str | None:
+        """Count a repeat of the stored pending evidence and return the stored digest.
+
+        The envelope, digest, timestamps, and events stay as a reviewer read them.
+        Return None when the caller must wrap and store the incoming evidence.
+        """
+        async with self.db.transaction() as tx:
+            existing = await self._find_existing(tx, item, "id")
+            if (
+                existing is None
+                or existing["status"] not in REVIEWABLE_STATUSES
+                or is_expired(existing, at)
+                or not _same_evidence(item, existing, evidence)
+                or not wrap_is_current(existing["encrypted"])
+                or await _review_banks(tx, existing["quarantine_id"])
+                != sorted(set(item.get("review_banks") or []))
+            ):
+                return None
+            await tx.execute(
+                "UPDATE quarantine_items SET requarantine_count=requarantine_count+1 "
+                "WHERE quarantine_id=?",
+                (existing["quarantine_id"],),
+            )
+            return str(existing["sha256"])
+
     async def _update_existing(
         self, tx: Tx, item: dict[str, Any], existing: dict[str, Any], *, mode: str, at: str
     ) -> None:
@@ -727,6 +758,14 @@ async def _find_request(
         default=None,
     )
     return stored(ranked)
+
+
+async def _review_banks(tx: Tx, quarantine_id: str) -> list[str]:
+    rows = await tx.fetchall(
+        "SELECT bank_id FROM quarantine_review_banks WHERE quarantine_id=? ORDER BY bank_id",
+        (quarantine_id,),
+    )
+    return [str(row["bank_id"]) for row in rows]
 
 
 async def _store_review_banks(tx: Tx, quarantine_id: str, item: dict[str, Any]) -> None:
