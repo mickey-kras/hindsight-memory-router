@@ -8,8 +8,7 @@ import re
 
 MIN_CREDIBLE_DECODED_LETTERS = 12
 _NON_SPACE_RUN = re.compile(r"\S+")
-_TOKEN_SEPARATORS = re.compile(r"[^A-Za-z0-9+/=]+")
-_TOKEN_EDGE = re.compile(r"^[^A-Za-z0-9+/=]+|[^A-Za-z0-9+/=]+$")
+_TOKEN_PARTS = re.compile(r"[A-Za-z0-9+/=]+")
 _DIGEST_LABEL = re.compile(r"(?<![A-Za-z0-9])sha(1|256|384|512)-$")
 _DIGEST_BYTES = {"1": 20, "256": 32, "384": 48, "512": 64}
 _CANONICAL_BASE64 = re.compile(r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")
@@ -35,9 +34,9 @@ def _token_runs(value: str) -> tuple[str, ...]:
     """
     runs: dict[str, None] = {}
     for match in _NON_SPACE_RUN.finditer(value):
-        run = _TOKEN_EDGE.sub("", match.group(0))
-        if len(_TOKEN_SEPARATORS.findall(run)) >= 2:
-            runs[run] = None
+        parts = list(_TOKEN_PARTS.finditer(match.group(0)))
+        if len(parts) >= 3:
+            runs[match.group(0)[parts[0].start() : parts[-1].end()]] = None
     return tuple(runs)
 
 

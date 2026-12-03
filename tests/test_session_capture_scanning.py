@@ -185,10 +185,11 @@ def test_poisoned_split_fails_closed_when_recovery_drops_candidates() -> None:
     assert "split_base64_limit" in matches(result)
 
 
-def test_long_single_word_scans_in_linear_time() -> None:
+@pytest.mark.parametrize("word", ["a" * 200_000, "a" + "." * 200_000 + "b"])
+def test_long_single_word_scans_in_linear_time(word: str) -> None:
     started = time.monotonic()
 
-    result = scan_content("note " + "a" * 200_000)
+    result = scan_content(f"note {word}")
 
     assert result.findings == []
     assert time.monotonic() - started < 5
