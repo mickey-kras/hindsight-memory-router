@@ -5,7 +5,7 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Any, cast
 
-from .bulk_review import parse_bulk_entries, review_changed
+from .bulk_review import BulkEntry, parse_bulk_entries, review_changed
 from .canonical import sha256_hex
 from .capacity import Capacity
 from .envelope import QUARANTINE_ID_RE, canonical_decrypted, parse_decrypted
@@ -42,6 +42,7 @@ from .review_repository import (
     finish_approve_retain,
     finish_reject_memory,
     interrupt_review,
+    not_pending_review,
     remove,
     store_reevaluation,
 )
@@ -80,6 +81,16 @@ class AdminActor:
                 "quarantine item changed before review could be claimed",
             )
         return self.confirmed_sha256
+
+    def for_bulk_entry(self, entry: BulkEntry) -> AdminActor:
+        """This actor, bound to the snapshot one bulk entry selected."""
+        key_id = entry.body.get("key_id")
+        return replace(
+            self,
+            confirmed_sha256=entry.expected_sha256,
+            selected_updated_at=entry.expected_updated_at,
+            decrypt_key_id=key_id if self.step_up and isinstance(key_id, str) else None,
+        )
 
     @property
     def label(self) -> str:
@@ -182,9 +193,7 @@ class QuarantineAdminService:
         """Scan the decrypted item with the current rules. Nothing goes to Hindsight."""
         item = await self._require_item(quarantine_id)
         if item["status"] not in REVIEWABLE_STATUSES:
-            raise HttpError(
-                409, "quarantine_already_finalized", "quarantine item is not pending review"
-            )
+            raise not_pending_review()
         self._assert_not_expired(item)
         decrypted = self._verify_exact(item, body.get("decrypted"))
         scan, location = await rescan(item, decrypted["payload"])
@@ -235,13 +244,7 @@ class QuarantineAdminService:
                 self._verify_exact(item, entry.body.get("decrypted"))
         results: list[dict[str, Any]] = []
         for entry in entries:
-            key_id = entry.body.get("key_id")
-            item_actor = replace(
-                actor,
-                confirmed_sha256=entry.expected_sha256,
-                selected_updated_at=entry.expected_updated_at,
-                decrypt_key_id=key_id if actor.step_up and isinstance(key_id, str) else None,
-            )
+            item_actor = actor.for_bulk_entry(entry)
             try:
                 if action == "approve":
                     result = await self.approve(entry.quarantine_id, entry.body, item_actor)
@@ -768,9 +771,7 @@ class QuarantineAdminService:
             REVIEW_SIDE_EFFECT_STARTED,
             REVIEW_SIDE_EFFECT_COMPLETED,
         }:
-            raise HttpError(
-                409, "quarantine_already_finalized", "quarantine item is not pending review"
-            )
+            raise not_pending_review()
         if item["status"] in REVIEWABLE_STATUSES:
             self._assert_not_expired(item)
         return item
@@ -783,9 +784,7 @@ class QuarantineAdminService:
             REVIEW_IN_PROGRESS,
             REVIEW_SIDE_EFFECT_COMPLETED,
         }:
-            raise HttpError(
-                409, "quarantine_already_finalized", "quarantine item is not pending review"
-            )
+            raise not_pending_review()
         if item["status"] in REVIEWABLE_STATUSES:
             self._assert_not_expired(item)
         return item
