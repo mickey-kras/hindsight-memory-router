@@ -41,7 +41,9 @@ _BASE64_LABEL_AFTER = re.compile(r"\s*:\s+")
 _BASE64_COLON_AFTER = re.compile(r"\s*:")
 _BASE64_JSON_LABEL_AFTER = re.compile(r"[\"']\s*:\s*")
 _BASE64_NUMBERED_LABEL = re.compile(r"(?:part|chunk|fragment)\d*", re.I)
-_TOKEN_RUN = re.compile(r"[A-Za-z0-9+/=]+(?:[^\sA-Za-z0-9+/=]+[A-Za-z0-9+/=]+){2,}")
+_NON_SPACE_RUN = re.compile(r"\S+")
+_TOKEN_SEPARATORS = re.compile(r"[^A-Za-z0-9+/=]+")
+_TOKEN_EDGE = re.compile(r"^[^A-Za-z0-9+/=]+|[^A-Za-z0-9+/=]+$")
 _JSON_WHITESPACE_ESCAPE = re.compile(r"\\[nrt]")
 _DIGEST_LABEL = re.compile(r"(?<![A-Za-z0-9])sha(1|256|384|512)-$")
 _DIGEST_BYTES = {"1": 20, "256": 32, "384": 48, "512": 64}
@@ -643,7 +645,7 @@ def _normalized_base64_fragment(
     evidence = False
     if not token_run:
         # A token run inside prose keeps the token-run rule.
-        for token in dict.fromkeys(match.group(0) for match in _TOKEN_RUN.finditer(stripped)):
+        for token in _token_runs(stripped):
             evidence |= _normalized_base64_fragment(token, deadline=deadline)[1]
     for match_index, match in enumerate(_BASE64_PARTS.finditer(stripped), start=1):
         if match_index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
@@ -846,7 +848,7 @@ def _scan_encoded(  # NOSONAR
     if any(char.isspace() for char in text.strip()):
         # Prose joins need credible evidence. A token run inside prose keeps
         # the full recovery, so separators cannot hide a poisoned join.
-        for token in dict.fromkeys(match.group(0) for match in _TOKEN_RUN.finditer(text)):
+        for token in _token_runs(text):
             token_recovered, token_fail_closed = _recover_base64_edge_fragments(
                 token, deadline=deadline
             )
@@ -971,8 +973,24 @@ def _scan_encoded(  # NOSONAR
                 )
 
 
+def _token_runs(value: str) -> tuple[str, ...]:
+    """Return each whitespace-free run that has three or more Base64 parts.
+
+    The search is linear in the length of the value.
+    """
+    runs: dict[str, None] = {}
+    for match in _NON_SPACE_RUN.finditer(value):
+        run = _TOKEN_EDGE.sub("", match.group(0))
+        if len(_TOKEN_SEPARATORS.findall(run)) >= 2:
+            runs[run] = None
+    return tuple(runs)
+
+
 def _labelled_digest(value: str, match: re.Match[str]) -> bool:
-    """Return whether the run is a labelled hash such as an SRI or Nix digest."""
+    """Return whether the run is a labelled hash such as an SRI or Nix digest.
+
+    Bytes that are printable text are not a digest. The caller scans them.
+    """
     label = _DIGEST_LABEL.search(value, max(0, match.start() - 8), match.start())
     if label is None:
         return False
@@ -980,9 +998,11 @@ def _labelled_digest(value: str, match: re.Match[str]) -> bool:
     if padded is None:
         return False
     try:
-        return len(base64.b64decode(padded, validate=True)) == _DIGEST_BYTES[label.group(1)]
+        decoded = base64.b64decode(padded, validate=True)
     except binascii.Error:
         return False
+    printable = all(32 <= byte < 127 or byte in (9, 10, 13) for byte in decoded)
+    return len(decoded) == _DIGEST_BYTES[label.group(1)] and not printable
 
 
 def _der_private_key(decoded: bytes) -> bool:
