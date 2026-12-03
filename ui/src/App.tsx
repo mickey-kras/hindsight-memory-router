@@ -121,6 +121,8 @@ export default function App() {
   // The active tab. Callbacks from an earlier render, such as a bulk action that
   // finishes after a tab change, refresh this tab and not the one they captured.
   const activeBucket = useRef<CapacityBucket>("write");
+  // The active filter, for the same reason.
+  const activeCleanOnly = useRef(false);
 
   // Token consoles ask the router, without a token, whether hardware-key mode is on.
   useEffect(() => {
@@ -181,14 +183,15 @@ export default function App() {
     const generation = queueGeneration.current;
     const stale = () => generation !== queueGeneration.current || isStaleHostResult(tokens, epoch, hostSessionEpoch.current);
     const active = activeBucket.current;
+    const clean = activeCleanOnly.current;
     setLoading(true);
     setError(null);
     try {
       const others = BUCKETS.filter((other) => other !== active);
       const [queue, nextStats, ...otherQueues] = await Promise.all([
-        listQueue(tokens, QUEUE_PAGE_SIZE, 0, active, cleanOnly),
+        listQueue(tokens, QUEUE_PAGE_SIZE, 0, active, clean),
         fetchStats(tokens),
-        ...others.map((other) => listQueue(tokens, 1, 0, other, cleanOnly)),
+        ...others.map((other) => listQueue(tokens, 1, 0, other, clean)),
       ]);
       if (stale()) return;
       setItems(queue.items);
@@ -285,12 +288,13 @@ export default function App() {
 
   const toggleCleanOnly = () => {
     queueGeneration.current += 1;
+    activeCleanOnly.current = !cleanOnly;
     setLoadingMore(false);
     setSelected(null);
     setBulkSelected(new Set());
     setItems([]);
     setTotal(0);
-    setCleanOnly((value) => !value);
+    setCleanOnly(!cleanOnly);
   };
 
   // Puts new scan results on the loaded items.

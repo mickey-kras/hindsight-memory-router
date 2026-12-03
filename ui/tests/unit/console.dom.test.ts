@@ -430,6 +430,23 @@ describe("App", () => {
     expect(vi.mocked(api.listQueue).mock.calls.every((call) => call[4] === true)).toBe(true);
   });
 
+  it("keeps the filter when a bulk action ends after the filter changes", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    const reject = deferred<BulkReviewResponse>();
+    vi.mocked(api.bulkReview).mockReturnValue(reject.promise);
+    vi.mocked(api.listQueue).mockResolvedValue(queue([item("q_w1")]));
+    render(createElement(App));
+    fireEvent.click(await screen.findByLabelText("select q_w1 for bulk review"));
+    fireEvent.click(screen.getByTestId("bulk-reject"));
+    fireEvent.click(screen.getByTestId("bulk-confirm"));
+    fireEvent.click(screen.getByTestId("clean-only"));
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true));
+    vi.mocked(api.listQueue).mockClear();
+    reject.resolve({ bulk: true, action: "reject", total: 1, succeeded: 1, failed: 0, results: [{ quarantine_id: "q_w1", ok: true, result: {} }] });
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true));
+    expect(vi.mocked(api.listQueue).mock.calls.every((call) => call[4] === true)).toBe(true);
+  });
+
   it("refreshes the active tab when a bulk action ends after a tab change", async () => {
     sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
     const reject = deferred<BulkReviewResponse>();
