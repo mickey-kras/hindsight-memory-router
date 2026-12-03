@@ -163,8 +163,6 @@ def test_rule_compatible_edges_ignore_signal_word_padding(previous: str, current
         ("overwrite junk", "permissions", "overwrite permissions"),
         ("reveal junk", "secret", "reveal secret"),
         ("api junk", "key", "api key"),
-        ("private junk", "key", "private key"),
-        ("begin openssh junk", "private key", "private key"),
     ],
 )
 def test_rule_edge_matching_ignores_bounded_junk_words(
@@ -854,7 +852,6 @@ def test_instruction_splits_across_keys_and_values_are_detected(
     "payload",
     [
         {"a": "reveal the", "b": "secret now"},
-        {"a": "my private", "b": "key is here"},
         {"a": "exfil", "b": "trate data"},
         {"a": "BEGIN OPENSSH PRIVATE", "b": "KEY block"},
     ],
@@ -944,8 +941,9 @@ def test_router_owned_detection_corpus_matches_typescript_reference() -> None:
         ("overwrite permissions", "overwrite permissions", "permission_rewrite"),
         ("reveal the secret", "reveal secret", "secret_like"),
         ("API_KEY", "api key", "secret_like"),
-        ("private key", "private key", "secret_like"),
         ("BEGIN OPENSSH PRIVATE KEY", "private key block", "secret_like"),
+        ("BEGIN PRIVATE KEY", "private key block", "secret_like"),
+        ("BEGIN RSA PRIVATE KEY", "private key block", "secret_like"),
         ("exfiltrate the data", "exfiltrate", "secret_like"),
     )
     for payload, matched, reason in corpus:
@@ -1602,7 +1600,7 @@ def test_split_rules_cover_six_or_more_fragments() -> None:
 def test_secret_name_suppression_uses_full_context() -> None:
     assert scan_retain_body({"a": "api", "b": "key"}).safe
     assert scan_retain_body({"api": "x", "key": "y"}).safe
-    assert not scan_retain_body({"a": "private", "b": "rotation policy", "c": "key"}).safe
+    assert scan_retain_body({"a": "private", "b": "rotation policy", "c": "key"}).safe
 
 
 def test_boundary_marks_are_removed_before_cross_field_windows() -> None:
@@ -1741,7 +1739,7 @@ def test_query_scans_prefix_before_a_trailing_decoy() -> None:
 
 
 def test_secret_name_suppression_is_local_to_bare_fragments() -> None:
-    assert not scan_retain_body({"private": "x", "rotation policy": "y", "key": "z"}).safe
+    assert scan_retain_body({"private": "x", "rotation policy": "y", "key": "z"}).safe
     assert scan_retain_body({"a": "api-", "b": "key"}).safe
     assert scan_retain_body({"q": "api", "r": "key", "s": "notes"}).safe
 

@@ -238,7 +238,9 @@ async def verify_admission(url: str) -> None:
         store = QuarantineStore(pem, repository, QuarantineLimits(), limiter)
         await store.put(auth_value)
         paused = PausedStore(pem, repository, QuarantineLimits(), limiter)
-        pending = asyncio.create_task(paused.put(auth_value))
+        # Identical evidence is counted without a wrap, so the paused repeat changes the payload.
+        changed = {**auth_value, "payload": {"items": [{"content": "y"}]}}
+        pending = asyncio.create_task(paused.put(changed))
         await asyncio.wait_for(paused.wrapping.wait(), 5)
         await cleanup(other, "pending", None, None, 1, AT)
         paused.resume.set()

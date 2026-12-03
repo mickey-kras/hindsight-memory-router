@@ -2593,7 +2593,7 @@
           "requarantine_count": {
             "type": "integer",
             "minimum": 0,
-            "description": "Number of repeated submissions that updated this item through its deduplication identity."
+            "description": "Number of repeated submissions for the deduplication identity of this item."
           },
           "encrypted_bytes": {
             "type": "integer",

@@ -69,6 +69,7 @@ Existing identities use their stored quarantine ID during encryption and in the 
 After wrapping, the storage transaction locks the current row and compares it with the snapshot.
 If an existing row changed, conflicting evidence returns `409 quarantine_write_stale`. The failure changes neither the item nor its events.
 The same evidence with the same routing and security metadata can still refresh the item and increase `requarantine_count`.
+For a `security_event` or `blocked_content` item, see [Deduplication](#deduplication).
 This applies even when concurrent attempts have different server admission timestamps.
 
 Under the row lock, this exception compares the incoming plaintext with one substitution. The incoming plaintext cannot change.
@@ -280,13 +281,25 @@ A `blocked_content` item that can receive an exception uses the exception key as
 Thus, the same blocked content in the same context shares one item.
 Classification-only captures do not have a dedupe key.
 
+A repeated `security_event` or `blocked_content` item with the same evidence only increases `requarantine_count`.
+The router does not wrap the item again and does not record an event.
+The encrypted envelope, the SHA-256, `created_at`, and `updated_at` do not change.
+A reviewer can thus decrypt the item and complete the review while a client repeats the blocked call.
+
+The evidence is the same when only the admission timestamp differs from the pending item.
+The routing metadata, the security metadata, and the review banks must also be the same.
+The router wraps and refreshes the item when the evidence changed or the item expired.
+It also does this when the key wrap, the wrap provider, or the recipient key IDs changed.
+An envelope for one `rsa-oaep` recipient does not record its key.
+Thus, with only `QUARANTINE_PUBLIC_KEY`, the router wraps and refreshes the item on each repeat.
+
 Repeats return `409` while the matching item is under review.
 
 Security-event identities preserve exact producer keys. Their scope includes the writer or principal, the bank, the source, and the reason.
 The database can store at most 64 distinct security-event items, including reviewed and expired items.
 
 New identities return `507 quarantine_security_event_capacity_exceeded` until cleanup removes an item.
-Repeats can refresh an existing identity. SQLite transactions and the capacity lock of PostgreSQL enforce this admission bound across restarts and replicas.
+Repeats can refresh or count on an existing identity. SQLite transactions and the capacity lock of PostgreSQL enforce this admission bound across restarts and replicas.
 Existing rows count toward the limit. Pre-upgrade security-event keys do not change and do not combine with new scoped identities.
 Cleanup can be necessary before admission of new identities.
 
