@@ -69,6 +69,7 @@ def _split_base64_candidates(  # NOSONAR
     deadline: float | None = None,
     normalized_fragments: dict[str, tuple[str | None, bool]] | None = None,
     max_work_bytes: int = MAX_SPLIT_BASE64_WORK_BYTES,
+    escapes: bool = True,
 ) -> tuple[list[str], bool]:
     candidates: list[tuple[str, int]] = []
     completed: dict[str, None] = {}
@@ -113,11 +114,15 @@ def _split_base64_candidates(  # NOSONAR
             unconditional_exhausted = True
             break
         if normalized_fragments is None:
-            fragment, fragment_exhausted = _normalized_base64_fragment(canonical, deadline=deadline)
+            fragment, fragment_exhausted = _normalized_base64_fragment(
+                canonical, deadline=deadline, escapes=escapes
+            )
         elif canonical in normalized_fragments:
             fragment, fragment_exhausted = normalized_fragments[canonical]
         else:
-            fragment, fragment_exhausted = _normalized_base64_fragment(canonical, deadline=deadline)
+            fragment, fragment_exhausted = _normalized_base64_fragment(
+                canonical, deadline=deadline, escapes=escapes
+            )
             normalized_fragments[canonical] = fragment, fragment_exhausted
         unconditional_exhausted |= fragment_exhausted
         if fragment is None:
@@ -198,6 +203,7 @@ def _split_decoded_base64_candidates(  # NOSONAR
     deadline: float | None = None,
     normalized_fragments: dict[str, tuple[str | None, bool]] | None = None,
     max_work_bytes: int = MAX_SPLIT_BASE64_WORK_BYTES,
+    escapes: bool = True,
 ) -> tuple[list[tuple[str, str]], bool]:
     candidates: list[_DecodedBase64Candidate] = []
     work_bytes = 0
@@ -226,11 +232,15 @@ def _split_decoded_base64_candidates(  # NOSONAR
             exhausted = True
             break
         if normalized_fragments is None:
-            fragment, fragment_exhausted = _normalized_base64_fragment(canonical, deadline=deadline)
+            fragment, fragment_exhausted = _normalized_base64_fragment(
+                canonical, deadline=deadline, escapes=escapes
+            )
         elif canonical in normalized_fragments:
             fragment, fragment_exhausted = normalized_fragments[canonical]
         else:
-            fragment, fragment_exhausted = _normalized_base64_fragment(canonical, deadline=deadline)
+            fragment, fragment_exhausted = _normalized_base64_fragment(
+                canonical, deadline=deadline, escapes=escapes
+            )
             normalized_fragments[canonical] = fragment, fragment_exhausted
         exhausted |= fragment_exhausted
         if fragment is None:
