@@ -66,6 +66,8 @@ class AdminActor:
     decrypt_key_id: str | None = None
     # Item digest a hardware-key step-up confirmed; the mutation must act on that snapshot.
     confirmed_sha256: str | None = None
+    # Review version a bulk request selected; the mutation must act on that version.
+    selected_updated_at: str | None = None
 
     def bound_sha256(self, expected_sha256: str | None) -> str | None:
         """The digest a mutation must match: the confirmed one when a step-up bound it."""
@@ -204,7 +206,7 @@ class QuarantineAdminService:
         self, quarantine_id: str, body: dict[str, Any], actor: AdminActor
     ) -> dict[str, Any]:
         item = await self._require_claim_candidate(quarantine_id)
-        assert_review_snapshot(item, actor.bound_sha256(None))
+        assert_review_snapshot(item, actor.bound_sha256(None), actor.selected_updated_at)
         decrypted = self._verify_exact(item, body.get("decrypted"))
         if item["kind"] == "blocked_content":
             result = await self._classify_blocked_content(item, "false_positive", actor.label)
@@ -237,6 +239,7 @@ class QuarantineAdminService:
             item_actor = replace(
                 actor,
                 confirmed_sha256=entry.expected_sha256,
+                selected_updated_at=entry.expected_updated_at,
                 decrypt_key_id=key_id if actor.step_up and isinstance(key_id, str) else None,
             )
             try:
@@ -514,7 +517,7 @@ class QuarantineAdminService:
     ) -> dict[str, Any]:
         expected_sha256 = actor.bound_sha256(expected_sha256)
         item = await self._require_claim_candidate(quarantine_id)
-        assert_review_snapshot(item, expected_sha256)
+        assert_review_snapshot(item, expected_sha256, actor.selected_updated_at)
         if item["kind"] == "blocked_content":
             result = await self._classify_blocked_content(item, "true_positive", actor.label)
         elif item["kind"] == "recalled_memory":

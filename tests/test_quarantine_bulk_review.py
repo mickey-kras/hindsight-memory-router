@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -178,6 +179,36 @@ async def test_bulk_refuses_the_whole_set_when_one_item_changed(
         )
         assert absent.status_code == 404
         assert await _statuses(console, items) == ["pending", "pending"]
+    assert httpx_mock.get_requests() == []
+
+
+async def test_bulk_rejects_an_item_that_changed_after_the_preflight(
+    start: StartConsole, httpx_mock: HTTPXMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with start(mode=False) as console:
+        items = await _held(console, 2)
+        later = items[1]["quarantine_id"]
+        reject = QuarantineAdminService.reject
+        calls = 0
+
+        async def postpone_later_first(
+            self: QuarantineAdminService, quarantine_id: str, actor: AdminActor, **kwargs: Any
+        ) -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await self.postpone(later, replace(actor, confirmed_sha256=None))
+            return await reject(self, quarantine_id, actor, **kwargs)
+
+        monkeypatch.setattr(QuarantineAdminService, "reject", postpone_later_first)
+        body = {"items": [_entry(item) for item in items]}
+        response = await console.call("POST", REJECT, REVIEW_TOKEN, body)
+
+        assert response.status_code == 200, response.text
+        results = response.json()["results"]
+        assert [entry["ok"] for entry in results] == [True, False]
+        assert results[1]["error"] == "quarantine_review_changed"
+        assert (await _statuses(console, items))[1] is not None
     assert httpx_mock.get_requests() == []
 
 
