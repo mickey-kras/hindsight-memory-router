@@ -491,7 +491,7 @@
           {
             "name": "would_pass",
             "in": "query",
-            "description": "With `true`, only the items that the last scan with the current rules passed. The scan result must be for the current content and the current scanner policy. No other value is permitted.",
+            "description": "With `true`, only the items that the last scan with the current rules passed. The scan result must be for the current content and the current scanner policy. The router rejects each other value.",
             "schema": {
               "type": "string",
               "enum": [
