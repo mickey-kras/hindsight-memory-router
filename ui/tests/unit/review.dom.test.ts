@@ -277,9 +277,7 @@ describe("BulkBar", () => {
   beforeEach(() => {
     vi.mocked(api.fetchItem).mockImplementation((_tokens, id) => {
       const record = writes.find((entry) => entry.quarantine_id === id);
-      const stored = { ...record };
-      delete stored.reevaluation;
-      return Promise.resolve({ record: { ...stored, sha256: `fresh-${id}` }, encrypted: { version: 2, id } } as unknown as QuarantineItemResponse);
+      return Promise.resolve({ record: { ...record, sha256: `fresh-${id}` }, encrypted: { version: 2, id } } as unknown as QuarantineItemResponse);
     });
     vi.mocked(crypto.decryptEnvelope).mockImplementation((envelope) =>
       Promise.resolve(plaintext((envelope as unknown as { id: string }).id)),
@@ -333,6 +331,19 @@ describe("BulkBar", () => {
     expect(onDone).toHaveBeenCalledWith("reject: 1 of 2 items", [
       { id: "q_w3", reason: "This item waits for a reconcile or a finalize step. Open the item." },
     ]);
+  });
+
+  it("shows no scan result that the fetched record does not have", async () => {
+    vi.mocked(api.fetchItem).mockImplementation((_tokens, id) => {
+      const current = { ...writes.find((entry) => entry.quarantine_id === id) };
+      delete current.reevaluation;
+      return Promise.resolve({ record: current, encrypted: { version: 2, id } } as unknown as QuarantineItemResponse);
+    });
+    render(createElement(BulkBar, { items: writes, tokens: SESSION, localKey: KEY, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    fireEvent.click(screen.getByTestId("bulk-approve"));
+    const rows = (await screen.findByTestId("bulk-approve-list")).querySelectorAll("li");
+    expect(rows[1]?.textContent).toContain("not scanned again");
+    expect(rows[1]?.textContent).not.toContain("passes the current rules");
   });
 
   it("decrypts each item, shows the list, and approves the set with one request", async () => {

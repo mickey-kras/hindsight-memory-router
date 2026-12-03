@@ -120,9 +120,8 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
       try {
         const detail = await fetchItem(tokens, item.quarantine_id);
         const decrypted = await decryptEnvelope(detail.encrypted, localKey.key, localKey.keyId);
-        // The fetched record carries no null fields; keep the stored scan result of the list.
-        const record = { ...detail.record, reevaluation: detail.record.reevaluation ?? item.reevaluation };
-        opened.push({ record, decrypted, ...(detail.encrypted.version === 2 ? { keyId: localKey.keyId } : {}) });
+        // Only the fetched record: it has a scan result only while that result is current.
+        opened.push({ record: detail.record, decrypted, ...(detail.encrypted.version === 2 ? { keyId: localKey.keyId } : {}) });
       } catch (err) {
         if (stopIfSessionEnded(err)) return;
         failed.push(failure(item, err));
