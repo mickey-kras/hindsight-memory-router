@@ -503,9 +503,9 @@ def _scan_query_window(  # NOSONAR
         if finding.reason == "span_limit":
             context.result.add(finding)
             return True
-        if not security_rules._bare_secret_name_fragments(
-            finding.matched, fragments, context.canonical_fields
-        ) and any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits):
+        if not security_rules._bare_secret_name_fragments(finding.matched, fragments) and any(
+            security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits
+        ):
             context.result.add(SafetyFinding(finding.matched, "split_instruction"))
     for finding in detector_findings:
         detector = finding.detector or finding.matched
@@ -800,9 +800,7 @@ def _scan_window(  # NOSONAR
         if (
             isinstance(window, security_provenance.ReviewedText)
             or finding.matched not in context.direct_rule_matches
-        ) and not security_rules._bare_secret_name_fragments(
-            finding.matched, fragments, context.canonical_fields
-        ):
+        ) and not security_rules._bare_secret_name_fragments(finding.matched, fragments):
             context.result.add(SafetyFinding(finding.matched, "split_instruction"))
     for finding in detector_findings:
         if isinstance(window, security_provenance.ReviewedText):
