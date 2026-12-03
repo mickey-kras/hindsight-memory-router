@@ -282,6 +282,7 @@ class Runtime:
             self.review_stale_seconds,
             self.principal_resolver,
             store.capacity,
+            settings.quarantine_expiry_warning_days,
         )
         self.auditor = AuthFailureAuditor(store)
         interval = settings.quarantine_sweep_interval_seconds
@@ -809,6 +810,15 @@ async def _approve_item_response(
     return JSONResponse(await admin.approve(item_id, body, actor))
 
 
+async def _reevaluate_item_response(
+    request: Request, admin: QuarantineAdminService, item_id: str, actor: AdminActor
+) -> Response:
+    body = await _admin_body(request, "reevaluate")
+    return JSONResponse(
+        await admin.reevaluate(item_id, body, actor), headers={"Cache-Control": "no-store"}
+    )
+
+
 async def _optional_review_hash(request: Request, action: str) -> str | None:
     body = await _admin_body(request, action)
     if "expected_sha256" not in body:
@@ -854,6 +864,7 @@ _ADMIN_ITEM_ACTIONS: dict[
     "reject": _reject_item_response,
     "postpone": _postpone_item_response,
     "reconcile": _reconcile_item_response,
+    "reevaluate": _reevaluate_item_response,
 }
 
 
@@ -868,7 +879,14 @@ async def _admin_item_response(
     action = match.group(2)
     if method == "GET" and action is None:
         return JSONResponse(await admin.read_item(item_id))
-    if method == "POST" and action in {"approve", "reject", "postpone", "reconcile", "revoke"}:
+    if method == "POST" and action in {
+        "approve",
+        "postpone",
+        "reconcile",
+        "reevaluate",
+        "reject",
+        "revoke",
+    }:
         return await _ADMIN_ITEM_ACTIONS[action](request, admin, item_id, actor)
     return None
 
@@ -886,8 +904,15 @@ async def _authorized_admin_response(
         return JSONResponse(await admin.stats())
     if method == "POST" and pathname == "/admin/quarantine/cleanup":
         return JSONResponse(await admin.cleanup(await _admin_body(request, "cleanup"), actor))
+    if method == "POST" and pathname in {
+        "/admin/quarantine/bulk/approve",
+        "/admin/quarantine/bulk/reject",
+    }:
+        action = pathname.rsplit("/", 1)[1]
+        return JSONResponse(await admin.bulk(action, await _admin_body(request, "bulk"), actor))
     match = re.fullmatch(
-        r"/admin/quarantine/items/([^/]+)(?:/(approve|reject|postpone|reconcile|revoke))?", pathname
+        r"/admin/quarantine/items/([^/]+)(?:/(approve|reject|postpone|reconcile|revoke|reevaluate))?",
+        pathname,
     )
     if match is not None:
         response = await _admin_item_response(request, admin, method, match, actor)
@@ -972,6 +997,7 @@ async def _dispatch_metrics(request: Request, pathname: str, method: str) -> Res
             admin_rate=_admin_rate,
             principal_rate=_principal_rate,
             auth_failure_rate=_auth_failure_rate,
+            warnings=runtime.admin.warnings if runtime.admin is not None else None,
         ),
     )
 

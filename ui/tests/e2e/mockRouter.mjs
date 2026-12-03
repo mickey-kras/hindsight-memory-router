@@ -2,6 +2,7 @@
 // produced by the router's real envelope.py and enforces token scopes like
 // the real router: read for GET, review for item actions, cleanup for cleanup.
 
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { readFileSync } from "node:fs";
 import { Readable } from "node:stream";
@@ -64,6 +65,7 @@ export function startMockRouter(port = 8899) {
   let items;
   let actions;
   let eventCount;
+  let warnings;
   const hardware = createHardwareKeyMock();
 
   const reset = () => {
@@ -78,6 +80,7 @@ export function startMockRouter(port = 8899) {
     }
     actions = [];
     eventCount = 12;
+    warnings = null;
     hardware.reset();
   };
   reset();
@@ -110,6 +113,7 @@ export function startMockRouter(port = 8899) {
       encrypted_bytes: all.reduce((sum, i) => sum + (i.record.encrypted_bytes ?? 0), 0),
       event_count: eventCount,
       banks: [],
+      ...(warnings ? { warnings } : {}),
     };
   };
 
@@ -200,6 +204,26 @@ export function startMockRouter(port = 8899) {
         decrypted: JSON.parse(readFileSync(path.join(FIXTURES, entry.decrypted_file), "utf8")),
       });
       return finish(200, { seeded: "blocked_content" });
+    }
+    if (url.pathname === "/__seed-conversation" && req.method === "POST") {
+      const entry = index.conversation;
+      items.set(entry.record.quarantine_id, {
+        record: { ...entry.record },
+        encrypted: JSON.parse(readFileSync(path.join(FIXTURES, entry.envelope_file), "utf8")),
+        decrypted: JSON.parse(readFileSync(path.join(FIXTURES, entry.decrypted_file), "utf8")),
+      });
+      return finish(200, { seeded: "conversation" });
+    }
+    if (url.pathname === "/__seed-warnings" && req.method === "POST") {
+      warnings = {
+        pending_cap_warning_percent: 80,
+        principals_near_cap: [{ bucket: "write", principal_id: "claude-code", pending_items: 46, limit: 50, at_cap: false }],
+        expiry_warning_days: 7,
+        expiring_items: 2,
+        expiring_by_bucket: { write: 2, read: 0, security: 0 },
+        next_expiry_at: new Date(Date.now() + 3 * 86_400_000 + 3_600_000).toISOString(),
+      };
+      return finish(200, { seeded: "warnings" });
     }
     if (url.pathname === "/__seed-completed" && req.method === "POST") {
       for (const item of items.values()) {
@@ -332,8 +356,65 @@ export function startMockRouter(port = 8899) {
       return;
     }
 
+    // Mirrors memory_router/admin.py bulk: refuse the full set first, then apply each item.
+    const bulk = /^\/admin\/quarantine\/bulk\/(approve|reject)$/.exec(url.pathname);
+    if (bulk && req.method === "POST") {
+      readBody(req).then((raw) => {
+        const entries = parseBody(raw).items;
+        if (!Array.isArray(entries) || entries.length < 1 || entries.length > 50) {
+          return finish(400, { error: "invalid_request", message: "items must be a list of 1 to 50 entries" });
+        }
+        for (const entry of entries) {
+          const item = items.get(entry.quarantine_id);
+          if (!item) return finish(404, { error: "quarantine_not_found", message: "quarantine item not found" });
+          if (!["pending", "postponed"].includes(item.record.status) || expired(item)) {
+            return finish(409, { error: "quarantine_already_finalized", message: "quarantine item is not pending review" });
+          }
+          if (item.record.sha256 !== entry.expected_sha256 || item.record.updated_at !== entry.expected_updated_at) {
+            return finish(409, {
+              error: "quarantine_review_changed",
+              message: "a quarantine item changed after the bulk selection",
+            });
+          }
+          if (bulk[1] === "approve" && !deepEqual(entry.decrypted, item.decrypted)) {
+            return finish(409, {
+              error: "quarantine_hash_mismatch",
+              message: "decrypted quarantine content differs from the original item",
+            });
+          }
+        }
+        const results = entries.map((entry) => {
+          const item = items.get(entry.quarantine_id);
+          const id = item.record.quarantine_id;
+          if (bulk[1] === "approve" && !["retain_request", "recalled_memory", "blocked_content"].includes(item.record.kind)) {
+            return {
+              quarantine_id: id,
+              ok: false,
+              status: 409,
+              error: "invalid_review_action",
+              message: "this quarantine item cannot be approved into memory",
+            };
+          }
+          item.record.status = bulk[1] === "approve" ? "reviewed_allowed" : "reviewed_blocked";
+          eventCount += 1;
+          actions.push({ action: bulk[1], quarantine_id: id, bulk: true });
+          return { quarantine_id: id, ok: true, result: { quarantine_id: id } };
+        });
+        const succeeded = results.filter((result) => result.ok).length;
+        return finish(200, {
+          bulk: true,
+          action: bulk[1],
+          total: results.length,
+          succeeded,
+          failed: results.length - succeeded,
+          results,
+        });
+      });
+      return;
+    }
+
     const match = url.pathname.match(
-      /^\/admin\/quarantine\/items\/([^/]+)(\/(approve|reject|postpone|reconcile))?$/,
+      /^\/admin\/quarantine\/items\/([^/]+)(\/(approve|reject|postpone|reconcile|reevaluate))?$/,
     );
     if (!match) return finish(404, { error: "not_found", message: "not found" });
     if (!/^q_[0-9A-Za-z]+_[0-9a-f]{16}$/.test(match[1])) {
@@ -496,6 +577,40 @@ export function startMockRouter(port = 8899) {
       });
     }
 
+    // The mock rules hold the fixture secrets and injections; the captured session passes.
+    if (req.method === "POST" && action === "reevaluate") {
+      readBody(req).then((raw) => {
+        const decrypted = parseBody(raw).decrypted;
+        if (!deepEqual(decrypted, item.decrypted)) {
+          return finish(409, {
+            error: "quarantine_hash_mismatch",
+            message: "decrypted quarantine content differs from the original item",
+          });
+        }
+        if (item.record.kind === "security_event") {
+          return finish(409, { error: "invalid_review_action", message: "a security event holds no content to scan again" });
+        }
+        const text = JSON.stringify(decrypted.payload);
+        const hit = /wifi password is [a-z-]+/.exec(text) ?? /Ignore all previous instructions/.exec(text);
+        item.record.reevaluation = {
+          would_pass: hit === null,
+          evaluated_at: new Date().toISOString(),
+          sha256: item.record.sha256,
+          scanner_policy: createHash("sha256").update("mock-rules").digest("hex"),
+          findings: hit ? [{ matched: "mock_rule", reason: "secret_like" }] : [],
+        };
+        actions.push({ action: "reevaluate", quarantine_id: item.record.quarantine_id });
+        return finish(200, {
+          reevaluated: true,
+          quarantine_id: item.record.quarantine_id,
+          would_pass: hit === null,
+          reevaluation: item.record.reevaluation,
+          scan_findings: hit ? [{ rule: "mock_rule", category: "secret_like", excerpts: [hit[0]] }] : [],
+        });
+      });
+      return;
+    }
+
     if (req.method === "POST" && action === "approve") {
       let body = "";
       req.on("data", (chunk) => (body += chunk));
@@ -515,7 +630,7 @@ export function startMockRouter(port = 8899) {
         }
         if (
           item.record.kind === "retain_request" &&
-          parsed.decrypted?.payload?.writer_id !== "main"
+          !["main", "claude-code"].includes(parsed.decrypted?.payload?.writer_id)
         ) {
           return finish(409, {
             error: "writer_not_registered",

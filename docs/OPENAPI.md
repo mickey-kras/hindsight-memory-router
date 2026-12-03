@@ -51,7 +51,7 @@ The contracts define four bearer mechanisms:
 `AdminToken` is a generic OpenAPI bearer slot. The credential accepted by a concrete operation is capability-scoped:
 
 - Queue, statistics, and encrypted-item reads accept the read or review token.
-- Approve, reject, and postpone accept the review token.
+- Approve, reject, postpone, re-evaluate, bulk approve, and bulk reject accept the review token.
 - Cleanup accepts the cleanup token.
 - All admin endpoints accept the legacy admin token, but only during migration.
 

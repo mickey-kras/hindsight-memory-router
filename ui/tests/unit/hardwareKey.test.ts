@@ -2,9 +2,11 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   approveItem,
+  bulkReview,
   hasScope,
   postponeItem,
   reconcileItem,
+  reevaluateItem,
   rejectItem,
   runCleanup,
   sessionExpired,
@@ -239,6 +241,35 @@ describe("step-up on review actions", () => {
     await expect(approveItem(SESSION, QID, decrypted)).rejects.toMatchObject({
       code: "hardware_key_step_up_required",
     });
+  });
+
+  it("confirms a bulk action one time for the exact set of item versions", async () => {
+    const decrypted = { quarantine_id: QID } as DecryptedQuarantineObject;
+    const snapshot = { quarantine_id: QID, expected_sha256: "d".repeat(64), expected_updated_at: "2026-01-01T00:00:00Z" };
+    stepUpRound({ bulk: true });
+    await bulkReview(SESSION, "approve", [{ ...snapshot, decrypted, key_id: "e".repeat(64) }]);
+    expect(urls()).toEqual(["/auth/console/step-up/options", "/admin/quarantine/bulk/approve"]);
+    // The challenge request names the versions only; the plaintext goes with the action.
+    expect(bodies()[0]).toEqual({ action: "bulk_approve", items: [snapshot] });
+    expect(bodies()[1]).toEqual({
+      items: [{ ...snapshot, decrypted, key_id: "e".repeat(64) }],
+      step_up: { challenge_id: "challenge-1", credential: expect.any(Object) as unknown },
+    });
+    expect(get).toHaveBeenCalledOnce();
+    fetchMock.mockResolvedValueOnce(json({ bulk: true }));
+    await bulkReview(TOKENS, "reject", [snapshot]);
+    expect(urls()[2]).toBe("/admin/quarantine/bulk/reject");
+    expect(bodies()[2]).toEqual({ items: [snapshot] });
+    expect(get).toHaveBeenCalledOnce();
+  });
+
+  it("scans an item again without a confirmation", async () => {
+    const decrypted = { quarantine_id: QID } as DecryptedQuarantineObject;
+    fetchMock.mockResolvedValueOnce(json({ reevaluated: true, would_pass: true }));
+    await expect(reevaluateItem(SESSION, QID, decrypted)).resolves.toMatchObject({ would_pass: true });
+    expect(urls()).toEqual(["/admin/quarantine/items/q_test_0123456789abcdef/reevaluate"]);
+    expect(bodies()[0]).toEqual({ decrypted });
+    expect(get).not.toHaveBeenCalled();
   });
 
   it("keeps token requests unchanged", async () => {

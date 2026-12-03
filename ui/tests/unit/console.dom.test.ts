@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  BulkReviewResponse,
   CleanupResponse,
   QuarantineItemSummary,
   QuarantineQueueResponse,
@@ -12,7 +13,7 @@ import type {
 vi.mock("../../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/api")>()),
   listQueue: vi.fn(),
-  rejectItem: vi.fn(),
+  bulkReview: vi.fn(),
   fetchStats: vi.fn(),
   fetchItem: vi.fn(),
   runCleanup: vi.fn(),
@@ -109,6 +110,7 @@ describe("StatsBar", () => {
   it("sums stuck items and formats sizes", () => {
     render(createElement(StatsBar, { stats: STATS }));
     const text = screen.getByTestId("stats").textContent ?? "";
+    expect(text).toContain("Reviewed:kept 2 / dropped 1");
     expect(text).toContain("Stuck2");
     expect(text).toContain("Events42");
     expect(text).toContain("2.0 KiB");
@@ -179,9 +181,16 @@ describe("CleanupPanel", () => {
     render(createElement(CleanupPanel, { tokens: TOKENS, onDone, onUnauthorized: vi.fn() }));
     fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "all" } });
     fireEvent.change(screen.getByLabelText("Older than"), { target: { value: "2026-01-01T00:00" } });
-    fireEvent.click(screen.getByLabelText("unknown_writer"));
-    fireEvent.click(screen.getByLabelText("denied_endpoint"));
-    fireEvent.click(screen.getByLabelText("denied_endpoint"));
+    // Reasons show in plain language; the code stays in the tooltip and in the request.
+    expect(screen.getByText("suspicious provider response").getAttribute("title")).toBe("openclaw_suspicious_provider_response");
+    expect(screen.getByTestId("cleanup").textContent).not.toContain("unknown_writer");
+    fireEvent.click(screen.getByLabelText("unknown writer"));
+    fireEvent.click(screen.getByLabelText("denied endpoint"));
+    fireEvent.click(screen.getByLabelText("denied endpoint"));
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    expect(screen.getByTestId("cleanup-time-zone").textContent).toBe(
+      `Local time (${zone}) = ${new Date("2026-01-01T00:00").toISOString()} UTC`,
+    );
     fireEvent.click(screen.getByTestId("cleanup-preview-run"));
     expect((await screen.findByTestId("cleanup-preview")).textContent).toContain("2 items");
     expect(api.runCleanup).toHaveBeenLastCalledWith(TOKENS, {
@@ -205,6 +214,28 @@ describe("CleanupPanel", () => {
     const button = screen.getByTestId<HTMLButtonElement>("cleanup-preview-run");
     expect(button.disabled).toBe(true);
     expect(button.title).toBe("cleanup token required");
+    expect(screen.getByTestId("cleanup-time-zone").textContent).toMatch(/^Local time \([^)]+\)$/);
+  });
+
+  it("does not ask a hardware-key session for a cleanup token", () => {
+    const session = { kind: "hardware", token: "t", expiresAt: "2099-01-01T00:00:00Z", credential: "c", postponeStepUp: false } as const;
+    render(createElement(CleanupPanel, { tokens: session, onDone: vi.fn(), onUnauthorized: vi.fn(), onAddToken: vi.fn() }));
+    const button = screen.getByTestId<HTMLButtonElement>("cleanup-preview-run");
+    expect(button.disabled).toBe(false);
+    expect(button.title).toBe("");
+    expect(screen.getByTestId("cleanup").textContent).not.toContain("cleanup token");
+    expect(screen.getByTestId("cleanup").textContent).toContain("Execute asks for a security key touch.");
+  });
+
+  it("explains a changed selection in plain language", async () => {
+    vi.mocked(api.runCleanup)
+      .mockResolvedValueOnce(preview)
+      .mockRejectedValueOnce(new api.ApiError(409, "quarantine_cleanup_changed", "selection changed after preview"));
+    render(createElement(CleanupPanel, { tokens: TOKENS, onDone: vi.fn(), onUnauthorized: vi.fn() }));
+    fireEvent.click(screen.getByTestId("cleanup-preview-run"));
+    fireEvent.click(await screen.findByTestId("cleanup-execute"));
+    const message = await screen.findByText("The selection changed after the preview. Run the preview again.");
+    expect(message.getAttribute("title")).toBe("quarantine_cleanup_changed");
   });
 
   it("drops a stale preview on 409 and signs out a host session on 401", async () => {
@@ -239,6 +270,35 @@ describe("App", () => {
     host[CONFIG_KEY] = { auth: "bogus" };
     render(createElement(App));
     expect(screen.getByRole("alert").textContent).toContain("auth must be token or host");
+  });
+
+  it("shows the conditions that the router warns about, and none without them", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    const quiet = {
+      pending_cap_warning_percent: 80,
+      principals_near_cap: [],
+      expiry_warning_days: 7,
+      expiring_items: 0,
+      expiring_by_bucket: { write: 0, read: 0, security: 0 },
+    };
+    vi.mocked(api.fetchStats).mockResolvedValueOnce({ ...STATS, warnings: quiet });
+    vi.mocked(api.fetchStats).mockResolvedValueOnce({
+      ...STATS,
+      warnings: {
+        ...quiet,
+        principals_near_cap: [{ bucket: "write", principal_id: "claude-code", pending_items: 46, limit: 50, at_cap: false }],
+        expiring_items: 3,
+      },
+    });
+    render(createElement(App));
+    expect(await screen.findByTestId("row-q_1")).toBeTruthy();
+    expect(screen.queryByTestId("queue-warnings")).toBeNull();
+    fireEvent.click(screen.getByTestId("refresh"));
+    const banners = (await screen.findByTestId("queue-warnings")).querySelectorAll("output");
+    expect(banners).toHaveLength(2);
+    expect(banners[0]?.textContent).toContain("claude-code: 46 of 50 pending held writes.");
+    expect(banners[1]?.textContent).toContain("3 held items expire in the next 7 days.");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("connects with tokens, loads the queue, and disconnects", async () => {
@@ -354,8 +414,8 @@ describe("App", () => {
 
   it("refreshes the active tab when a bulk action ends after a tab change", async () => {
     sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
-    const reject = deferred<unknown>();
-    vi.mocked(api.rejectItem).mockReturnValue(reject.promise as ReturnType<typeof api.rejectItem>);
+    const reject = deferred<BulkReviewResponse>();
+    vi.mocked(api.bulkReview).mockReturnValue(reject.promise);
     const read = queue([item("q_r1", { kind: "recalled_memory", reason: "recalled_suspicious_memory" })]);
     vi.mocked(api.listQueue).mockImplementation((_tokens, limit, _offset, bucket) => {
       if (limit === 1) return Promise.resolve(queue([]));
@@ -368,7 +428,7 @@ describe("App", () => {
     fireEvent.click(screen.getByTestId("tab-read"));
     expect(await screen.findByTestId("row-q_r1")).toBeTruthy();
     vi.mocked(api.listQueue).mockClear();
-    reject.resolve({});
+    reject.resolve({ bulk: true, action: "reject", total: 1, succeeded: 1, failed: 0, results: [{ quarantine_id: "q_w1", ok: true, result: {} }] });
     await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "read"));
     expect(api.listQueue).not.toHaveBeenCalledWith(TOKENS, 100, 0, "write");
     expect(screen.getByTestId("row-q_r1")).toBeTruthy();

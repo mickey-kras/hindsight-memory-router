@@ -18,6 +18,7 @@ from .capacity import (
     capacity_error,
     capacity_usage,
     principal_limit,
+    quarantine_warnings,
     scoped_pending_count,
 )
 from .db import Database, Tx
@@ -99,6 +100,7 @@ _SUMMARY_COLUMNS = (
     "expires_at",
     "bank_id",
     "audit_summary",
+    "reevaluation",
 )
 
 
@@ -256,7 +258,17 @@ def stored(row: dict[str, Any] | None) -> dict[str, Any] | None:
     result["encrypted"] = json.loads(str(envelope)) if envelope is not None else None
     result["postpone_count"] = int(result.get("postpone_count") or 0)
     result["requarantine_count"] = int(result.get("requarantine_count") or 0)
+    result["reevaluation"] = current_reevaluation(result)
     return result
+
+
+def current_reevaluation(row: dict[str, Any]) -> dict[str, Any] | None:
+    """The stored re-evaluation, only while it describes the content the item holds now."""
+    raw = row.get("reevaluation")
+    if raw is None:
+        return None
+    record = json.loads(str(raw))
+    return record if record.get("sha256") == row.get("sha256") else None
 
 
 async def insert_event(
@@ -351,6 +363,7 @@ class QuarantineRepository:
         for row in rows:
             row["postpone_count"] = int(row.get("postpone_count") or 0)
             row["requarantine_count"] = int(row.get("requarantine_count") or 0)
+            row["reevaluation"] = current_reevaluation(row)
         return [_summary(row) for row in rows]
 
     async def count_reviewable(self, at: str, filter_: QueueFilter) -> int:
@@ -388,6 +401,11 @@ class QuarantineRepository:
 
     async def capacity_usage(self, at: str, capacity: Capacity) -> dict[str, Any]:
         return await capacity_usage(self.db, at, capacity)
+
+    async def warnings(
+        self, at: str, capacity: Capacity | None, expiry_warning_days: int
+    ) -> dict[str, Any]:
+        return await quarantine_warnings(self.db, at, capacity, expiry_warning_days)
 
     async def bank_stats(
         self, at: str, bank_ids: tuple[str, ...] | None = None

@@ -12,6 +12,7 @@ import {
   timeAgo,
   writerLabel,
 } from "../lib/format";
+import { summarize, summaryLine } from "../lib/itemSummary";
 
 interface Props {
   readonly items: QuarantineItemSummary[];
@@ -56,7 +57,8 @@ function ReviewHistory({ item }: Readonly<{ item: QuarantineItemSummary }>) {
   return <span className="whitespace-nowrap text-[11px] text-zinc-500">{parts.join(", ")}</span>;
 }
 
-export function CopyId({ id }: Readonly<{ id: string }>) {
+// Shows the short ID, or the whole ID with full, and copies the whole ID.
+export function CopyId({ id, full = false }: Readonly<{ id: string; full?: boolean }>) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   const copy = (event: React.MouseEvent) => {
     event.stopPropagation();
@@ -66,9 +68,9 @@ export function CopyId({ id }: Readonly<{ id: string }>) {
       .catch(() => setState("failed"));
   };
   return (
-    <span className="inline-flex items-center gap-1.5">
-      <span className="mono whitespace-nowrap" title={id}>
-        {shortId(id)}
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <span className={full ? "mono break-all" : "mono whitespace-nowrap"} title={id}>
+        {full ? id : shortId(id)}
       </span>
       <button
         type="button"
@@ -180,6 +182,11 @@ export function QueueView({
     bulk.onChange(new Set(visible.filter((item) => groupKey(item) === key).map((item) => item.quarantine_id)));
   };
 
+  // Other groups cannot join the selection. The table says so; a tooltip alone is easy to miss.
+  const bulkLocked = bulkGroup !== null && visible.some((item) => !canBulk(item));
+  // The group header already shows the kind, the reason, and the writer.
+  const columns = (bulk ? 1 : 0) + (grouped ? 3 : 4);
+
   const select = (label: string, value: string, set: (value: string) => void, options: Array<[string, string]>) => (
     <label className="flex items-center gap-1.5 text-xs text-zinc-400">
       {label}
@@ -227,17 +234,21 @@ export function QueueView({
         {onNavigate && <span className="ml-auto hidden text-[11px] text-zinc-600 md:inline">↑/↓ or j/k to move</span>}
       </div>
 
+      {bulkLocked && (
+        <p data-testid="bulk-scope-note" className="mb-2 rounded-lg border border-zinc-800 bg-zinc-900/60 px-3 py-1.5 text-xs text-zinc-400">
+          Bulk review takes one kind, reason, and writer at a time, so the checkboxes of the other items are off.
+          {grouped && " Use \"select group\" to change to another group."} Clear the selection to select other items.
+        </p>
+      )}
+
       {/* Desktop table */}
       <div className="hidden overflow-x-auto rounded-xl border border-zinc-800 md:block">
         <table className="w-full text-left text-sm">
           <thead className="bg-zinc-900 text-xs uppercase tracking-wide text-zinc-500">
             <tr>
               {bulk && <th className="w-8 px-3 py-2"><span className="sr-only">select</span></th>}
-              <th className="px-3 py-2">ID</th>
-              <th className="px-3 py-2">Kind</th>
-              <th className="px-3 py-2">Reason</th>
-              <th className="px-3 py-2">Writer</th>
-              <th className="px-3 py-2">Bank</th>
+              <th className="px-3 py-2">Item</th>
+              {!grouped && <th className="px-3 py-2">Reason</th>}
               <th className="px-3 py-2">Age</th>
               <th className="px-3 py-2">Size</th>
             </tr>
@@ -251,7 +262,7 @@ export function QueueView({
               return [
                 firstOfGroup && (
                   <tr key={`group-${key}`} data-testid="queue-group" className="bg-zinc-950/80">
-                    <td colSpan={bulk ? 8 : 7} className="px-3 py-1.5 text-xs text-zinc-400">
+                    <td colSpan={columns} className="px-3 py-1.5 text-xs text-zinc-400">
                       <span className="font-medium text-zinc-300">{groupLabel(item)}</span> ({groupCounts.get(key)})
                       {bulk && (
                         <button
@@ -287,21 +298,22 @@ export function QueueView({
                       />
                     </td>
                   )}
-                  <td className="px-3 py-2 text-xs text-zinc-300">
-                    <CopyId id={item.quarantine_id} />
-                  </td>
-                  <td className="whitespace-nowrap px-3 py-2 text-zinc-300">{KIND_LABEL[item.kind]}</td>
-                  <td className="px-3 py-2">
+                  <td className="px-3 py-2 text-xs text-zinc-300" title={item.quarantine_id}>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge text={REASON_LABEL[item.reason]} title={item.reason} style={REASON_STYLE[item.reason]} />
+                      <span data-testid="queue-summary" className="break-words">
+                        {summaryLine(summarize(item), !grouped)}
+                      </span>
                       {item.status !== "pending" && (
                         <Badge text={STATUS_LABEL[item.status]} title={item.status} style={STATUS_STYLE[item.status]} />
                       )}
                       <ReviewHistory item={item} />
                     </div>
                   </td>
-                  <td className="mono whitespace-nowrap px-3 py-2 text-xs text-zinc-400">{writerLabel(item)}</td>
-                  <td className="mono whitespace-nowrap px-3 py-2 text-xs text-zinc-400">{item.bank_id ?? item.source_bank ?? "-"}</td>
+                  {!grouped && (
+                    <td className="px-3 py-2">
+                      <Badge text={REASON_LABEL[item.reason]} title={item.reason} style={REASON_STYLE[item.reason]} />
+                    </td>
+                  )}
                   <td className="whitespace-nowrap px-3 py-2 text-xs text-zinc-400" title={formatTime(item.created_at)}>
                     {timeAgo(item.created_at)}
                   </td>
@@ -333,10 +345,8 @@ export function QueueView({
                 {timeAgo(item.created_at)}
               </span>
             </div>
-            <div className="mono text-xs text-zinc-300" title={item.quarantine_id}>{shortId(item.quarantine_id)}</div>
-            <div className="mt-1 text-xs text-zinc-500">
-              {KIND_LABEL[item.kind]} - {writerLabel(item)}
-              {item.bank_id ? ` - ${item.bank_id}` : ""}
+            <div className="break-words text-xs text-zinc-300" title={item.quarantine_id}>
+              {summaryLine(summarize(item))}
             </div>
             <ReviewHistory item={item} />
           </button>

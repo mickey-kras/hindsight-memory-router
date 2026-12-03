@@ -51,6 +51,17 @@ export interface QuarantineItemSummary {
   expires_at?: string;
   bank_id?: string;
   audit_summary?: string;
+  // Result of the last scan with the current rules; the queue sends null when there is none.
+  reevaluation?: QuarantineReevaluation | null;
+}
+
+// Stored result of a scan with the current rules: rule names only, no matched text.
+export interface QuarantineReevaluation {
+  would_pass: boolean;
+  evaluated_at: string;
+  sha256: string;
+  scanner_policy: string;
+  findings: Array<{ matched: string; reason: string }>;
 }
 
 export interface QuarantineQueueResponse {
@@ -118,6 +129,41 @@ export interface DecryptedQuarantineObject {
   scan_findings?: QuarantineScanFinding[];
 }
 
+export interface ReevaluateResponse {
+  reevaluated: true;
+  quarantine_id: string;
+  would_pass: boolean;
+  reevaluation: QuarantineReevaluation;
+  // Current findings with matched text; the router does not store them.
+  scan_findings: QuarantineScanFinding[];
+}
+
+// One item of a bulk action, with the version the reviewer saw.
+export interface BulkItemSnapshot {
+  quarantine_id: string;
+  expected_sha256: string;
+  expected_updated_at: string;
+}
+
+export interface BulkApproveItem extends BulkItemSnapshot {
+  decrypted: DecryptedQuarantineObject;
+  // Recipient key id that decrypted a version 2 envelope.
+  key_id?: string;
+}
+
+export type BulkItemResult =
+  | { quarantine_id: string; ok: true; result: Record<string, unknown> }
+  | { quarantine_id: string; ok: false; status: number; error: string; message: string };
+
+export interface BulkReviewResponse {
+  bulk: true;
+  action: "approve" | "reject";
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: BulkItemResult[];
+}
+
 export interface QuarantineBankStats {
   bank_id: string;
   total_items: number;
@@ -152,6 +198,26 @@ export interface QuarantineCapacity {
   principals: QuarantinePrincipalUsage[];
 }
 
+export interface QuarantinePrincipalNearCap {
+  bucket: "write" | "read";
+  principal_id?: string;
+  unknown_writer?: true;
+  pending_items: number;
+  limit: number;
+  // The router rejects new items of this principal.
+  at_cap: boolean;
+}
+
+// Conditions that need attention before the router rejects or expires items.
+export interface QuarantineWarnings {
+  pending_cap_warning_percent: number;
+  principals_near_cap: QuarantinePrincipalNearCap[];
+  expiry_warning_days: number;
+  expiring_items: number;
+  expiring_by_bucket: Record<CapacityBucket, number>;
+  next_expiry_at?: string;
+}
+
 export interface QuarantineStats {
   total_items: number;
   pending_items: number;
@@ -165,6 +231,8 @@ export interface QuarantineStats {
   banks: QuarantineBankStats[];
   // Present for admin-token sessions only.
   capacity?: QuarantineCapacity;
+  // Present for admin-token and console sessions only.
+  warnings?: QuarantineWarnings;
 }
 
 export type ReconcileAction = "confirmed_applied" | "confirmed_not_applied";

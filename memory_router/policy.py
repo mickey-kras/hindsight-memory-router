@@ -19,7 +19,7 @@ from .limits import HindsightLimits
 from .logging import log_event
 from .models import RecallResponse, WriterRegistry
 from .observability import current_request_id
-from .quarantine_findings import ScanLocation
+from .quarantine_findings import ScanLocation, audit_scan_findings
 from .quarantine_store import QuarantineStore
 from .repository import (
     REVIEW_IN_PROGRESS,
@@ -306,6 +306,7 @@ class RouterPolicy:
                             for finding in scan.findings
                         ],
                     },
+                    "scanFindings": audit_scan_findings(scan),
                 }
             )
         except Exception as exc:
@@ -574,6 +575,7 @@ class RouterPolicy:
                         "content_sha256": digest,
                         "findings": [finding.public() for finding in scan.findings],
                     },
+                    "scanFindings": audit_scan_findings(scan),
                 }
             )
         except Exception as exc:
@@ -783,6 +785,7 @@ class RouterPolicy:
                     "content_sha256": digest,
                     "findings": [finding.public() for finding in scan.findings],
                 },
+                "scanFindings": audit_scan_findings(scan),
             }
         )
 
@@ -811,6 +814,7 @@ class RouterPolicy:
                     "content_sha256": digest,
                     "findings": findings,
                 },
+                "scanFindings": audit_scan_findings(scan),
             }
         )
 

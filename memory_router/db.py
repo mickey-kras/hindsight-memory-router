@@ -48,7 +48,8 @@ SCHEMA = [
  source_bank TEXT, source_memory_id TEXT, source_content_sha256 TEXT, dedupe_key TEXT,
  sha256 TEXT NOT NULL, encrypted_envelope TEXT, encrypted_bytes INTEGER NOT NULL DEFAULT 0,
  status TEXT NOT NULL, postpone_count INTEGER NOT NULL DEFAULT 0,
- requarantine_count INTEGER NOT NULL DEFAULT 0, expires_at TEXT, bank_id TEXT, audit_summary TEXT)""",
+ requarantine_count INTEGER NOT NULL DEFAULT 0, expires_at TEXT, bank_id TEXT, audit_summary TEXT,
+ reevaluation TEXT)""",
     "CREATE INDEX IF NOT EXISTS idx_quarantine_items_review ON quarantine_items(status, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_quarantine_items_reason ON quarantine_items(reason, status, created_at)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_quarantine_items_source_memory ON quarantine_items(source_bank, source_memory_id) WHERE source_bank IS NOT NULL AND source_memory_id IS NOT NULL",
@@ -421,6 +422,7 @@ async def _initialize_schema_transaction(db: Database, statements: list[str]) ->
             ("expires_at", "expires_at TEXT"),
             ("bank_id", "bank_id TEXT"),
             ("audit_summary", "audit_summary TEXT"),
+            ("reevaluation", "reevaluation TEXT"),
         ):
             if not await tx.column_exists("quarantine_items", name):
                 await tx.execute(f"ALTER TABLE quarantine_items ADD COLUMN {definition}")

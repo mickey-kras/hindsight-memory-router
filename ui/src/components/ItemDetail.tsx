@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ApiError, fetchItem, hasScope, sessionExpired, type AdminSession } from "../lib/api";
-import { HardwareKeyError } from "../lib/hardwareKey";
+import { ApiError, fetchItem, hasScope, reevaluateItem, sessionExpired, type AdminSession } from "../lib/api";
 import {
   DecryptError,
   importDecryptionKeyPem,
@@ -11,24 +10,15 @@ import type {
   QuarantineItemResponse,
   QuarantineItemSummary,
   QuarantineKind,
+  QuarantineScanFinding,
 } from "../lib/types";
-import {
-  BUCKET_LABEL,
-  bucketOf,
-  formatBytes,
-  formatTime,
-  KIND_LABEL,
-  REASON_LABEL,
-  REASON_STYLE,
-  STATUS_LABEL,
-  STATUS_STYLE,
-  timeAgo,
-  writerLabel,
-} from "../lib/format";
+import { formatBytes } from "../lib/format";
+import { summarize, summaryLine } from "../lib/itemSummary";
+import { describeError, type ErrorText } from "../lib/reviewText";
 import { Banner } from "./Banner";
-import { CopyId } from "./QueueView";
 import { TokenPrompt } from "./TokenPrompt";
 import { DecryptedView } from "./DecryptedView";
+import { CurrentRules, ItemDetails, StatusLine, TechnicalDetails, WhyHeld } from "./ItemFacts";
 import {
   actionHint,
   approveLabel,
@@ -58,6 +48,8 @@ interface Props {
   // null clears the session key (Replace key).
   readonly onKeyImported?: (imported: ImportedKey | null) => void;
   readonly onAddReviewToken?: (token: string) => void;
+  // A scan with the current rules stored a new result on the item.
+  readonly onReevaluated?: (record: QuarantineItemSummary) => void;
 }
 
 type DecryptPath = "local key" | "review agent";
@@ -77,9 +69,10 @@ export function ItemDetail({
   localKey = null,
   onKeyImported,
   onAddReviewToken,
+  onReevaluated,
 }: Props) {
   const [detail, setDetail] = useState<QuarantineItemResponse | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<ErrorText | null>(null);
   const [keyPem, setKeyPem] = useState("");
   const keyRef = useRef<CryptoKey | null>(localKey?.key ?? null);
   const keyIdRef = useRef<string | undefined>(localKey?.keyId);
@@ -90,7 +83,10 @@ export function ItemDetail({
   const [decrypted, setDecrypted] = useState<DecryptedQuarantineObject | null>(null);
   // Recipient key id that opened a version 2 envelope; a hardware-key approval reports it.
   const decryptKeyIdRef = useRef<string | undefined>(undefined);
-  const [decryptError, setDecryptError] = useState<string | null>(null);
+  const [decryptError, setDecryptError] = useState<ErrorText | null>(null);
+  // Findings of the last scan with the current rules in this view; they carry matched text.
+  const [rescanFindings, setRescanFindings] = useState<QuarantineScanFinding[] | null>(null);
+  const [scanning, setScanning] = useState(false);
   const [confirmation, setConfirmation] = useState<{
     action: OpenAction;
     record: QuarantineItemSummary;
@@ -106,23 +102,36 @@ export function ItemDetail({
     };
   }, []);
   const record = detail?.record ?? item;
+  // The loader reads the session through a ref. A new session (a new sign-in after
+  // the old one ended, or an added token) must not reload the item: a reload
+  // clears the decrypted view.
+  const sessionRef = useRef({ tokens, onUnauthorized });
+  useLayoutEffect(() => {
+    sessionRef.current = { tokens, onUnauthorized };
+  }, [tokens, onUnauthorized]);
+  const loadFailed = useRef(false);
 
   const loadDetail = useCallback(async (generation: number) => {
+    const session = sessionRef.current;
+    loadFailed.current = false;
     try {
-      const response = await fetchItem(tokens, item.quarantine_id);
+      const response = await fetchItem(session.tokens, item.quarantine_id);
       if (generation === selectionGeneration.current) setDetail(response);
     } catch (error) {
       if (generation !== selectionGeneration.current) return;
-      if (sessionExpired(tokens, error)) onUnauthorized();
-      setLoadError(error instanceof ApiError ? `${error.code}: ${error.message}` : "load failed");
+      loadFailed.current = true;
+      if (sessionExpired(session.tokens, error)) session.onUnauthorized();
+      setLoadError(describeError(error, "load failed"));
     }
-  }, [item.quarantine_id, tokens, onUnauthorized]);
+  }, [item.quarantine_id]);
 
   // Invalidate old crypto completions and clear plaintext before selection can paint.
   useLayoutEffect(() => {
     const generation = ++selectionGeneration.current;
     setDetail(null);
     setDecrypted(null);
+    setRescanFindings(null);
+    setScanning(false);
     decryptKeyIdRef.current = undefined;
     setDecryptError(null);
     setConfirmation(null);
@@ -134,6 +143,13 @@ export function ItemDetail({
       selectionGeneration.current += 1;
     };
   }, [loadDetail]);
+
+  // A load that failed (for example, the session ended) runs again with the new session.
+  useEffect(() => {
+    if (!loadFailed.current) return;
+    setLoadError(null);
+    loadDetail(selectionGeneration.current).catch(() => undefined);
+  }, [tokens, loadDetail]);
 
   const importKey = useCallback(async () => {
     setDecryptError(null);
@@ -147,7 +163,7 @@ export function ItemDetail({
       onKeyImported?.({ key, keyId });
       setKeyPem(""); // drop the PEM text immediately; the CryptoKey is non-extractable
     } catch (error) {
-      if (mounted.current) setDecryptError(error instanceof DecryptError ? error.message : "key import failed");
+      if (mounted.current) setDecryptError({ text: error instanceof DecryptError ? error.message : "key import failed" });
     }
   }, [keyPem, onKeyImported]);
 
@@ -179,7 +195,7 @@ export function ItemDetail({
     } catch (error) {
       if (generation !== selectionGeneration.current) return;
       setDecrypted(null);
-      setDecryptError(error instanceof DecryptError ? error.message : "decryption failed");
+      setDecryptError({ text: error instanceof DecryptError ? error.message : "decryption failed" });
     }
   }, [detail, useAgent, agentCredential, tokens]);
 
@@ -200,11 +216,7 @@ export function ItemDetail({
         if (generation !== selectionGeneration.current) return;
         if (sessionExpired(tokens, error)) onUnauthorized();
         setConfirmation(null);
-        setDecryptError(
-          error instanceof ApiError || error instanceof HardwareKeyError
-            ? `${error.code}: ${error.message}`
-            : "action failed",
-        );
+        setDecryptError(describeError(error, "action failed"));
         if (
           error instanceof ApiError &&
           (error.code === "quarantine_review_changed" || error.code === "quarantine_hash_mismatch")
@@ -212,6 +224,7 @@ export function ItemDetail({
           generation = ++selectionGeneration.current;
           setDetail(null);
           setDecrypted(null);
+          setRescanFindings(null);
           setLoadError(null);
           await loadDetail(generation);
         }
@@ -220,6 +233,26 @@ export function ItemDetail({
     },
     [decrypted, record, tokens, onAction, onUnauthorized, loadDetail],
   );
+
+  const rescan = useCallback(async () => {
+    if (!detail || !decrypted) return;
+    const generation = selectionGeneration.current;
+    setScanning(true);
+    setDecryptError(null);
+    try {
+      const response = await reevaluateItem(tokens, detail.record.quarantine_id, decrypted);
+      if (generation !== selectionGeneration.current) return;
+      const next = { ...detail.record, reevaluation: response.reevaluation };
+      setDetail({ ...detail, record: next });
+      setRescanFindings(response.scan_findings);
+      onReevaluated?.(next);
+    } catch (error) {
+      if (generation !== selectionGeneration.current) return;
+      if (sessionExpired(tokens, error)) onUnauthorized();
+      setDecryptError(describeError(error, "scan failed"));
+    }
+    if (generation === selectionGeneration.current) setScanning(false);
+  }, [detail, decrypted, tokens, onReevaluated, onUnauthorized]);
 
   // importKey/decrypt/runAction handle their own errors internally; the catch is
   // only a safety net so the fire-and-forget call sites below stay lint-clean.
@@ -260,19 +293,26 @@ export function ItemDetail({
       data-testid="item-detail"
       className="flex flex-col gap-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4"
     >
-      <ItemMetadata record={record} onClose={onClose} />
+      <div className="flex items-start justify-between gap-2">
+        <h2 data-testid="item-summary" className="min-w-0 break-words text-sm font-medium text-zinc-100">
+          {summaryLine(summarize(record, decrypted))}
+        </h2>
+        <button
+          onClick={onClose}
+          aria-label="close detail"
+          className="shrink-0 rounded-lg border border-zinc-700 px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800"
+        >
+          close
+        </button>
+      </div>
+      <StatusLine record={record} />
+      <WhyHeld record={record} decrypted={decrypted} />
 
-      {record.audit_summary && (
-        <p data-testid="audit-summary" className="break-words text-sm text-zinc-300">
-          {record.audit_summary}
-        </p>
-      )}
-      {explanation && <Banner kind="info" text={explanation} />}
       {!authorized && onAddReviewToken && (
         <TokenPrompt scope="review" onSubmit={onAddReviewToken} />
       )}
 
-      {loadError && <Banner kind="error" text={loadError} />}
+      {loadError && <Banner kind="error" text={loadError.text} title={loadError.code} />}
       {detail && !decrypted && (
         <DecryptControls
           detail={detail}
@@ -292,11 +332,32 @@ export function ItemDetail({
         />
       )}
 
-      {decryptError && <Banner kind="error" text={decryptError} onDismiss={() => setDecryptError(null)} />}
+      {decryptError && (
+        <Banner kind="error" text={decryptError.text} title={decryptError.code} onDismiss={() => setDecryptError(null)} />
+      )}
+
+      <CurrentRules
+        record={record}
+        decrypted={decrypted}
+        findings={rescanFindings}
+        busy={scanning || busy}
+        onScan={
+          decrypted && canReview && authorized && record.kind !== "security_event"
+            ? () => {
+                rescan().catch(() => undefined);
+              }
+            : undefined
+        }
+      />
 
       {decrypted && (
         <DecryptedView decryptedWith={decryptedWith} record={record} decrypted={decrypted} />
       )}
+
+      <ItemDetails record={record} decrypted={decrypted} />
+      <TechnicalDetails record={record} decrypted={decrypted} />
+
+      <p data-testid="kind-explanation" className="text-xs text-zinc-400">{explanation}</p>
 
       {canReconcile && (
         <Banner
@@ -609,81 +670,5 @@ export function DecryptControls({
         </div>
       )}
     </div>
-  );
-}
-
-export function ItemMetadata({ record, onClose }: {
-  readonly record: QuarantineItemSummary;
-  readonly onClose: () => void;
-}) {
-  const meta: Array<[string, string]> = [
-    ["Kind", KIND_LABEL[record.kind]],
-    ["SHA-256", record.sha256],
-    ["Postponed", String(record.postpone_count)],
-    ["Requarantined", String(record.requarantine_count)],
-    ["Writer", writerLabel(record)],
-  ];
-  const times: Array<[string, string]> = [
-    ["Created", record.created_at],
-    ["Updated", record.updated_at],
-  ];
-  if (record.expires_at) times.push(["Expires", record.expires_at]);
-  if (record.source) meta.push(["Source", record.source]);
-  if (record.source_bank) meta.push(["Source bank", record.source_bank]);
-  if (record.source_memory_id) meta.push(["Source memory", record.source_memory_id]);
-  if (record.encrypted_bytes !== undefined)
-    meta.push(["Encrypted size", formatBytes(record.encrypted_bytes)]);
-
-  return (
-    <>
-      <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="text-sm text-zinc-200" data-testid="detail-id">
-            <CopyId id={record.quarantine_id} />
-          </div>
-          <div className="mt-1.5 flex flex-wrap gap-1.5">
-            <span
-              className={`rounded-md border px-1.5 py-0.5 text-[11px] ${REASON_STYLE[record.reason]}`}
-              title={record.reason}
-            >
-              {REASON_LABEL[record.reason]}
-            </span>
-            <span className={`rounded-md border px-1.5 py-0.5 text-[11px] ${STATUS_STYLE[record.status]}`}>
-              {STATUS_LABEL[record.status]}
-            </span>
-            <span className="rounded-md border border-zinc-700 px-1.5 py-0.5 text-[11px] text-zinc-400">
-              {BUCKET_LABEL[bucketOf(record)]}
-            </span>
-          </div>
-        </div>
-        <button
-          onClick={onClose}
-          aria-label="close detail"
-          className="shrink-0 rounded-lg border border-zinc-700 px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800"
-        >
-          close
-        </button>
-      </div>
-
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-        {times.map(([label, iso]) => (
-          <span key={label} className="whitespace-nowrap">
-            <span className="text-zinc-500">{label} </span>
-            <time dateTime={iso} title={formatTime(iso)} className="text-zinc-300">
-              {timeAgo(iso)}
-            </time>
-          </span>
-        ))}
-      </div>
-
-      <dl className="grid grid-cols-1 gap-y-1.5 text-xs">
-        {meta.map(([label, value]) => (
-          <div key={label} className="flex gap-2">
-            <dt className="w-28 shrink-0 text-zinc-500">{label}</dt>
-            <dd className="mono min-w-0 break-all text-zinc-300">{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </>
   );
 }

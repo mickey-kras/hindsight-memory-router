@@ -150,8 +150,74 @@ CASES.append(
     }
 )
 
-items = []
-for case in CASES:
+# A captured coding session: a JSON-lines transcript with the standard context,
+# two runs of tool calls, and a second blocking (requarantine). The mock router
+# adds it on request (/__seed-conversation), so the default queue counts stay fixed.
+CONVERSATION_CONTEXT = (
+    "conversation between the user and you (the coding agent): user turns are the "
+    "user's words and decisions, assistant turns are yours."
+)
+CONVERSATION_TURNS = [
+    ("user", "The nightly export fails with a timeout. Find the cause.", "2026-12-03T05:51:02Z"),
+    ("assistant", "I will read the export job log first.", "2026-12-03T05:51:09Z"),
+    ("action", "Bash", "2026-12-03T05:51:10Z"),
+    ("action", "Read", "2026-12-03T05:51:14Z"),
+    ("action", "Grep", "2026-12-03T05:51:19Z"),
+    (
+        "assistant",
+        "The job waits on a lock from the backup task. The log has this encoded block: "
+        "ZXhwb3J0IGpvYiByZXBvcnQgZm9yIHRoZSBuaWdodGx5IGJ1aWxk.",
+        "2026-12-03T05:52:40Z",
+    ),
+    ("user", "Move the export to 03:00, after the backup.", "2026-12-03T05:53:05Z"),
+    ("action", "Edit", "2026-12-03T05:53:20Z"),
+    ("action", "Bash", "2026-12-03T05:53:41Z"),
+    ("assistant", "Done. The export now starts at 03:00 and the dry run passed.", "2026-12-03T05:54:12Z"),
+]
+CONVERSATION_CASE = {
+    "quarantine_id": "q_retain_c0ffee0123456789",
+    "created_at": "2026-12-03T05:54:20.000000+00:00",
+    # The router blocked the item again later: the stored record has the newer time.
+    "record_created_at": "2026-12-03T06:10:00.000000+00:00",
+    "reason": "suspicious_content",
+    "writer_id": "claude-code",
+    "source": "retain",
+    "kind": "retain_request",
+    "status": "pending",
+    "postpone_count": 0,
+    "requarantine_count": 1,
+    "bank_id": "cloud",
+    "payload": {
+        "action": "retain",
+        "writer_id": "claude-code",
+        "target_bank": "cloud",
+        "body": {
+            "items": [
+                {
+                    "content": "\n".join(
+                        json.dumps({"role": role, "content": content, "timestamp": timestamp})
+                        for role, content, timestamp in CONVERSATION_TURNS
+                    ),
+                    "context": CONVERSATION_CONTEXT,
+                    "document_id": "session-7f3a",
+                    "tags": ["session", "cloud"],
+                    "metadata": {"session_id": "7f3a", "cwd": "/srv/export"},
+                }
+            ]
+        },
+    },
+    "scan_findings": [
+        {
+            "rule": "span_limit",
+            "category": "encoded_payload",
+            "path": "/body/items/0/content",
+            "excerpts": [],
+        }
+    ],
+}
+
+
+def write_case(case):
     if case["kind"] == "blocked_content":
         case["payload"]["ordered_payload_json"] = json.dumps(case["payload"], separators=(",", ":"))
     decrypted = {
@@ -160,10 +226,9 @@ for case in CASES:
         "reason": case["reason"],
         "payload": case["payload"],
     }
-    if "writer_id" in case:
-        decrypted["writer_id"] = case["writer_id"]
-    if "source" in case:
-        decrypted["source"] = case["source"]
+    for opt in ("writer_id", "source", "scan_findings"):
+        if opt in case:
+            decrypted[opt] = case[opt]
 
     envelope = create_envelope(decrypted, public_pem)
 
@@ -175,10 +240,11 @@ for case in CASES:
     (FIXTURE_DIR / f"{name}.decrypted.json").write_text(json.dumps(verified, indent=2))
     (FIXTURE_DIR / f"{name}.canonical.txt").write_text(canonical_decrypted(verified))
 
+    stored_at = case.get("record_created_at", case["created_at"])
     record = {
         "quarantine_id": case["quarantine_id"],
-        "created_at": case["created_at"],
-        "updated_at": case["created_at"],
+        "created_at": stored_at,
+        "updated_at": stored_at,
         "kind": case["kind"],
         "reason": case["reason"],
         "sha256": envelope["sha256"],
@@ -188,18 +254,20 @@ for case in CASES:
         "encrypted_bytes": len(json.dumps(envelope)),
         "expires_at": "2099-12-31T23:59:59+00:00",
     }
-    for opt in ("writer_id", "source", "source_bank", "source_memory_id"):
+    for opt in ("writer_id", "source", "source_bank", "source_memory_id", "bank_id"):
         if opt in case:
             record[opt] = case[opt]
-    items.append(
-        {
-            "record": record,
-            "envelope_file": f"{name}.envelope.json",
-            "decrypted_file": f"{name}.decrypted.json",
-        }
-    )
+    return {
+        "record": record,
+        "envelope_file": f"{name}.envelope.json",
+        "decrypted_file": f"{name}.decrypted.json",
+    }
 
-(FIXTURE_DIR / "index.json").write_text(json.dumps({"items": items}, indent=2))
+
+items = [write_case(case) for case in CASES]
+(FIXTURE_DIR / "index.json").write_text(
+    json.dumps({"items": items, "conversation": write_case(CONVERSATION_CASE)}, indent=2)
+)
 
 # Scan findings stay inside the encrypted object. The case is left out of index.json
 # so the e2e queue counts stay fixed; the conformance tests read it by ID.

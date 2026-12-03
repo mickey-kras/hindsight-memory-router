@@ -177,6 +177,8 @@ Adding a recipient does not make older items readable with the new key.
 `quarantine_items` stores current encrypted state. `quarantine_events` stores audit history. The router migrates existing databases in place. Legacy rows keep `NULL` dedupe and expiry values. Thus, the router does not merge them or let them expire automatically.
 
 Admin review mutations (approve, reject, postpone, reconcile, cleanup) record the authenticated actor in event details.
+A scan of a held item with the current rules records a `reevaluated` event with the actor, the item digest, and the result.
+
 The actor is the matched admin token scope (`read`, `review`, `cleanup`, or `legacy`). Event details never contain the token.
 Each mutation also emits an `admin_action` log event. This event contains the same actor identity, the action, and the quarantine id.
 Log throttling never suppresses this audit event.
@@ -202,8 +204,19 @@ The router keeps at most 32 findings and 8 excerpts per finding.
 It cuts each excerpt to 200 characters and keeps at most 16,384 excerpt characters per item.
 The findings count toward the item size limit.
 The canonical digest includes the findings, so submit them without changes for approval.
-Security events, items from unknown writers, and items from earlier versions have no findings.
-The router never writes findings to plaintext metadata, logs, metrics, or API responses.
+
+A security event for a blocked read or a blocked OpenClaw request has findings with `rule` and `category` only.
+Such an event keeps a digest and not the blocked content, so its findings have no `excerpts` and no `path`.
+Other security events, items from unknown writers, and items from earlier versions have no findings.
+
+The router never writes these findings to plaintext metadata, logs, or metrics.
+An API response contains them only for [a scan of a held item with the current rules](../operations/quarantine-review.md#scan-a-held-item-again).
+The reviewer supplies the decrypted object for that scan, and the response goes to that reviewer only.
+
+That scan stores a `reevaluation` record in plaintext item metadata.
+The record contains `would_pass`, the time, the item digest, the scanner version digest, and the current findings.
+Each stored finding has the name of the rule or detector and the category.
+It has no matched text and no payload position.
 
 ## Blocked-content review
 
@@ -340,6 +353,17 @@ The metric `memory_router_quarantine_admission_capacity_rejections_total` counts
 
 With an admin token, `GET /admin/quarantine/stats` returns a `capacity` object.
 It shows the pending count of each bucket and the usage of each principal against its limit.
+
+The same response has a `warnings` object. It reports conditions before they cause a rejection or an expiry.
+
+- `principals_near_cap` lists each principal at or above 80 percent of its pending limit. `at_cap` is `true` when the principal reached the limit.
+- `expiring_items` is the number of pending and postponed items that expire in the next `QUARANTINE_EXPIRY_WARNING_DAYS` days. The default is 7 days. `0` disables this count.
+- `expiring_by_bucket` divides that number by capacity bucket. `next_expiry_at` is the earliest of those expiries.
+
+With `MEMORY_ROUTER_METRICS_ENABLED=true`, `/metrics` exposes the same conditions as gauges.
+`memory_router_quarantine_principals_near_pending_cap` counts the principals near their limit.
+`memory_router_quarantine_items_expiring_soon` counts the items that expire in the warning period.
+Each gauge has a `bucket` label only. The gauges do not identify a principal.
 
 Bank capacity counts only items in the same bucket.
 Denied endpoints charge a principal bank only when the principal has a grant for that exact bank.

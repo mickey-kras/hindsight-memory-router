@@ -8,6 +8,7 @@ const ORIGIN = `http://localhost:${process.env.UI_PORT ?? 4173}`;
 const RP_ID = "localhost";
 const SESSION_RE = /^Bearer (mrhk_[0-9a-f]{32}\.[A-Za-z0-9_-]{43})$/;
 const ITEM_ACTION = /^\/admin\/quarantine\/items\/([^/]+)\/(approve|reject|postpone|reconcile)$/;
+const BULK_ACTION = /^\/admin\/quarantine\/bulk\/(approve|reject)$/;
 
 const sha256 = (value) => createHash("sha256").update(value).digest();
 const reference = (rawId) => sha256(Buffer.from(rawId, "base64url")).toString("hex");
@@ -109,6 +110,24 @@ export function createHardwareKeyMock() {
     detail,
   });
 
+  // One binding for the set: the action, the count, and a digest of the sorted item versions.
+  // Returns null for an absent item and "changed" for another version of an item.
+  const bulkBinding = (action, entries, items) => {
+    if (!Array.isArray(entries) || entries.length < 1 || entries.length > 50) return null;
+    for (const entry of entries) {
+      const item = items.get(entry.quarantine_id);
+      if (!item) return null;
+      if (item.record.sha256 !== entry.expected_sha256 || item.record.updated_at !== entry.expected_updated_at) return "changed";
+    }
+    const versions = entries.map((entry) => [entry.quarantine_id, entry.expected_updated_at, entry.expected_sha256]).sort();
+    return {
+      action: `bulk_${action}`,
+      quarantine_id: null,
+      sha256: sha256(JSON.stringify(versions)).toString("hex"),
+      detail: { count: entries.length },
+    };
+  };
+
   const cleanupDetail = (body) => ({
     scope: body.scope ?? "pending",
     reasons: body.reasons ?? null,
@@ -120,6 +139,9 @@ export function createHardwareKeyMock() {
     if (body.action === "cleanup") return { action: "cleanup", quarantine_id: null, sha256: null, detail: cleanupDetail(body.cleanup ?? {}) };
     if (body.action === "enroll_key") return { action: "enroll_key", quarantine_id: null, sha256: null, detail: { credential_id: body.credential_id } };
     if (body.action === "remove_key") return { action: "remove_key", quarantine_id: null, sha256: null, detail: { credential: body.credential } };
+    if (body.action === "bulk_approve" || body.action === "bulk_reject") {
+      return bulkBinding(body.action.slice("bulk_".length), body.items, items);
+    }
     const item = items.get(body.quarantine_id);
     if (!item) return null;
     if (item.record.sha256 !== body.expected_sha256) return "changed";
@@ -232,6 +254,14 @@ export function createHardwareKeyMock() {
     if (pathname === "/admin/quarantine/cleanup") {
       if (body.dry_run !== false) return null;
       const result = confirm(session, body.step_up, { action: "cleanup", quarantine_id: null, sha256: null, detail: cleanupDetail(body) });
+      return result.ref ? null : result;
+    }
+    const bulk = BULK_ACTION.exec(pathname);
+    if (bulk) {
+      const binding = bulkBinding(bulk[1], body.items, items);
+      if (binding === "changed") return fail(409, "quarantine_review_changed");
+      if (!binding) return fail(404, "quarantine_not_found");
+      const result = confirm(session, body.step_up, binding);
       return result.ref ? null : result;
     }
     const match = ITEM_ACTION.exec(pathname);

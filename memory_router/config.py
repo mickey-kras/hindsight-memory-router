@@ -221,6 +221,9 @@ class RouterSettings(BaseSettings):
     quarantine_item_ttl_days: NonNegativeInt = Field(
         30, validation_alias="QUARANTINE_ITEM_TTL_DAYS"
     )
+    quarantine_expiry_warning_days: NonNegativeInt = Field(
+        7, validation_alias="QUARANTINE_EXPIRY_WARNING_DAYS"
+    )
     quarantine_max_postpones: NonNegativeInt = Field(3, validation_alias="QUARANTINE_MAX_POSTPONES")
     quarantine_sweep_interval_seconds: NonNegativeInt = Field(
         3_600, validation_alias="QUARANTINE_SWEEP_INTERVAL_SECONDS"
