@@ -285,6 +285,7 @@ A repeated `security_event` or `blocked_content` item with the same evidence onl
 The router does not wrap the item again and does not record an event.
 The encrypted envelope, the SHA-256, `created_at`, and `updated_at` do not change.
 A reviewer can thus decrypt the item and complete the review while a client repeats the blocked call.
+
 The evidence is the same when only the admission timestamp differs from the pending item.
 The routing metadata, the security metadata, and the review banks must also be the same.
 The router wraps and refreshes the item when the evidence changed or the item expired.
