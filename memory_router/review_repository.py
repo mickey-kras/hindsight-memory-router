@@ -40,11 +40,13 @@ def _stale(updated_at: str, at: str, stale_seconds: int = REVIEW_STALE_SECONDS) 
     return (current - updated).total_seconds() >= stale_seconds
 
 
+def not_pending_review() -> HttpError:
+    return HttpError(409, "quarantine_already_finalized", "quarantine item is not pending review")
+
+
 def _assert_reviewable(item: dict[str, Any], at: str) -> None:
     if item["status"] not in REVIEWABLE_STATUSES:
-        raise HttpError(
-            409, "quarantine_already_finalized", "quarantine item is not pending review"
-        )
+        raise not_pending_review()
     if is_expired(item, at):
         raise HttpError(409, "quarantine_expired", _EXPIRED_MESSAGE)
 
