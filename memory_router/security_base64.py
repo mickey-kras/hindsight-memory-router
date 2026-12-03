@@ -660,11 +660,11 @@ def _normalized_base64_fragment(
     # Prose needs a prefix that decodes to written text, because single words
     # decode by chance.
     token_run = not any(char.isspace() for char in stripped)
-    evidence = False
-    if not token_run:
-        # A token run inside prose keeps the token-run rule.
-        for token in _token_runs(stripped):
-            evidence |= _normalized_base64_fragment(token, deadline=deadline, escapes=escapes)[1]
+    # A token run inside prose keeps the token-run rule.
+    evidence = not token_run and any(
+        _normalized_base64_fragment(token, deadline=deadline, escapes=escapes)[1]
+        for token in _token_runs(stripped)
+    )
     for match_index, match in enumerate(_BASE64_PARTS.finditer(stripped), start=1):
         if match_index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
             return None, True
@@ -676,6 +676,10 @@ def _normalized_base64_fragment(
         evidence |= decoded if token_run else credible
         if len(parts) < MAX_SPLIT_BASE64_FIELDS:
             parts.append(part)
+    return _joined_fragment(parts, part_count, evidence)
+
+
+def _joined_fragment(parts: list[str], part_count: int, evidence: bool) -> tuple[str | None, bool]:
     if part_count > MAX_SPLIT_BASE64_FIELDS:
         return None, evidence
     if not parts:
