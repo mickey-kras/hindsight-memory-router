@@ -75,6 +75,7 @@ In [hardware-key console mode](../security/hardware-key-console.md), the review 
 Sign in to the console with an enrolled security key.
 Each approve, reject, reconcile, and cleanup then needs a PIN entry and a touch on the key.
 A bulk approve or a bulk reject of a set of items needs one touch for the full set.
+A bulk postpone needs that touch only when `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP=true`.
 To recover from lost keys, turn the mode off and restart the router.
 
 ### Console warnings
@@ -85,6 +86,15 @@ At the limit, the router rejects each new write that needs a review and does not
 One warning shows the number of items that expire in the warning period.
 The router deletes an expired item without a review.
 Review the items to remove the cause of a warning.
+
+The router can also send these warnings to a webhook. Refer to [Capacity buckets](../security/quarantine.md#capacity-buckets).
+
+### Show only the items that pass the current rules
+
+Select **Show only the items that pass the current rules** above the list.
+The console then shows only the items that passed their last scan with the current rules.
+An item is in this list only when its scan result is for the current content and the current rules.
+The counts of the tabs use the same filter.
 
 ### Scan again in the console
 
@@ -103,14 +113,16 @@ Refer to [Scan a held item again](#scan-a-held-item-again).
 
 Select the checkboxes of items in one group.
 The console then shows a bar with the actions for the selection: approve, reject, and postpone.
-Approve and reject each send one bulk request for the full selection.
+Each action sends one bulk request for the full selection.
 In hardware-key console mode, one PIN entry and one touch confirm the full selection.
-One bulk request has a maximum of 50 items, so the console disables approve and reject for a larger selection.
-Postpone sends one request for each item.
+One bulk request has a maximum of 50 items, so the console disables these actions for a larger selection.
 
 To approve a selection, first import the decryption key in one item.
+If you do not import a key, type the review agent credential in the bar.
+The review agent then decrypts each item.
+
 Then select the approve button of the bar.
-The console decrypts each item in the browser and examines its SHA-256.
+The console examines the SHA-256 of each decrypted item.
 The console then shows a list with one summary line for each item.
 Each line also shows the result of the last scan with the current rules.
 Examine the list, then select **Confirm**.
@@ -118,8 +130,12 @@ Examine the list, then select **Confirm**.
 The console sends no approval before you confirm the list.
 The list does not contain an item that the console cannot decrypt.
 The console reports each such item after the action.
-The bar does not decrypt through the review agent.
-Approve such items one at a time.
+An item with a provider-wrapped key always needs the review agent.
+
+To scan a selection again, select **Scan again** in the bar.
+The console decrypts each item and sends it to the router for a scan with the current rules.
+The bar then shows the number of items that pass.
+The scan releases nothing and needs no touch.
 
 ## Approve or reject a set of items
 
@@ -127,6 +143,7 @@ To act on many items with one request, use the bulk operations:
 
 - `POST /admin/quarantine/bulk/approve`
 - `POST /admin/quarantine/bulk/reject`
+- `POST /admin/quarantine/bulk/postpone`
 
 Send a JSON object with an `items` list of 1 to 50 entries.
 Each entry has the `quarantine_id`, and the `sha256` and `updated_at` of the item from the queue as `expected_sha256` and `expected_updated_at`.

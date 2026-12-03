@@ -92,7 +92,7 @@ These actions need a new assertion (step-up) each time:
 - Approve, reject, reconcile, and revoke of an item.
 - Bulk approve and bulk reject of a set of items. One assertion confirms the full set.
 - Cleanup with `dry_run: false`. A preview does not need an assertion.
-- Postpone, only when `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP=true`.
+- Postpone and bulk postpone, only when `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP=true`.
 
 A scan of a held item with the current rules (`reevaluate`) needs a console session and no assertion.
 This scan releases nothing and does not change the review state.
@@ -113,8 +113,8 @@ The router rejects an assertion in these conditions:
 
 ### One assertion for a set of items
 
-One assertion can confirm a bulk approve or a bulk reject of 1 to 50 items.
-The console calls `POST /auth/console/step-up/options` with the action `bulk_approve` or `bulk_reject` and the list of items.
+One assertion can confirm a bulk approve, a bulk reject, or a bulk postpone of 1 to 50 items.
+The console calls `POST /auth/console/step-up/options` with the action `bulk_approve`, `bulk_reject`, or `bulk_postpone` and the list of items.
 Each entry has the quarantine ID, the SHA-256, and the `updated_at` that the reviewer saw.
 If an item changed, the router returns `409 quarantine_review_changed` and issues no challenge.
 
@@ -123,7 +123,7 @@ The router calculates this SHA-256 from the sorted list of quarantine ID, `updat
 Thus the assertion is valid only for that action and that exact set of item versions.
 The assertion is not valid for a different set, a part of the set, a different action, or a single-item route.
 
-Then the console calls `POST /admin/quarantine/bulk/approve` or `POST /admin/quarantine/bulk/reject` with the same items and the assertion.
+Then the console calls the bulk operation of that action with the same items and the assertion.
 The router reads the items again, calculates the binding again, and examines the assertion one time.
 If the check fails, the router applies no item.
 After a correct check, the router applies each item with the SHA-256 that the assertion confirmed.

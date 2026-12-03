@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pytest_httpx import HTTPXMock
+from starlette.datastructures import QueryParams
 
 from memory_router.admin import AdminActor
 from memory_router.envelope import decrypt_envelope
@@ -15,6 +16,7 @@ from memory_router.errors import HttpError
 from memory_router.facade_routes import facade_route
 from memory_router.openclaw import OpenClawFacade
 from memory_router.reevaluation import MAX_REEVALUATION_FINDINGS, reevaluation_record, rescan
+from memory_router.repository import QueueFilter, parse_queue_filter
 from memory_router.security_models import SafetyFinding, SafetyResult
 from memory_router.timestamps import iso_now
 from tests.test_blocked_content_exceptions import Configured, aggregate_response
@@ -390,3 +392,49 @@ async def test_hardware_key_mode_needs_a_session_and_no_step_up(
         assert approve.status_code == 400
         assert approve.json()["error"] == "hardware_key_step_up_required"
     assert httpx_mock.get_requests() == []
+
+
+async def test_queue_filter_lists_only_items_that_pass_the_current_rules(
+    configured: Configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router, admin, private = configured
+    await router.retain("main", {"items": [{"content": _SUSPICIOUS}]})
+    await router.retain("main", {"items": [{"content": f"{_SUSPICIOUS}, second case"}]})
+    await router.retain("main", {"items": [{"content": f"{_SUSPICIOUS}, third case"}]})
+    passing, held, unscanned = await router.repository.list_reviewable(10, 0, iso_now())
+    only_passing = QueueFilter(would_pass=True)
+
+    async def listed() -> list[str]:
+        rows = await router.repository.list_reviewable(10, 0, iso_now(), only_passing)
+        assert await router.repository.count_reviewable(iso_now(), only_passing) == len(rows)
+        return [row["quarantine_id"] for row in rows]
+
+    assert await listed() == []
+    decrypted = decrypt_envelope(
+        (await router.repository.get(held["quarantine_id"]))["encrypted"], private
+    )
+    await admin.reevaluate(held["quarantine_id"], {"decrypted": decrypted}, ACTOR)
+    assert await listed() == []
+
+    monkeypatch.setattr(
+        "memory_router.reevaluation.scan_request", AsyncMock(return_value=SafetyResult())
+    )
+    decrypted = decrypt_envelope(
+        (await router.repository.get(passing["quarantine_id"]))["encrypted"], private
+    )
+    await admin.reevaluate(passing["quarantine_id"], {"decrypted": decrypted}, ACTOR)
+    assert await listed() == [passing["quarantine_id"]]
+    assert unscanned["quarantine_id"] not in await listed()
+
+    # A result for other rules is not current, so the filter leaves the item out.
+    monkeypatch.setattr("memory_router.repository.scanner_policy_digest", lambda: "f" * 64)
+    assert await listed() == []
+
+
+@pytest.mark.parametrize("value", ["false", "1", ""])
+def test_queue_filter_accepts_only_true(value: str) -> None:
+    with pytest.raises(HttpError) as refused:
+        parse_queue_filter(QueryParams({"would_pass": value}))
+    assert (refused.value.status, refused.value.code) == (400, "invalid_query")
+    assert parse_queue_filter(QueryParams({"would_pass": "true"})).would_pass is True
+    assert parse_queue_filter(QueryParams({})).would_pass is False

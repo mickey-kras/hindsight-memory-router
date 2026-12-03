@@ -10,7 +10,7 @@ from .canonical import canonical_json, sha256_hex
 from .envelope import QUARANTINE_ID_RE
 from .errors import HttpError
 
-BULK_ACTIONS = frozenset({"approve", "reject"})
+BULK_ACTIONS = frozenset({"approve", "reject", "postpone"})
 BULK_PATH_PREFIX = "/admin/quarantine/bulk/"
 MAX_BULK_ITEMS = 50
 

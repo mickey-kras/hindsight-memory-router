@@ -410,7 +410,7 @@ async def _admin_step_up(
         return AdminActor(credential_ref=reference, step_up=True)
     if pathname.startswith(BULK_PATH_PREFIX):
         bulk_action = pathname.removeprefix(BULK_PATH_PREFIX)
-        if bulk_action not in BULK_ACTIONS:
+        if bulk_action not in BULK_ACTIONS or not deps.service.needs_step_up(bulk_action):
             return None
         return await _bulk_step_up(session, bulk_action, await _object_body(request, deps), deps)
     match = _ITEM_ACTION_PATH.fullmatch(pathname)

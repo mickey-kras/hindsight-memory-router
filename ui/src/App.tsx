@@ -101,6 +101,7 @@ export default function App() {
   const [total, setTotal] = useState(0);
   const [selected, setSelected] = useState<QuarantineItemSummary | null>(null);
   const [bucket, setBucket] = useState<CapacityBucket>("write");
+  const [cleanOnly, setCleanOnly] = useState(false);
   const [counts, setCounts] = useState<Partial<Record<CapacityBucket, number>>>({});
   const [bulkSelected, setBulkSelected] = useState<ReadonlySet<string>>(new Set());
   // The imported decryption key is reused across items; it is non-extractable.
@@ -185,9 +186,9 @@ export default function App() {
     try {
       const others = BUCKETS.filter((other) => other !== active);
       const [queue, nextStats, ...otherQueues] = await Promise.all([
-        listQueue(tokens, QUEUE_PAGE_SIZE, 0, active),
+        listQueue(tokens, QUEUE_PAGE_SIZE, 0, active, cleanOnly),
         fetchStats(tokens),
-        ...others.map((other) => listQueue(tokens, 1, 0, other)),
+        ...others.map((other) => listQueue(tokens, 1, 0, other, cleanOnly)),
       ]);
       if (stale()) return;
       setItems(queue.items);
@@ -207,7 +208,7 @@ export default function App() {
     } finally {
       if (!stale()) setLoading(false);
     }
-  }, [tokens, bucket, expireHostSession]);
+  }, [tokens, bucket, cleanOnly, expireHostSession]);
 
   const loadMore = useCallback(async () => {
     if (!tokens || loadingMore || items.length >= total) return;
@@ -217,7 +218,7 @@ export default function App() {
     setLoadingMore(true);
     setError(null);
     try {
-      const queue = await listQueue(tokens, QUEUE_PAGE_SIZE, items.length, bucket);
+      const queue = await listQueue(tokens, QUEUE_PAGE_SIZE, items.length, bucket, cleanOnly);
       if (stale()) return;
       setItems((current) => {
         const byId = new Map(current.map((item) => [item.quarantine_id, item]));
@@ -232,7 +233,7 @@ export default function App() {
     } finally {
       if (!stale()) setLoadingMore(false);
     }
-  }, [items.length, loadingMore, tokens, total, bucket, expireHostSession]);
+  }, [items.length, loadingMore, tokens, total, bucket, cleanOnly, expireHostSession]);
 
   // refresh and loadMore report every failure through setError and never reject;
   // the catch only satisfies no-floating-promises at these fire-and-forget sites.
@@ -280,6 +281,24 @@ export default function App() {
     const next = { ...tokens, [scope]: value };
     saveTokens(next);
     setTokens(next);
+  };
+
+  const toggleCleanOnly = () => {
+    queueGeneration.current += 1;
+    setLoadingMore(false);
+    setSelected(null);
+    setBulkSelected(new Set());
+    setItems([]);
+    setTotal(0);
+    setCleanOnly((value) => !value);
+  };
+
+  // Puts new scan results on the loaded items.
+  const onReevaluated = (records: readonly QuarantineItemSummary[]) => {
+    const results = new Map(records.map((record) => [record.quarantine_id, record.reevaluation]));
+    setItems((current) =>
+      current.map((entry) => (results.has(entry.quarantine_id) ? { ...entry, reevaluation: results.get(entry.quarantine_id) } : entry)),
+    );
   };
 
   const selectBucket = (next: CapacityBucket) => {
@@ -422,13 +441,18 @@ export default function App() {
           tokens={tokens}
           localKey={localKey}
           onDone={onBulkDone}
+          onReevaluated={onReevaluated}
           onClear={() => setBulkSelected(new Set())}
           onUnauthorized={expireHostSession}
         />
       )}
 
       <div className={`grid grid-cols-1 gap-4 ${selected ? "lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]" : ""}`}>
-        <div className="min-w-0">
+        <div className="flex min-w-0 flex-col gap-2">
+          <label className="flex items-center gap-2 text-xs text-zinc-400">
+            <input type="checkbox" checked={cleanOnly} onChange={toggleCleanOnly} data-testid="clean-only" />
+            Show only the items that pass the current rules
+          </label>
           <QueueView
             key={bucket}
             items={items}
@@ -459,11 +483,7 @@ export default function App() {
               localKey={localKey}
               onKeyImported={setLocalKey}
               onAddReviewToken={(value) => addToken("review", value)}
-              onReevaluated={(record) =>
-                setItems((current) =>
-                  current.map((entry) => (entry.quarantine_id === record.quarantine_id ? { ...entry, reevaluation: record.reevaluation } : entry)),
-                )
-              }
+              onReevaluated={(record) => onReevaluated([record])}
             />
           </div>
         )}

@@ -157,7 +157,7 @@ export type BulkItemResult =
 
 export interface BulkReviewResponse {
   bulk: true;
-  action: "approve" | "reject";
+  action: "approve" | "reject" | "postpone";
   total: number;
   succeeded: number;
   failed: number;

@@ -531,6 +531,12 @@ bulk_stale_status="$(curl --max-time 5 -sS -o "$tmp_dir/bulk-stale.json" -w '%{h
 grep -q 'quarantine_review_changed' "$tmp_dir/bulk-stale.json" || fail_check "bulk reject with a stale snapshot did not report quarantine_review_changed"
 bulk_read_status="$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${admin_read_token}" -H "Content-Type: application/json" -X POST "${router_url}/admin/quarantine/bulk/approve" -d "{\"items\":${bulk_entries}}")"
 [[ "$bulk_read_status" == "401" ]] || fail_check "bulk approve accepted the read token: ${bulk_read_status}"
+admin_review_post "/admin/quarantine/bulk/postpone" "{\"items\":${bulk_entries}}" | python3 -c 'import json,sys; result=json.load(sys.stdin); assert result["action"] == "postpone" and result["succeeded"] == 2 and result["failed"] == 0, result' || fail_check "bulk postpone did not apply both items"
+bulk_ids="$(printf '%s' "$bulk_entries" | python3 -c 'import json,sys; print(" ".join(entry["quarantine_id"] for entry in json.load(sys.stdin)))')"
+bulk_entries="[]"
+for bulk_id in $bulk_ids; do
+  bulk_entries="$(admin_get "/admin/quarantine/items/${bulk_id}" | python3 -c 'import json,sys; record=json.load(sys.stdin)["record"]; assert record["status"] == "postponed", record["status"]; entries=json.loads(sys.argv[1]); entries.append({"quarantine_id":record["quarantine_id"],"expected_sha256":record["sha256"],"expected_updated_at":record["updated_at"]}); print(json.dumps(entries, separators=(",", ":")))' "$bulk_entries")"
+done
 admin_review_post "/admin/quarantine/bulk/reject" "{\"items\":${bulk_entries}}" | python3 -c 'import json,sys; result=json.load(sys.stdin); assert result["bulk"] is True and result["succeeded"] == 2 and result["failed"] == 0, result' || fail_check "bulk reject did not apply both items"
 if admin_get "/admin/quarantine/queue" | grep -q "$bulk_id"; then
   fail_check "bulk rejected item remained pending"
@@ -549,7 +555,7 @@ unwrap_status="$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' -H "Author
 pass_check
 
 # The postgres peer principal router loads its registry from MEMORY_ROUTER_PRINCIPALS_JSON.
-# integration-behavior-sha256: 5ede3e39cea8715c0481a2f170922627baf8c61d148c24d6434be0b0f56e96d8
+# integration-behavior-sha256: e72a512e1bdbb06e07c69608093ab81275fde7c0940185d201ac7a2d71974207
 if [[ "$mode" == "fake" ]]; then
   begin_check "per-agent principal grants are enforced"
   principals_url="http://127.0.0.1:${principals_port}"

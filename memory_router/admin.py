@@ -224,7 +224,7 @@ class QuarantineAdminService:
         return result
 
     async def bulk(self, action: str, body: dict[str, Any], actor: AdminActor) -> dict[str, Any]:
-        """Approve or reject a set of items; each item keeps its own checks and audit event."""
+        """Approve, reject or postpone a set of items; each item keeps its checks and audit event."""
         entries = parse_bulk_entries(body)
         # Refuse the whole set before the first side effect when an item is not what was selected.
         for entry in entries:
@@ -245,6 +245,8 @@ class QuarantineAdminService:
             try:
                 if action == "approve":
                     result = await self.approve(entry.quarantine_id, entry.body, item_actor)
+                elif action == "postpone":
+                    result = await self.postpone(entry.quarantine_id, item_actor)
                 else:
                     result = await self.reject(entry.quarantine_id, item_actor)
             except HttpError as error:

@@ -487,6 +487,17 @@
             "schema": {
               "$ref": "#/components/schemas/QuarantineCapacityBucket"
             }
+          },
+          {
+            "name": "would_pass",
+            "in": "query",
+            "description": "With `true`, only the items that the last scan with the current rules passed. The scan result must be for the current content and the current scanner policy. No other value is permitted.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true"
+              ]
+            }
           }
         ],
         "responses": {
@@ -2054,6 +2065,64 @@
         "operationId": "bulkRejectQuarantineItems",
         "summary": "Reject or dismiss a set of quarantine items",
         "description": "The router rejects each item as the single-item reject operation does. For a security event, reject dismisses the event.\n\nThe request names 1 to 50 items. Each entry gives the sha256 and the updated_at that the reviewer saw. If an item is absent, expired, closed, or different from the entry, the router rejects the full request and changes nothing.\n\nThen the router applies the items one at a time, with the same checks and the same audit event as the single-item operation. The response has one result for each item. An item can fail while the other items succeed.\n\nIn hardware-key mode, one security key assertion confirms the full set. Get the challenge from `/auth/console/step-up/options` with the action `bulk_reject` and the same items. The router examines the assertion one time, before it applies an item. The audit trail of each item records the confirmation.\n\nThe size limit of one request applies to the full body. Principal tokens cannot use this operation.",
+        "tags": [
+          "Quarantine administration"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkRejectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The router applied the action to each item. Read the result of each item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkReviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/quarantine/bulk/postpone": {
+      "post": {
+        "operationId": "bulkPostponeQuarantineItems",
+        "summary": "Postpone a set of quarantine items",
+        "description": "The router postpones each item as the single-item postpone operation does.\n\nThe request names 1 to 50 items. Each entry gives the sha256 and the updated_at that the reviewer saw. If an item is absent, expired, closed, or different from the entry, the router rejects the full request and changes nothing.\n\nThen the router applies the items one at a time, with the same checks and the same audit event as the single-item operation. The response has one result for each item. An item can fail while the other items succeed.\n\nIn hardware-key mode, this operation needs a confirmation only when `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP` is on. Then one security key assertion confirms the full set. Get the challenge from `/auth/console/step-up/options` with the action `bulk_postpone` and the same items. The router examines the assertion one time, before it applies an item. The audit trail of each item records the confirmation.\n\nThe size limit of one request applies to the full body. Principal tokens cannot use this operation.",
         "tags": [
           "Quarantine administration"
         ],
@@ -3998,7 +4067,8 @@
               "enroll_key",
               "remove_key",
               "bulk_approve",
-              "bulk_reject"
+              "bulk_reject",
+              "bulk_postpone"
             ]
           },
           "quarantine_id": {
@@ -4037,7 +4107,7 @@
             "type": "array",
             "minItems": 1,
             "maxItems": 50,
-            "description": "The items of a bulk action (bulk_approve, bulk_reject).",
+            "description": "The items of a bulk action (bulk_approve, bulk_reject, bulk_postpone).",
             "items": {
               "$ref": "#/components/schemas/BulkItemSnapshot"
             }
@@ -4377,7 +4447,8 @@
             "type": "string",
             "enum": [
               "approve",
-              "reject"
+              "reject",
+              "postpone"
             ]
           },
           "total": {
