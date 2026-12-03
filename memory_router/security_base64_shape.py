@@ -41,10 +41,7 @@ def _token_runs(value: str) -> tuple[str, ...]:
 
 
 def _labelled_digest(value: str, match: re.Match[str]) -> bool:
-    """Return whether the run is a labelled hash such as an SRI or Nix digest.
-
-    Bytes that are printable text are not a digest. The caller scans them.
-    """
+    """Return whether the run is a labelled hash such as an SRI or Nix digest."""
     label = _DIGEST_LABEL.search(value, max(0, match.start() - 8), match.start())
     if label is None:
         return False
@@ -52,11 +49,9 @@ def _labelled_digest(value: str, match: re.Match[str]) -> bool:
     if padded is None:
         return False
     try:
-        decoded = base64.b64decode(padded, validate=True)
+        return len(base64.b64decode(padded, validate=True)) == _DIGEST_BYTES[label.group(1)]
     except binascii.Error:
         return False
-    printable = all(32 <= byte < 127 or byte in (9, 10, 13) for byte in decoded)
-    return len(decoded) == _DIGEST_BYTES[label.group(1)] and not printable
 
 
 def _der_private_key(decoded: bytes) -> bool:

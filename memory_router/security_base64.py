@@ -852,11 +852,17 @@ def _scan_encoded(  # NOSONAR
     if recovery_fail_closed:
         result.add(SafetyFinding("split_base64_limit", "span_limit"))
     candidates: dict[str, bool] = dict.fromkeys(recovered, True)
+    digests: set[str] = set()
     for match in _BASE64_RUN.finditer(text):
-        if _labelled_digest(text, match):
-            continue
         # A value after "=" makes the run an assignment, not padded Base64.
-        padding_claim = _ASSIGNED_VALUE.match(text, match.end()) is None
+        # A labelled digest is binary by design. Neither fails closed on a
+        # decode that is not text, and both are scanned when they decode.
+        digest = _labelled_digest(text, match)
+        padding_claim = _ASSIGNED_VALUE.match(text, match.end()) is None and not digest
+        if digest and match.group(0) not in candidates:
+            digests.add(match.group(0))
+        elif not digest:
+            digests.discard(match.group(0))
         candidates[match.group(0)] = candidates.get(match.group(0), False) or padding_claim
     for candidate, padding_claim in candidates.items():
         if deadline is not None and time.monotonic() >= deadline:
@@ -913,18 +919,22 @@ def _scan_encoded(  # NOSONAR
             # No rule matches text this short. Words and identifiers decode to
             # such text by chance, so it uses no scan budget.
             continue
-        if state.decoded_bytes + len(decoded) > MAX_BASE64_DECODED_BYTES:
-            if fail_closed_invalid:
-                result.add(SafetyFinding("decoded_size_limit", "encoded_payload"))
-            continue
-        state.decoded_bytes += len(decoded)
-        if _credible_decoded_text(sanitized_variants[0]):
-            # The span limit counts encoded written text. Chance decodes of
-            # prose are scanned below, and the decoded-size budget bounds them.
-            state.spans += 1
-            if state.spans > MAX_BASE64_SPANS:
-                result.add(SafetyFinding("span_limit", "encoded_payload"))
-                return
+        # A labelled digest has a fixed small size. It uses no budget, so a
+        # lockfile is not held, and it is scanned below like other decodes.
+        if candidate not in digests:
+            if state.decoded_bytes + len(decoded) > MAX_BASE64_DECODED_BYTES:
+                if fail_closed_invalid:
+                    result.add(SafetyFinding("decoded_size_limit", "encoded_payload"))
+                continue
+            state.decoded_bytes += len(decoded)
+            if _credible_decoded_text(sanitized_variants[0]):
+                # The span limit counts encoded written text. Chance decodes
+                # of prose are scanned below, and the decoded-size budget
+                # bounds them.
+                state.spans += 1
+                if state.spans > MAX_BASE64_SPANS:
+                    result.add(SafetyFinding("span_limit", "encoded_payload"))
+                    return
         scan_variants = (
             tuple(dict.fromkeys((decoded_text, *sanitized_variants)))
             if hard_signal and not lossy_decoded
