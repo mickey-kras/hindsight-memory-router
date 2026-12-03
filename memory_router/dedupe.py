@@ -43,8 +43,9 @@ def replacement_document_id(items: Sequence[Mapping[str, object]]) -> str | None
     return None
 
 
-def security_event_dedupe_key(method: str, path: str) -> str:
-    return canonical_json({"method": method, "path": path})
+def security_event_dedupe_key(method: str, path: str, client: str | None = None) -> str:
+    identity = {"method": method, "path": path}
+    return canonical_json(identity if client is None else {**identity, "client": client})
 
 
 def security_event_identity(input_: dict[str, Any]) -> str:

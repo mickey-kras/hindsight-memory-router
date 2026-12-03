@@ -17,6 +17,7 @@ from memory_router.canonical import canonical_json
 from memory_router.errors import HttpError
 from memory_router.limits import HindsightLimitConfig, HindsightLimits
 from memory_router.models import WriterRegistry
+from memory_router.principals import Authentication
 from memory_router.rate_limit import (
     Bucket,
     Distinct,
@@ -67,6 +68,25 @@ async def test_auth_failure_auditor_records_and_survives_store_failure(
     await auditor.persist("router")
     assert store.put.await_count == 2
     assert caplog.text.count("authentication_failed") == 1
+    anonymous = store.put.await_args.args[0]
+    assert anonymous["dedupeKey"] == "auth_failed:router"
+    assert anonymous["payload"] == {"action": "auth_failed", "route_group": "router"}
+
+    # A token that names a registered key gets its own record with the key and its state.
+    await auditor.persist(
+        "router", presented=Authentication("revoked", principal_id="agent", key_id="key1")
+    )
+    known = store.put.await_args.args[0]
+    assert known["dedupeKey"] == "auth_failed:router:key1"
+    assert known["payload"] == {
+        "action": "auth_failed",
+        "route_group": "router",
+        "token_key_id": "key1",
+        "principal": "agent",
+        "token_status": "revoked",
+    }
+    await auditor.persist("router", presented=Authentication("unknown-key"))
+    assert store.put.await_args.args[0]["dedupeKey"] == "auth_failed:router"
 
     caplog.clear()
     store.put.side_effect = RuntimeError("down")

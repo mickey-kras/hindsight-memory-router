@@ -465,8 +465,14 @@ def test_authentication_rotation_lookup_and_denials(tmp_path: Path) -> None:
     assert current.session is not None and rotated.session is not None
     assert current.session.principal_id == rotated.session.principal_id == "agent-alpha"
     assert {current.session.key_id, rotated.session.key_id} == {"alpha-1", "alpha-old"}
-    assert resolver.authenticate(_bearer("alpha-1", "0" * 64)).status == "wrong-secret"
-    assert resolver.authenticate(_bearer("unknown-key", ALPHA_SECRET)).status == "unknown-key"
+    wrong = resolver.authenticate(_bearer("alpha-1", "0" * 64))
+    assert (wrong.status, wrong.principal_id, wrong.key_id) == (
+        "wrong-secret",
+        "agent-alpha",
+        "alpha-1",
+    )
+    unknown = resolver.authenticate(_bearer("unknown-key", ALPHA_SECRET))
+    assert (unknown.status, unknown.principal_id, unknown.key_id) == ("unknown-key", None, None)
 
 
 def test_expired_and_revoked_keys_are_rejected_with_distinct_statuses(tmp_path: Path) -> None:
@@ -627,6 +633,12 @@ async def test_expired_token_is_rejected_and_audited(tmp_path: Path) -> None:
     )
     assert response.status_code == 401
     assert app_module.runtime.auditor.log_failure.call_args.kwargs["reason"] == "expired-token"
+    presented = app_module.runtime.auditor.persist.call_args.kwargs["presented"]
+    assert (presented.status, presented.principal_id, presented.key_id) == (
+        "expired",
+        "agent-alpha",
+        "alpha-1",
+    )
 
 
 @pytest.mark.asyncio
@@ -1379,7 +1391,7 @@ async def test_principal_mode_facade_block_stamps_principal_source() -> None:
         )
     assert blocked.value.status == 422
     event = app_module.runtime.policy.quarantine_security_event.await_args.args[0]
-    assert event["reason"] == "openclaw_suspicious_request"
+    assert event["reason"] == "suspicious_request"
     assert event["source"] == "coding-agent"
 
 
@@ -1544,7 +1556,7 @@ async def test_bank_list_scans_authorized_metadata_through_asgi_gateway(
                 assert event["writerId"] == "agent-alpha"
                 assert event["source"] == "coding-agent"
                 assert event["bankId"] is None
-                assert event["reason"] == "openclaw_suspicious_provider_response"
+                assert event["reason"] == "suspicious_provider_response"
                 assert set(event["payload"]) == {"action", "content_sha256", "findings"}
     finally:
         await gateway.close()

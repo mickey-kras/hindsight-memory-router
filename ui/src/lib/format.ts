@@ -59,6 +59,9 @@ export const REASON_STYLE: Record<ReviewReason, string> = {
   recalled_suspicious_aggregate: "bg-red-500/15 text-red-300 border-red-500/30",
   denied_endpoint: "bg-violet-500/15 text-violet-300 border-violet-500/30",
   auth_failed: "bg-zinc-500/15 text-zinc-300 border-zinc-500/30",
+  suspicious_request: "bg-red-500/15 text-red-300 border-red-500/30",
+  unknown_api_writer: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+  suspicious_provider_response: "bg-red-500/15 text-red-300 border-red-500/30",
   openclaw_suspicious_request: "bg-red-500/15 text-red-300 border-red-500/30",
   openclaw_unknown_writer: "bg-amber-500/15 text-amber-300 border-amber-500/30",
   openclaw_suspicious_provider_response: "bg-red-500/15 text-red-300 border-red-500/30",
@@ -90,9 +93,13 @@ export const REASON_LABEL: Record<ReviewReason, string> = {
   recalled_suspicious_aggregate: "suspicious recall result",
   denied_endpoint: "denied endpoint",
   auth_failed: "authentication failed",
-  openclaw_suspicious_request: "suspicious OpenClaw request",
-  openclaw_unknown_writer: "unknown OpenClaw writer",
-  openclaw_suspicious_provider_response: "suspicious provider response",
+  suspicious_request: "suspicious request",
+  unknown_api_writer: "unknown API writer",
+  suspicious_provider_response: "suspicious provider response",
+  // Each label is unique: the cleanup filter lists every reason.
+  openclaw_suspicious_request: "suspicious request (earlier code)",
+  openclaw_unknown_writer: "unknown API writer (earlier code)",
+  openclaw_suspicious_provider_response: "suspicious provider response (earlier code)",
 };
 
 export const STATUS_LABEL: Record<QuarantineStatus, string> = {
@@ -118,6 +125,7 @@ const READ_REASONS: ReadonlySet<ReviewReason> = new Set<ReviewReason>([
   "recalled_suspicious_memory",
   "recalled_suspicious_supplemental",
   "recalled_suspicious_aggregate",
+  "suspicious_provider_response",
   "openclaw_suspicious_provider_response",
 ]);
 

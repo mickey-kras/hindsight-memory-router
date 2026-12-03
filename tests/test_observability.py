@@ -933,7 +933,7 @@ async def test_openclaw_security_audit_failure_event_is_emitted(
 
     await OpenClawFacade(policy)._audit(  # noqa: SLF001 - event-path regression coverage
         "writer-1",
-        "openclaw_suspicious_request",
+        "suspicious_request",
         {"payload": _SENTINEL},
         SafetyResult(
             findings=[
@@ -947,7 +947,7 @@ async def test_openclaw_security_audit_failure_event_is_emitted(
         record for record in caplog.records if record.msg == "openclaw_security_audit_failed"
     )
     assert record.levelno == logging.ERROR
-    assert record.reason == "openclaw-suspicious-request"  # type: ignore[attr-defined]
+    assert record.reason == "suspicious-request"  # type: ignore[attr-defined]
     assert record.writer_id == "writer-1"  # type: ignore[attr-defined]
     assert record.detector == "prompt_injection"  # type: ignore[attr-defined]
     assert record.exception_type == "AuditUnavailable"  # type: ignore[attr-defined]

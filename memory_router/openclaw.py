@@ -130,14 +130,14 @@ class OpenClawFacade:
             return
         payload = {"request": evidence, "context": _operation_context(route)}
         if await self.policy.blocked_content_allowed(
-            writer_id, source, "openclaw_suspicious_request", bank_id, payload, scan
+            writer_id, source, "suspicious_request", bank_id, payload, scan
         ):
             return
-        await self._audit(writer_id, "openclaw_suspicious_request", evidence, scan, source, bank_id)
+        await self._audit(writer_id, "suspicious_request", evidence, scan, source, bank_id)
         await self.policy.capture_blocked_content(
             writer_id,
             source,
-            "openclaw_suspicious_request",
+            "suspicious_request",
             bank_id,
             payload,
             scan,
@@ -157,7 +157,7 @@ class OpenClawFacade:
             return str(writer.write_bank)
         await self._audit(
             writer_id,
-            "openclaw_unknown_writer",
+            "unknown_api_writer",
             {"method": route.method, "resource": route.resource},
             None,
             source,
@@ -212,7 +212,7 @@ class OpenClawFacade:
             return
         await self._audit(
             writer_id,
-            "openclaw_suspicious_provider_response",
+            "suspicious_provider_response",
             {"resource": resource, "response": value},
             response_scan,
             source,
@@ -240,7 +240,7 @@ class OpenClawFacade:
         if await self.policy.blocked_content_allowed(
             writer_id,
             source,
-            "openclaw_suspicious_provider_response",
+            "suspicious_provider_response",
             bank_id,
             payload,
             response_scan,
@@ -249,7 +249,7 @@ class OpenClawFacade:
         await self.policy.capture_blocked_content(
             writer_id,
             source,
-            "openclaw_suspicious_provider_response",
+            "suspicious_provider_response",
             bank_id,
             payload,
             response_scan,
@@ -288,7 +288,7 @@ class OpenClawFacade:
                         "action": reason,
                         **(
                             {"method": value.get("method"), "resource": value.get("resource")}
-                            if reason == "openclaw_unknown_writer" and isinstance(value, dict)
+                            if reason == "unknown_api_writer" and isinstance(value, dict)
                             else {}
                         ),
                         "content_sha256": digest,
@@ -323,7 +323,7 @@ class OpenClawFacade:
                 route_class="openclaw",
                 writer_id=(
                     "unknown-writer"
-                    if reason in {"unknown_writer", "openclaw_unknown_writer"}
+                    if reason in {"unknown_writer", "unknown_api_writer"}
                     else writer_id
                 ),
                 reason=reason,

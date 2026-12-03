@@ -41,11 +41,20 @@ QuarantineReason = Literal[
     "recalled_suspicious_aggregate",
     "denied_endpoint",
     "auth_failed",
+    "suspicious_request",
+    "unknown_api_writer",
+    "suspicious_provider_response",
+    # Codes of records stored before the rename to the three codes above.
     "openclaw_suspicious_request",
     "openclaw_unknown_writer",
     "openclaw_suspicious_provider_response",
 ]
 _REASONS = frozenset(get_args(QuarantineReason))
+SUSPICIOUS_REQUEST_REASONS = frozenset({"suspicious_request", "openclaw_suspicious_request"})
+UNKNOWN_API_WRITER_REASONS = frozenset({"unknown_api_writer", "openclaw_unknown_writer"})
+SUSPICIOUS_PROVIDER_RESPONSE_REASONS = frozenset(
+    {"suspicious_provider_response", "openclaw_suspicious_provider_response"}
+)
 _INVALID_WRAP_PROVIDER = "invalid quarantine key wrap provider"
 _INVALID_RECIPIENTS = "invalid quarantine recipient wrapped keys"
 _OAEP = padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)

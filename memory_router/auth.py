@@ -8,6 +8,7 @@ from typing import Any
 from . import metrics
 from .logging import log_event
 from .observability import current_request_id
+from .principals import Authentication
 from .timestamps import iso_now
 
 logger = logging.getLogger(__name__)
@@ -82,7 +83,24 @@ class AuthFailureAuditor:
             reason=reason,
         )
 
-    async def persist(self, route_group: str, route_class: str | None = None) -> None:
+    async def persist(
+        self,
+        route_group: str,
+        route_class: str | None = None,
+        *,
+        presented: Authentication | None = None,
+    ) -> None:
+        # A token that names a registered key gets its own record, with the key and its state.
+        key_id = presented.key_id if presented is not None else None
+        token = (
+            {
+                "token_key_id": key_id,
+                "principal": presented.principal_id,
+                "token_status": presented.status,
+            }
+            if presented is not None and key_id is not None
+            else {}
+        )
         try:
             await self.store.put(
                 {
@@ -90,8 +108,8 @@ class AuthFailureAuditor:
                     "kind": "security_event",
                     "reason": "auth_failed",
                     "source": "http",
-                    "dedupeKey": f"auth_failed:{route_group}",
-                    "payload": {"action": "auth_failed", "route_group": route_group},
+                    "dedupeKey": f"auth_failed:{route_group}" + (f":{key_id}" if key_id else ""),
+                    "payload": {"action": "auth_failed", "route_group": route_group, **token},
                 }
             )
         except Exception as exc:

@@ -106,6 +106,9 @@ def principals(*grants: tuple[str, list[str]]) -> PrincipalRegistry:
         ("security_event", "denied_endpoint", "security"),
         ("blocked_content", "openclaw_suspicious_request", "security"),
         ("security_event", "openclaw_unknown_writer", "security"),
+        ("blocked_content", "suspicious_provider_response", "read"),
+        ("blocked_content", "suspicious_request", "security"),
+        ("security_event", "unknown_api_writer", "security"),
     ],
 )
 def test_capacity_bucket_classification(kind: str, reason: str, bucket: str) -> None:

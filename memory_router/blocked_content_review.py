@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from .blocked_exceptions import AUTHORIZATION_CONTEXT, ordered_content_digest, ordered_content_json
 from .canonical import canonical_json, sha256_hex
+from .envelope import SUSPICIOUS_PROVIDER_RESPONSE_REASONS
 from .logging import log_event
 from .observability import current_request_id
 from .quarantine_findings import ScanLocation, quarantine_scan_findings
@@ -123,7 +124,7 @@ async def capture_blocked_content(
         if reason in {
             "recalled_suspicious_aggregate",
             "recalled_suspicious_supplemental",
-            "openclaw_suspicious_provider_response",
+            *SUSPICIOUS_PROVIDER_RESPONSE_REASONS,
         }:
             evidence = payload.get("response", payload.get("entry"))
             if (

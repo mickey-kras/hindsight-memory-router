@@ -710,5 +710,5 @@ async def test_facade_response_audit_stamps_path_bank_in_principal_mode() -> Non
         )
     assert blocked.value.code == "hindsight_unsafe_response"
     event = policy.quarantine_security_event.await_args.args[0]
-    assert event["reason"] == "openclaw_suspicious_provider_response"
+    assert event["reason"] == "suspicious_provider_response"
     assert event["bankId"] == "shared"
