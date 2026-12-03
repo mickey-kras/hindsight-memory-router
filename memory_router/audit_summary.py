@@ -62,7 +62,9 @@ _TOKEN_STATES = {
     "expired": "is expired",
     "revoked": "is revoked",
 }
-_LABEL = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+# The same shapes as KEY_ID_PATTERN and PRINCIPAL_ID_PATTERN in principals.py.
+_KEY_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+_PRINCIPAL_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 MAX_AUDIT_SUMMARY = 256
 
 
@@ -72,7 +74,7 @@ def _presented_token(payload: dict[str, Any]) -> str | None:
     state = _TOKEN_STATES.get(str(payload.get("token_status")))
     if not isinstance(key_id, str) or not isinstance(principal, str) or state is None:
         return None
-    if not _LABEL.fullmatch(key_id) or not _LABEL.fullmatch(principal):
+    if not _KEY_ID.fullmatch(key_id) or not _PRINCIPAL_ID.fullmatch(principal):
         return None
     return f"token key {key_id} of {principal} {state}"
 

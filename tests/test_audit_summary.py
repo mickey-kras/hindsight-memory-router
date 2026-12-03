@@ -189,3 +189,18 @@ def test_summary_is_bounded() -> None:
 def test_legacy_unknown_writer_code_keeps_its_summary() -> None:
     event = _event("openclaw_unknown_writer", {"method": "post", "resource": "reflect"})
     assert security_audit_summary(event) == "Unknown writer: writer; POST reflect"
+
+
+def test_failed_token_summary_accepts_the_longest_principal_and_key() -> None:
+    payload = {
+        "route_group": "router",
+        "token_key_id": "k" * 64,
+        "principal": "p" * 128,
+        "token_status": "expired",
+    }
+    summary = security_audit_summary(_event("auth_failed", payload))
+    assert (
+        summary == f"Authentication failed: router; token key {'k' * 64} of {'p' * 128} is expired"
+    )
+    payload["principal"] = "p" * 129
+    assert security_audit_summary(_event("auth_failed", payload)) == "Authentication failed: router"
