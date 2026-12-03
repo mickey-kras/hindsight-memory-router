@@ -76,14 +76,26 @@ The console calls `GET /auth/console/mode` without a token.
 When the mode is on, the console shows **Sign in with security key** in place of the token form.
 An assertion from any enrolled key opens a console session.
 `QUARANTINE_HARDWARE_KEY_SESSION_TTL_SECONDS` sets the lifetime of the session.
+
 The console keeps the session token in `sessionStorage` only.
-When the session ends, the console shows the sign-in again.
+The console shows the time that remains in the session.
+The router gives the end time only at sign-in.
+A confirmation touch for a review action does not make the session longer.
+
+When the session ends, the console asks for the security key again on the same page.
+The open item, its decrypted view, and the imported decryption key stay in the tab.
+Sign in again, then repeat the action that the router refused.
+The console removes the decryption key only when you sign out, replace the key, or close the tab.
 
 These actions need a new assertion (step-up) each time:
 
 - Approve, reject, reconcile, and revoke of an item.
+- Bulk approve and bulk reject of a set of items. One assertion confirms the full set.
 - Cleanup with `dry_run: false`. A preview does not need an assertion.
 - Postpone, only when `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP=true`.
+
+A scan of a held item with the current rules (`reevaluate`) needs a console session and no assertion.
+This scan releases nothing and does not change the review state.
 
 For each action, the console first calls `POST /auth/console/step-up/options`.
 The router issues a challenge that works one time and expires after 2 minutes.
@@ -99,8 +111,27 @@ The router rejects an assertion in these conditions:
 - The origin, the RP ID, the PIN flag, the touch flag, or the signature is not correct (`401 hardware_key_assertion_invalid`).
 - The key uses a signature counter, and the counter did not increase. A cloned key can cause this.
 
-Bulk actions in the console ask for one touch for each item, in turn.
-When you cancel a prompt, the console stops the batch and lists the items that it did not change.
+### One assertion for a set of items
+
+One assertion can confirm a bulk approve or a bulk reject of 1 to 50 items.
+The console calls `POST /auth/console/step-up/options` with the action `bulk_approve` or `bulk_reject` and the list of items.
+Each entry has the quarantine ID, the SHA-256, and the `updated_at` that the reviewer saw.
+If an item changed, the router returns `409 quarantine_review_changed` and issues no challenge.
+
+The router binds the challenge to the bulk action, the number of items, and one SHA-256.
+The router calculates this SHA-256 from the sorted list of quarantine ID, `updated_at`, and item SHA-256 of each item.
+Thus the assertion is valid only for that action and that exact set of item versions.
+The assertion is not valid for a different set, a part of the set, a different action, or a single-item route.
+
+Then the console calls `POST /admin/quarantine/bulk/approve` or `POST /admin/quarantine/bulk/reject` with the same items and the assertion.
+The router reads the items again, calculates the binding again, and examines the assertion one time.
+If the check fails, the router applies no item.
+After a correct check, the router applies each item with the SHA-256 that the assertion confirmed.
+For approval, the router also compares the decrypted object of each item with the SHA-256 of that item.
+
+The audit trail of each item gets its own `hardware_key_confirmed` event.
+The event has the action, the key, `bulk_sha256`, `bulk_count`, and the recipient key ID when the console sends one.
+The single-item routes do not change. Each single-item action still needs its own assertion.
 
 ## Tokens in hardware-key mode
 

@@ -2,15 +2,28 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { QuarantineItemSummary, QuarantineStats } from "../../src/lib/types";
+import type {
+  BulkReviewResponse,
+  DecryptedQuarantineObject,
+  QuarantineItemResponse,
+  QuarantineItemSummary,
+  QuarantineStats,
+} from "../../src/lib/types";
 
 vi.mock("../../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/api")>()),
-  rejectItem: vi.fn(),
+  bulkReview: vi.fn(),
+  fetchItem: vi.fn(),
   postponeItem: vi.fn(),
+}));
+vi.mock("../../src/lib/quarantineCrypto", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/quarantineCrypto")>()),
+  decryptEnvelope: vi.fn(),
 }));
 
 const api = await import("../../src/lib/api");
+const crypto = await import("../../src/lib/quarantineCrypto");
+const { HardwareKeyError } = await import("../../src/lib/hardwareKey");
 const { BulkBar } = await import("../../src/components/BulkBar");
 const { QueueView } = await import("../../src/components/QueueView");
 const { StatsBar } = await import("../../src/components/StatsBar");
@@ -115,6 +128,16 @@ describe("StatsBar", () => {
     expect(onSelectBucket).toHaveBeenCalledWith("security");
   });
 
+  it("names review outcomes differently from the blocked lists", () => {
+    render(createElement(StatsBar, { stats: { ...STATS, reviewed_allowed_items: 4, reviewed_blocked_items: 7 } }));
+    expect(screen.getByTestId("reviewed").textContent).toBe("Reviewed:kept 4 / dropped 7");
+    expect(screen.getByText("kept 4").getAttribute("title")).toContain("reviewed_allowed");
+    expect(screen.getByText("dropped 7").getAttribute("title")).toContain("reviewed_blocked");
+    const labels = [...screen.getByTestId("stats").querySelectorAll("dt")].map((label) => label.textContent);
+    expect(labels).not.toContain("Blocked");
+    expect(labels).not.toContain("Allowed");
+  });
+
   it("shows identity usage for security events and nothing without capacity", () => {
     render(createElement(StatsBar, { stats: STATS, active: "security", onSelectBucket: vi.fn() }));
     expect(screen.getByTestId("usage").textContent).toBe("identities 60/64");
@@ -133,6 +156,33 @@ describe("QueueView", () => {
     item("q_c", { created_at: "2026-01-02T00:00:00Z", reason: "unknown_writer" }),
   ];
   const rows = () => screen.getAllByTestId(/^row-/).map((row) => row.dataset["testid"]);
+
+  const headers = () => screen.getAllByRole("columnheader").map((header) => header.textContent);
+  const summaries = () => screen.getAllByTestId("queue-summary").map((summary) => summary.textContent);
+
+  it("drops the group header columns and shows a summary in place of the ID", () => {
+    const listed = [
+      item("q_retain_0123456789abcdef", { bank_id: "cloud" }),
+      item("q_security_0123456789abcdef", {
+        kind: "security_event", reason: "denied_endpoint", writer_id: undefined, audit_summary: "Denied: POST /unmatched",
+      }),
+    ];
+    render(createElement(QueueView, { ...base, items: listed }));
+    expect(headers()).toEqual(["Item", "Age", "Size"]);
+    expect(screen.getAllByTestId("queue-group")[0]?.textContent).toContain("retain · suspicious content · alice");
+    // The header has the kind and the writer; the row keeps what differs.
+    expect(summaries()[0]).toMatch(/^cloud · held /);
+    expect(summaries()[1]).toMatch(/^Denied: POST \/unmatched · held /);
+    expect(screen.getByTestId("queue").textContent).not.toContain("retain…89abcdef");
+    expect(screen.getByTestId("row-q_retain_0123456789abcdef").querySelector("td[title]")?.getAttribute("title")).toBe(
+      "q_retain_0123456789abcdef",
+    );
+    fireEvent.click(screen.getByLabelText(/Group by/));
+    expect(headers()).toEqual(["Item", "Reason", "Age", "Size"]);
+    expect(summaries()[0]).toMatch(/^alice write · cloud · held /);
+    expect(summaries()[1]).toMatch(/^Security event · Denied: POST \/unmatched · held /);
+    expect(screen.getByTestId("card-q_retain_0123456789abcdef").textContent).toContain("alice write · cloud");
+  });
 
   it("groups, filters, and sorts by age", () => {
     render(createElement(QueueView, { ...base, items }));
@@ -173,10 +223,17 @@ describe("QueueView", () => {
     const { rerender } = render(
       createElement(QueueView, { ...base, items, bulk: { selected: new Set<string>(), onChange } }),
     );
+    expect(screen.queryByTestId("bulk-scope-note")).toBeNull();
     fireEvent.click(screen.getAllByText("select group")[0] as HTMLElement);
     expect([...(onChange.mock.lastCall?.[0] as Set<string>)]).toEqual(["q_b"]);
     rerender(createElement(QueueView, { ...base, items, bulk: { selected: new Set(["q_b"]), onChange } }));
     expect(screen.getByLabelText<HTMLInputElement>("select q_a for bulk review").disabled).toBe(true);
+    // The reason is on the page, not only in a tooltip.
+    expect(screen.getByTestId("bulk-scope-note").textContent).toContain("one kind, reason, and writer at a time");
+    expect(screen.getByTestId("bulk-scope-note").textContent).toContain("select group");
+    fireEvent.click(screen.getByLabelText(/Group by/));
+    expect(screen.getByTestId("bulk-scope-note").textContent).not.toContain("select group");
+    fireEvent.click(screen.getByLabelText(/Group by/));
     fireEvent.click(screen.getByLabelText("select q_b for bulk review"));
     expect([...(onChange.mock.lastCall?.[0] as Set<string>)]).toEqual([]);
   });
@@ -205,26 +262,170 @@ describe("BulkBar", () => {
     item("q_e1", { kind: "security_event", reason: "auth_failed" }),
     item("q_e2", { kind: "security_event", reason: "auth_failed" }),
   ];
+  const writes = [item("q_w1"), item("q_w2", { reevaluation: { would_pass: true, evaluated_at: "2026-01-02T00:00:00Z", sha256: "sha-q_w2", scanner_policy: "p", findings: [] } })];
+  const snapshots = (items: QuarantineItemSummary[]) =>
+    items.map((entry) => ({ quarantine_id: entry.quarantine_id, expected_sha256: entry.sha256, expected_updated_at: entry.updated_at }));
+  const response = (action: "approve" | "reject", results: BulkReviewResponse["results"]): BulkReviewResponse => {
+    const succeeded = results.filter((result) => result.ok).length;
+    return { bulk: true, action, total: results.length, succeeded, failed: results.length - succeeded, results };
+  };
+  const ok = (id: string) => ({ quarantine_id: id, ok: true as const, result: {} });
+  const plaintext = (id: string) => ({ quarantine_id: id, payload: { text: id } }) as DecryptedQuarantineObject;
+  const KEY = { key: {} as CryptoKey, keyId: "a".repeat(64) };
+  const SESSION = { kind: "hardware", token: "t", expiresAt: "2099-01-01T00:00:00Z", credential: "c", postponeStepUp: false } as const;
 
-  it("dismisses each selected item after one confirmation and reports failures", async () => {
-    vi.mocked(api.rejectItem)
-      .mockResolvedValueOnce({ rejected: true })
-      .mockRejectedValueOnce(new api.ApiError(409, "quarantine_review_changed", "changed"));
+  beforeEach(() => {
+    vi.mocked(api.fetchItem).mockImplementation((_tokens, id) => {
+      const record = writes.find((entry) => entry.quarantine_id === id);
+      return Promise.resolve({ record: { ...record, sha256: `fresh-${id}` }, encrypted: { version: 2, id } } as unknown as QuarantineItemResponse);
+    });
+    vi.mocked(crypto.decryptEnvelope).mockImplementation((envelope) =>
+      Promise.resolve(plaintext((envelope as unknown as { id: string }).id)),
+    );
+  });
+
+  it("dismisses the selection with one request and reports failures", async () => {
+    vi.mocked(api.bulkReview).mockResolvedValue(
+      response("reject", [
+        ok("q_e1"),
+        { quarantine_id: "q_e2", ok: false, status: 409, error: "quarantine_review_changed", message: "changed" },
+      ]),
+    );
     const onDone = vi.fn();
     render(createElement(BulkBar, { items: events, tokens: TOKENS, onDone, onClear: vi.fn(), onUnauthorized: vi.fn() }));
     expect(screen.getByTestId("bulk-reject").textContent).toBe("Dismiss");
+    expect(screen.queryByTestId("bulk-approve")).toBeNull();
     fireEvent.click(screen.getByTestId("bulk-reject"));
     expect(screen.getByText("Dismiss 2 items?")).toBeTruthy();
     fireEvent.click(screen.getByTestId("bulk-confirm"));
     await waitFor(() => expect(onDone).toHaveBeenCalled());
-    expect(vi.mocked(api.rejectItem).mock.calls.map((call) => [call[1], call[2]])).toEqual([
-      ["q_e1", "sha-q_e1"],
-      ["q_e2", "sha-q_e2"],
+    expect(api.bulkReview).toHaveBeenCalledOnce();
+    expect(api.bulkReview).toHaveBeenCalledWith(TOKENS, "reject", snapshots(events));
+    expect(onDone).toHaveBeenCalledWith("dismiss: 1 of 2 items", [
+      { id: "q_e2", reason: "This item changed since you opened it (it was blocked again). Refresh and retry." },
     ]);
-    expect(onDone).toHaveBeenCalledWith("dismiss: 1 of 2 items", ["q_e2: quarantine_review_changed"]);
   });
 
-  it("postpones, cancels, and clears", async () => {
+  it("reports every item when the router refuses the set or the touch is cancelled", async () => {
+    vi.mocked(api.bulkReview).mockRejectedValue(new HardwareKeyError("hardware_key_cancelled", "cancelled"));
+    const onDone = vi.fn();
+    render(createElement(BulkBar, { items: events, tokens: SESSION, onDone, onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    fireEvent.click(screen.getByTestId("bulk-reject"));
+    fireEvent.click(screen.getByTestId("bulk-confirm"));
+    const reason = "The security key prompt was cancelled or timed out.";
+    await waitFor(() =>
+      expect(onDone).toHaveBeenCalledWith("dismiss: 0 of 2 items", [{ id: "q_e1", reason }, { id: "q_e2", reason }]),
+    );
+  });
+
+  it("leaves an item in a reconcile state out of the request", async () => {
+    vi.mocked(api.bulkReview).mockResolvedValue(response("reject", [ok("q_w1")]));
+    const onDone = vi.fn();
+    const stuck = item("q_w3", { status: "review_side_effect_started" });
+    render(createElement(BulkBar, { items: [writes[0]!, stuck], tokens: TOKENS, onDone, onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    fireEvent.click(screen.getByTestId("bulk-reject"));
+    expect(screen.getByText("Reject 1 item?")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("bulk-confirm"));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(api.bulkReview).toHaveBeenCalledWith(TOKENS, "reject", snapshots([writes[0]!]));
+    expect(onDone).toHaveBeenCalledWith("reject: 1 of 2 items", [
+      { id: "q_w3", reason: "This item waits for a reconcile or a finalize step. Open the item." },
+    ]);
+  });
+
+  it("shows no scan result that the fetched record does not have", async () => {
+    vi.mocked(api.fetchItem).mockImplementation((_tokens, id) => {
+      const current = { ...writes.find((entry) => entry.quarantine_id === id) };
+      delete current.reevaluation;
+      return Promise.resolve({ record: current, encrypted: { version: 2, id } } as unknown as QuarantineItemResponse);
+    });
+    render(createElement(BulkBar, { items: writes, tokens: SESSION, localKey: KEY, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    fireEvent.click(screen.getByTestId("bulk-approve"));
+    const rows = (await screen.findByTestId("bulk-approve-list")).querySelectorAll("li");
+    expect(rows[1]?.textContent).toContain("not scanned again");
+    expect(rows[1]?.textContent).not.toContain("passes the current rules");
+  });
+
+  it("decrypts each item, shows the list, and approves the set with one request", async () => {
+    vi.mocked(api.bulkReview).mockResolvedValue(response("approve", [ok("q_w1"), ok("q_w2")]));
+    const onDone = vi.fn();
+    render(createElement(BulkBar, { items: writes, tokens: SESSION, localKey: KEY, onDone, onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    expect(screen.getByTestId("bulk-hint").textContent).toContain("One security key touch confirms the full set.");
+    fireEvent.click(screen.getByTestId("bulk-approve"));
+    const rows = (await screen.findByTestId("bulk-approve-list")).querySelectorAll("li");
+    expect(api.bulkReview).not.toHaveBeenCalled();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("alice write");
+    expect(rows[0]?.textContent).toContain("not scanned again");
+    expect(rows[1]?.textContent).toContain("passes the current rules");
+    expect(screen.getByText("Approve into memory 2 items?")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("bulk-confirm"));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("approve into memory: 2 of 2 items", []));
+    expect(vi.mocked(crypto.decryptEnvelope).mock.calls.map((call) => [call[1], call[2]])).toEqual([
+      [KEY.key, KEY.keyId],
+      [KEY.key, KEY.keyId],
+    ]);
+    // The entries name the version that the browser decrypted.
+    expect(api.bulkReview).toHaveBeenCalledWith(
+      SESSION,
+      "approve",
+      ["q_w1", "q_w2"].map((id) => ({
+        quarantine_id: id,
+        expected_sha256: `fresh-${id}`,
+        expected_updated_at: "2026-01-01T00:00:00Z",
+        decrypted: plaintext(id),
+        key_id: KEY.keyId,
+      })),
+    );
+  });
+
+  it("approves only the items that decrypt and reports the others", async () => {
+    vi.mocked(crypto.decryptEnvelope).mockRejectedValueOnce(new crypto.DecryptError("wrong decryption key for this quarantine envelope"));
+    vi.mocked(api.bulkReview).mockResolvedValue(response("approve", [ok("q_w2")]));
+    const onDone = vi.fn();
+    render(createElement(BulkBar, { items: writes, tokens: TOKENS, localKey: KEY, onDone, onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    fireEvent.click(screen.getByTestId("bulk-approve"));
+    expect((await screen.findByTestId("bulk-approve-skipped")).textContent).toContain("1 of 2 selected items are not in the list");
+    expect(screen.getByText("Approve into memory 1 item?")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("bulk-confirm"));
+    await waitFor(() =>
+      expect(onDone).toHaveBeenCalledWith("approve into memory: 1 of 2 items", [
+        { id: "q_w1", reason: "wrong decryption key for this quarantine envelope" },
+      ]),
+    );
+    expect(vi.mocked(api.bulkReview).mock.calls[0]?.[2].map((entry) => entry.quarantine_id)).toEqual(["q_w2"]);
+  });
+
+  it("sends nothing when no item decrypts, and drops a list made for another selection", async () => {
+    vi.mocked(crypto.decryptEnvelope).mockRejectedValueOnce(new Error("boom"));
+    const onDone = vi.fn();
+    const props = { tokens: TOKENS, localKey: KEY, onDone, onClear: vi.fn(), onUnauthorized: vi.fn() };
+    const view = render(createElement(BulkBar, { ...props, items: [writes[0]!] }));
+    fireEvent.click(screen.getByTestId("bulk-approve"));
+    await waitFor(() =>
+      expect(onDone).toHaveBeenCalledWith("approve into memory: 0 of 1 items", [{ id: "q_w1", reason: "The request failed." }]),
+    );
+    fireEvent.click(screen.getByTestId("bulk-approve"));
+    await screen.findByTestId("bulk-approve-list");
+    view.rerender(createElement(BulkBar, { ...props, items: writes }));
+    expect(screen.queryByTestId("bulk-approve-list")).toBeNull();
+    expect(screen.queryByTestId("bulk-confirm")).toBeNull();
+    expect(api.bulkReview).not.toHaveBeenCalled();
+  });
+
+  it("needs an imported key for approval and respects the router limit", () => {
+    const view = render(createElement(BulkBar, { items: writes, tokens: TOKENS, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    expect(screen.getByTestId<HTMLButtonElement>("bulk-approve").disabled).toBe(true);
+    expect(screen.getByTestId("bulk-hint").textContent).toContain("import the decryption key in an item first");
+    const many = Array.from({ length: 51 }, (_unused, index) => item(`q_m${index}`));
+    view.rerender(createElement(BulkBar, { items: many, tokens: TOKENS, localKey: KEY, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    expect(screen.getByTestId<HTMLButtonElement>("bulk-approve").disabled).toBe(true);
+    expect(screen.getByTestId<HTMLButtonElement>("bulk-reject").disabled).toBe(true);
+    expect(screen.getByTestId<HTMLButtonElement>("bulk-postpone").disabled).toBe(false);
+    expect(screen.getByTestId("bulk-hint").textContent).toContain("take at most 50 items at a time");
+  });
+
+  it("postpones each item, cancels, and clears", async () => {
     vi.mocked(api.postponeItem).mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce({});
     const onDone = vi.fn();
     const onClear = vi.fn();
@@ -234,21 +435,58 @@ describe("BulkBar", () => {
     expect(screen.queryByTestId("bulk-confirm")).toBeNull();
     fireEvent.click(screen.getByTestId("bulk-postpone"));
     fireEvent.click(screen.getByTestId("bulk-confirm"));
-    await waitFor(() => expect(onDone).toHaveBeenCalledWith("postpone: 1 of 2 items", ["q_e1"]));
+    await waitFor(() =>
+      expect(onDone).toHaveBeenCalledWith("postpone: 1 of 2 items", [{ id: "q_e1", reason: "The request failed." }]),
+    );
     fireEvent.click(screen.getByText("Clear selection"));
     expect(onClear).toHaveBeenCalled();
   });
 
+  it("stops a postpone batch when a touch is cancelled", async () => {
+    vi.mocked(api.postponeItem)
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new HardwareKeyError("hardware_key_cancelled", "cancelled"));
+    const onDone = vi.fn();
+    const session = { ...SESSION, postponeStepUp: true };
+    const three = [...events, item("q_e3", { kind: "security_event", reason: "auth_failed" })];
+    render(createElement(BulkBar, { items: three, tokens: session, onDone, onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    expect(screen.getByTestId("bulk-hint").textContent).toContain("Postpone asks for a touch for each item.");
+    fireEvent.click(screen.getByTestId("bulk-postpone"));
+    fireEvent.click(screen.getByTestId("bulk-confirm"));
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(api.postponeItem).toHaveBeenCalledTimes(2);
+    expect(onDone.mock.calls[0]?.[0]).toBe("postpone: 1 of 3 items");
+  });
+
   it("stops and expires a host session on 401", async () => {
-    vi.mocked(api.rejectItem).mockRejectedValue(new api.ApiError(401, "unauthorized", "expired"));
+    vi.mocked(api.bulkReview).mockRejectedValue(new api.ApiError(401, "unauthorized", "expired"));
     const onDone = vi.fn();
     const onUnauthorized = vi.fn();
     render(createElement(BulkBar, { items: events, tokens: "host", onDone, onClear: vi.fn(), onUnauthorized }));
     fireEvent.click(screen.getByTestId("bulk-reject"));
     fireEvent.click(screen.getByTestId("bulk-confirm"));
     await waitFor(() => expect(onUnauthorized).toHaveBeenCalled());
-    expect(api.rejectItem).toHaveBeenCalledOnce();
+    expect(api.bulkReview).toHaveBeenCalledOnce();
     expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("keeps the selection and its controls when a hardware-key session ends", async () => {
+    const ended = new api.ApiError(401, "hardware_key_session_required", "sign in");
+    vi.mocked(api.bulkReview).mockRejectedValue(ended);
+    const onDone = vi.fn();
+    const onUnauthorized = vi.fn();
+    render(createElement(BulkBar, { items: writes, tokens: SESSION, localKey: KEY, onDone, onClear: vi.fn(), onUnauthorized }));
+    fireEvent.click(screen.getByTestId("bulk-reject"));
+    fireEvent.click(screen.getByTestId("bulk-confirm"));
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledOnce());
+    expect(onDone).not.toHaveBeenCalled();
+    // The bar is ready for the same action after the new sign-in.
+    expect(screen.getByTestId<HTMLButtonElement>("bulk-reject").disabled).toBe(false);
+    vi.mocked(api.fetchItem).mockRejectedValueOnce(ended);
+    fireEvent.click(screen.getByTestId("bulk-approve"));
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("bulk-approve-list")).toBeNull();
+    expect(screen.getByTestId<HTMLButtonElement>("bulk-approve").disabled).toBe(false);
   });
 
   it("renders nothing without items", () => {

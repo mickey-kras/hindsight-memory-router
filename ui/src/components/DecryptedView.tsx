@@ -1,15 +1,17 @@
 import { useState } from "react";
 import type { DecryptedQuarantineObject, QuarantineItemSummary, QuarantineScanFinding } from "../lib/types";
+import { clockTime } from "../lib/format";
 import {
   contentCards,
   findingNeedles,
+  groupTranscript,
   highlight,
   metadataMismatches,
-  normalizedOnly,
-  requestSummary,
+  onlyCreatedAtDiffers,
   type ContentCard,
   type Field,
   type Needle,
+  type TranscriptLine,
 } from "../lib/payloadView";
 import { extractOrderedPayload } from "./itemDetailLogic";
 import { Banner } from "./Banner";
@@ -22,6 +24,9 @@ const MARK_CLASS = {
   finding: "rounded-sm bg-red-500/30 text-red-100",
   search: "rounded-sm bg-amber-400/40 text-amber-50",
 } as const;
+
+const marked = (value: string, needles: readonly Needle[]): boolean =>
+  highlight(value, needles).some((segment) => segment.kind !== null);
 
 // Renders text only: no HTML, Markdown, links, or images.
 function Highlighted({ value, needles }: Readonly<{ value: string; needles: readonly Needle[] }>) {
@@ -40,10 +45,10 @@ function Highlighted({ value, needles }: Readonly<{ value: string; needles: read
   );
 }
 
-function FieldList({ fields, testId }: Readonly<{ fields: readonly Field[]; testId?: string }>) {
+function FieldList({ fields }: Readonly<{ fields: readonly Field[] }>) {
   if (fields.length === 0) return null;
   return (
-    <dl data-testid={testId} className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+    <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
       {fields.map((entry) => (
         <div key={entry.label} className="contents">
           <dt className="text-zinc-500">{entry.label}</dt>
@@ -54,12 +59,87 @@ function FieldList({ fields, testId }: Readonly<{ fields: readonly Field[]; test
   );
 }
 
+const BUBBLE_CLASS = {
+  user: "self-end bg-sky-500/15 text-sky-50",
+  other: "self-start bg-zinc-800/80 text-zinc-200",
+  tool: "self-start border border-zinc-800 bg-zinc-950 text-zinc-400",
+} as const;
+
+function bubbleSide(role: string): keyof typeof BUBBLE_CLASS {
+  if (role === "user") return "user";
+  return role === "action" ? "tool" : "other";
+}
+
+// One chat turn: user turns on the right, all other roles on the left.
+function Turn({ line, needles }: Readonly<{ line: TranscriptLine; needles: readonly Needle[] }>) {
+  const side = bubbleSide(line.role);
+  return (
+    <li data-role={line.role} className="flex flex-col gap-0.5">
+      <div className={`flex items-center gap-2 text-[11px] ${side === "user" ? "self-end" : "self-start"}`}>
+        <span className="font-medium text-zinc-300">{line.role}</span>
+        {line.timestamp && (
+          <time dateTime={line.timestamp} title={line.timestamp} className="mono text-zinc-500">
+            {clockTime(line.timestamp)}
+          </time>
+        )}
+      </div>
+      <p className={`max-w-[92%] whitespace-pre-wrap break-words rounded-lg px-2.5 py-1.5 text-xs ${BUBBLE_CLASS[side]}`}>
+        <Highlighted value={line.text} needles={needles} />
+      </p>
+    </li>
+  );
+}
+
+// A run of tool calls. It starts closed unless a finding or a search match is inside it.
+function ToolRun({ lines, needles }: Readonly<{ lines: readonly TranscriptLine[]; needles: readonly Needle[] }>) {
+  const [expanded, setExpanded] = useState(false);
+  const flagged = lines.some((line) => marked(line.text, needles));
+  const open = expanded || flagged;
+  const label = `${lines.length} ${lines.length === 1 ? "tool call" : "tool calls"}`;
+  return (
+    <li data-testid="tool-run" className="flex flex-col gap-2">
+      <button
+        type="button"
+        aria-expanded={open}
+        disabled={flagged}
+        onClick={() => setExpanded(!expanded)}
+        className="self-start rounded-md border border-zinc-800 px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-zinc-800 disabled:hover:bg-transparent"
+      >
+        {open ? "▾" : "▸"} {label}
+      </button>
+      {open && (
+        <ol className="flex flex-col gap-2">
+          {lines.map((line) => (
+            <Turn key={line.line} line={line} needles={needles} />
+          ))}
+        </ol>
+      )}
+    </li>
+  );
+}
+
+function Transcript({ lines, needles }: Readonly<{ lines: readonly TranscriptLine[]; needles: readonly Needle[] }>) {
+  return (
+    <ol data-testid="transcript" className="flex flex-col gap-2">
+      {groupTranscript(lines).map((group) =>
+        group.kind === "turn" ? (
+          <Turn key={group.line.line} line={group.line} needles={needles} />
+        ) : (
+          <ToolRun key={group.lines[0]?.line} lines={group.lines} needles={needles} />
+        ),
+      )}
+    </ol>
+  );
+}
+
 function ContentCardView({ entry, findings }: Readonly<{ entry: ContentCard; findings: readonly QuarantineScanFinding[] }>) {
   const [query, setQuery] = useState("");
   const [expanded, setExpanded] = useState(false);
   const search: Needle[] = query.trim() ? [{ text: query.trim(), title: "search match", kind: "search" }] : [];
   const needles = [...findingNeedles(findings, entry.path), ...search];
-  const matches = search.length ? highlight(entry.text, search).filter((segment) => segment.kind === "search").length : 0;
+  // A conversation is searched in its messages, not in the JSON around them.
+  const searched = entry.transcript ? entry.transcript.map((line) => line.text) : [entry.text];
+  const matches = searched.flatMap((value) => highlight(value, search)).filter((segment) => segment.kind === "search").length;
   const long = entry.text.length > COLLAPSE_CHARS || entry.text.split("\n").length > COLLAPSE_LINES;
   const open = !long || expanded || search.length > 0;
 
@@ -85,19 +165,7 @@ function ContentCardView({ entry, findings }: Readonly<{ entry: ContentCard; fin
       <FieldList fields={entry.fields} />
       <div className={open ? "" : "max-h-64 overflow-hidden"}>
         {entry.transcript ? (
-          <ol data-testid="transcript" className="flex flex-col gap-2">
-            {entry.transcript.map((line) => (
-              <li key={line.line} className="flex flex-col gap-0.5">
-                <div className="flex items-center gap-2 text-[11px]">
-                  <span className="rounded bg-zinc-800 px-1.5 font-medium text-zinc-200">{line.role}</span>
-                  {line.timestamp && <span className="mono text-zinc-500">{line.timestamp}</span>}
-                </div>
-                <p className="whitespace-pre-wrap break-words text-xs text-zinc-200">
-                  <Highlighted value={line.text} needles={needles} />
-                </p>
-              </li>
-            ))}
-          </ol>
+          <Transcript lines={entry.transcript} needles={needles} />
         ) : (
           <p data-testid="content-text" className="whitespace-pre-wrap break-words text-xs text-zinc-200">
             <Highlighted value={entry.text} needles={needles} />
@@ -113,71 +181,13 @@ function ContentCardView({ entry, findings }: Readonly<{ entry: ContentCard; fin
   );
 }
 
-function Findings({ findings, cards }: Readonly<{ findings: readonly QuarantineScanFinding[] | undefined; cards: readonly ContentCard[] }>) {
-  if (findings === undefined) {
-    return (
-      <p data-testid="no-findings" className="text-xs text-zinc-500">
-        This item has no stored scan findings. Items quarantined before findings were stored show none.
-      </p>
-    );
-  }
-  if (findings.length === 0) return null;
-  return (
-    <div data-testid="findings" className="flex flex-col gap-1">
-      <h3 className="text-xs font-medium text-red-300">Why it was flagged</h3>
-      <ul className="flex flex-col gap-1 text-xs">
-        {findings.map((finding) => {
-          const hidden = normalizedOnly(finding, cards);
-          return (
-            <li key={`${finding.rule}:${finding.category}:${finding.path ?? ""}:${finding.excerpts.join("\u0000")}`} className="flex flex-wrap items-baseline gap-2">
-              <span className="mono rounded bg-red-500/20 px-1.5 text-red-200">{finding.rule}</span>
-              <span className="text-zinc-400">{finding.category}</span>
-              {finding.path && <span className="mono text-zinc-500">{finding.path}</span>}
-              {hidden.length > 0 && (
-                <span className="basis-full break-words text-zinc-400">
-                  Matched after normalization: <span className="mono text-zinc-200">{hidden.join(" | ")}</span>
-                </span>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-}
-
-function RawJson({ decrypted }: Readonly<{ decrypted: DecryptedQuarantineObject }>) {
-  const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
-  const raw = JSON.stringify(decrypted, null, 2);
-  const copy = () => {
-    navigator.clipboard
-      .writeText(raw)
-      .then(() => setCopied("copied"))
-      .catch(() => setCopied("failed"));
-  };
-  return (
-    <details className="text-xs">
-      <summary className="cursor-pointer text-zinc-400 hover:text-zinc-200">Raw JSON</summary>
-      <button
-        type="button"
-        onClick={copy}
-        className="mt-1 rounded border border-zinc-700 px-2 py-0.5 text-[11px] text-zinc-300 hover:bg-zinc-800"
-      >
-        {copied === "idle" ? "Copy JSON" : copied}
-      </button>
-      <pre data-testid="payload" className="mono mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words text-zinc-200">
-        {raw}
-      </pre>
-    </details>
-  );
-}
-
 interface Props {
   readonly decryptedWith?: string | null;
   readonly record: QuarantineItemSummary;
   readonly decrypted: DecryptedQuarantineObject;
 }
 
+// The decrypted content under review. The detail panel shows the findings and the metadata around it.
 export function DecryptedView({ decryptedWith = null, record, decrypted }: Props) {
   const mismatches = metadataMismatches(decrypted, record);
   const cards = contentCards(decrypted.payload);
@@ -189,14 +199,16 @@ export function DecryptedView({ decryptedWith = null, record, decrypted }: Props
       <div className="text-xs font-medium text-emerald-300" data-testid="decrypted-with">
         {decryptedWith ? `Decrypted with ${decryptedWith}` : "Decrypted locally"} - digest verified against the stored envelope
       </div>
-      {mismatches.length > 0 && (
+      {onlyCreatedAtDiffers(mismatches) ? (
         <Banner
-          kind="error"
-          text={`Decrypted metadata differs from the stored record: ${mismatchText}`}
+          kind="info"
+          text={`The stored record and the decrypted content have different creation times (${mismatches[0]?.value}). This occurs when the router blocks a held item again. The content digest matches the stored envelope.`}
         />
+      ) : (
+        mismatches.length > 0 && (
+          <Banner kind="error" text={`Decrypted metadata differs from the stored record: ${mismatchText}`} />
+        )
       )}
-      <Findings findings={decrypted.scan_findings} cards={cards} />
-      <FieldList fields={requestSummary(decrypted.payload)} testId="request-summary" />
       {orderedPayload !== null && (
         <div>
           <h3 className="mb-1 text-xs font-medium text-emerald-300">Original field order under review</h3>
@@ -208,7 +220,6 @@ export function DecryptedView({ decryptedWith = null, record, decrypted }: Props
       {cards.map((entry) => (
         <ContentCardView key={entry.path} entry={entry} findings={findings} />
       ))}
-      <RawJson decrypted={decrypted} />
     </div>
   );
 }

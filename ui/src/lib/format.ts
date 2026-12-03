@@ -37,6 +37,19 @@ export function timeAgo(iso: string): string {
   return delta < 0 ? `in ${amount}` : `${amount} ago`;
 }
 
+// Local wall-clock time, 24-hour: "05:51".
+export function clockTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+
+// Remaining time as minutes and seconds: "14:05". Never negative.
+export function formatCountdown(milliseconds: number): string {
+  const seconds = Math.max(0, Math.ceil(milliseconds / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
 export const REASON_STYLE: Record<ReviewReason, string> = {
   unknown_writer: "bg-amber-500/15 text-amber-300 border-amber-500/30",
   suspicious_content: "bg-red-500/15 text-red-300 border-red-500/30",
@@ -87,8 +100,8 @@ export const STATUS_LABEL: Record<QuarantineStatus, string> = {
   postponed: "postponed",
   review_side_effect_started: "needs reconcile",
   review_side_effect_completed: "needs finalize",
-  reviewed_allowed: "allowed",
-  reviewed_blocked: "blocked",
+  reviewed_allowed: "reviewed: kept",
+  reviewed_blocked: "reviewed: dropped",
 };
 
 export const BUCKETS: readonly CapacityBucket[] = ["write", "read", "security"];

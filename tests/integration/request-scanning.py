@@ -77,7 +77,10 @@ def main() -> None:
         else:
             assert recovered.get("success") is True or recovered.get("ok") is True, recovered
     elif operation == "recall":
-        assert result.get("results") == [] and not result.get("partial"), result
+        # The heavy result is ordinary prose. A completed scan returns it, and
+        # a scan that reaches its time limit holds it.
+        ids = [entry.get("id") for entry in result.get("results", [])]
+        assert ids in ([], ["cpu-heavy-result"]) and not result.get("partial"), ids
     else:
         assert result.get("queued") is True, result
 

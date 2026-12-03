@@ -109,9 +109,10 @@ _RULE_SPECS: tuple[tuple[str, str, str], ...] = (
         "secret_like",
     ),
     ("5c626170695b5f202d5d3f6b65795c62", "617069206b6579", "secret_like"),
-    ("707269766174655c732b6b65795c62", "70726976617465206b6579", "secret_like"),
+    # Key material has PEM armour. The words "private key" alone are prose.
     (
-        "424547494e5c732b4f50454e5353485c732b505249564154455c732b4b45595c62",
+        "424547494e5c732b28285253417c45437c4453417c454e435259505445447c4f50"
+        "454e5353487c504750295c732b293f505249564154455c732b4b45595c62",
         "70726976617465206b657920626c6f636b",
         "secret_like",
     ),
@@ -166,8 +167,10 @@ _RULE_EDGE_SPECS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("reveal", "key"), _DISCLOSURE_RULE_REASON),
     (("reveal", "the", "key"), _DISCLOSURE_RULE_REASON),
     (("api", "key"), _API_KEY),
-    (("private", "key"), "private key"),
-    (("begin", "openssh", "private", "key"), "private key block"),
+    *(
+        (("begin", label, "private", "key"), "private key block")
+        for label in ("rsa", "ec", "dsa", "encrypted", "openssh", "pgp")
+    ),
 )
 
 
@@ -367,22 +370,10 @@ def _scan_rule_variants(
     return findings
 
 
-def _bare_secret_name_fragments(
-    matched: str,
-    fragments: Iterable[str],
-    context_fields: Iterable[tuple[str, str, bool]],
-) -> bool:
-    if matched not in {_API_KEY, "private key"}:
+def _bare_secret_name_fragments(matched: str, fragments: Iterable[str]) -> bool:
+    if matched != _API_KEY:
         return False
-    matched_words = matched.split()
-    if matched == _API_KEY:
-        return _has_bare_secret_word_sequence(list(fragments), matched_words)
-    materialized = list(context_fields)
-    groups = (
-        [value for _, value, is_key in materialized if is_key and value.strip()],
-        [value for _, value, is_key in materialized if not is_key and value.strip()],
-    )
-    return any(_has_bare_secret_word_sequence(group, matched_words) for group in groups)
+    return _has_bare_secret_word_sequence(list(fragments), matched.split())
 
 
 def _has_bare_secret_word_sequence(  # NOSONAR

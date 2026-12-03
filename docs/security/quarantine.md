@@ -69,6 +69,7 @@ Existing identities use their stored quarantine ID during encryption and in the 
 After wrapping, the storage transaction locks the current row and compares it with the snapshot.
 If an existing row changed, conflicting evidence returns `409 quarantine_write_stale`. The failure changes neither the item nor its events.
 The same evidence with the same routing and security metadata can still refresh the item and increase `requarantine_count`.
+For a `security_event` or `blocked_content` item, see [Deduplication](#deduplication).
 This applies even when concurrent attempts have different server admission timestamps.
 
 Under the row lock, this exception compares the incoming plaintext with one substitution. The incoming plaintext cannot change.
@@ -176,6 +177,8 @@ Adding a recipient does not make older items readable with the new key.
 `quarantine_items` stores current encrypted state. `quarantine_events` stores audit history. The router migrates existing databases in place. Legacy rows keep `NULL` dedupe and expiry values. Thus, the router does not merge them or let them expire automatically.
 
 Admin review mutations (approve, reject, postpone, reconcile, cleanup) record the authenticated actor in event details.
+A scan of a held item with the current rules records a `reevaluated` event with the actor, the item digest, and the result.
+
 The actor is the matched admin token scope (`read`, `review`, `cleanup`, or `legacy`). Event details never contain the token.
 Each mutation also emits an `admin_action` log event. This event contains the same actor identity, the action, and the quarantine id.
 Log throttling never suppresses this audit event.
@@ -201,8 +204,19 @@ The router keeps at most 32 findings and 8 excerpts per finding.
 It cuts each excerpt to 200 characters and keeps at most 16,384 excerpt characters per item.
 The findings count toward the item size limit.
 The canonical digest includes the findings, so submit them without changes for approval.
-Security events, items from unknown writers, and items from earlier versions have no findings.
-The router never writes findings to plaintext metadata, logs, metrics, or API responses.
+
+A security event for a blocked read or a blocked OpenClaw request has findings with `rule` and `category` only.
+Such an event keeps a digest and not the blocked content, so its findings have no `excerpts` and no `path`.
+Other security events, items from unknown writers, and items from earlier versions have no findings.
+
+The router never writes these findings to plaintext metadata, logs, or metrics.
+An API response contains them only for [a scan of a held item with the current rules](../operations/quarantine-review.md#scan-a-held-item-again).
+The reviewer supplies the decrypted object for that scan, and the response goes to that reviewer only.
+
+That scan stores a `reevaluation` record in plaintext item metadata.
+The record contains `would_pass`, the time, the item digest, the scanner version digest, and the current findings.
+Each stored finding has the name of the rule or detector and the category.
+It has no matched text and no payload position.
 
 ## Blocked-content review
 
@@ -280,13 +294,25 @@ A `blocked_content` item that can receive an exception uses the exception key as
 Thus, the same blocked content in the same context shares one item.
 Classification-only captures do not have a dedupe key.
 
+A repeated `security_event` or `blocked_content` item with the same evidence only increases `requarantine_count`.
+The router does not wrap the item again and does not record an event.
+The encrypted envelope, the SHA-256, `created_at`, and `updated_at` do not change.
+A reviewer can thus decrypt the item and complete the review while a client repeats the blocked call.
+
+The evidence is the same when only the admission timestamp differs from the pending item.
+The routing metadata, the security metadata, and the review banks must also be the same.
+The router wraps and refreshes the item when the evidence changed or the item expired.
+It also does this when the key wrap, the wrap provider, or the recipient key IDs changed.
+An envelope for one `rsa-oaep` recipient does not record its key.
+Thus, with only `QUARANTINE_PUBLIC_KEY`, the router wraps and refreshes the item on each repeat.
+
 Repeats return `409` while the matching item is under review.
 
 Security-event identities preserve exact producer keys. Their scope includes the writer or principal, the bank, the source, and the reason.
 The database can store at most 64 distinct security-event items, including reviewed and expired items.
 
 New identities return `507 quarantine_security_event_capacity_exceeded` until cleanup removes an item.
-Repeats can refresh an existing identity. SQLite transactions and the capacity lock of PostgreSQL enforce this admission bound across restarts and replicas.
+Repeats can refresh or count on an existing identity. SQLite transactions and the capacity lock of PostgreSQL enforce this admission bound across restarts and replicas.
 Existing rows count toward the limit. Pre-upgrade security-event keys do not change and do not combine with new scoped identities.
 Cleanup can be necessary before admission of new identities.
 
@@ -329,6 +355,17 @@ The metric `memory_router_quarantine_admission_capacity_rejections_total` counts
 
 With an admin token, `GET /admin/quarantine/stats` returns a `capacity` object.
 It shows the pending count of each bucket and the usage of each principal against its limit.
+
+The same response has a `warnings` object. It reports conditions before they cause a rejection or an expiry.
+
+- `principals_near_cap` lists each principal at or above 80 percent of its pending limit. `at_cap` is `true` when the principal reached the limit.
+- `expiring_items` is the number of pending and postponed items that expire in the next `QUARANTINE_EXPIRY_WARNING_DAYS` days. The default is 7 days. `0` disables this count.
+- `expiring_by_bucket` divides that number by capacity bucket. `next_expiry_at` is the earliest of those expiries.
+
+With `MEMORY_ROUTER_METRICS_ENABLED=true`, `/metrics` exposes the same conditions as gauges.
+`memory_router_quarantine_principals_near_pending_cap` counts the principals near their limit.
+`memory_router_quarantine_items_expiring_soon` counts the items that expire in the warning period.
+Each gauge has a `bucket` label only. The gauges do not identify a principal.
 
 Bank capacity counts only items in the same bucket.
 Denied endpoints charge a principal bank only when the principal has a grant for that exact bank.

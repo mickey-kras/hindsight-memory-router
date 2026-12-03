@@ -53,7 +53,8 @@ DIRECT_ROUTE_COVERAGE = {
 }
 ADMIN_PREFIX = "pathname.startswith('/admin/')"
 ADMIN_ITEM_REGEX = (
-    "regex:/admin/quarantine/items/([^/]+)(?:/(approve|reject|postpone|reconcile|revoke))?"
+    "regex:/admin/quarantine/items/([^/]+)"
+    "(?:/(approve|reject|postpone|reconcile|revoke|reevaluate))?"
 )
 BANK_MEMORY_REGEX = "regex:/v1/default/banks/([^/]+)/memories(?:/(recall))?"
 DISPATCH_BRANCH_COVERAGE = {
@@ -67,10 +68,19 @@ DISPATCH_BRANCH_COVERAGE = {
         {"method=='POST'", "pathname=='/admin/quarantine/cleanup'"}
     ): "bulk cleanup validates reasons and uses dry-run count confirmation",
     frozenset(
+        {
+            "method=='POST'",
+            "pathname in {'/admin/quarantine/bulk/approve','/admin/quarantine/bulk/reject'}",
+        }
+    ): "bulk review applies a set of items with a snapshot of each item",
+    frozenset(
         {"method=='GET'", "action is None"}
     ): "admin queue and item expose metadata plus ciphertext only",
     frozenset(
-        {"method=='POST'", "action in {'approve','postpone','reconcile','reject','revoke'}"}
+        {
+            "method=='POST'",
+            "action in {'approve','postpone','reconcile','reevaluate','reject','revoke'}",
+        }
     ): "ambiguous review side effects reconcile only from a verified snapshot",
     frozenset(
         {"method=='GET'", "pathname=='/version'"}

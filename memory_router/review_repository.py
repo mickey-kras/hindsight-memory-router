@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import json
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, cast
 
 from .db import Tx
@@ -123,6 +124,37 @@ async def postpone(
     return await _mutate_review(
         repository, quarantine_id, at, stale_seconds, apply, expected_sha256=expected_sha256
     )
+
+
+async def store_reevaluation(
+    repository: QuarantineRepository,
+    quarantine_id: str,
+    record: Mapping[str, object],
+    at: str,
+    *,
+    actor: str,
+) -> None:
+    """Keep the result of a scan with the current rules; the review state does not change."""
+    async with repository.db.transaction() as tx:
+        item = await require_reviewable(tx, quarantine_id, at)
+        assert_review_snapshot(item, str(record["sha256"]))
+        # updated_at is the review version of the item, so this write leaves it as it is.
+        await tx.execute(
+            "UPDATE quarantine_items SET reevaluation=? WHERE quarantine_id=?",
+            (json.dumps(record, separators=(",", ":")), quarantine_id),
+        )
+        await insert_event(
+            tx,
+            quarantine_id,
+            "reevaluated",
+            at,
+            {
+                "sha256": record["sha256"],
+                "would_pass": record["would_pass"],
+                "scanner_policy": record["scanner_policy"],
+            },
+            actor=actor,
+        )
 
 
 async def mark_memory_reviewed(

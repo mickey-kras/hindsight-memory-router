@@ -52,15 +52,15 @@ function UsageChips({ stats, bucket }: Readonly<{ stats: QuarantineStats; bucket
 }
 
 export function StatsBar({ stats, counts = {}, active, onSelectBucket }: Props) {
-  const secondary: Array<{ label: string; value: string; tone?: string }> = [
+  const waiting: Array<{ label: string; value: string; tone?: string }> = [
     { label: "Postponed", value: String(stats.postponed_items) },
     {
       label: "Stuck",
       value: String(stats.review_side_effect_started_items + stats.review_side_effect_completed_items),
       tone: "text-amber-300",
     },
-    { label: "Allowed", value: String(stats.reviewed_allowed_items), tone: "text-emerald-300" },
-    { label: "Blocked", value: String(stats.reviewed_blocked_items), tone: "text-red-300" },
+  ];
+  const totals: Array<{ label: string; value: string; tone?: string }> = [
     { label: "Total", value: String(stats.total_items) },
     { label: "Encrypted", value: formatBytes(stats.encrypted_bytes) },
     { label: "Events", value: String(stats.event_count) },
@@ -97,7 +97,26 @@ export function StatsBar({ stats, counts = {}, active, onSelectBucket }: Props) 
           </div>
         )}
         <dl className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 self-center text-xs">
-          {secondary.map((card) => (
+          {waiting.map((card) => (
+            <div key={card.label} className="flex gap-1.5">
+              <dt className="text-zinc-500">{card.label}</dt>
+              <dd className={`mono ${card.tone ?? "text-zinc-300"}`}>{card.value}</dd>
+            </div>
+          ))}
+          {/* Review outcomes. "Blocked" and "Allowed" read like the list tabs, so the names differ. */}
+          <div className="flex gap-1.5" data-testid="reviewed">
+            <dt className="text-zinc-500">Reviewed:</dt>
+            <dd className="mono text-zinc-500">
+              <span className="text-emerald-300" title="reviewed_allowed: approved into memory, kept, or reported as a false positive">
+                kept {stats.reviewed_allowed_items}
+              </span>
+              {" / "}
+              <span className="text-red-300" title="reviewed_blocked: rejected, invalidated, dismissed, or confirmed as blocked">
+                dropped {stats.reviewed_blocked_items}
+              </span>
+            </dd>
+          </div>
+          {totals.map((card) => (
             <div key={card.label} className="flex gap-1.5">
               <dt className="text-zinc-500">{card.label}</dt>
               <dd className={`mono ${card.tone ?? "text-zinc-300"}`}>{card.value}</dd>

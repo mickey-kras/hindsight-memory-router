@@ -9,6 +9,16 @@ import unicodedata
 from collections.abc import Iterable
 from typing import NamedTuple
 
+from .security_base64_shape import (
+    _credible_decoded_text,
+    _der_private_key,
+    _hard_base64_signal,
+    _labelled_digest,
+    _looks_encoded,
+    _padded_base64,
+    _token_runs,
+    _weak_base64_signal,
+)
 from .security_models import SafetyFinding, SafetyResult, _EncodedState
 from .security_provenance import ReviewedText, bound, join, occurrence_origin, reviewed
 from .security_rules import _add_unicode_findings, _amg_scan, _rule_scan
@@ -30,6 +40,8 @@ MAX_SPLIT_BASE64_RECOVERY_PAIR_PARTS = 64
 MAX_SPLIT_BASE64_RECOVERY_TRIPLE_PARTS = 32
 MAX_SPLIT_BASE64_RECOVERY_ATTEMPTS = 40_000
 MAX_SPLIT_BASE64_RECOVERY_WORK_BYTES = 16 * 1024 * 1024
+# The shortest rule match ("apikey") has six characters.
+MIN_SCANNABLE_DECODED_CHARS = 6
 _BASE64_RUN = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9+/=])")
 _BASE64_CHARS = re.compile(r"^[A-Za-z0-9+/=]+$")
 _BASE64_PARTS = re.compile(r"[A-Za-z0-9+/=]+")
@@ -38,7 +50,8 @@ _BASE64_LABEL_AFTER = re.compile(r"\s*:\s+")
 _BASE64_COLON_AFTER = re.compile(r"\s*:")
 _BASE64_JSON_LABEL_AFTER = re.compile(r"[\"']\s*:\s*")
 _BASE64_NUMBERED_LABEL = re.compile(r"(?:part|chunk|fragment)\d*", re.I)
-_CANONICAL_BASE64 = re.compile(r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")
+_JSON_WHITESPACE_ESCAPE = re.compile(r"\\[nrt]")
+_ASSIGNED_VALUE = re.compile(r"[^\s\"'`)\]}>,;:.!?]")
 
 
 class _DecodedBase64Candidate(NamedTuple):
@@ -56,6 +69,7 @@ def _split_base64_candidates(  # NOSONAR
     deadline: float | None = None,
     normalized_fragments: dict[str, tuple[str | None, bool]] | None = None,
     max_work_bytes: int = MAX_SPLIT_BASE64_WORK_BYTES,
+    escapes: bool = True,
 ) -> tuple[list[str], bool]:
     candidates: list[tuple[str, int]] = []
     completed: dict[str, None] = {}
@@ -100,11 +114,15 @@ def _split_base64_candidates(  # NOSONAR
             unconditional_exhausted = True
             break
         if normalized_fragments is None:
-            fragment, fragment_exhausted = _normalized_base64_fragment(canonical, deadline=deadline)
+            fragment, fragment_exhausted = _normalized_base64_fragment(
+                canonical, deadline=deadline, escapes=escapes
+            )
         elif canonical in normalized_fragments:
             fragment, fragment_exhausted = normalized_fragments[canonical]
         else:
-            fragment, fragment_exhausted = _normalized_base64_fragment(canonical, deadline=deadline)
+            fragment, fragment_exhausted = _normalized_base64_fragment(
+                canonical, deadline=deadline, escapes=escapes
+            )
             normalized_fragments[canonical] = fragment, fragment_exhausted
         unconditional_exhausted |= fragment_exhausted
         if fragment is None:
@@ -185,6 +203,7 @@ def _split_decoded_base64_candidates(  # NOSONAR
     deadline: float | None = None,
     normalized_fragments: dict[str, tuple[str | None, bool]] | None = None,
     max_work_bytes: int = MAX_SPLIT_BASE64_WORK_BYTES,
+    escapes: bool = True,
 ) -> tuple[list[tuple[str, str]], bool]:
     candidates: list[_DecodedBase64Candidate] = []
     work_bytes = 0
@@ -213,11 +232,15 @@ def _split_decoded_base64_candidates(  # NOSONAR
             exhausted = True
             break
         if normalized_fragments is None:
-            fragment, fragment_exhausted = _normalized_base64_fragment(canonical, deadline=deadline)
+            fragment, fragment_exhausted = _normalized_base64_fragment(
+                canonical, deadline=deadline, escapes=escapes
+            )
         elif canonical in normalized_fragments:
             fragment, fragment_exhausted = normalized_fragments[canonical]
         else:
-            fragment, fragment_exhausted = _normalized_base64_fragment(canonical, deadline=deadline)
+            fragment, fragment_exhausted = _normalized_base64_fragment(
+                canonical, deadline=deadline, escapes=escapes
+            )
             normalized_fragments[canonical] = fragment, fragment_exhausted
         exhausted |= fragment_exhausted
         if fragment is None:
@@ -485,6 +508,9 @@ def _recover_base64_edge_fragments(  # NOSONAR
     work_bytes = 0
     cut_short = False
     near_decodable = garbled_decode and (_hard_base64_signal(joined) or _weak_base64_signal(joined))
+    # See _normalized_base64_fragment: prose needs credible evidence.
+    token_run = not any(char.isspace() for char in value.strip())
+    credible_prefix = False
     found: dict[str, None] = {}
 
     def probe(candidate: str) -> bool:
@@ -515,11 +541,16 @@ def _recover_base64_edge_fragments(  # NOSONAR
             near_decodable = _viable_base64_prefix(candidate)
         return False
 
+    truncated = False
+
     def keep(candidate: str) -> None:
-        # Never evict the true payload by ranking: excess candidates trip the
-        # encoded span limit in _scan_encoded, which fails closed.
+        # Never evict the true payload by ranking. A candidate that does not
+        # fit can be the true payload, so the caller fails closed.
+        nonlocal truncated
         if len(found) < MAX_BASE64_SPANS + 1:
             found[candidate] = None
+        elif candidate not in found:
+            truncated = True
 
     # Linear evidence pass: any cleanly decodable prefix across the part stream
     # marks this join as near-decodable even when elimination never recovers it.
@@ -528,7 +559,8 @@ def _recover_base64_edge_fragments(  # NOSONAR
         for part in parts:
             if deadline is not None and time.monotonic() >= deadline:
                 raise UnicodeScanDeadlineExceeded
-            prefix_tracker, prefix_decoded = _advance_base64_prefix(prefix_tracker, part)
+            prefix_tracker, prefix_decoded, credible = _advance_base64_prefix(prefix_tracker, part)
+            credible_prefix |= credible
             if prefix_decoded and (
                 _hard_base64_signal(prefix_tracker) or _weak_base64_signal(prefix_tracker)
             ):
@@ -606,15 +638,16 @@ def _recover_base64_edge_fragments(  # NOSONAR
                 break
 
     if clean_join:
-        return tuple(dict.fromkeys(found)), False
-    fail_closed = not found and count >= 8 and near_decodable and (cut_short or pairs_skipped)
-    return tuple(dict.fromkeys(found)), fail_closed
+        return tuple(dict.fromkeys(found)), truncated
+    evidence = near_decodable if token_run else credible_prefix
+    fail_closed = not found and count >= 8 and evidence and (cut_short or pairs_skipped)
+    return tuple(dict.fromkeys(found)), fail_closed or truncated
 
 
 def _normalized_base64_fragment(
-    value: str, *, deadline: float | None = None
+    value: str, *, deadline: float | None = None, escapes: bool = True
 ) -> tuple[str | None, bool]:
-    stripped = value.strip()
+    stripped = (_JSON_WHITESPACE_ESCAPE.sub("  ", value) if escapes else value).strip()
     if not stripped:
         return None, False
     if _BASE64_CHARS.fullmatch(stripped):
@@ -622,8 +655,16 @@ def _normalized_base64_fragment(
     parts: list[str] = []
     part_count = 0
     overflow_candidate = ""
-    decodable_prefix = False
-    equals_part = False
+    # Whitespace separates prose words. A value without whitespace is one token
+    # run, where a decodable prefix is enough evidence of a split payload.
+    # Prose needs a prefix that decodes to written text, because single words
+    # decode by chance.
+    token_run = not any(char.isspace() for char in stripped)
+    evidence = False
+    if not token_run:
+        # A token run inside prose keeps the token-run rule.
+        for token in _token_runs(stripped):
+            evidence |= _normalized_base64_fragment(token, deadline=deadline, escapes=escapes)[1]
     for match_index, match in enumerate(_BASE64_PARTS.finditer(stripped), start=1):
         if match_index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
             return None, True
@@ -631,17 +672,16 @@ def _normalized_base64_fragment(
             continue
         part_count += 1
         part = match.group(0)
-        equals_part |= "=" in part
-        overflow_candidate, found = _advance_base64_prefix(overflow_candidate, part)
-        decodable_prefix |= found
+        overflow_candidate, decoded, credible = _advance_base64_prefix(overflow_candidate, part)
+        evidence |= decoded if token_run else credible
         if len(parts) < MAX_SPLIT_BASE64_FIELDS:
             parts.append(part)
     if part_count > MAX_SPLIT_BASE64_FIELDS:
-        return None, decodable_prefix or equals_part
+        return None, evidence
     if not parts:
         return None, False
     joined = "".join(parts)
-    if part_count >= 16 and _padded_base64(joined) is None and decodable_prefix:
+    if part_count >= 16 and _padded_base64(joined) is None and evidence:
         return None, True
     return joined, False
 
@@ -681,20 +721,27 @@ def _credible_base64_prefix(fragment: str) -> bool:
     )
 
 
-def _advance_base64_prefix(candidate: str, part: str) -> tuple[str, bool]:
-    """Track a viable decoded prefix in linear bounded space across all parts."""
+def _advance_base64_prefix(candidate: str, part: str) -> tuple[str, bool, bool]:
+    """Track a viable decoded prefix in linear bounded space across all parts.
+
+    The first flag reports that the tracked prefix decodes. The second flag
+    reports credible evidence of a split payload: the decoded prefix reads as
+    written language.
+    """
     if "=" in part:
-        return candidate, False
+        return candidate, False, False
     combined = candidate + part
-    if len(combined) >= 8 and _decode_base64_fragment(combined) is not None:
-        return combined, True
+    if len(combined) >= 8:
+        decoded = _decode_base64_fragment(combined)
+        if decoded is not None:
+            return combined, True, _credible_decoded_text(decoded)
     if len(combined) > 256:
-        return "", True
+        return "", True, True
     if _viable_base64_prefix(combined):
-        return combined, False
+        return combined, False, False
     if part != combined and _viable_base64_prefix(part):
-        return part, False
-    return "", False
+        return part, False, False
+    return "", False, False
 
 
 def _is_decoded_removable_character(char: str) -> bool:
@@ -799,13 +846,45 @@ def _scan_encoded(  # NOSONAR
 ) -> None:
     if isinstance(canonical, ReviewedText) and reviewed(canonical):
         return
-    recovered, recovery_fail_closed = _recover_base64_edge_fragments(canonical, deadline=deadline)
+    # A JSON transcript keeps line breaks as escapes. Read them as separators,
+    # so the escape letter does not attach to the next encoded run.
+    text = _JSON_WHITESPACE_ESCAPE.sub("  ", canonical)
+    recovered, recovery_fail_closed = _recover_base64_edge_fragments(text, deadline=deadline)
+    if text != canonical:
+        # The backslash can also be a separator before an encoded letter.
+        # A transcript has many escapes, so this reading adds a candidate
+        # and never fails closed.
+        for token in dict.fromkeys(canonical.split()):
+            if "\\" not in token:
+                continue
+            literal, _ = _normalized_base64_fragment(token, deadline=deadline, escapes=False)
+            if literal is not None:
+                recovered = (*recovered, literal)
+    if any(char.isspace() for char in text.strip()):
+        # Prose joins need credible evidence. A token run inside prose keeps
+        # the full recovery, so separators cannot hide a poisoned join.
+        for token in _token_runs(text):
+            token_recovered, token_fail_closed = _recover_base64_edge_fragments(
+                token, deadline=deadline
+            )
+            recovered = (*recovered, *token_recovered)
+            recovery_fail_closed |= token_fail_closed
     if recovery_fail_closed:
         result.add(SafetyFinding("split_base64_limit", "span_limit"))
-    candidates = dict.fromkeys(
-        (*recovered, *(match.group(0) for match in _BASE64_RUN.finditer(canonical)))
-    )
-    for candidate in candidates:
+    candidates: dict[str, bool] = dict.fromkeys(recovered, True)
+    digests: set[str] = set()
+    for match in _BASE64_RUN.finditer(text):
+        # A value after "=" makes the run an assignment, not padded Base64.
+        # A labelled digest is binary by design. Neither fails closed on a
+        # decode that is not text, and both are scanned when they decode.
+        digest = _labelled_digest(text, match)
+        padding_claim = _ASSIGNED_VALUE.match(text, match.end()) is None and not digest
+        if digest and match.group(0) not in candidates:
+            digests.add(match.group(0))
+        elif not digest:
+            digests.discard(match.group(0))
+        candidates[match.group(0)] = candidates.get(match.group(0), False) or padding_claim
+    for candidate, padding_claim in candidates.items():
         if deadline is not None and time.monotonic() >= deadline:
             raise UnicodeScanDeadlineExceeded
         if candidate in state.seen or (
@@ -813,15 +892,17 @@ def _scan_encoded(  # NOSONAR
         ):
             continue
         state.seen.add(candidate)
-        state.spans += 1
-        if state.spans > MAX_BASE64_SPANS:
-            result.add(SafetyFinding("span_limit", "encoded_payload"))
-            return
         hard_signal = _hard_base64_signal(candidate)
-        # Fail closed only on explicit trailing padding. Bare '+'/'/' runs are
-        # common in ordinary prose (paths, URLs, dates, "commit/PR", model
-        # names) and must not convict on a failed decode alone.
-        fail_closed = fail_closed_invalid and candidate.endswith("=")
+        # Fail closed only on explicit trailing padding of a run that looks
+        # encoded. Bare '+'/'/' runs are common in ordinary prose (paths, URLs,
+        # dates, "commit/PR", model names) and a name before "=" is an
+        # assignment. Neither convicts on a failed decode alone.
+        fail_closed = (
+            fail_closed_invalid
+            and padding_claim
+            and candidate.endswith("=")
+            and _looks_encoded(candidate.rstrip("="))
+        )
         padded = _padded_base64(candidate)
         if padded is None:
             if fail_closed:
@@ -833,14 +914,14 @@ def _scan_encoded(  # NOSONAR
             if fail_closed:
                 result.add(SafetyFinding("invalid_base64", "encoded_payload"))
             continue
-        if (
-            len(decoded) > MAX_BASE64_DECODED_BYTES
-            or state.decoded_bytes + len(decoded) > MAX_BASE64_DECODED_BYTES
-        ):
+        if len(decoded) > MAX_BASE64_DECODED_BYTES:
             if fail_closed_invalid:
                 result.add(SafetyFinding("decoded_size_limit", "encoded_payload"))
             continue
-        state.decoded_bytes += len(decoded)
+        if _der_private_key(decoded):
+            result.add(SafetyFinding("unsafe_base64", "encoded_payload"))
+            result.add(SafetyFinding("private key block", "secret_like"))
+            continue
         lossy_decoded = False
         try:
             decoded_text = decoded.decode("utf-8", errors="strict")
@@ -854,8 +935,26 @@ def _scan_encoded(  # NOSONAR
             decoded_text = lossy_text
             lossy_decoded = True
         sanitized_variants = _decoded_text_variants(decoded_text)
-        if not sanitized_variants:
+        if max(map(len, sanitized_variants), default=0) < MIN_SCANNABLE_DECODED_CHARS:
+            # No rule matches text this short. Words and identifiers decode to
+            # such text by chance, so it uses no scan budget.
             continue
+        # A labelled digest has a fixed small size. It uses no budget, so a
+        # lockfile is not held, and it is scanned below like other decodes.
+        if candidate not in digests:
+            if state.decoded_bytes + len(decoded) > MAX_BASE64_DECODED_BYTES:
+                if fail_closed_invalid:
+                    result.add(SafetyFinding("decoded_size_limit", "encoded_payload"))
+                continue
+            state.decoded_bytes += len(decoded)
+            if _credible_decoded_text(sanitized_variants[0]):
+                # The span limit counts encoded written text. Chance decodes
+                # of prose are scanned below, and the decoded-size budget
+                # bounds them.
+                state.spans += 1
+                if state.spans > MAX_BASE64_SPANS:
+                    result.add(SafetyFinding("span_limit", "encoded_payload"))
+                    return
         scan_variants = (
             tuple(dict.fromkeys((decoded_text, *sanitized_variants)))
             if hard_signal and not lossy_decoded
@@ -866,10 +965,12 @@ def _scan_encoded(  # NOSONAR
                 decoded_variant, deadline=deadline
             )
             result.transformations.update(decoded_transformations)
-            if len(decoded_variant) >= 8:
+            if len(decoded_variant) >= 8 and _credible_decoded_text(decoded_canonical):
                 # Decoded fragments shorter than a rule phrase cannot carry a
                 # unicode-smuggling attack; flagging their canonicalization
                 # noise false-positives on benign text like "C++ / C-- notes".
+                # A hash or identifier that decodes by chance is not written
+                # text, so its decoded code points are noise too.
                 # Control/format characters are stripped by
                 # _decoded_text_variants before the rule/detector scans below.
                 _add_unicode_findings(result, decoded_transformations)
@@ -906,24 +1007,3 @@ def _looks_like_base64(candidate: str) -> bool:
     if _hard_base64_signal(candidate) or _weak_base64_signal(candidate):
         return True
     return _decode_base64_fragment(candidate) is not None
-
-
-def _padded_base64(candidate: str) -> str | None:
-    if not candidate or len(candidate) % 4 == 1:
-        return None
-    if "=" in candidate and not candidate.endswith(("=", "==")):
-        return None
-    padded = candidate + "=" * (-len(candidate) % 4)
-    return padded if _CANONICAL_BASE64.fullmatch(padded) else None
-
-
-def _hard_base64_signal(candidate: str) -> bool:
-    return bool(re.search(r"[=+/]", candidate))
-
-
-def _weak_base64_signal(candidate: str) -> bool:
-    return bool(
-        re.search(r"[a-z]", candidate)
-        and re.search(r"[A-Z]", candidate)
-        and re.search(r"\d", candidate)
-    )

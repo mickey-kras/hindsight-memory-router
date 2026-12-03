@@ -72,6 +72,18 @@ def quarantine_scan_findings(
     return findings
 
 
+def audit_scan_findings(scan: SafetyResult | None) -> list[QuarantineScanFinding]:
+    """Findings for a hash-only security event: rule and category, no matched text and no path.
+
+    The event holds a digest in place of the blocked content, so an excerpt or a
+    pointer would add content that the event does not keep.
+    """
+    return [
+        {"rule": finding["rule"], "category": finding["category"], "excerpts": []}
+        for finding in quarantine_scan_findings(scan, None)
+    ]
+
+
 def _excerpts(hits: Iterable[str], budget: int) -> list[str]:
     """Distinct, truncated excerpts that fit the remaining character budget."""
     excerpts: list[str] = []

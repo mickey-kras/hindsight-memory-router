@@ -63,6 +63,7 @@ def service(
         list_reviewable=AsyncMock(return_value=[]),
         count_reviewable=AsyncMock(return_value=0),
         bank_stats=AsyncMock(return_value=[]),
+        warnings=AsyncMock(return_value={"principals_near_cap": [], "expiring_items": 0}),
         stats=AsyncMock(
             return_value={
                 "total_items": 1,
@@ -108,6 +109,8 @@ async def test_list_read_stats_and_require_reviewable() -> None:
     )
     stats = await svc.stats()
     assert stats["event_count"] == 6 and "expired_items" not in stats
+    assert stats["warnings"] == {"principals_near_cap": [], "expiring_items": 0}
+    assert repo.warnings.await_args.args[1:] == (None, 7)
     with pytest.raises(HttpError) as bad_id:
         await svc.read_item("bad")
     assert bad_id.value.code == "invalid_quarantine_id"

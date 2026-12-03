@@ -1598,7 +1598,7 @@
       "post": {
         "operationId": "startConsoleStepUp",
         "summary": "Get a challenge that confirms one action",
-        "description": "Each approve, reject, reconcile, revoke, and cleanup execution needs a fresh assertion. Postpone needs one only when QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP is true. The router binds the challenge to the action, the item, and the item SHA-256. For cleanup, the router binds the selection and the expected count. The challenge works one time, for this session only.",
+        "description": "Each approve, reject, reconcile, revoke, and cleanup execution needs a fresh assertion. Postpone needs one only when QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP is true. The router binds the challenge to the action, the item, and the item SHA-256. For cleanup, the router binds the selection and the expected count. The challenge works one time, for this session only.\n\nOne assertion can confirm a bulk approve or a bulk reject. Then the router binds the challenge to the bulk action and to the set of items. The assertion is not valid for a different set, a different version of an item, or a single-item action.",
         "tags": [
           "Console security keys"
         ],
@@ -1918,6 +1918,188 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/quarantine/items/{quarantine_id}/reevaluate": {
+      "post": {
+        "operationId": "reevaluateQuarantineItem",
+        "summary": "Scan a quarantine item again with the current rules",
+        "description": "The caller decrypts the object locally and submits the complete object without changes. The router examines the original SHA-256, as for approval. Then the router runs the scan that applies to the item kind, with the current rules.\n\nThe router does not send data to Hindsight and does not store the submitted content. The review state of the item does not change. The router stores the result on the item as `reevaluation`.\n\nThe result applies to the scan only. Approval still does its own checks. A security event has no content, so the router rejects it with invalid_review_action.\n\nIn hardware-key mode, this operation needs a console session. It does not need a security key confirmation, because it releases nothing.",
+        "tags": [
+          "Quarantine administration"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/QuarantineId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReevaluateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Result of the scan with the current rules.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReevaluateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/RequestScanUnavailable"
+          }
+        }
+      }
+    },
+    "/admin/quarantine/bulk/approve": {
+      "post": {
+        "operationId": "bulkApproveQuarantineItems",
+        "summary": "Approve a set of quarantine items",
+        "description": "The caller decrypts each object locally and submits each complete object without changes. The router examines the original SHA-256 of each item before it approves an item.\n\nThe request names 1 to 50 items. Each entry gives the sha256 and the updated_at that the reviewer saw. If an item is absent, expired, closed, or different from the entry, the router rejects the full request and changes nothing.\n\nThen the router applies the items one at a time, with the same checks and the same audit event as the single-item operation. The response has one result for each item. An item can fail while the other items succeed.\n\nIn hardware-key mode, one security key assertion confirms the full set. Get the challenge from `/auth/console/step-up/options` with the action `bulk_approve` and the same items. The router examines the assertion one time, before it applies an item. The audit trail of each item records the confirmation.\n\nThe size limit of one request applies to the full body. Principal tokens cannot use this operation.",
+        "tags": [
+          "Quarantine administration"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkApproveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The router applied the action to each item. Read the result of each item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkReviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/quarantine/bulk/reject": {
+      "post": {
+        "operationId": "bulkRejectQuarantineItems",
+        "summary": "Reject or dismiss a set of quarantine items",
+        "description": "The router rejects each item as the single-item reject operation does. For a security event, reject dismisses the event.\n\nThe request names 1 to 50 items. Each entry gives the sha256 and the updated_at that the reviewer saw. If an item is absent, expired, closed, or different from the entry, the router rejects the full request and changes nothing.\n\nThen the router applies the items one at a time, with the same checks and the same audit event as the single-item operation. The response has one result for each item. An item can fail while the other items succeed.\n\nIn hardware-key mode, one security key assertion confirms the full set. Get the challenge from `/auth/console/step-up/options` with the action `bulk_reject` and the same items. The router examines the assertion one time, before it applies an item. The audit trail of each item records the confirmation.\n\nThe size limit of one request applies to the full body. Principal tokens cannot use this operation.",
+        "tags": [
+          "Quarantine administration"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkRejectRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The router applied the action to each item. Read the result of each item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkReviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
           },
           "429": {
             "$ref": "#/components/responses/AdminRateLimited"
@@ -2593,7 +2775,7 @@
           "requarantine_count": {
             "type": "integer",
             "minimum": 0,
-            "description": "Number of repeated submissions that updated this item through its deduplication identity."
+            "description": "Number of repeated submissions for the deduplication identity of this item."
           },
           "encrypted_bytes": {
             "type": "integer",
@@ -2611,6 +2793,10 @@
             "type": "string",
             "maxLength": 256,
             "description": "Bounded plaintext audit context for auth_failed, denied_endpoint, or openclaw_unknown_writer. Contains no request body, credentials, or query values."
+          },
+          "reevaluation": {
+            "$ref": "#/components/schemas/QuarantineReevaluation",
+            "description": "Present after a reviewer scanned the current content again."
           }
         }
       },
@@ -3158,6 +3344,10 @@
           "capacity": {
             "$ref": "#/components/schemas/QuarantineCapacity",
             "description": "Present for admin-token sessions only."
+          },
+          "warnings": {
+            "$ref": "#/components/schemas/QuarantineWarnings",
+            "description": "Present for admin-token and console sessions only."
           }
         }
       },
@@ -3682,7 +3872,7 @@
           "challenge_id",
           "credential"
         ],
-        "description": "A fresh security key assertion for one action. Get the challenge from `/auth/console/step-up/options`. The router accepts each challenge one time only. The router binds the challenge to the action, the quarantine item, and its SHA-256.",
+        "description": "A fresh security key assertion for one action. Get the challenge from `/auth/console/step-up/options`. The router accepts each challenge one time only. The router binds the challenge to the action, the quarantine item, and its SHA-256. For a bulk action, the router binds the challenge to the action and to one SHA-256. The input of that SHA-256 is the sorted item IDs, versions, and item SHA-256 values.",
         "properties": {
           "challenge_id": {
             "type": "string",
@@ -3794,7 +3984,7 @@
         "required": [
           "action"
         ],
-        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview.",
+        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview. A bulk action must name each item with the SHA-256 and the updated_at that the reviewer saw.",
         "properties": {
           "action": {
             "type": "string",
@@ -3806,7 +3996,9 @@
               "revoke",
               "cleanup",
               "enroll_key",
-              "remove_key"
+              "remove_key",
+              "bulk_approve",
+              "bulk_reject"
             ]
           },
           "quarantine_id": {
@@ -3840,6 +4032,15 @@
           },
           "credential": {
             "$ref": "#/components/schemas/ConsoleCredentialRef"
+          },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "description": "The items of a bulk action (bulk_approve, bulk_reject).",
+            "items": {
+              "$ref": "#/components/schemas/BulkItemSnapshot"
+            }
           }
         }
       },
@@ -3866,6 +4067,398 @@
           "step_up": {
             "$ref": "#/components/schemas/StepUpProof",
             "description": "Necessary in hardware-key mode. An enrolled key confirms the enrollment."
+          }
+        }
+      },
+      "QuarantineReevaluation": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Result of the last scan of this item with the current rules. The record holds rule names only. It does not hold matched text or payload positions. The router removes the record when the held content changes.",
+        "required": [
+          "would_pass",
+          "evaluated_at",
+          "sha256",
+          "scanner_policy",
+          "findings"
+        ],
+        "properties": {
+          "would_pass": {
+            "type": "boolean",
+            "description": "True when the current rules find nothing in the held content."
+          },
+          "evaluated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the item at the time of the scan."
+          },
+          "scanner_policy": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Digest that identifies the scanner code and rules that ran."
+          },
+          "findings": {
+            "type": "array",
+            "maxItems": 32,
+            "description": "Current findings. This list is empty when would_pass is true.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "matched",
+                "reason"
+              ],
+              "properties": {
+                "matched": {
+                  "type": "string",
+                  "description": "Name of the rule or detector that matched."
+                },
+                "reason": {
+                  "type": "string",
+                  "description": "Category of the finding."
+                }
+              }
+            }
+          }
+        }
+      },
+      "ReevaluateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "decrypted"
+        ],
+        "properties": {
+          "decrypted": {
+            "$ref": "#/components/schemas/DecryptedQuarantineObject"
+          }
+        }
+      },
+      "ReevaluateResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reevaluated",
+          "quarantine_id",
+          "would_pass",
+          "reevaluation",
+          "scan_findings"
+        ],
+        "properties": {
+          "reevaluated": {
+            "type": "boolean",
+            "const": true
+          },
+          "quarantine_id": {
+            "$ref": "#/components/schemas/QuarantineId"
+          },
+          "would_pass": {
+            "type": "boolean"
+          },
+          "reevaluation": {
+            "$ref": "#/components/schemas/QuarantineReevaluation"
+          },
+          "scan_findings": {
+            "type": "array",
+            "maxItems": 32,
+            "description": "Current findings with matched text and payload positions. The router returns them to the reviewer and does not store them.",
+            "items": {
+              "$ref": "#/components/schemas/QuarantineScanFinding"
+            }
+          }
+        }
+      },
+      "QuarantineWarnings": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Conditions that need attention before the router rejects or expires items.",
+        "required": [
+          "pending_cap_warning_percent",
+          "principals_near_cap",
+          "expiry_warning_days",
+          "expiring_items",
+          "expiring_by_bucket"
+        ],
+        "properties": {
+          "pending_cap_warning_percent": {
+            "type": "integer",
+            "const": 80,
+            "description": "Share of a pending limit at which the router reports a principal."
+          },
+          "principals_near_cap": {
+            "type": "array",
+            "description": "Principals at or above the warning share of their pending limit.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bucket",
+                "pending_items",
+                "limit",
+                "at_cap"
+              ],
+              "properties": {
+                "bucket": {
+                  "type": "string",
+                  "enum": [
+                    "write",
+                    "read"
+                  ]
+                },
+                "principal_id": {
+                  "type": "string",
+                  "description": "Absent for the shared unknown-writer entry."
+                },
+                "unknown_writer": {
+                  "type": "boolean",
+                  "const": true
+                },
+                "pending_items": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "at_cap": {
+                  "type": "boolean",
+                  "description": "True when the pending count reached the limit. The router then rejects new items of this principal."
+                }
+              }
+            }
+          },
+          "expiry_warning_days": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Length of the warning period in days. 0 means the router does not count expiries."
+          },
+          "expiring_items": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Pending and postponed items that expire in the warning period."
+          },
+          "expiring_by_bucket": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "write",
+              "read",
+              "security"
+            ],
+            "properties": {
+              "write": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "read": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "security": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "next_expiry_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Earliest expiry in the warning period. Absent when no item expires in the period."
+          }
+        }
+      },
+      "BulkItemSnapshot": {
+        "type": "object",
+        "required": [
+          "quarantine_id",
+          "expected_sha256",
+          "expected_updated_at"
+        ],
+        "description": "One item of a bulk action, with the version that the reviewer saw in the queue.",
+        "properties": {
+          "quarantine_id": {
+            "$ref": "#/components/schemas/QuarantineId"
+          },
+          "expected_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The sha256 of the item in the queue."
+          },
+          "expected_updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The updated_at of the item in the queue."
+          }
+        }
+      },
+      "BulkRejectRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/BulkItemSnapshot"
+            }
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode. Send one fresh security key assertion for the bulk action and this set of items."
+          }
+        }
+      },
+      "BulkApproveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/BulkItemSnapshot"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "decrypted"
+                  ],
+                  "properties": {
+                    "decrypted": {
+                      "$ref": "#/components/schemas/DecryptedQuarantineObject"
+                    },
+                    "key_id": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$",
+                      "description": "Optional recipient key ID that decrypted a version 2 envelope. The value is the lowercase hex SHA-256 of the DER SubjectPublicKeyInfo of the key. In hardware-key mode, the router makes sure that the envelope has a wrap for this key. Then the router records the key ID in the audit trail. In other modes, the router does not use this field."
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode. Send one fresh security key assertion for the bulk action and this set of items."
+          }
+        }
+      },
+      "BulkReviewResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "bulk",
+          "action",
+          "total",
+          "succeeded",
+          "failed",
+          "results"
+        ],
+        "properties": {
+          "bulk": {
+            "type": "boolean",
+            "const": true
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject"
+            ]
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "succeeded": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "results": {
+            "type": "array",
+            "description": "One entry for each item, in the sequence of the request.",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "quarantine_id",
+                    "ok",
+                    "result"
+                  ],
+                  "properties": {
+                    "quarantine_id": {
+                      "$ref": "#/components/schemas/QuarantineId"
+                    },
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "result": {
+                      "description": "The response of the single-item approve or reject operation.",
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/ApproveResponse"
+                        },
+                        {
+                          "$ref": "#/components/schemas/RejectResponse"
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "quarantine_id",
+                    "ok",
+                    "status",
+                    "error",
+                    "message"
+                  ],
+                  "properties": {
+                    "quarantine_id": {
+                      "$ref": "#/components/schemas/QuarantineId"
+                    },
+                    "ok": {
+                      "type": "boolean",
+                      "const": false
+                    },
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status that the single-item operation returns for this error."
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            }
           }
         }
       }

@@ -251,3 +251,28 @@ def test_metrics_enabled_setting_parsing(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("MEMORY_ROUTER_METRICS_ENABLED", "1")
     with pytest.raises(RuntimeError, match="true or false"):
         config.load_settings()
+
+
+@pytest.mark.asyncio
+async def test_metrics_endpoint_refreshes_quarantine_warning_gauges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    warnings = AsyncMock(
+        return_value={
+            "principals_near_cap": [{"bucket": "write", "principal_id": "alice"}],
+            "expiring_by_bucket": {"write": 4, "read": 0, "security": 1},
+        }
+    )
+    monkeypatch.setattr(app_module.runtime, "admin", SimpleNamespace(warnings=warnings))
+    body = (
+        await app_module.dispatch(
+            "metrics",
+            request("GET", "/metrics", headers={"authorization": "Bearer read-token"}),
+        )
+    ).body.decode()
+    warnings.assert_awaited_once_with()
+    assert 'memory_router_quarantine_principals_near_pending_cap{bucket="write"} 1' in body
+    assert 'memory_router_quarantine_principals_near_pending_cap{bucket="read"} 0' in body
+    assert 'memory_router_quarantine_items_expiring_soon{bucket="write"} 4' in body
+    assert 'memory_router_quarantine_items_expiring_soon{bucket="security"} 1' in body
+    assert "alice" not in body

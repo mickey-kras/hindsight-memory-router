@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Literal
 
 from . import metrics
@@ -12,9 +13,12 @@ from .db import Database, Tx
 from .errors import HttpError
 from .logging import log_event
 from .observability import current_request_id
+from .timestamps import iso_format, parse_iso
 
 logger = logging.getLogger(__name__)
 SECURITY_EVENT_IDENTITY_LIMIT = 64
+# A principal at or above this share of its pending limit is reported before admission fails.
+PENDING_CAP_WARNING_PERCENT = 80
 type CapacityScope = Literal[
     "pending", "bytes", "security-event", "writer", "unknown-writer", "read", "bank"
 ]
@@ -66,6 +70,21 @@ _BUCKET_SQL: dict[CapacityBucket, str] = {
     ),
 }
 _BUCKET_SQL["security"] = f"NOT ({_BUCKET_SQL['write']}) AND NOT ({_BUCKET_SQL['read']})"
+
+
+_BUCKET_CASE = (
+    "CASE WHEN "
+    + _BUCKET_SQL["write"]
+    + " THEN 'write' WHEN "
+    + _BUCKET_SQL["read"]
+    + " THEN 'read' ELSE 'security' END"
+)
+_EXPIRING_SQL = (
+    f"SELECT {_BUCKET_CASE} bucket, COUNT(*) expiring_items, "  # nosec B608  # noqa: S608
+    "MIN(expires_at) next_expiry_at FROM quarantine_items "
+    "WHERE status IN ('pending','postponed') "
+    "AND expires_at IS NOT NULL AND expires_at>? AND expires_at<=? GROUP BY 1"
+)
 
 
 def capacity_bucket(kind: object, reason: object) -> CapacityBucket:
@@ -208,15 +227,8 @@ def _principal_usage(
 
 async def capacity_usage(db: Database, at: str, capacity: Capacity) -> dict[str, Any]:
     """Live pending usage per capacity bucket and per principal, against its limit."""
-    bucket_case = (
-        "CASE WHEN "
-        + _BUCKET_SQL["write"]
-        + " THEN 'write' WHEN "
-        + _BUCKET_SQL["read"]
-        + " THEN 'read' ELSE 'security' END"
-    )
     statement = (
-        f"SELECT {bucket_case} bucket, "  # nosec B608  # noqa: S608
+        f"SELECT {_BUCKET_CASE} bucket, "  # nosec B608  # noqa: S608
         "CASE WHEN reason='unknown_writer' THEN NULL ELSE writer_id END principal_id, "
         "reason='unknown_writer' unknown_writer, COUNT(*) pending_items "
         "FROM quarantine_items WHERE status IN ('pending','postponed') "
@@ -259,3 +271,42 @@ async def capacity_usage(db: Database, at: str, capacity: Capacity) -> dict[str,
         "security_event_identity_limit": SECURITY_EVENT_IDENTITY_LIMIT,
         "principals": principals,
     }
+
+
+def principals_near_cap(usage: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Principals whose pending count reached the warning share of their pending limit."""
+    return [
+        {**entry, "at_cap": entry["pending_items"] >= entry["limit"]}
+        for entry in usage["principals"]
+        if "limit" in entry
+        and entry["pending_items"] * 100 >= entry["limit"] * PENDING_CAP_WARNING_PERCENT
+    ]
+
+
+async def quarantine_warnings(
+    db: Database, at: str, capacity: Capacity | None, expiry_warning_days: int
+) -> dict[str, Any]:
+    """Conditions an operator can act on before they cause a refusal or an expiry."""
+    near_cap = (
+        principals_near_cap(await capacity_usage(db, at, capacity)) if capacity is not None else []
+    )
+    expiring: dict[str, int] = {"write": 0, "read": 0, "security": 0}
+    next_expiry: str | None = None
+    if expiry_warning_days > 0:
+        until = iso_format(parse_iso(at) + timedelta(days=expiry_warning_days))
+        async with db.transaction() as tx:
+            rows = await tx.fetchall(_EXPIRING_SQL, (at, until))
+        for row in rows:
+            expiring[str(row["bucket"])] = int(row.get("expiring_items") or 0)
+            expiry = str(row["next_expiry_at"])
+            next_expiry = expiry if next_expiry is None else min(next_expiry, expiry)
+    warnings: dict[str, Any] = {
+        "pending_cap_warning_percent": PENDING_CAP_WARNING_PERCENT,
+        "principals_near_cap": near_cap,
+        "expiry_warning_days": expiry_warning_days,
+        "expiring_items": sum(expiring.values()),
+        "expiring_by_bucket": expiring,
+    }
+    if next_expiry is not None:
+        warnings["next_expiry_at"] = next_expiry
+    return warnings

@@ -186,12 +186,11 @@ def test_benign_ops_prose_stays_clean(a: str, b: str) -> None:
         assert matches(result) == set()
 
 
-def test_openssh_backup_pair_flags_only_within_field_private_key() -> None:
-    # "your old private key backup" contains a literal "private key" (matched
-    # within-field, unchanged since before the split-rule work); the junction
-    # fail-closed tier must not add "private key block" on top.
+def test_openssh_backup_pair_stays_clean() -> None:
+    # The words "private key" are prose, and the junction fail-closed tier
+    # must not make a "private key block" from the two fields.
     for result in all_surfaces("begin openssh", "your old private key backup"):
-        assert matches(result) == {"private key"}
+        assert matches(result) == set()
 
 
 def test_fail_closed_tier_requires_clear_padding() -> None:
