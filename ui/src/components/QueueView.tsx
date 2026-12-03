@@ -56,7 +56,7 @@ function ReviewHistory({ item }: Readonly<{ item: QuarantineItemSummary }>) {
     // A security event is one record for each group of equal events; the count is its repeats.
     parts.push(
       item.kind === "security_event"
-        ? `seen ×${item.requarantine_count + 1}, last ${formatTime(item.updated_at)}`
+        ? `seen ×${item.requarantine_count + 1}`
         : `requarantined ×${item.requarantine_count}`,
     );
   }

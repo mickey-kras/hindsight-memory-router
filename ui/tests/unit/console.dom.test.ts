@@ -129,7 +129,7 @@ describe("QueueView", () => {
     const event = item("q_1", { kind: "security_event", reason: "auth_failed", requarantine_count: 6 });
     const write = item("q_2", { requarantine_count: 6 });
     render(createElement(QueueView, { ...base, items: [event, write], total: 2 }));
-    expect(screen.getByTestId("card-q_1").textContent).toContain("seen ×7, last ");
+    expect(screen.getByTestId("card-q_1").textContent).toContain("seen ×7");
     expect(screen.getByTestId("card-q_2").textContent).toContain("requarantined ×6");
   });
 

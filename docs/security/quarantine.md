@@ -238,7 +238,7 @@ The summary has at most 256 characters. It contains no token, no request body, n
 The router keeps one item for each group of equal events and counts the repeats.
 A `denied_endpoint` group is the method, the route template, the writer, and, for a known writer, the user-agent family.
 An `auth_failed` group is the route group and, for a registered key, the key ID.
-The console shows the count and the time of the last event.
+The console shows the count. The router does not record the time of each repeat.
 
 In earlier versions, the reason codes `suspicious_request`, `unknown_api_writer`, and `suspicious_provider_response` had the prefix `openclaw_`.
 Stored items keep the earlier codes, and the router and the console accept them.
