@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, TypedDict
 
 from .blocked_exceptions import scanner_policy_digest
+from .envelope import SUSPICIOUS_PROVIDER_RESPONSE_REASONS, SUSPICIOUS_REQUEST_REASONS
 from .errors import HttpError
 from .facade_routes import FacadeRoute, facade_route
 from .quarantine_findings import ScanLocation
@@ -143,8 +144,8 @@ _BLOCKED_CONTENT_SCANS: dict[
     str,
     Callable[[dict[str, Any], str | None], Awaitable[tuple[SafetyResult, ScanLocation]]],
 ] = {
-    "openclaw_suspicious_request": _scan_request_capture,
-    "openclaw_suspicious_provider_response": _scan_response_capture,
+    **dict.fromkeys(SUSPICIOUS_REQUEST_REASONS, _scan_request_capture),
+    **dict.fromkeys(SUSPICIOUS_PROVIDER_RESPONSE_REASONS, _scan_response_capture),
     "recalled_suspicious_aggregate": _scan_recalled_aggregate,
     "recalled_suspicious_supplemental": _scan_recalled_supplemental,
 }

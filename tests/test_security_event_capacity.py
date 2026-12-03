@@ -70,7 +70,9 @@ async def test_facade_audit_junk_cannot_consume_another_principals_capacity(
     assert (await repository.stats(AT))["pending_items"] == 2
 
 
-@pytest.mark.parametrize("reason", ["unknown_writer", "openclaw_unknown_writer"])
+@pytest.mark.parametrize(
+    "reason", ["unknown_writer", "unknown_api_writer", "openclaw_unknown_writer"]
+)
 async def test_capacity_warning_omits_unverified_writer(
     repository: QuarantineRepository, caplog: pytest.LogCaptureFixture, reason: str
 ) -> None:

@@ -46,11 +46,7 @@ async def test_review_retains_original_scanned_field_order(
             "blocked": True,
         }
     else:
-        reason = (
-            "openclaw_suspicious_request"
-            if phase == "request"
-            else "openclaw_suspicious_provider_response"
-        )
+        reason = "suspicious_request" if phase == "request" else "suspicious_provider_response"
         with pytest.raises(HttpError):
             await facade.forward(route=route, writer_id="main", params={}, body=body)
     held = await pending(router, reason)

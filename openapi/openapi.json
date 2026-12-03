@@ -2683,6 +2683,9 @@
           "recalled_suspicious_aggregate",
           "denied_endpoint",
           "auth_failed",
+          "suspicious_request",
+          "unknown_api_writer",
+          "suspicious_provider_response",
           "openclaw_suspicious_request",
           "openclaw_unknown_writer",
           "openclaw_suspicious_provider_response"
@@ -2792,7 +2795,7 @@
           "audit_summary": {
             "type": "string",
             "maxLength": 256,
-            "description": "Bounded plaintext audit context for auth_failed, denied_endpoint, or openclaw_unknown_writer. Contains no request body, credentials, or query values."
+            "description": "Bounded plaintext audit context for auth_failed, denied_endpoint, or unknown_api_writer. It shows the method, the route or masked path, the user-agent family, and the network class of the peer. An auth_failed summary also names the registered key that a failed token used. Contains no request body, credentials, identifiers from the path, or query values."
           },
           "reevaluation": {
             "$ref": "#/components/schemas/QuarantineReevaluation",

@@ -10,6 +10,7 @@ from typing import Any, Literal
 
 from . import metrics
 from .db import Database, Tx
+from .envelope import SUSPICIOUS_PROVIDER_RESPONSE_REASONS, UNKNOWN_API_WRITER_REASONS
 from .errors import HttpError
 from .logging import log_event
 from .observability import current_request_id
@@ -55,7 +56,7 @@ READ_REASONS = frozenset(
         "recalled_suspicious_memory",
         "recalled_suspicious_supplemental",
         "recalled_suspicious_aggregate",
-        "openclaw_suspicious_provider_response",
+        *SUSPICIOUS_PROVIDER_RESPONSE_REASONS,
     }
 )
 _READ_KINDS = ("recall_request", "recalled_memory")
@@ -157,7 +158,7 @@ def capacity_error(
         outcome="failed",
         writer_id=(
             "unknown-writer"
-            if item["reason"] in {"unknown_writer", "openclaw_unknown_writer"}
+            if item["reason"] in {"unknown_writer", *UNKNOWN_API_WRITER_REASONS}
             else item.get("writer_id")
         ),
         bank=bank if bank is not None else item.get("bank_id"),

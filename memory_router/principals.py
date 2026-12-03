@@ -223,6 +223,9 @@ class PrincipalSession:
 class Authentication:
     status: Literal["ok", "invalid-format", "unknown-key", "wrong-secret", "expired", "revoked"]
     session: PrincipalSession | None = None
+    # The registered key a failed token named: its secret is wrong, or the key is expired or revoked.
+    principal_id: str | None = None
+    key_id: str | None = None
 
 
 def _validate_principal_id(principal_id: str) -> None:
@@ -392,12 +395,12 @@ class PrincipalResolver:
             return Authentication("unknown-key")
         principal_id, key = entry
         if not matched:
-            return Authentication("wrong-secret")
+            return Authentication("wrong-secret", principal_id=principal_id, key_id=key_id)
         if key.revoked_at is not None:
-            return Authentication("revoked")
+            return Authentication("revoked", principal_id=principal_id, key_id=key_id)
         moment = now if now is not None else datetime.now(UTC)
         if key.expires_at is not None and moment >= key.expires_at:
-            return Authentication("expired")
+            return Authentication("expired", principal_id=principal_id, key_id=key_id)
         principal = self.registry.principals[principal_id]
         return Authentication(
             "ok",

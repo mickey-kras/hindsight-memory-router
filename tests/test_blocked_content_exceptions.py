@@ -215,11 +215,7 @@ async def test_openclaw_exact_approval_and_changed_operation(
     with pytest.raises(HttpError):
         await facade.forward(route=route, writer_id="main", params={}, body=body)
     calls = router.hindsight.openclaw_request.await_count
-    reason = (
-        "openclaw_suspicious_request"
-        if phase == "request"
-        else "openclaw_suspicious_provider_response"
-    )
+    reason = "suspicious_request" if phase == "request" else "suspicious_provider_response"
     await approve(router, admin, private, reason)
     assert router.hindsight.openclaw_request.await_count == calls
     assert await facade.forward(route=route, writer_id="main", params={}, body=body) == response

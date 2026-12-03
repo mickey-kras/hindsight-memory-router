@@ -4,7 +4,10 @@ import re
 from typing import Any
 
 from .canonical import sha256_hex
+from .dedupe import security_event_dedupe_key
+from .envelope import UNKNOWN_API_WRITER_REASONS
 from .facade_routes import FACADE_ROUTES
+from .request_client import RequestClient
 
 _METHODS = frozenset(
     {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE", "CONNECT"}
@@ -45,19 +48,55 @@ def normalized_route(value: object) -> str:
     return "/unmatched"
 
 
-def security_audit_summary(item: dict[str, Any]) -> str | None:
-    if item.get("kind") != "security_event":
+def denied_endpoint_group(method: str, path: str, client: RequestClient | None) -> str:
+    """One record for each method, route template and, for a known writer, client family."""
+    return security_event_dedupe_key(
+        normalized_method(method),
+        normalized_route(path),
+        client.user_agent if client is not None else None,
+    )
+
+
+_TOKEN_STATES = {
+    "wrong-secret": "has a wrong secret",
+    "expired": "is expired",
+    "revoked": "is revoked",
+}
+# The same shapes as KEY_ID_PATTERN and PRINCIPAL_ID_PATTERN in principals.py.
+_KEY_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+_PRINCIPAL_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+MAX_AUDIT_SUMMARY = 256
+
+
+def _presented_token(payload: dict[str, Any]) -> str | None:
+    """The registered key behind a failed token, so a stale client token is easy to find."""
+    key_id, principal = payload.get("token_key_id"), payload.get("principal")
+    state = _TOKEN_STATES.get(str(payload.get("token_status")))
+    if not isinstance(key_id, str) or not isinstance(principal, str) or state is None:
         return None
-    payload = item.get("payload")
-    if not isinstance(payload, dict):
+    if not _KEY_ID.fullmatch(key_id) or not _PRINCIPAL_ID.fullmatch(principal):
         return None
+    return f"token key {key_id} of {principal} {state}"
+
+
+def _event_summary(item: dict[str, Any], client: RequestClient | None) -> str | None:
+    payload = item["payload"]
     reason = item.get("reason")
     if reason == "auth_failed":
         group = payload.get("route_group")
-        return f"Authentication failed: {group if group in ('router', 'admin') else 'unmatched'}"
+        parts = [
+            f"Authentication failed: {group if group in ('router', 'admin') else 'unmatched'}",
+            _presented_token(payload),
+            f"{client.method} {client.path}" if client is not None else None,
+        ]
+        return "; ".join(part for part in parts if part)
     if reason == "denied_endpoint":
-        return f"Denied: {normalized_method(payload.get('method'))} {normalized_route(payload.get('path'))}"
-    if reason == "openclaw_unknown_writer":
+        route = normalized_route(payload.get("path"))
+        # A route template names the endpoint. Without one, the masked path shows its shape.
+        if client is not None and "unmatched" in route:
+            route = client.path
+        return f"Denied: {normalized_method(payload.get('method'))} {route}"
+    if reason in UNKNOWN_API_WRITER_REASONS:
         writer = item.get("writerId")
         if not isinstance(writer, str):
             label = "unknown"
@@ -69,3 +108,15 @@ def security_audit_summary(item: dict[str, Any]) -> str | None:
         resource = resource if isinstance(resource, str) and resource in _RESOURCES else "unmatched"
         return f"Unknown writer: {label}; {normalized_method(payload.get('method'))} {resource or 'bank'}"
     return None
+
+
+def security_audit_summary(item: dict[str, Any], client: RequestClient | None = None) -> str | None:
+    """Bounded plaintext context for a security event. It holds no token, body, or identifier."""
+    if item.get("kind") != "security_event" or not isinstance(item.get("payload"), dict):
+        return None
+    summary = _event_summary(item, client)
+    if summary is None:
+        return None
+    if client is not None:
+        summary = f"{summary}; client {client.user_agent}; network {client.network}"
+    return summary[:MAX_AUDIT_SUMMARY]

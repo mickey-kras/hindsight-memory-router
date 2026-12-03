@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from pytest_httpx import HTTPXMock
 
+from memory_router import reevaluation
 from memory_router.admin import AdminActor
 from memory_router.envelope import decrypt_envelope
 from memory_router.errors import HttpError
@@ -205,8 +206,8 @@ async def test_finalized_and_expired_items_are_not_reevaluated(configured: Confi
         ("recalled_memory", "recalled_suspicious_memory"),
         ("blocked_content", "recalled_suspicious_aggregate"),
         ("blocked_content", "recalled_suspicious_supplemental"),
-        ("blocked_content", "openclaw_suspicious_request"),
-        ("blocked_content", "openclaw_suspicious_provider_response"),
+        ("blocked_content", "suspicious_request"),
+        ("blocked_content", "suspicious_provider_response"),
     ],
 )
 async def test_each_item_kind_uses_the_scan_that_held_it(
@@ -228,7 +229,7 @@ async def test_each_item_kind_uses_the_scan_that_held_it(
         }
         await router.recall("main", {"query": "ordinary"})
     else:
-        request = reason == "openclaw_suspicious_request"
+        request = reason == "suspicious_request"
         router.hindsight.openclaw_request = AsyncMock(
             return_value={"text": "ordinary" if request else _SUSPICIOUS}
         )
@@ -270,11 +271,11 @@ async def test_security_events_and_mismatched_payloads_are_refused(
         ({"kind": "recalled_memory"}, {"action": "recalled_memory", "result": "x"}),
         ({"kind": "unknown"}, {}),
         (
-            {"kind": "blocked_content", "reason": "openclaw_suspicious_request"},
+            {"kind": "blocked_content", "reason": "suspicious_request"},
             {"request": {"body": {}}, "context": {}},
         ),
         (
-            {"kind": "blocked_content", "reason": "openclaw_suspicious_provider_response"},
+            {"kind": "blocked_content", "reason": "suspicious_provider_response"},
             {"context": {}},
         ),
         ({"kind": "blocked_content", "reason": "recalled_suspicious_aggregate"}, {"response": 1}),
@@ -287,7 +288,7 @@ async def test_security_events_and_mismatched_payloads_are_refused(
     for stored, payload in (
         ({"kind": "blocked_content", "reason": "denied_endpoint"}, {}),
         (
-            {"kind": "blocked_content", "reason": "openclaw_suspicious_provider_response"},
+            {"kind": "blocked_content", "reason": "suspicious_provider_response"},
             {"response": {}, "context": {"method": "GET", "template": "removed-route"}},
         ),
     ):
@@ -297,7 +298,7 @@ async def test_security_events_and_mismatched_payloads_are_refused(
 
 
 async def test_provider_response_without_a_facade_route_uses_the_default_scan() -> None:
-    stored = {"kind": "blocked_content", "reason": "openclaw_suspicious_provider_response"}
+    stored = {"kind": "blocked_content", "reason": "suspicious_provider_response"}
     scan, location = await rescan(
         stored, {"response": {"banks": [{"name": _SUSPICIOUS}]}, "context": {"resource": "banks"}}
     )
@@ -390,3 +391,9 @@ async def test_hardware_key_mode_needs_a_session_and_no_step_up(
         assert approve.status_code == 400
         assert approve.json()["error"] == "hardware_key_step_up_required"
     assert httpx_mock.get_requests() == []
+
+
+def test_records_with_the_earlier_reason_codes_use_the_same_scans() -> None:
+    scans = reevaluation._BLOCKED_CONTENT_SCANS
+    assert scans["openclaw_suspicious_request"] is scans["suspicious_request"]
+    assert scans["openclaw_suspicious_provider_response"] is scans["suspicious_provider_response"]

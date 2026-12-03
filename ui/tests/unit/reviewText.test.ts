@@ -129,8 +129,9 @@ describe("reason and action text", () => {
   });
 
   it("shows a product-neutral label for a reason code used as an action", () => {
-    expect(actionLabel("openclaw_suspicious_provider_response")).toBe("suspicious provider response");
-    expect(actionLabel("openclaw_suspicious_provider_response")).not.toMatch(/openclaw/i);
+    expect(actionLabel("suspicious_provider_response")).toBe("suspicious provider response");
+    for (const reason of REASONS) expect(actionLabel(reason)).not.toMatch(/openclaw/i);
+    expect(new Set(REASONS.map((reason) => actionLabel(reason))).size).toBe(REASONS.length);
     expect(actionLabel("retain")).toBe("retain");
   });
 });

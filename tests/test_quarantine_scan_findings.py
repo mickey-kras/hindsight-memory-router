@@ -247,8 +247,8 @@ def _resolve(value: object, pointer: str) -> object:
     ("reason", "expected"),
     [
         ("recalled_suspicious_supplemental", "/entry/canonical_name"),
-        ("openclaw_suspicious_request", "/request/body/query"),
-        ("openclaw_suspicious_provider_response", "/response/text"),
+        ("suspicious_request", "/request/body/query"),
+        ("suspicious_provider_response", "/response/text"),
     ],
 )
 async def test_blocked_content_findings_point_into_the_payload(
@@ -262,7 +262,7 @@ async def test_blocked_content_findings_point_into_the_payload(
         }
         await router.recall("main", {"query": "ordinary"})
     else:
-        request = reason == "openclaw_suspicious_request"
+        request = reason == "suspicious_request"
         router.hindsight.openclaw_request = AsyncMock(
             return_value={"text": "ordinary" if request else _SUSPICIOUS}
         )
@@ -318,8 +318,8 @@ def _assert_audit_findings(decrypted: dict[str, Any]) -> None:
     [
         "recalled_suspicious_aggregate",
         "recalled_suspicious_supplemental",
-        "openclaw_suspicious_request",
-        "openclaw_suspicious_provider_response",
+        "suspicious_request",
+        "suspicious_provider_response",
     ],
 )
 async def test_read_side_security_events_keep_finding_codes(
@@ -336,7 +336,7 @@ async def test_read_side_security_events_keep_finding_codes(
         }
         await router.recall("main", {"query": "ordinary"})
     else:
-        request = reason == "openclaw_suspicious_request"
+        request = reason == "suspicious_request"
         router.hindsight.openclaw_request = AsyncMock(
             return_value={"text": "ordinary" if request else _SUSPICIOUS}
         )
@@ -370,7 +370,7 @@ async def test_provider_response_without_capture_still_explains_the_block(
         captured = await tx.fetchone("SELECT 1 FROM quarantine_items WHERE kind='blocked_content'")
     assert captured is None
     decrypted = await _decrypted_item(
-        router, private, "security_event", "openclaw_suspicious_provider_response"
+        router, private, "security_event", "suspicious_provider_response"
     )
     assert decrypted["scan_findings"] == [
         {"rule": "split_base64_limit", "category": "span_limit", "excerpts": []}
