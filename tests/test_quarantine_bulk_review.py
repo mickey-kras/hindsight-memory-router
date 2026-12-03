@@ -198,7 +198,9 @@ async def test_bulk_rejects_an_item_that_changed_after_the_preflight(
             nonlocal calls
             calls += 1
             if calls == 1:
-                await self.postpone(later, replace(actor, confirmed_sha256=None))
+                await self.postpone(
+                    later, replace(actor, confirmed_sha256=None, selected_updated_at=None)
+                )
             return await reject(self, quarantine_id, actor, **kwargs)
 
         monkeypatch.setattr(QuarantineAdminService, "reject", postpone_later_first)
@@ -464,6 +466,35 @@ async def test_hardware_key_bulk_approve_checks_each_item_and_records_the_recipi
             assert confirmed["action"] == "bulk_approve"
             assert confirmed["credential"] == first_ref
             assert "approved" in [event["type"] for event in trail]
+
+
+async def test_bulk_postpone_refuses_an_item_postponed_after_the_preflight(
+    start: StartConsole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with start(mode=False) as console:
+        items = await _held(console, 1)
+        postpone = QuarantineAdminService.postpone
+        calls = 0
+
+        async def postpone_first(
+            self: QuarantineAdminService, quarantine_id: str, actor: AdminActor, **kwargs: Any
+        ) -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                # A second request postpones the same selected version first.
+                await postpone(self, quarantine_id, actor, **kwargs)
+            return await postpone(self, quarantine_id, actor, **kwargs)
+
+        monkeypatch.setattr(QuarantineAdminService, "postpone", postpone_first)
+        body = {"items": [_entry(item) for item in items]}
+        response = await console.call("POST", POSTPONE, REVIEW_TOKEN, body)
+
+        assert response.status_code == 200, response.text
+        result = response.json()["results"][0]
+        assert (result["ok"], result["error"]) == (False, "quarantine_review_changed")
+        trail = await console.events(items[0]["quarantine_id"])
+        assert [event["type"] for event in trail].count("postponed") == 1
 
 
 async def test_token_mode_bulk_postpone_applies_each_item(start: StartConsole) -> None:

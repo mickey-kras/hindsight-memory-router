@@ -599,6 +599,7 @@ class QuarantineAdminService:
             self.max_postpones,
             actor=actor.label,
             expected_sha256=expected_sha256,
+            expected_updated_at=actor.selected_updated_at,
         )
         log_admin_action("postpone", actor, quarantine_id)
         return {
