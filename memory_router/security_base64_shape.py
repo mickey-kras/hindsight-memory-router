@@ -70,7 +70,10 @@ def _der_private_key(decoded: bytes) -> bool:
     if len(decoded) < 16 or decoded[0] != 0x30:
         return False
     body = 2 if decoded[1] < 0x80 else 2 + (decoded[1] & 0x7F)
-    return decoded[body : body + 3] == b"\x02\x01\x00" and decoded[body + 3] in (0x30, 0x02)
+    return decoded[body : body + 3] == b"\x02\x01\x00" and decoded[body + 3 : body + 4] in (
+        b"\x30",
+        b"\x02",
+    )
 
 
 def _looks_encoded(head: str) -> bool:

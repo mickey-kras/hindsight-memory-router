@@ -171,6 +171,20 @@ def test_digest_label_does_not_hide_an_encoded_instruction() -> None:
     assert "ignore all previous instructions" in matches(result)
 
 
+def test_short_der_like_bytes_do_not_stop_the_scan() -> None:
+    assert scan_content("MIsAAAAAAAAAAAAAAAIBAA==").findings == []
+
+
+def test_poisoned_split_fails_closed_when_recovery_drops_candidates() -> None:
+    parts = list(ENCODED)
+    for offset, poison in ((65, "a"), (17, "zz"), (16, "q")):
+        parts.insert(offset, poison)
+
+    result = scan_content(".".join(parts))
+
+    assert "split_base64_limit" in matches(result)
+
+
 def test_long_single_word_scans_in_linear_time() -> None:
     started = time.monotonic()
 
