@@ -25,3 +25,16 @@ def rate_limit_error(
 
 def payload_too_large_error() -> HttpError:
     return HttpError(413, "payload_too_large", "payload too large")
+
+
+# The HTTP status and the error kind of each quarantine admission error.
+QUARANTINE_ERRORS: dict[str, tuple[int, str]] = {
+    "quarantine_capacity_exceeded": (507, "capacity"),
+    "quarantine_writer_capacity_exceeded": (507, "capacity"),
+    "quarantine_security_event_capacity_exceeded": (507, "capacity"),
+    "quarantine_rate_limited": (429, "rate-limit"),
+    "quarantine_item_too_large": (413, "payload-too-large"),
+    "quarantine_request_in_review": (409, "conflict"),
+    "quarantine_item_in_review": (409, "conflict"),
+    "quarantine_write_stale": (409, "conflict"),
+}

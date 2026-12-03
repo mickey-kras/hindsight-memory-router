@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .blocked_exceptions import scanner_policy_digest
 from .canonical import canonical_json, sha256_hex
 from .capacity import (
     _BUCKET_SQL,
@@ -18,6 +19,7 @@ from .capacity import (
     capacity_error,
     capacity_usage,
     principal_limit,
+    quarantine_warnings,
     scoped_pending_count,
 )
 from .db import Database, Tx
@@ -99,6 +101,7 @@ _SUMMARY_COLUMNS = (
     "expires_at",
     "bank_id",
     "audit_summary",
+    "reevaluation",
 )
 
 
@@ -191,6 +194,20 @@ QUEUE_STATUSES = frozenset(
 )
 
 
+def parse_queue_page(params: Any) -> tuple[int, int]:
+    """Return the limit and the offset of a queue request."""
+    if len(params.getlist("limit")) > 1 or len(params.getlist("offset")) > 1:
+        raise HttpError(400, "invalid_query", "limit or offset is invalid")
+    try:
+        limit = int(params.get("limit", "100"))
+        offset = int(params.get("offset", "0"))
+    except ValueError as exc:
+        raise HttpError(400, "invalid_query", "invalid integer query parameter") from exc
+    if not 1 <= limit <= 500 or offset < 0:
+        raise HttpError(400, "invalid_query", "integer query parameter out of range")
+    return limit, offset
+
+
 def parse_queue_filter(params: Any) -> QueueFilter:
     values: dict[str, str] = {}
     for name in QUEUE_FILTER_PARAMS:
@@ -256,7 +273,21 @@ def stored(row: dict[str, Any] | None) -> dict[str, Any] | None:
     result["encrypted"] = json.loads(str(envelope)) if envelope is not None else None
     result["postpone_count"] = int(result.get("postpone_count") or 0)
     result["requarantine_count"] = int(result.get("requarantine_count") or 0)
+    result["reevaluation"] = current_reevaluation(result)
     return result
+
+
+def current_reevaluation(row: dict[str, Any]) -> dict[str, Any] | None:
+    """The stored re-evaluation, only while it describes the held content and the current rules."""
+    raw = row.get("reevaluation")
+    if raw is None:
+        return None
+    record = json.loads(str(raw))
+    current = (
+        record.get("sha256") == row.get("sha256")
+        and record.get("scanner_policy") == scanner_policy_digest()
+    )
+    return record if current else None
 
 
 async def insert_event(
@@ -351,6 +382,7 @@ class QuarantineRepository:
         for row in rows:
             row["postpone_count"] = int(row.get("postpone_count") or 0)
             row["requarantine_count"] = int(row.get("requarantine_count") or 0)
+            row["reevaluation"] = current_reevaluation(row)
         return [_summary(row) for row in rows]
 
     async def count_reviewable(self, at: str, filter_: QueueFilter) -> int:
@@ -388,6 +420,11 @@ class QuarantineRepository:
 
     async def capacity_usage(self, at: str, capacity: Capacity) -> dict[str, Any]:
         return await capacity_usage(self.db, at, capacity)
+
+    async def warnings(
+        self, at: str, capacity: Capacity | None, expiry_warning_days: int
+    ) -> dict[str, Any]:
+        return await quarantine_warnings(self.db, at, capacity, expiry_warning_days)
 
     async def bank_stats(
         self, at: str, bank_ids: tuple[str, ...] | None = None

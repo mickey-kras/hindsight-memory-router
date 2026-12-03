@@ -278,3 +278,117 @@ async def test_blocked_content_findings_point_into_the_payload(
     paths = {finding.get("path") for finding in decrypted["scan_findings"]}
     assert expected in paths
     assert _resolve(decrypted["payload"], expected) == _SUSPICIOUS
+
+
+async def _decrypted_item(router: Any, private: str, kind: str, reason: str) -> dict[str, Any]:
+    async with router.repository.db.transaction() as tx:
+        row = await tx.fetchone(
+            "SELECT quarantine_id FROM quarantine_items WHERE kind=? AND reason=?", (kind, reason)
+        )
+    assert row is not None
+    item = await router.repository.get(row["quarantine_id"])
+    return decrypt_envelope(item["encrypted"], private)
+
+
+async def test_blocked_recall_query_keeps_located_findings(configured: Configured) -> None:
+    router, _, private = configured
+    assert await router.recall("main", {"query": _SUSPICIOUS}) == {"results": []}
+    decrypted = await _decrypted_item(router, private, "recall_request", "suspicious_query")
+    findings = decrypted["scan_findings"]
+    assert {finding["category"] for finding in findings} == {"prompt_injection"}
+    assert {finding.get("path") for finding in findings} == {"/body/query"}
+    assert _resolve(decrypted["payload"], "/body/query") == _SUSPICIOUS
+
+
+def _assert_audit_findings(decrypted: dict[str, Any]) -> None:
+    findings = decrypted["scan_findings"]
+    # The event stays hash-only: the codes it already holds, no matched text, no pointer.
+    stored = decrypted["payload"]["findings"]
+    assert [finding["category"] for finding in findings] == [entry["reason"] for entry in stored]
+    assert all(
+        finding["rule"] == entry["matched"]
+        for finding, entry in zip(findings, stored, strict=True)
+        if "matched" in entry
+    )
+    assert all(finding["excerpts"] == [] and "path" not in finding for finding in findings)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "recalled_suspicious_aggregate",
+        "recalled_suspicious_supplemental",
+        "openclaw_suspicious_request",
+        "openclaw_suspicious_provider_response",
+    ],
+)
+async def test_read_side_security_events_keep_finding_codes(
+    configured: Configured, reason: str
+) -> None:
+    router, _, private = configured
+    if reason == "recalled_suspicious_aggregate":
+        router.hindsight.response = aggregate_response()
+        await router.recall("main", {"query": "ordinary"})
+    elif reason == "recalled_suspicious_supplemental":
+        router.hindsight.response = {
+            "results": [],
+            "entities": {"e1": {"canonical_name": _SUSPICIOUS}},
+        }
+        await router.recall("main", {"query": "ordinary"})
+    else:
+        request = reason == "openclaw_suspicious_request"
+        router.hindsight.openclaw_request = AsyncMock(
+            return_value={"text": "ordinary" if request else _SUSPICIOUS}
+        )
+        with pytest.raises(HttpError):
+            await OpenClawFacade(router).forward(
+                route=facade_route("POST", "reflect"),
+                writer_id="main",
+                params={},
+                body={"query": _SUSPICIOUS if request else "ordinary"},
+            )
+    _assert_audit_findings(await _decrypted_item(router, private, "security_event", reason))
+
+
+async def test_provider_response_without_capture_still_explains_the_block(
+    configured: Configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router, _, private = configured
+    scan = SafetyResult([SafetyFinding("split_base64_limit", "span_limit")])
+    monkeypatch.setattr("memory_router.openclaw.scan_facade_response", AsyncMock(return_value=scan))
+    router.hindsight.openclaw_request = AsyncMock(return_value={"text": "ordinary"})
+    with pytest.raises(HttpError) as blocked:
+        await OpenClawFacade(router).forward(
+            route=facade_route("POST", "reflect"),
+            writer_id="main",
+            params={},
+            body={"query": "ordinary"},
+        )
+    assert blocked.value.code == "hindsight_unsafe_response"
+    # A scan-limit finding stores no content, so the security event is the only record.
+    async with router.repository.db.transaction() as tx:
+        captured = await tx.fetchone("SELECT 1 FROM quarantine_items WHERE kind='blocked_content'")
+    assert captured is None
+    decrypted = await _decrypted_item(
+        router, private, "security_event", "openclaw_suspicious_provider_response"
+    )
+    assert decrypted["scan_findings"] == [
+        {"rule": "split_base64_limit", "category": "span_limit", "excerpts": []}
+    ]
+
+
+async def test_oversized_read_placeholders_keep_finding_codes(configured: Configured) -> None:
+    router, _, private = configured
+    scan = scan_retain_body({"items": [{"content": _SUSPICIOUS}]})
+    await router._quarantine_oversized_recall_request(
+        "main", "test", "suspicious_query", {"query": _SUSPICIOUS}, scan, "main"
+    )
+    _assert_audit_findings(
+        await _decrypted_item(router, private, "security_event", "suspicious_query")
+    )
+    await router._quarantine_oversized_recalled(
+        "main", "test", "main", {"id": "big", "text": _SUSPICIOUS}
+    )
+    _assert_audit_findings(
+        await _decrypted_item(router, private, "security_event", "recalled_suspicious_memory")
+    )

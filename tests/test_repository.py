@@ -242,6 +242,7 @@ async def test_queue_fetches_only_summary_columns(
         "expires_at",
         "bank_id",
         "audit_summary",
+        "reevaluation",
     }
     assert "encrypted" not in fetched[0]
     assert rows[0]["postpone_count"] == 0

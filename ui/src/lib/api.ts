@@ -9,6 +9,9 @@ import { confirmWithKey, isHardwareSession, type HardwareSession, type StepUpReq
 import { ApiError, sendJson } from "./http";
 
 import type {
+  BulkApproveItem,
+  BulkItemSnapshot,
+  BulkReviewResponse,
   CapacityBucket,
   CleanupRequest,
   CleanupResponse,
@@ -18,6 +21,7 @@ import type {
   QuarantineStats,
   ReconcileRequest,
   ReconcileResponse,
+  ReevaluateResponse,
   LivenessResponse,
 } from "./types";
 
@@ -148,6 +152,42 @@ export function postponeItem(
   expectedSha256: string,
 ): Promise<Record<string, unknown>> {
   return reviewItem(tokens, quarantineId, "postpone", expectedSha256);
+}
+
+// The router limit for one bulk request (MAX_BULK_ITEMS in memory_router/bulk_review.py).
+export const MAX_BULK_ITEMS = 50;
+
+// Approves or rejects a set of items. A hardware-key session confirms the full set one time.
+export async function bulkReview(
+  tokens: AdminSession,
+  action: "approve" | "reject",
+  // Approval entries are BulkApproveItem: each one also carries its decrypted object.
+  items: readonly BulkItemSnapshot[] | readonly BulkApproveItem[],
+): Promise<BulkReviewResponse> {
+  const confirm: StepUpRequest = {
+    action: `bulk_${action}`,
+    items: items.map(({ quarantine_id, expected_sha256, expected_updated_at }) => ({
+      quarantine_id,
+      expected_sha256,
+      expected_updated_at,
+    })),
+  };
+  return request(`/admin/quarantine/bulk/${action}`, "review", tokens, {
+    method: "POST",
+    body: await withStepUp(tokens, confirm, { items }),
+  });
+}
+
+// Scans the decrypted item with the current rules. Nothing is released and no confirmation is needed.
+export function reevaluateItem(
+  tokens: AdminSession,
+  quarantineId: string,
+  decrypted: DecryptedQuarantineObject,
+): Promise<ReevaluateResponse> {
+  return request(`/admin/quarantine/items/${encodeURIComponent(quarantineId)}/reevaluate`, "review", tokens, {
+    method: "POST",
+    body: JSON.stringify({ decrypted }),
+  });
 }
 
 export async function reconcileItem(

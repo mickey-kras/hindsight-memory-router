@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createElement } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { DecryptedView } from "../../src/components/DecryptedView";
+import { clockTime } from "../../src/lib/format";
 import type { DecryptedQuarantineObject, QuarantineItemSummary } from "../../src/lib/types";
 
 afterEach(cleanup);
@@ -36,27 +37,52 @@ function decrypted(extra: Partial<DecryptedQuarantineObject> = {}): DecryptedQua
   };
 }
 
+const turn = (role: string, content: string, timestamp?: string): string =>
+  JSON.stringify({ role, content, ...(timestamp ? { timestamp } : {}) });
+
+// A coding session: two runs of tool calls around the turns of the user and the assistant.
+function conversation(extra: Partial<DecryptedQuarantineObject> = {}): DecryptedQuarantineObject {
+  const content = [
+    turn("user", "Find the <i>timeout</i>", "2026-01-01T05:51:00Z"),
+    turn("action", "Bash"),
+    turn("action", "Read"),
+    turn("action", "Grep"),
+    turn("assistant", "The backup holds a lock.", "2026-01-01T05:52:00Z"),
+    turn("action", "Edit secret-plan"),
+    turn("assistant", "Done."),
+  ].join("\n");
+  return decrypted({
+    payload: {
+      action: "retain",
+      body: {
+        items: [{
+          content,
+          context: "conversation between the user and you (the coding agent): user turns are the user's words and decisions, assistant turns are yours.",
+        }],
+      },
+    },
+    ...extra,
+  });
+}
+
 const view = (value: DecryptedQuarantineObject, item: QuarantineItemSummary = record) =>
   render(createElement(DecryptedView, { record: item, decrypted: value, decryptedWith: "local key" }));
 
 describe("DecryptedView", () => {
-  it("shows transcripts, findings, and text without rendering markup", () => {
+  it("shows transcripts and text without rendering markup", () => {
     view(decrypted({ scan_findings: [{ rule: "prompt_injection", category: "suspicious_content", path: "/body/items/0", excerpts: ["ignore previous", "1gn0re"] }] }));
     expect(screen.getByTestId("decrypted-with").textContent).toContain("Decrypted with local key");
     expect(screen.getByTestId("transcript").textContent).toContain("user");
     const mark = screen.getByTestId("transcript").querySelector("mark");
     expect(mark?.textContent).toBe("Ignore previous");
     expect(mark?.getAttribute("title")).toBe("prompt_injection (suspicious_content)");
-    expect(screen.getByTestId("findings").textContent).toContain("Matched after normalization: 1gn0re");
     const cards = screen.getAllByTestId("content-card");
     expect(cards[1]?.querySelector("b, a")).toBeNull();
-    expect(screen.queryByTestId("no-findings")).toBeNull();
-    expect(screen.getByTestId("request-summary").textContent).toContain("Items2");
+    expect(cards[1]?.textContent).toContain("<b>bold</b>");
   });
 
   it("collapses long items, expands them, and searches inside them", () => {
     view(decrypted());
-    expect(screen.getByTestId("no-findings")).toBeDefined();
     const card = screen.getAllByTestId("content-card")[1] as HTMLElement;
     const toggle = within(card).getByRole("button", { name: "Show all (40 lines)" });
     fireEvent.click(toggle);
@@ -68,24 +94,82 @@ describe("DecryptedView", () => {
 
   it("warns when decrypted metadata differs from the record", () => {
     view(decrypted({ writer_id: "other" }));
-    expect(screen.getByText(/Decrypted metadata differs from the stored record: writer_id: stored main, decrypted other/)).toBeDefined();
+    const warning = screen.getByText(/Decrypted metadata differs from the stored record: writer_id: stored main, decrypted other/);
+    expect(warning.closest("[role=alert]")).not.toBeNull();
   });
 
-  it("keeps raw JSON collapsed with a copy button", async () => {
-    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
-    Object.assign(navigator, { clipboard: { writeText } });
-    view(decrypted());
-    expect(screen.getByTestId("payload").closest("details")?.open).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Copy JSON" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "copied" })).toBeDefined());
-    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('"quarantine_id": "q_1"'));
-    fireEvent.click(screen.getByRole("button", { name: "copied" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "failed" })).toBeDefined());
+  it("explains a created_at-only difference without an alarm", () => {
+    view(decrypted({ created_at: "2026-01-01T00:07:00Z" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByText(/Decrypted metadata differs/)).toBeNull();
+    const note = screen.getByText(/This occurs when the router blocks a held item again/);
+    expect(note.textContent).toContain("stored 2026-01-01T00:00:00Z, decrypted 2026-01-01T00:07:00Z");
+    expect(note.textContent).toContain("The content digest matches the stored envelope.");
   });
 
-  it("shows nothing for an empty findings list", () => {
-    view(decrypted({ scan_findings: [] }));
-    expect(screen.queryByTestId("findings")).toBeNull();
-    expect(screen.queryByTestId("no-findings")).toBeNull();
+  it("keeps the alarm when created_at and another field differ", () => {
+    view(decrypted({ created_at: "2026-01-01T00:07:00Z", writer_id: "other" }));
+    expect(screen.getByRole("alert").textContent).toContain("created_at: stored");
+    expect(screen.getByRole("alert").textContent).toContain("writer_id: stored main, decrypted other");
+    expect(screen.queryByText(/blocks a held item again/)).toBeNull();
+  });
+});
+
+describe("conversation view", () => {
+  const bubbles = () => [...screen.getByTestId("transcript").querySelectorAll("li[data-role]")];
+  const runs = () => screen.getAllByTestId("tool-run");
+
+  it("lays turns out as a chat and hides the standard context", () => {
+    view(conversation());
+    expect(bubbles().map((bubble) => bubble.getAttribute("data-role"))).toEqual(["user", "assistant", "assistant"]);
+    expect(bubbles()[0]?.querySelector("p")?.className).toContain("self-end");
+    expect(bubbles()[1]?.querySelector("p")?.className).toContain("self-start");
+    // Content stays text: markup in a turn is shown, not rendered.
+    expect(bubbles()[0]?.querySelector("i")).toBeNull();
+    expect(bubbles()[0]?.textContent).toContain("<i>timeout</i>");
+    const time = bubbles()[0]?.querySelector("time");
+    expect(time?.textContent).toBe(clockTime("2026-01-01T05:51:00Z"));
+    expect(time?.getAttribute("title")).toBe("2026-01-01T05:51:00Z");
+    const card = screen.getByTestId("content-card");
+    expect(card.textContent).toContain("conversation, 7 messages");
+    expect(card.textContent).not.toContain("conversation between the user and you");
+    expect(card.querySelector("dl")).toBeNull();
+  });
+
+  it("collapses runs of tool calls and opens them on request", () => {
+    view(conversation());
+    expect(runs().map((run) => run.querySelector("button")?.textContent)).toEqual(["▸ 3 tool calls", "▸ 1 tool call"]);
+    expect(screen.getByTestId("transcript").textContent).not.toContain("Grep");
+    const toggle = within(runs()[0] as HTMLElement).getByRole("button");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect([...(runs()[0] as HTMLElement).querySelectorAll("li[data-role=action]")].map((entry) => entry.querySelector("p")?.textContent))
+      .toEqual(["Bash", "Read", "Grep"]);
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("transcript").textContent).not.toContain("Grep");
+  });
+
+  it("searches the messages and opens a tool run that has a match", () => {
+    view(conversation());
+    const card = screen.getByTestId("content-card");
+    const search = within(card).getByLabelText("search in Item 1");
+    fireEvent.change(search, { target: { value: "grep" } });
+    expect(within(card).getByTestId("search-count").textContent).toBe("1 found");
+    expect(card.querySelector("mark[data-kind=search]")?.textContent).toBe("Grep");
+    expect(runs()[1]?.querySelector("ol")).toBeNull();
+    // The search covers the messages, not the JSON keys around them.
+    fireEvent.change(search, { target: { value: "role" } });
+    expect(within(card).getByTestId("search-count").textContent).toBe("0 found");
+    fireEvent.change(search, { target: { value: "" } });
+    expect(screen.getByTestId("transcript").textContent).not.toContain("Grep");
+  });
+
+  it("never hides a tool call that a scan finding points at", () => {
+    view(conversation({ scan_findings: [{ rule: "r", category: "c", path: "/body/items/0/content", excerpts: ["secret-plan"] }] }));
+    expect(runs()[0]?.querySelector("ol")).toBeNull();
+    const flagged = runs()[1] as HTMLElement;
+    expect(flagged.querySelector("mark[data-kind=finding]")?.textContent).toBe("secret-plan");
+    expect(within(flagged).getByRole<HTMLButtonElement>("button").disabled).toBe(true);
   });
 });

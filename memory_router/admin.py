@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import hmac
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, cast
 
+from .bulk_review import parse_bulk_entries, review_changed
 from .canonical import sha256_hex
 from .capacity import Capacity
 from .envelope import QUARANTINE_ID_RE, canonical_decrypted, parse_decrypted
@@ -15,6 +16,7 @@ from .maintenance import cleanup, preview_cleanup
 from .observability import current_request_id
 from .policy import prepare_retain_body
 from .principals import SCOPE_MEMORY_RETAIN, PrincipalResolver
+from .reevaluation import reevaluation_record, rescan
 from .repository import (
     PENDING,
     POSTPONED,
@@ -41,6 +43,7 @@ from .review_repository import (
     finish_reject_memory,
     interrupt_review,
     remove,
+    store_reevaluation,
 )
 from .review_repository import postpone as postpone_item
 from .scan_executor import scan_request
@@ -63,6 +66,8 @@ class AdminActor:
     decrypt_key_id: str | None = None
     # Item digest a hardware-key step-up confirmed; the mutation must act on that snapshot.
     confirmed_sha256: str | None = None
+    # Review version a bulk request selected; the mutation must act on that version.
+    selected_updated_at: str | None = None
 
     def bound_sha256(self, expected_sha256: str | None) -> str | None:
         """The digest a mutation must match: the confirmed one when a step-up bound it."""
@@ -131,6 +136,7 @@ class QuarantineAdminService:
         review_stale_seconds: int = REVIEW_STALE_SECONDS,
         principal_resolver: PrincipalResolver | None = None,
         capacity: Capacity | None = None,
+        expiry_warning_days: int = 7,
     ) -> None:
         self.repository = repository
         self.hindsight = hindsight
@@ -140,6 +146,7 @@ class QuarantineAdminService:
         self.review_stale_seconds = review_stale_seconds
         self.principal_resolver = principal_resolver
         self.capacity = capacity
+        self.expiry_warning_days = expiry_warning_days
 
     async def list_queue(
         self, limit: int, offset: int, filter_: QueueFilter | None = None
@@ -169,11 +176,37 @@ class QuarantineAdminService:
         }
         return {"record": record, "encrypted": item["encrypted"]}
 
+    async def reevaluate(
+        self, quarantine_id: str, body: dict[str, Any], actor: AdminActor
+    ) -> dict[str, Any]:
+        """Scan the decrypted item with the current rules. Nothing goes to Hindsight."""
+        item = await self._require_item(quarantine_id)
+        if item["status"] not in REVIEWABLE_STATUSES:
+            raise HttpError(
+                409, "quarantine_already_finalized", "quarantine item is not pending review"
+            )
+        self._assert_not_expired(item)
+        decrypted = self._verify_exact(item, body.get("decrypted"))
+        scan, location = await rescan(item, decrypted["payload"])
+        record = reevaluation_record(scan, str(item["sha256"]), iso_now())
+        await store_reevaluation(
+            self.repository, quarantine_id, record, record["evaluated_at"], actor=actor.label
+        )
+        log_admin_action("reevaluate", actor, quarantine_id)
+        return {
+            "reevaluated": True,
+            "quarantine_id": quarantine_id,
+            "would_pass": record["would_pass"],
+            "reevaluation": record,
+            # Matched text goes only to the reviewer who supplied the plaintext; it is not stored.
+            "scan_findings": location.findings(scan),
+        }
+
     async def approve(
         self, quarantine_id: str, body: dict[str, Any], actor: AdminActor
     ) -> dict[str, Any]:
         item = await self._require_claim_candidate(quarantine_id)
-        assert_review_snapshot(item, actor.bound_sha256(None))
+        assert_review_snapshot(item, actor.bound_sha256(None), actor.selected_updated_at)
         decrypted = self._verify_exact(item, body.get("decrypted"))
         if item["kind"] == "blocked_content":
             result = await self._classify_blocked_content(item, "false_positive", actor.label)
@@ -189,6 +222,52 @@ class QuarantineAdminService:
             )
         log_admin_action("approve", actor, quarantine_id)
         return result
+
+    async def bulk(self, action: str, body: dict[str, Any], actor: AdminActor) -> dict[str, Any]:
+        """Approve or reject a set of items; each item keeps its own checks and audit event."""
+        entries = parse_bulk_entries(body)
+        # Refuse the whole set before the first side effect when an item is not what was selected.
+        for entry in entries:
+            item = await self._require_claim_candidate(entry.quarantine_id)
+            if not entry.matches(item):
+                raise review_changed()
+            if action == "approve":
+                self._verify_exact(item, entry.body.get("decrypted"))
+        results: list[dict[str, Any]] = []
+        for entry in entries:
+            key_id = entry.body.get("key_id")
+            item_actor = replace(
+                actor,
+                confirmed_sha256=entry.expected_sha256,
+                selected_updated_at=entry.expected_updated_at,
+                decrypt_key_id=key_id if actor.step_up and isinstance(key_id, str) else None,
+            )
+            try:
+                if action == "approve":
+                    result = await self.approve(entry.quarantine_id, entry.body, item_actor)
+                else:
+                    result = await self.reject(entry.quarantine_id, item_actor)
+            except HttpError as error:
+                results.append(
+                    {
+                        "quarantine_id": entry.quarantine_id,
+                        "ok": False,
+                        "status": error.status,
+                        "error": error.code,
+                        "message": error.message,
+                    }
+                )
+            else:
+                results.append({"quarantine_id": entry.quarantine_id, "ok": True, "result": result})
+        succeeded = sum(1 for result in results if result["ok"])
+        return {
+            "bulk": True,
+            "action": action,
+            "total": len(results),
+            "succeeded": succeeded,
+            "failed": len(results) - succeeded,
+            "results": results,
+        }
 
     async def _classify_blocked_content(
         self, item: dict[str, Any], classification: str, actor: str
@@ -438,7 +517,7 @@ class QuarantineAdminService:
     ) -> dict[str, Any]:
         expected_sha256 = actor.bound_sha256(expected_sha256)
         item = await self._require_claim_candidate(quarantine_id)
-        assert_review_snapshot(item, expected_sha256)
+        assert_review_snapshot(item, expected_sha256, actor.selected_updated_at)
         if item["kind"] == "blocked_content":
             result = await self._classify_blocked_content(item, "true_positive", actor.label)
         elif item["kind"] == "recalled_memory":
@@ -650,7 +729,15 @@ class QuarantineAdminService:
         result["banks"] = banks
         if self.capacity is not None:
             result["capacity"] = await self.repository.capacity_usage(at, self.capacity)
+        result["warnings"] = await self.warnings(at)
         return result
+
+    async def warnings(self, at: str | None = None) -> dict[str, Any]:
+        """Per-principal pending limits and expiries that need attention soon."""
+        warnings: dict[str, Any] = await self.repository.warnings(
+            at or iso_now(), self.capacity, self.expiry_warning_days
+        )
+        return warnings
 
     async def bank_stats(self, bank_ids: tuple[str, ...]) -> dict[str, Any]:
         return {"banks": await self.repository.bank_stats(iso_now(), bank_ids)}

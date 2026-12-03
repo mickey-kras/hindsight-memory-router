@@ -127,6 +127,11 @@ In `auth: "token"` mode, the console asks `GET /auth/console/mode` at startup.
 When the router reports the [hardware-key console mode](../docs/security/hardware-key-console.md), the console shows a security key sign-in in place of the token form.
 The console keeps the short session token in sessionStorage only.
 Each review action asks for a PIN and a touch on the key.
+A bulk approve or a bulk reject asks one time for the full selection.
+A scan with the current rules does not ask.
+
+The console shows the time that remains in the session.
+When the session ends, the console asks for the security key again and keeps the open item and the imported decryption key.
 Host mode does not support hardware-key mode, because the router refuses injected admin tokens in this mode.
 The proxy must forward `/auth/console/` to the router.
 
@@ -147,6 +152,15 @@ The console uses `/version` and `/admin/quarantine/*` endpoints.
 | --- | --- | --- |
 | 0.2.x | main after #278, #280 and #281 (the first router release with them) | per-bank queue and stats filters, reconcile actions, provider-versioned envelope metadata |
 | 0.1.x | 0.1.x releases | internal only, never published |
+
+The console also uses these parts of the admin API:
+
+- `POST /admin/quarantine/bulk/approve` and `POST /admin/quarantine/bulk/reject`, for a selection of 1 to 50 items.
+- `POST /admin/quarantine/items/{quarantine_id}/reevaluate`, for a scan with the current rules.
+- The `reevaluation` record of each item and the `warnings` object of the statistics.
+
+A router without these parts does not support bulk approve, bulk reject, or the scan.
+Refer to [Quarantine review](../docs/operations/quarantine-review.md) for the console procedures.
 
 Decryption supports only RSA-OAEP-SHA256 key wrap.
 The console rejects envelopes with a `provider` block before any key unwrap.

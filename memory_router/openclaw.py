@@ -12,7 +12,7 @@ from .logging import log_event
 from .logging_contract import DETECTORS
 from .observability import current_request_id
 from .openclaw_contracts import validate_facade_response, validate_openclaw_response
-from .quarantine_findings import ScanLocation
+from .quarantine_findings import ScanLocation, audit_scan_findings
 from .review_capture import context_digest
 from .scan_executor import scan_facade_response, scan_request, scan_unavailable
 from .security import SafetyResult
@@ -294,6 +294,7 @@ class OpenClawFacade:
                         "content_sha256": digest,
                         "findings": findings,
                     },
+                    "scanFindings": audit_scan_findings(scan),
                 }
             )
         except Exception as exc:

@@ -13,6 +13,14 @@ from fastapi.responses import JSONResponse
 
 from .admin import AdminActor, log_admin_action
 from .auth import AuthFailureAuditor
+from .bulk_review import (
+    BULK_ACTIONS,
+    BULK_PATH_PREFIX,
+    BulkEntry,
+    bulk_digest,
+    parse_bulk_entries,
+    review_changed,
+)
 from .envelope import QUARANTINE_ID_RE, RECIPIENT_KEY_ID_RE
 from .errors import HttpError
 from .hardware_key import (
@@ -36,7 +44,10 @@ from .timestamps import iso_format, iso_now
 
 CONSOLE_PREFIX = "/auth/console/"
 ITEM_ACTIONS = frozenset({"approve", "reject", "postpone", "reconcile", "revoke"})
-STEP_UP_ACTIONS = ITEM_ACTIONS | {"cleanup", "enroll_key", "remove_key"}
+_BULK_STEP_UP_ACTIONS = {f"bulk_{action}": action for action in BULK_ACTIONS}
+STEP_UP_ACTIONS = (
+    ITEM_ACTIONS | {"cleanup", "enroll_key", "remove_key"} | set(_BULK_STEP_UP_ACTIONS)
+)
 _ITEM_ACTION_PATH = re.compile(
     r"/admin/quarantine/items/([^/]+)/(approve|reject|postpone|reconcile|revoke)"
 )
@@ -284,6 +295,42 @@ async def _item_binding(
     return StepUpBinding(action, quarantine_id, str(item["sha256"]), detail), item
 
 
+async def _bulk_binding(
+    deps: ConsoleDeps, action: str, body: dict[str, Any]
+) -> tuple[StepUpBinding, list[tuple[BulkEntry, dict[str, Any]]]]:
+    """One binding for one action on a set; every item must still be the snapshot named."""
+    entries = parse_bulk_entries(body)
+    found: list[tuple[BulkEntry, dict[str, Any]]] = []
+    for entry in entries:
+        item = await deps.repository.get(entry.quarantine_id)
+        if item is None:
+            raise HttpError(404, "quarantine_not_found", "quarantine item not found")
+        if not entry.matches(item):
+            raise review_changed()
+        found.append((entry, item))
+    binding = StepUpBinding(
+        f"bulk_{action}", sha256=bulk_digest(entries), detail={"count": len(entries)}
+    )
+    return binding, found
+
+
+async def _bulk_step_up(
+    session: ConsoleSession, action: str, body: dict[str, Any], deps: ConsoleDeps
+) -> AdminActor:
+    """Verify one assertion for the whole set before the admin service applies any item."""
+    binding, found = await _bulk_binding(deps, action, body)
+    audits: list[tuple[str, dict[str, Any]]] = []
+    for entry, item in found:
+        details: dict[str, Any] = {"bulk_sha256": binding.sha256, "bulk_count": len(found)}
+        key_id = _decrypt_key_id(entry.body, item) if action == "approve" else None
+        if key_id:
+            details["decrypt_key_id"] = key_id
+        audits.append((entry.quarantine_id, details))
+    proof: StepUpProof = parse_step_up(body.get("step_up"))
+    reference = await deps.service.verify_bulk_step_up(session, proof, binding, audits)
+    return AdminActor(credential_ref=reference, step_up=True)
+
+
 def _reconcile_detail(reconcile_action: Any, decision: Any) -> dict[str, Any]:
     return {"reconcile_action": reconcile_action, "decision": decision}
 
@@ -311,6 +358,8 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
     if action == "remove_key":
         reference = _string(body.get("credential"), "credential")
         return StepUpBinding(action, detail={"credential": reference})
+    if action in _BULK_STEP_UP_ACTIONS:
+        return (await _bulk_binding(deps, _BULK_STEP_UP_ACTIONS[action], body))[0]
     quarantine_id = _string(body.get("quarantine_id"), "quarantine_id")
     expected = _string(body.get("expected_sha256"), "expected_sha256")
     detail = (
@@ -359,6 +408,11 @@ async def _admin_step_up(
         binding = StepUpBinding("cleanup", detail=_cleanup_detail(body))
         reference = await _confirm(session, body, binding, CLEANUP_AUDIT_ID, deps)
         return AdminActor(credential_ref=reference, step_up=True)
+    if pathname.startswith(BULK_PATH_PREFIX):
+        bulk_action = pathname.removeprefix(BULK_PATH_PREFIX)
+        if bulk_action not in BULK_ACTIONS:
+            return None
+        return await _bulk_step_up(session, bulk_action, await _object_body(request, deps), deps)
     match = _ITEM_ACTION_PATH.fullmatch(pathname)
     if match is None or not deps.service.needs_step_up(match.group(2)):
         return None

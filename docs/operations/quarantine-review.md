@@ -27,11 +27,159 @@ If the evidence changes, the router returns `409 quarantine_review_changed`.
 Fetch and inspect the updated item before you try again.
 Older API clients can omit the body or hash to act on the current item without a hash precondition.
 
+### Console layout
+
+The list shows one summary line for each item: the writer, the bank, and the time of the hold.
+When you group the list, the group header shows the kind, the reason, and the writer.
+The rows do not repeat these values.
+
+The detail panel shows the data in this sequence:
+
+1. A summary line.
+2. One status line with the kind, the reason, the status, and the expiry time.
+3. The cause of the hold, with the reason and the scan findings in plain language.
+   Point to a line to see the raw reason code or finding code.
+4. **Current rules**, with the result of the last scan with the current rules.
+   The console shows this section after a scan and for a decrypted item that you can scan.
+5. The decrypted content.
+6. The item details, with the full ID and a copy button.
+7. **Technical details**. The console closes this section at first.
+   It holds the SHA-256 digest, the counters, the encrypted size, the metadata keys, and the raw JSON.
+
+For a conversation transcript, the console shows each turn as a chat message.
+It collapses each sequence of tool-only `action` turns into one line, for example **3 tool calls**.
+Select the line to see the turns.
+A sequence that contains a scan finding stays open.
+
+The console hides the standard context sentence of a coding session.
+It shows all other context text.
+Use the search field of an item to find text in its messages.
+
+After a hold, the router can block an item again.
+Then the stored creation time and the decrypted creation time are different.
+The console shows a note for this condition.
+For a difference in any other field, the console shows a warning.
+
+The statistics line shows reviewed items as **kept** and **dropped**.
+**Kept** counts items with the status `reviewed_allowed`.
+**Dropped** counts items with the status `reviewed_blocked`.
+
+The console shows plain messages for known router error codes.
+Point to a message to see the code.
+For an unknown code, the console shows the code and the router message.
+
+In the cleanup panel, **Older than** uses the local time of the browser.
+The panel shows the time zone and the equal UTC time.
+
 In [hardware-key console mode](../security/hardware-key-console.md), the review token does not work on admin routes.
 Sign in to the console with an enrolled security key.
 Each approve, reject, reconcile, and cleanup then needs a PIN entry and a touch on the key.
-A bulk action asks for one touch for each item.
+A bulk approve or a bulk reject of a set of items needs one touch for the full set.
 To recover from lost keys, turn the mode off and restart the router.
+
+### Console warnings
+
+The console shows a warning above the lists when the router reports a condition in `warnings`.
+One warning shows each writer at or above 80 percent of its pending limit.
+At the limit, the router rejects each new write that needs a review and does not keep it.
+One warning shows the number of items that expire in the warning period.
+The router deletes an expired item without a review.
+Review the items to remove the cause of a warning.
+
+### Scan again in the console
+
+Decrypt an item, then select **Scan again with current rules**.
+The console sends the decrypted object to the router for a scan.
+**Current rules** then shows the result and the time of the scan.
+The result tells you if the item passes the current rules or if the rules still hold it.
+When the rules still hold the item, the console shows the current findings.
+
+The scan releases nothing.
+The router holds the item until you approve it.
+In hardware-key console mode, the scan needs no touch.
+Refer to [Scan a held item again](#scan-a-held-item-again).
+
+### Review a set of items in the console
+
+Select the checkboxes of items in one group.
+The console then shows a bar with the actions for the selection: approve, reject, and postpone.
+Approve and reject each send one bulk request for the full selection.
+In hardware-key console mode, one PIN entry and one touch confirm the full selection.
+One bulk request has a maximum of 50 items, so the console disables approve and reject for a larger selection.
+Postpone sends one request for each item.
+
+To approve a selection, first import the decryption key in one item.
+Then select the approve button of the bar.
+The console decrypts each item in the browser and examines its SHA-256.
+The console then shows a list with one summary line for each item.
+Each line also shows the result of the last scan with the current rules.
+Examine the list, then select **Confirm**.
+
+The console sends no approval before you confirm the list.
+The list does not contain an item that the console cannot decrypt.
+The console reports each such item after the action.
+The bar does not decrypt through the review agent.
+Approve such items one at a time.
+
+## Approve or reject a set of items
+
+To act on many items with one request, use the bulk operations:
+
+- `POST /admin/quarantine/bulk/approve`
+- `POST /admin/quarantine/bulk/reject`
+
+Send a JSON object with an `items` list of 1 to 50 entries.
+Each entry has the `quarantine_id`, and the `sha256` and `updated_at` of the item from the queue as `expected_sha256` and `expected_updated_at`.
+For approval, each entry also has the complete decrypted object in `decrypted`, with no changes.
+To dismiss security events, use the bulk reject operation.
+
+The router first examines the full set.
+If an item is absent, expired, closed, or different from its entry, the router returns an error and changes nothing.
+For approval, the router also compares each decrypted object with the SHA-256 of its item before it sends data to Hindsight.
+
+Then the router applies the items one at a time.
+Each item gets the same checks and the same audit event as the single-item operation.
+The response has `total`, `succeeded`, `failed`, and one entry in `results` for each item.
+An entry with `ok: false` has the `status`, `error`, and `message` of the single-item error. The error does not change the other items.
+
+The body limit `MEMORY_ROUTER_MAX_BODY_BYTES` applies to the full request.
+If the decrypted objects of a set are larger than this limit, divide the set into smaller requests.
+The admin rate limit counts a bulk request as one request.
+Principal tokens cannot use the bulk operations.
+
+In hardware-key console mode, one PIN entry and one touch confirm the full set.
+Refer to [Hardware-key console mode](../security/hardware-key-console.md).
+
+## Scan a held item again
+
+After a scanner rule changes, an item that the old rule held can pass the current rules.
+To find such items, scan them again:
+
+1. Decrypt the item, as for approval.
+2. Send `POST /admin/quarantine/items/{quarantine_id}/reevaluate` with `{"decrypted": <object>}`.
+3. Read `would_pass` and the findings in the response.
+
+The router makes sure that the submitted object matches the stored SHA-256.
+Modified content returns `409 quarantine_hash_mismatch`.
+The router runs the scan that applies to the item kind: retain request, recall request, recalled memory, or blocked content.
+A security event has no content and returns `409 invalid_review_action`.
+
+This operation sends nothing to Hindsight and stores no content.
+It does not change the status, the digest, or `updated_at` of the item.
+Only approval releases an item.
+
+The response has two lists of findings:
+
+- `scan_findings` has the rule, the category, the matched text, and the payload position. The router does not store this list.
+- `reevaluation.findings` has only the name of the rule or detector and the category. The router stores this list on the item.
+
+The queue and the item record then show `reevaluation`.
+The record has `would_pass`, `evaluated_at`, the item `sha256`, and a `scanner_policy` digest of the scanner version.
+When the router blocks the same request again, the item gets a new digest and the router removes the record.
+
+The scan uses the review token and the review rate limit. The HTTP body limit is `MEMORY_ROUTER_MAX_BODY_BYTES`.
+`would_pass` applies to the scan only.
+An item from an unknown writer still needs a registered writer before approval.
 
 ## Blocked-content findings
 

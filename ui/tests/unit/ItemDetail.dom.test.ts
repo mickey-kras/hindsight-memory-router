@@ -17,6 +17,7 @@ vi.mock("../../src/lib/api", async (importOriginal) => ({
   rejectItem: vi.fn(),
   postponeItem: vi.fn(),
   reconcileItem: vi.fn(),
+  reevaluateItem: vi.fn(),
 }));
 vi.mock("../../src/lib/reviewAgent", () => ({ decryptWithReviewAgentKeyId: vi.fn() }));
 vi.mock("../../src/lib/quarantineCrypto", async (importOriginal) => ({
@@ -61,8 +62,12 @@ function detail(record: QuarantineItemSummary, provider?: string): QuarantineIte
   } as unknown as QuarantineItemResponse;
 }
 
-function mount(item: QuarantineItemSummary, tokens: "host" | { read: string; review: string; cleanup: string } = "host") {
-  const props = { item, tokens, onAction: vi.fn(), onClose: vi.fn(), onUnauthorized: vi.fn() };
+function mount(
+  item: QuarantineItemSummary,
+  tokens: "host" | { read: string; review: string; cleanup: string } = "host",
+  extra: { onReevaluated?: (record: QuarantineItemSummary) => void } = {},
+) {
+  const props = { item, tokens, onAction: vi.fn(), onClose: vi.fn(), onUnauthorized: vi.fn(), ...extra };
   const view = render(createElement(ItemDetail, props));
   return { ...props, view };
 }
@@ -109,6 +114,39 @@ describe("ItemDetail loading", () => {
     resolve(detail(summary("retain_request")));
     await Promise.resolve();
     expect(screen.queryByTestId("key-input")).toBeNull();
+  });
+
+  it("keeps a loaded item and its decrypted view when the session changes", async () => {
+    vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
+    const first = { read: "r", review: "rv", cleanup: "" };
+    const { view, onAction, onClose } = mount(summary("retain_request"), first);
+    await decryptLocally();
+    view.rerender(createElement(ItemDetail, {
+      item: summary("retain_request"), tokens: { ...first, review: "rv2" }, onAction, onClose, onUnauthorized: vi.fn(),
+    }));
+    await Promise.resolve();
+    expect(api.fetchItem).toHaveBeenCalledOnce();
+    expect(screen.getByTestId("payload").textContent).toContain("secret");
+    vi.mocked(api.postponeItem).mockResolvedValue({});
+    fireEvent.click(screen.getByTestId("postpone"));
+    await waitFor(() => expect(onAction).toHaveBeenCalledWith("postponed q_1"));
+    expect(vi.mocked(api.postponeItem).mock.calls[0]?.[0]).toEqual({ ...first, review: "rv2" });
+  });
+
+  it("loads again with the new session after a load that failed", async () => {
+    const session = { kind: "hardware", token: "old", expiresAt: "2099-01-01T00:00:00Z", credential: "c", postponeStepUp: false } as const;
+    vi.mocked(api.fetchItem)
+      .mockRejectedValueOnce(new api.ApiError(401, "hardware_key_session_required", "sign in"))
+      .mockResolvedValueOnce(detail(summary("retain_request")));
+    const props = { item: summary("retain_request"), onAction: vi.fn(), onClose: vi.fn(), onUnauthorized: vi.fn() };
+    const view = render(createElement(ItemDetail, { ...props, tokens: session }));
+    expect(await screen.findByText(/The console session ended/)).toBeTruthy();
+    expect(props.onUnauthorized).toHaveBeenCalledOnce();
+    const renewed = { ...session, token: "new" };
+    view.rerender(createElement(ItemDetail, { ...props, tokens: renewed }));
+    expect(await screen.findByTestId("key-input")).toBeTruthy();
+    expect(screen.queryByText(/The console session ended/)).toBeNull();
+    expect(vi.mocked(api.fetchItem).mock.calls.map((call) => call[0])).toEqual([session, renewed]);
   });
 
   it("closes", () => {
@@ -222,7 +260,8 @@ describe("ItemDetail actions", () => {
     fireEvent.click(screen.getByTestId("confirm-action"));
 
     expect(await screen.findByText("new-hash")).toBeTruthy();
-    expect(screen.getByText(/quarantine_hash_mismatch/)).toBeTruthy();
+    const message = screen.getByText("The decrypted content does not match the stored item. Decrypt the item again and retry.");
+    expect(message.getAttribute("title")).toBe("quarantine_hash_mismatch");
     expect(screen.queryByTestId("payload")).toBeNull();
     expect(screen.queryByTestId("confirm-bar")).toBeNull();
     expect(screen.getByTestId<HTMLButtonElement>("approve-open").disabled).toBe(true);
@@ -282,5 +321,63 @@ describe("ItemDetail actions", () => {
     expect(await screen.findByText("action failed")).toBeTruthy();
     fireEvent.click(screen.getByLabelText(/dismiss/i));
     expect(screen.queryByText("action failed")).toBeNull();
+  });
+});
+
+describe("ItemDetail scan with the current rules", () => {
+  const reevaluation = { would_pass: true, evaluated_at: "2026-01-02T00:00:00Z", sha256: "hash", scanner_policy: "p", findings: [] };
+
+  it("offers no scan before decryption or for a security event", async () => {
+    vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("security_event")));
+    mount(summary("security_event"));
+    await decryptLocally();
+    expect(screen.queryByTestId("reevaluate")).toBeNull();
+    expect(screen.queryByTestId("current-rules")).toBeNull();
+  });
+
+  it("sends the decrypted object, shows the result, and keeps the item open", async () => {
+    vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
+    vi.mocked(api.reevaluateItem).mockResolvedValue({
+      reevaluated: true, quarantine_id: "q_1", would_pass: true, reevaluation, scan_findings: [],
+    });
+    const onReevaluated = vi.fn();
+    const { onAction } = mount(summary("retain_request"), "host", { onReevaluated });
+    expect(screen.queryByTestId("reevaluate")).toBeNull();
+    await decryptLocally();
+    fireEvent.click(screen.getByTestId("reevaluate"));
+    expect((await screen.findByTestId("reevaluation-result")).textContent).toContain("This item passes the current rules.");
+    expect(api.reevaluateItem).toHaveBeenCalledWith("host", "q_1", PLAINTEXT);
+    expect(onReevaluated).toHaveBeenCalledWith({ ...summary("retain_request"), reevaluation });
+    expect(onAction).not.toHaveBeenCalled();
+    expect(screen.getByTestId("payload").textContent).toContain("secret");
+    expect(screen.getByTestId<HTMLButtonElement>("approve-open").disabled).toBe(false);
+  });
+
+  it("shows the findings of an item that is still held", async () => {
+    vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
+    vi.mocked(api.reevaluateItem).mockResolvedValue({
+      reevaluated: true,
+      quarantine_id: "q_1",
+      would_pass: false,
+      reevaluation: { ...reevaluation, would_pass: false, findings: [{ matched: "sk-1", reason: "secret_like" }] },
+      scan_findings: [{ rule: "sk-1", category: "secret_like", excerpts: ["secret"] }],
+    });
+    mount(summary("retain_request"));
+    await decryptLocally();
+    fireEvent.click(screen.getByTestId("reevaluate"));
+    expect((await screen.findByTestId("reevaluation-result")).textContent).toContain("The current rules still hold this item.");
+    expect(screen.getByTestId("reevaluation-findings").textContent).toContain("Looks like a secret or a credential");
+  });
+
+  it("reports a failed scan and an ended session", async () => {
+    vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
+    vi.mocked(api.reevaluateItem).mockRejectedValue(new api.ApiError(401, "unauthorized", "expired"));
+    const { onUnauthorized } = mount(summary("retain_request"));
+    await decryptLocally();
+    fireEvent.click(screen.getByTestId("reevaluate"));
+    expect(await screen.findByText("unauthorized: expired")).toBeTruthy();
+    expect(onUnauthorized).toHaveBeenCalledOnce();
+    expect(screen.getByTestId<HTMLButtonElement>("reevaluate").disabled).toBe(false);
+    expect(screen.queryByTestId("reevaluation-result")).toBeNull();
   });
 });

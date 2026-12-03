@@ -1,5 +1,6 @@
-import type { DecryptedQuarantineObject, QuarantineItemSummary, QuarantineScanFinding } from "./types";
+import type { DecryptedQuarantineObject, QuarantineItemSummary, QuarantineKind, QuarantineScanFinding } from "./types";
 import { formatBytes } from "./format";
+import { actionLabel } from "./reviewText";
 
 // Pure helpers that turn a decrypted object into reviewer-facing parts.
 // Everything returned is plain text; the view renders it as text nodes only.
@@ -70,31 +71,78 @@ export function metadataMismatches(decrypted: DecryptedQuarantineObject, record:
   });
 }
 
-function retainSummary(body: JsonObject): Field[] {
-  const items = Array.isArray(body.items) ? body.items.filter(isObject) : [];
-  const contents = items.map((item) => text(item.content) ?? "");
-  const tags = unique([...strings(body.document_tags), ...items.flatMap((item) => strings(item.tags))]);
-  const metadataKeys = unique(items.flatMap((item) => (isObject(item.metadata) ? Object.keys(item.metadata) : [])));
-  const documents = unique(items.map((item) => text(item.document_id)).filter((id): id is string => id !== null));
-  const size = contents.reduce((total, content) => total + new TextEncoder().encode(content).length, 0);
+// True when created_at is the only difference. The router writes a new
+// created_at when it blocks a held item again, so this difference is expected.
+export function onlyCreatedAtDiffers(mismatches: readonly Field[]): boolean {
+  return mismatches.length > 0 && mismatches.every((entry) => entry.label === "created_at");
+}
+
+// Default context of conversation captures. It is the same on every item, so the view leaves it out.
+const STANDARD_CONTEXT =
+  "conversation between the user and you (the coding agent): user turns are the user's words and decisions, assistant turns are yours.";
+
+// The context without the standard sentence. Text after that sentence stays visible.
+export function contextText(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  return value.startsWith(STANDARD_CONTEXT) ? value.slice(STANDARD_CONTEXT.length).trim() : value;
+}
+
+const retainItems = (body: JsonObject): JsonObject[] => (Array.isArray(body.items) ? body.items.filter(isObject) : []);
+
+function itemFields(item: JsonObject): Field[] {
   return present([
-    field("Document ID", documents.join(", ")),
-    field("Async", body.async),
-    field("Tags", tags.join(", ")),
-    field("Metadata keys", metadataKeys.join(", ")),
-    field("Items", items.length),
-    field("Total size", formatBytes(size)),
+    field("Context", contextText(item.context)),
+    field("Timestamp", item.timestamp),
+    field("Document ID", item.document_id),
+    field("Update mode", item.update_mode),
+    field("Tags", strings(item.tags).join(", ")),
   ]);
 }
 
+const sameField = (a: Field, b: Field): boolean => a.label === b.label && a.value === b.value;
+
+// Per-item fields with the same value on every item: the summary shows them one time.
+function sharedItemFields(items: readonly JsonObject[]): Field[] {
+  const [first, ...rest] = items.map(itemFields);
+  if (first === undefined) return [];
+  return first.filter((entry) => rest.every((fields) => fields.some((other) => sameField(entry, other))));
+}
+
+function retainSummary(body: JsonObject): Field[] {
+  const items = retainItems(body);
+  const contents = items.map((item) => text(item.content) ?? "");
+  const size = contents.reduce((total, content) => total + new TextEncoder().encode(content).length, 0);
+  return [
+    ...present([field("Async", body.async), field("Document tags", strings(body.document_tags).join(", "))]),
+    ...sharedItemFields(items),
+    ...present([field("Items", items.length), field("Total size", formatBytes(size))]),
+  ];
+}
+
+// The payload action of each kind that only repeats the kind.
+const KIND_ACTION: Partial<Record<QuarantineKind, string>> = {
+  retain_request: "retain",
+  recall_request: "recall",
+  recalled_memory: "recalled_memory",
+};
+
+type RecordContext = Pick<QuarantineItemSummary, "kind" | "reason">;
+
+// The action, unless it repeats the kind or the reason that the status line already shows.
+function actionField(action: unknown, record: RecordContext | undefined): Field | null {
+  if (typeof action !== "string") return null;
+  if (record && (action === record.reason || action === KIND_ACTION[record.kind])) return null;
+  return field("Action", actionLabel(action));
+}
+
 // Request fields worth a glance, without the content itself.
-export function requestSummary(payload: unknown): Field[] {
+export function requestSummary(payload: unknown, record?: RecordContext): Field[] {
   if (!isObject(payload)) return [];
   const body = isObject(payload.body) ? payload.body : null;
   const context = isObject(payload.context) ? payload.context : null;
   const result = isObject(payload.result) ? payload.result : null;
   const fields = present([
-    field("Action", payload.action),
+    actionField(payload.action, record),
     field("Target bank", payload.target_bank ?? payload.bank_id),
     field("Identity mode", payload.identity_mode),
     field("Memory ID", result?.id),
@@ -116,6 +164,13 @@ function metadataFields(payload: JsonObject): Field[] {
       .filter(([key]) => !METADATA_SKIPPED_KEYS.has(key))
       .map(([key, value]) => field(key, value)),
   );
+}
+
+// Fields that rarely matter in a review; the view keeps them in a collapsed section.
+export function technicalFields(payload: unknown): Field[] {
+  if (!isObject(payload) || !isObject(payload.body)) return [];
+  const keys = retainItems(payload.body).flatMap((item) => (isObject(item.metadata) ? Object.keys(item.metadata) : []));
+  return present([field("Metadata keys", unique(keys).join(", "))]);
 }
 
 // Text blocks show their text. Other blocks (tool_use, tool_result, ...) show as JSON so no content is hidden.
@@ -151,6 +206,30 @@ export function parseTranscript(value: string): TranscriptLine[] | null {
   return parsed;
 }
 
+export type TranscriptGroup =
+  | { readonly kind: "turn"; readonly line: TranscriptLine }
+  | { readonly kind: "tools"; readonly lines: readonly TranscriptLine[] };
+
+// Puts each run of consecutive "action" turns (tool calls) into one group.
+export function groupTranscript(lines: readonly TranscriptLine[]): TranscriptGroup[] {
+  const groups: TranscriptGroup[] = [];
+  let run: TranscriptLine[] = [];
+  const flush = () => {
+    if (run.length > 0) groups.push({ kind: "tools", lines: run });
+    run = [];
+  };
+  for (const line of lines) {
+    if (line.role === "action") {
+      run.push(line);
+    } else {
+      flush();
+      groups.push({ kind: "turn", line });
+    }
+  }
+  flush();
+  return groups;
+}
+
 function card(path: string, title: string, value: string, fields: Field[]): ContentCard {
   return { path, title, text: value, transcript: parseTranscript(value), fields };
 }
@@ -161,19 +240,12 @@ export function contentCards(payload: unknown): ContentCard[] {
   const body = isObject(payload.body) ? payload.body : null;
   const cards: ContentCard[] = [];
   const items = body && Array.isArray(body.items) ? body.items : [];
+  // The request summary shows the fields that all items share; a card shows only what differs.
+  const shared = body ? sharedItemFields(retainItems(body)) : [];
   items.forEach((item, index) => {
     if (!isObject(item) || typeof item.content !== "string") return;
-    const metadata = isObject(item.metadata) ? Object.keys(item.metadata).join(", ") : null;
-    cards.push(
-      card(`/body/items/${index}/content`, `Item ${index + 1}`, item.content, present([
-        field("Context", item.context),
-        field("Timestamp", item.timestamp),
-        field("Document ID", item.document_id),
-        field("Update mode", item.update_mode),
-        field("Tags", strings(item.tags).join(", ")),
-        field("Metadata keys", metadata),
-      ])),
-    );
+    const own = itemFields(item).filter((entry) => !shared.some((other) => sameField(entry, other)));
+    cards.push(card(`/body/items/${index}/content`, `Item ${index + 1}`, item.content, own));
   });
   const bodyQuery = text(body?.query);
   const query = bodyQuery ?? text(payload.query);
@@ -183,7 +255,7 @@ export function contentCards(payload: unknown): ContentCard[] {
     cards.push(
       card("/result/text", "Recalled memory", result.text, present([
         field("Timestamp", result.timestamp),
-        field("Context", result.context),
+        field("Context", contextText(result.context)),
       ])),
     );
   }
@@ -205,6 +277,12 @@ export function findingNeedles(findings: readonly QuarantineScanFinding[], path:
     .flatMap((finding) =>
       finding.excerpts.map((excerpt) => ({ text: excerpt, title: `${finding.rule} (${finding.category})`, kind: "finding" as const })),
     );
+}
+
+// Titles of the content cards a finding points at. Empty for a finding without a path.
+export function findingLocation(finding: QuarantineScanFinding, cards: readonly ContentCard[]): string[] {
+  if (finding.path === undefined) return [];
+  return cards.filter((entry) => appliesTo(finding, entry.path)).map((entry) => entry.title);
 }
 
 // Excerpts not found literally in any card: the scanner matched them after normalization.

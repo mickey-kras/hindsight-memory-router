@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 import logging
 import secrets
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -204,6 +204,18 @@ class HardwareKeyService:
         audit_details: Mapping[str, Any] | None = None,
     ) -> str:
         """Consume the single-use challenge, check its binding, and verify the assertion."""
+        return await self.verify_bulk_step_up(
+            session, proof, binding, [(audit_target, audit_details or {})]
+        )
+
+    async def verify_bulk_step_up(
+        self,
+        session: ConsoleSession,
+        proof: StepUpProof,
+        binding: StepUpBinding,
+        audits: Sequence[tuple[str, Mapping[str, Any]]],
+    ) -> str:
+        """One assertion for one binding; every audit target gets its own confirmation event."""
         stored = await self.store.consume_challenge(
             proof.challenge_id, PURPOSE_STEP_UP, session.session_ref
         )
@@ -215,17 +227,19 @@ class HardwareKeyService:
                 "the security key confirmation was made for another action, item, or digest",
             )
         reference = await self._verify_assertion(stored.challenge, proof.credential)
-        details: dict[str, Any] = {"action": binding.action, "credential": reference}
-        details.update(audit_details or {})
-        await self.store.audit(
-            iso_now(),
-            AuditRecord(
-                audit_target,
-                STEP_UP_EVENT,
-                details,
-                f"hardware_key:{reference}",
-            ),
-        )
+        at = iso_now()
+        for audit_target, audit_details in audits:
+            details: dict[str, Any] = {"action": binding.action, "credential": reference}
+            details.update(audit_details)
+            await self.store.audit(
+                at,
+                AuditRecord(
+                    audit_target,
+                    STEP_UP_EVENT,
+                    details,
+                    f"hardware_key:{reference}",
+                ),
+            )
         return reference
 
     async def _verify_assertion(self, challenge: str, credential: dict[str, Any]) -> str:

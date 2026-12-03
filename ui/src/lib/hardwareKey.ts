@@ -4,6 +4,7 @@
 
 import type { AdminSession } from "./api";
 import { ApiError, sendJson } from "./http";
+import type { BulkItemSnapshot } from "./types";
 
 const CONSOLE = "/auth/console";
 const SESSION_TOKEN_RE = /^mrhk_[0-9a-f]{32}\.[A-Za-z0-9_-]{43}$/;
@@ -43,6 +44,8 @@ export type StepUpRequest =
       readonly reconcile_action: string;
       readonly decision?: string;
     }
+  // One confirmation for one action on a fixed set of item versions.
+  | { readonly action: "bulk_approve" | "bulk_reject"; readonly items: readonly BulkItemSnapshot[] }
   | { readonly action: "cleanup"; readonly cleanup: Record<string, unknown> }
   | { readonly action: "enroll_key"; readonly credential_id: string }
   | { readonly action: "remove_key"; readonly credential: string };

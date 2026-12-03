@@ -7,7 +7,6 @@ import {
   ConfirmBar,
   DecryptControls,
   ItemDetail,
-  ItemMetadata,
 } from "../../src/components/ItemDetail";
 import { DecryptedView } from "../../src/components/DecryptedView";
 import type {
@@ -67,9 +66,26 @@ describe("completed checkpoint controls", () => {
     const html = render("security_event", {
       status: "pending", reason: "denied_endpoint", audit_summary: "POST /v1/default/banks/{bank}/unknown",
     });
-    expect(html).toContain('data-testid="audit-summary"');
-    expect(html).toContain("POST /v1/default/banks/{bank}/unknown");
+    expect(html).toMatch(/data-testid="item-summary"[^>]*>Security event · POST \/v1\/default\/banks\/\{bank\}\/unknown · held /);
     expect(html).not.toContain('data-testid="approve-open"');
+    expect(html).not.toContain("Decrypt the item to see what the scan found.");
+  });
+
+  it("orders the panel: summary, status line, why it was held, details, technical details", () => {
+    const html = render("retain_request", { status: "pending", writer_id: "claude-code", bank_id: "cloud", expires_at: "2999-01-01T00:00:00Z" });
+    const order = ["item-summary", "status-line", "why-held", "item-details", "technical-details", "kind-explanation", "approve-open"]
+      .map((id) => html.indexOf(`data-testid="${id}"`));
+    expect(order.every((position) => position >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(html).toMatch(/data-testid="item-summary"[^>]*>claude-code write · cloud · held /);
+    // One status line in place of three badges; the raw codes stay in tooltips.
+    expect(html).toMatch(/title="retain_request"[^>]*>Held write</);
+    expect(html).toMatch(/title="suspicious_content"[^>]*>suspicious content</);
+    expect(html).toMatch(/title="pending"[^>]*>pending</);
+    expect(html).toContain(">expires in ");
+    expect(html).not.toContain("Blocked writes");
+    expect(html).toContain("The security scan flagged the content of this write.");
+    expect(html).toContain("Decrypt the item to see what the scan found.");
   });
 });
 
@@ -144,7 +160,7 @@ describe("ItemDetail subcomponents", () => {
     expect(review).toContain("Joined text under review");
     const plain = html(DecryptedView, { record: { ...record, kind: "retain_request" }, decrypted });
     expect(plain).not.toContain('data-testid="ordered-payload"');
-    expect(plain).toContain("q_1");
+    expect(plain).toContain("Joined text under review");
   });
 
   const controls = {
@@ -184,26 +200,5 @@ describe("ItemDetail subcomponents", () => {
   it("requires a full-length agent credential", () => {
     const out = html(DecryptControls, { ...controls, detail: localDetail, needsAgent: true, useAgent: true, agentCredential: "short" });
     expect(out).toMatch(/disabled=""[^>]*data-testid="decrypt-agent"/);
-  });
-
-  it("lists optional metadata only when present", () => {
-    const item: QuarantineItemSummary = {
-      quarantine_id: "q_meta", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
-      kind: "recalled_memory", reason: "suspicious_content", sha256: "h", status: "pending",
-      postpone_count: 1, requarantine_count: 2,
-    };
-    const bare = html(ItemMetadata, { record: item, onClose: noop });
-    expect(bare).toContain(">none<");
-    expect(bare).not.toContain("Encrypted size");
-    const full: QuarantineItemSummary = {
-      ...item, writer_id: "w1", source: "openclaw", source_bank: "b1", source_memory_id: "m1",
-      encrypted_bytes: 2048, expires_at: "2026-02-01T00:00:00Z",
-    };
-    const out = html(ItemMetadata, { record: full, onClose: noop });
-    for (const label of ["Writer", "Source", "Source bank", "Source memory", "Encrypted size"]) {
-      expect(out).toContain(`>${label}<`);
-    }
-    expect(out).toContain(">Expires <");
-    expect(out).toContain('dateTime="2026-02-01T00:00:00Z"');
   });
 });

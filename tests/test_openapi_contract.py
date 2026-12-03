@@ -29,12 +29,15 @@ EXPECTED_ROUTES = {
     "/admin/quarantine/queue": {"get"},
     "/admin/quarantine/stats": {"get"},
     "/admin/quarantine/cleanup": {"post"},
+    "/admin/quarantine/bulk/approve": {"post"},
+    "/admin/quarantine/bulk/reject": {"post"},
     "/admin/quarantine/items/{quarantine_id}": {"get"},
     "/admin/quarantine/items/{quarantine_id}/revoke": {"post"},
     "/admin/quarantine/items/{quarantine_id}/approve": {"post"},
     "/admin/quarantine/items/{quarantine_id}/reject": {"post"},
     "/admin/quarantine/items/{quarantine_id}/postpone": {"post"},
     "/admin/quarantine/items/{quarantine_id}/reconcile": {"post"},
+    "/admin/quarantine/items/{quarantine_id}/reevaluate": {"post"},
 }
 
 
@@ -154,12 +157,15 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
         "/admin/quarantine/queue": 'pathname == "/admin/quarantine/queue"',
         "/admin/quarantine/stats": 'pathname == "/admin/quarantine/stats"',
         "/admin/quarantine/cleanup": 'pathname == "/admin/quarantine/cleanup"',
-        "/admin/quarantine/items/{quarantine_id}": r"/admin/quarantine/items/([^/]+)(?:/(approve|reject|postpone|reconcile|revoke))?",
+        "/admin/quarantine/bulk/approve": '"/admin/quarantine/bulk/approve",',
+        "/admin/quarantine/bulk/reject": '"/admin/quarantine/bulk/reject",',
+        "/admin/quarantine/items/{quarantine_id}": r"/admin/quarantine/items/([^/]+)(?:/(approve|reject|postpone|reconcile|revoke|reevaluate))?",
         "/admin/quarantine/items/{quarantine_id}/revoke": '"revoke": _revoke_item_response',
         "/admin/quarantine/items/{quarantine_id}/approve": '"approve": _approve_item_response',
         "/admin/quarantine/items/{quarantine_id}/reject": '"reject": _reject_item_response',
         "/admin/quarantine/items/{quarantine_id}/postpone": '"postpone": _postpone_item_response',
         "/admin/quarantine/items/{quarantine_id}/reconcile": '"reconcile": _reconcile_item_response',
+        "/admin/quarantine/items/{quarantine_id}/reevaluate": '"reevaluate": _reevaluate_item_response',
     }
     assert set(markers) == set(EXPECTED_ROUTES)
     for path, marker in markers.items():

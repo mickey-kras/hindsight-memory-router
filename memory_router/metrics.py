@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Mapping
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 
@@ -11,6 +12,8 @@ ADMISSION_CAPACITY_REJECTIONS_TOTAL = "memory_router_quarantine_admission_capaci
 RECALL_DEGRADED_BANKS_TOTAL = "memory_router_recall_degraded_banks_total"
 SWEEPER_FAILURES_TOTAL = "memory_router_sweeper_failures_total"
 REVIEW_SIDE_EFFECT_STARTED_ITEMS = "memory_router_review_side_effect_started_items"
+PRINCIPALS_NEAR_PENDING_CAP = "memory_router_quarantine_principals_near_pending_cap"
+ITEMS_EXPIRING_SOON = "memory_router_quarantine_items_expiring_soon"
 
 _DEFINITIONS = (
     (AUTH_FAILURES_TOTAL, "counter", "Authentication failures by route class."),
@@ -35,6 +38,16 @@ _DEFINITIONS = (
         REVIEW_SIDE_EFFECT_STARTED_ITEMS,
         "gauge",
         "Quarantine items waiting for review side-effect reconciliation.",
+    ),
+    (
+        PRINCIPALS_NEAR_PENDING_CAP,
+        "gauge",
+        "Principals at or above 80 percent of their pending quarantine limit by capacity bucket.",
+    ),
+    (
+        ITEMS_EXPIRING_SOON,
+        "gauge",
+        "Pending quarantine items that expire in the warning period by capacity bucket.",
     ),
 )
 
@@ -69,6 +82,15 @@ def record_sweeper_failure() -> None:
 def set_review_side_effect_started(count: int) -> None:
     with _lock:
         _values[(REVIEW_SIDE_EFFECT_STARTED_ITEMS, ())] = count
+
+
+def set_quarantine_warnings(near_cap: Mapping[str, int], expiring: Mapping[str, int]) -> None:
+    """Counts by capacity bucket only: a writer label would have unbounded cardinality."""
+    with _lock:
+        for bucket, count in near_cap.items():
+            _values[(PRINCIPALS_NEAR_PENDING_CAP, (("bucket", bucket),))] = count
+        for bucket, count in expiring.items():
+            _values[(ITEMS_EXPIRING_SOON, (("bucket", bucket),))] = count
 
 
 def render() -> str:

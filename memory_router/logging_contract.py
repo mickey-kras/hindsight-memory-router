@@ -304,6 +304,7 @@ ADMIN_ACTIONS = frozenset(
         "reject",
         "postpone",
         "reconcile",
+        "reevaluate",
         "cleanup",
         "revoke",
         "enroll_key",

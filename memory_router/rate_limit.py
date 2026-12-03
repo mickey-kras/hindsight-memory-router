@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, Protocol
 from .errors import HttpError
 from .lifecycle import finish_before_cancelling
 from .logging import log_event
+from .observability import current_request_id
 
 if TYPE_CHECKING:
     from .db import Tx
@@ -715,3 +716,24 @@ class PostgresConcurrencyLimiter:
                 "DELETE FROM principal_concurrency_leases WHERE bucket=? AND lease_id=?",
                 (bucket, lease_id),
             )
+
+
+def rate_storage_unavailable(log: logging.Logger, scope: str, error: Exception) -> HttpError:
+    code = f"{scope}_rate_unavailable"
+    log_event(
+        log,
+        "error",
+        code,
+        request_id=current_request_id(),
+        operation="authenticate" if scope == "auth" else "authorize",
+        error_kind="storage",
+        error=error,
+        http_status=503,
+        outcome="degraded",
+    )
+    return HttpError(
+        503,
+        code,
+        f"{scope} rate control is temporarily unavailable",
+        headers={"retry-after": "1"},
+    )

@@ -35,6 +35,8 @@ import { Banner } from "./components/Banner";
 import { BulkBar } from "./components/BulkBar";
 import { HardwareLogin } from "./components/HardwareLogin";
 import { SecurityKeysPanel } from "./components/SecurityKeysPanel";
+import { SessionBar } from "./components/SessionBar";
+import { bulkFailureText, describeError, warningTexts, type BulkFailure } from "./lib/reviewText";
 
 const QUEUE_PAGE_SIZE = 100;
 const EMPTY_TEXT: Record<CapacityBucket, string> = {
@@ -43,7 +45,6 @@ const EMPTY_TEXT: Record<CapacityBucket, string> = {
   security: "No security events to review.",
 };
 const HOST_UNAUTHORIZED = "401 unauthorized - sign in through the host, then refresh";
-const HARDWARE_SESSION_ENDED = "The console session ended. Sign in again with your security key.";
 
 function initialSession(config: ResolvedUiConfig | null): AdminSession | null {
   if (config === null) return null;
@@ -61,13 +62,12 @@ function isManagedSession(session: AdminSession): boolean {
 }
 
 function errorMessage(err: unknown, fallback: string): string {
-  return err instanceof ApiError ? `${err.code}: ${err.message}` : fallback;
+  return describeError(err, fallback).text;
 }
 
 function refreshErrorMessage(err: unknown, session: AdminSession): string {
-  if (isUnauthorized(err)) {
+  if (isUnauthorized(err) && !isHardwareSession(session)) {
     if (session === "host") return HOST_UNAUTHORIZED;
-    if (isHardwareSession(session)) return HARDWARE_SESSION_ENDED;
     return "401 unauthorized - check the read token and its scope";
   }
   return errorMessage(err, "refresh failed");
@@ -80,7 +80,7 @@ function isStaleHostResult(session: AdminSession, epoch: number, current: number
 
 function footerText(session: AdminSession): string {
   if (session === "host") return "Authentication is managed by the host.";
-  if (isHardwareSession(session)) return "Security key session in sessionStorage only; each action asks for a touch.";
+  if (isHardwareSession(session)) return "Security key session in sessionStorage only; each action asks for a touch. The decryption key stays in memory until you sign out, replace it, or close the tab.";
   return "Tokens in sessionStorage only.";
 }
 
@@ -111,7 +111,8 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [consoleMode, setConsoleMode] = useState<ConsoleMode | null>(null);
-  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  // The router ended the hardware-key session; the console asks for the key again in place.
+  const [sessionEnded, setSessionEnded] = useState(false);
   const [showKeys, setShowKeys] = useState(false);
   const hostSessionEpoch = useRef(0);
   // Bumped on each tab change so responses for the previous tab are ignored.
@@ -149,9 +150,18 @@ export default function App() {
 
   const expireHostSession = useCallback(() => {
     hostSessionEpoch.current += 1;
-    setShowKeys(false);
     setLoading(false);
     setLoadingMore(false);
+    if (isHardwareSession(tokens)) {
+      // The router ended the console session. Only the session is gone: the page
+      // state stays in memory, with the selected item, the decrypted view, and
+      // the non-extractable decryption key. Sign out, Replace key, or a closed
+      // tab clears the key.
+      clearHardwareSession();
+      setSessionEnded(true);
+      return;
+    }
+    setShowKeys(false);
     setSelected(null);
     setBulkSelected(new Set());
     setLocalKey(null);
@@ -161,14 +171,6 @@ export default function App() {
     setTotal(0);
     setCounts({});
     setNotice(null);
-    if (isHardwareSession(tokens)) {
-      // The router ended the console session: go back to the security key sign-in.
-      clearHardwareSession();
-      setLoginNotice(HARDWARE_SESSION_ENDED);
-      setTokens(null);
-      setError(null);
-      return;
-    }
     setError(HOST_UNAUTHORIZED);
   }, [tokens]);
 
@@ -200,7 +202,8 @@ export default function App() {
     } catch (err) {
       if (stale()) return;
       if (sessionExpired(tokens, err)) expireHostSession();
-      setError(refreshErrorMessage(err, tokens));
+      // An ended hardware-key session shows its own sign-in prompt.
+      if (!(isHardwareSession(tokens) && sessionExpired(tokens, err))) setError(refreshErrorMessage(err, tokens));
     } finally {
       if (!stale()) setLoading(false);
     }
@@ -245,8 +248,10 @@ export default function App() {
   };
 
   const signedIn = (session: HardwareSession) => {
+    // A new sign-in before the old session ended leaves no second session open.
+    if (isHardwareSession(tokens) && !sessionEnded) signOut(tokens).catch(() => undefined);
     saveHardwareSession(session);
-    setLoginNotice(null);
+    setSessionEnded(false);
     setError(null);
     setTokens(session);
   };
@@ -259,6 +264,7 @@ export default function App() {
       clearTokens();
     }
     setTokens(null);
+    setSessionEnded(false);
     setShowKeys(false);
     setSelected(null);
     setBulkSelected(new Set());
@@ -296,13 +302,14 @@ export default function App() {
     startRefresh();
   };
 
-  const onBulkDone = (message: string, failed: readonly string[]) => {
+  const onBulkDone = (message: string, failed: readonly BulkFailure[]) => {
     onAction(message);
-    if (failed.length > 0) setError(`failed for ${failed.length}: ${failed.join(", ")}`);
+    if (failed.length > 0) setError(bulkFailureText(failed));
   };
 
   const canReview = tokens !== null && hasScope(tokens, "review");
   const bulkItems = items.filter((item) => bulkSelected.has(item.quarantine_id));
+  const warnings = stats?.warnings ? warningTexts(stats.warnings) : [];
 
   if (!host.config) {
     return (
@@ -314,7 +321,7 @@ export default function App() {
 
   if (consoleMode?.hardwareKeyMode && !isHardwareSession(tokens)) {
     return (
-      <HardwareLogin mode={consoleMode} embed={host.config.chrome.embed} notice={loginNotice} onSignedIn={signedIn} />
+      <HardwareLogin mode={consoleMode} embed={host.config.chrome.embed} onSignedIn={signedIn} />
     );
   }
 
@@ -375,8 +382,20 @@ export default function App() {
         </header>
       )}
 
+      {isHardwareSession(tokens) && (
+        <SessionBar session={tokens} ended={sessionEnded} onEnded={expireHostSession} onSignedIn={signedIn} />
+      )}
+
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}
       {notice && <Banner kind="ok" text={notice} onDismiss={() => setNotice(null)} />}
+
+      {warnings.length > 0 && (
+        <div data-testid="queue-warnings" className="flex flex-col gap-2">
+          {warnings.map((text) => (
+            <Banner key={text} kind="warn" text={text} />
+          ))}
+        </div>
+      )}
 
       {stats && <StatsBar stats={stats} counts={counts} active={bucket} onSelectBucket={selectBucket} />}
 
@@ -401,6 +420,7 @@ export default function App() {
         <BulkBar
           items={bulkItems}
           tokens={tokens}
+          localKey={localKey}
           onDone={onBulkDone}
           onClear={() => setBulkSelected(new Set())}
           onUnauthorized={expireHostSession}
@@ -439,6 +459,11 @@ export default function App() {
               localKey={localKey}
               onKeyImported={setLocalKey}
               onAddReviewToken={(value) => addToken("review", value)}
+              onReevaluated={(record) =>
+                setItems((current) =>
+                  current.map((entry) => (entry.quarantine_id === record.quarantine_id ? { ...entry, reevaluation: record.reevaluation } : entry)),
+                )
+              }
             />
           </div>
         )}

@@ -66,6 +66,7 @@ The next major release removes both credentials.
 With `MEMORY_ROUTER_METRICS_ENABLED=true`, `GET /metrics` returns router counters in Prometheus text format.
 Counters include authentication failures, HTTP 429, and quarantine 507 rejections by route class.
 They also include failed or degraded recall bank calls and sweeper failures.
+Gauges show the number of principals near their pending limit and the number of pending items that expire soon.
 The response includes a `review_side_effect_started` gauge refreshed at scrape time.
 
 The endpoint must have admin read scope: a read, review, or legacy token.
