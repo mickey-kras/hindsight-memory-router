@@ -1145,9 +1145,11 @@ def test_split_base64_field_limit_fails_closed_before_consuming_more(monkeypatch
     assert consumed == security_base64.MAX_SPLIT_BASE64_FIELDS + 1
 
 
-def test_split_base64_field_limit_counts_one_reassembly_chain() -> None:
+def test_split_base64_field_limit_counts_one_reassembly_chain(monkeypatch) -> None:
     # Prose fragments such as "Projectnote7" start no viable chain, so they must not
     # add up to the field limit across a long response.
+    # This test is about the field limit. A loaded runner must not reach the time limit first.
+    monkeypatch.setattr(security_module, "MAX_CORE_SCAN_SECONDS", 30.0)
     notes = [f"Project note {index}" for index in range(400)]
     assert scan_facade_result({"notes": notes}).safe
     assert scan_retain_body({"items": [{"content": "ordinary", "tags": notes}]}).safe
