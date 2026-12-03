@@ -214,6 +214,8 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
   };
 
   const approvable = APPROVABLE_KINDS.has(first.kind);
+  // The router can scan each kind again, but a security event holds no content.
+  const scannable = first.kind !== "security_event";
   const counts = { approve: current?.opened.length ?? 0, reject: reviewable.length, postpone: reviewable.length };
   // The review agent decrypts when no key is imported; it needs its credential.
   const canOpen = localKey !== null || agentCredential.length >= MIN_AGENT_CREDENTIAL;
@@ -258,7 +260,7 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
           >
             Postpone
           </button>
-          {approvable && (
+          {scannable && (
             <button
               type="button"
               disabled={busy || !canOpen}
@@ -271,7 +273,7 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
               Scan again
             </button>
           )}
-          {approvable && (
+          {scannable && (
             <input
               type="password"
               value={agentCredential}
@@ -285,7 +287,7 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
           )}
           <span data-testid="bulk-hint" className="text-xs text-zinc-400">
             {overLimit && `One request takes at most ${MAX_BULK_ITEMS} items. `}
-            {approvable && !localKey && "To approve or scan a set, import the decryption key in an item or give the review agent credential. "}
+            {scannable && !localKey && (approvable ? "To approve or scan a set," : "To scan a set,") + " import the decryption key in an item or give the review agent credential. "}
             {approvable && canOpen && "Approval decrypts each item and shows the list before it sends anything. "}
             {hardware && "One security key touch confirms the full set."}
           </span>

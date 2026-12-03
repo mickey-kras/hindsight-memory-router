@@ -486,6 +486,14 @@ describe("BulkBar", () => {
     expect(crypto.decryptEnvelope).not.toHaveBeenCalled();
   });
 
+  it("offers a scan, and no approval, for a set of blocked recall requests", () => {
+    const recalls = [item("q_r1", { kind: "recall_request", reason: "suspicious_query" })];
+    render(createElement(BulkBar, { items: recalls, tokens: TOKENS, localKey: KEY, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    expect(screen.queryByTestId("bulk-approve")).toBeNull();
+    expect(screen.getByTestId<HTMLButtonElement>("bulk-scan").disabled).toBe(false);
+    expect(screen.getByTestId("bulk-agent-credential")).toBeTruthy();
+  });
+
   it("scans the selection again and reports the result", async () => {
     const result = (id: string, would_pass: boolean) => ({
       reevaluated: true as const,
