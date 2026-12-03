@@ -6,13 +6,13 @@ from collections import Counter
 from typing import Any, Literal, get_args, get_origin
 
 from . import blocked_content_review as blocked_review
-from .audit_summary import normalized_method, normalized_route
+from .audit_summary import denied_endpoint_group, normalized_method, normalized_route
 from .blocked_exceptions import (
     ordered_content_digest,
     scanner_policy_digest,
 )
 from .canonical import sha256_hex
-from .dedupe import replacement_document_id, request_dedupe_key, security_event_dedupe_key
+from .dedupe import replacement_document_id, request_dedupe_key
 from .errors import QUARANTINE_ERRORS, HttpError
 from .hindsight import HindsightGateway, HindsightGatewayError, recall_score_certification
 from .limits import HindsightLimits
@@ -32,6 +32,7 @@ from .repository import (
     MemoryReviewState,
     QuarantineRepository,
 )
+from .request_client import current_client
 from .review_capture import audit_digest as _audit_digest
 from .review_capture import contains_credentials, joined_response_text
 from .review_capture import recalled_audit_digest as _recalled_audit_digest
@@ -467,7 +468,7 @@ class RouterPolicy:
         writer_id: str | None = None,
         bank_id: str | None = None,
     ) -> dict[str, str]:
-        dedupe = security_event_dedupe_key(method, path)
+        dedupe = denied_endpoint_group(method, path, current_client() if writer_id else None)
         await self.quarantine_security_event(
             {
                 "writerId": writer_id,

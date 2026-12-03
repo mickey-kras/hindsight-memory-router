@@ -15,6 +15,7 @@ export type QuarantineStatus =
   | "reviewed_allowed"
   | "reviewed_blocked";
 
+// The three openclaw_ codes are on records stored before the rename to neutral codes.
 export const REASONS = [
   "unknown_writer",
   "suspicious_content",
@@ -24,6 +25,9 @@ export const REASONS = [
   "recalled_suspicious_aggregate",
   "denied_endpoint",
   "auth_failed",
+  "suspicious_request",
+  "unknown_api_writer",
+  "suspicious_provider_response",
   "openclaw_suspicious_request",
   "openclaw_unknown_writer",
   "openclaw_suspicious_provider_response",

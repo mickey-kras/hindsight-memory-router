@@ -31,6 +31,7 @@ from .repository import (
     AdmissionSnapshot,
     QuarantineRepository,
 )
+from .request_client import current_client
 from .timestamps import iso_format, parse_iso
 
 _DEDUPE_DIGEST_PREFIX_LENGTH = 48
@@ -281,7 +282,7 @@ class QuarantineStore:
             "dedupe_key": input_.get("dedupeKey"),
             "legacy_dedupe_key": input_.get("legacyDedupeKey"),
             "bank_id": input_.get("bankId"),
-            "audit_summary": security_audit_summary(input_),
+            "audit_summary": security_audit_summary(input_, current_client()),
             "review_banks": input_.get("reviewBanks", []),
             "sha256": encrypted["sha256"],
             "encrypted": encrypted,

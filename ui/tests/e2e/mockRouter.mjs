@@ -51,6 +51,7 @@ const READ_REASONS = new Set([
   "recalled_suspicious_memory",
   "recalled_suspicious_supplemental",
   "recalled_suspicious_aggregate",
+  "suspicious_provider_response",
   "openclaw_suspicious_provider_response",
 ]);
 

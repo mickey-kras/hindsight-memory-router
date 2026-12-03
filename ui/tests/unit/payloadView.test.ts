@@ -140,7 +140,7 @@ describe("requestSummary", () => {
       { label: "Action", value: "authentication failed" },
       { label: "route_group", value: "admin" },
     ]);
-    expect(requestSummary({ action: "openclaw_suspicious_provider_response", resource: "recall" })).toEqual([
+    expect(requestSummary({ action: "suspicious_provider_response", resource: "recall" })).toEqual([
       { label: "Action", value: "suspicious provider response" },
       { label: "resource", value: "recall" },
     ]);

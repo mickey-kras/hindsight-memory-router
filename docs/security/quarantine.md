@@ -218,6 +218,31 @@ The record contains `would_pass`, the time, the item digest, the scanner version
 Each stored finding has the name of the rule or detector and the category.
 It has no matched text and no payload position.
 
+## Security event context
+
+A security event for `auth_failed`, `denied_endpoint`, or `unknown_api_writer` has an `audit_summary` in plaintext item metadata.
+You can read this summary without decryption. It shows these values:
+
+- The HTTP method.
+- The route template, or the masked path when no route template applies.
+  In a masked path, `{id}` replaces each segment that is not the name of a route, and `?...` replaces the query.
+- The user-agent family, which is the first product token of the `User-Agent` header, for example `curl/8.5.0`.
+- The network class of the peer: `loopback`, `tailnet`, `docker bridge`, `private`, or `other`.
+  Behind a proxy, the peer is the proxy.
+
+An `auth_failed` summary also names the key ID and the principal when a failed token uses a registered key.
+The summary shows the state of the key: a wrong secret, an expired key, or a revoked key.
+Thus you can find a client that still uses a token from before a rotation.
+The summary has at most 256 characters. It contains no token, no request body, no identifier from the path, and no query value.
+
+The router keeps one item for each group of equal events and counts the repeats.
+A `denied_endpoint` group is the method, the route template, the writer, and, for a known writer, the user-agent family.
+An `auth_failed` group is the route group and, for a registered key, the key ID.
+The console shows the count and the time of the last event.
+
+In earlier versions, the reason codes `suspicious_request`, `unknown_api_writer`, and `suspicious_provider_response` had the prefix `openclaw_`.
+Stored items keep the earlier codes, and the router and the console accept them.
+
 ## Blocked-content review
 
 Blocked recall aggregates, supplemental entries, and OpenClaw requests and responses keep separate hash-only security events.

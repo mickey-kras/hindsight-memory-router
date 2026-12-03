@@ -52,7 +52,14 @@ function Badge({ text, style, title }: Readonly<{ text: string; style: string; t
 function ReviewHistory({ item }: Readonly<{ item: QuarantineItemSummary }>) {
   const parts: string[] = [];
   if (item.postpone_count > 0) parts.push(`postponed ×${item.postpone_count}`);
-  if (item.requarantine_count > 0) parts.push(`requarantined ×${item.requarantine_count}`);
+  if (item.requarantine_count > 0) {
+    // A security event is one record for each group of equal events; the count is its repeats.
+    parts.push(
+      item.kind === "security_event"
+        ? `seen ×${item.requarantine_count + 1}, last ${formatTime(item.updated_at)}`
+        : `requarantined ×${item.requarantine_count}`,
+    );
+  }
   if (parts.length === 0) return null;
   return <span className="whitespace-nowrap text-[11px] text-zinc-500">{parts.join(", ")}</span>;
 }

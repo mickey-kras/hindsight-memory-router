@@ -8,6 +8,8 @@ from contextvars import ContextVar, Token
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .request_client import bind_client, release_client
+
 _REQUEST_ID = ContextVar[str | None]("memory_router_request_id", default=None)
 _REQUEST_STARTED = ContextVar[float | None]("memory_router_request_started", default=None)
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
@@ -44,6 +46,7 @@ class RequestIdMiddleware:
         request_id = _resolve_request_id(scope)
         token: Token[str | None] = _REQUEST_ID.set(request_id)
         started_token: Token[float | None] = _REQUEST_STARTED.set(time.monotonic())
+        client_token = bind_client(scope)
 
         async def send_with_request_id(message: Message) -> None:
             if message.get("type") == "http.response.start":
@@ -55,5 +58,6 @@ class RequestIdMiddleware:
         try:
             await self.app(scope, receive, send_with_request_id)
         finally:
+            release_client(client_token)
             _REQUEST_STARTED.reset(started_token)
             _REQUEST_ID.reset(token)

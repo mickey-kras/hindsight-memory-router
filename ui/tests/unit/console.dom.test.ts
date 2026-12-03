@@ -125,6 +125,14 @@ describe("QueueView", () => {
     expect(screen.getByText("Nothing to review.")).toBeTruthy();
   });
 
+  it("shows the repeats of a security event as a seen count", () => {
+    const event = item("q_1", { kind: "security_event", reason: "auth_failed", requarantine_count: 6 });
+    const write = item("q_2", { requarantine_count: 6 });
+    render(createElement(QueueView, { ...base, items: [event, write], total: 2 }));
+    expect(screen.getByTestId("card-q_1").textContent).toContain("seen ×7, last ");
+    expect(screen.getByTestId("card-q_2").textContent).toContain("requarantined ×6");
+  });
+
   it("selects rows and cards and loads more", () => {
     const onSelect = vi.fn();
     const onLoadMore = vi.fn();
@@ -182,7 +190,7 @@ describe("CleanupPanel", () => {
     fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "all" } });
     fireEvent.change(screen.getByLabelText("Older than"), { target: { value: "2026-01-01T00:00" } });
     // Reasons show in plain language; the code stays in the tooltip and in the request.
-    expect(screen.getByText("suspicious provider response").getAttribute("title")).toBe("openclaw_suspicious_provider_response");
+    expect(screen.getByText("suspicious provider response").getAttribute("title")).toBe("suspicious_provider_response");
     expect(screen.getByTestId("cleanup").textContent).not.toContain("unknown_writer");
     fireEvent.click(screen.getByLabelText("unknown writer"));
     fireEvent.click(screen.getByLabelText("denied endpoint"));

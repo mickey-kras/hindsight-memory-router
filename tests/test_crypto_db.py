@@ -94,6 +94,9 @@ def test_envelope_key_decoders_reject_rsa_keys_smaller_than_2048_bits() -> None:
     [
         "recalled_suspicious_supplemental",
         "recalled_suspicious_aggregate",
+        "suspicious_request",
+        "unknown_api_writer",
+        "suspicious_provider_response",
         "openclaw_suspicious_request",
         "openclaw_unknown_writer",
         "openclaw_suspicious_provider_response",
@@ -272,8 +275,8 @@ def test_quarantine_reason_vocabulary_covers_producers() -> None:
     assert {
         "recalled_suspicious_supplemental",
         "recalled_suspicious_aggregate",
-        "openclaw_suspicious_request",
-        "openclaw_unknown_writer",
-        "openclaw_suspicious_provider_response",
+        "suspicious_request",
+        "unknown_api_writer",
+        "suspicious_provider_response",
     } <= reasons
     assert reasons <= set(get_args(QuarantineReason))

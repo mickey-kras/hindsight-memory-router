@@ -88,7 +88,7 @@ async def authenticate_principal(
         return session
     auditor.log_failure(route_class, reason=_PRINCIPAL_FAILURE_REASONS[result.status])
     await on_failure()
-    await auditor.persist("router", route_class)
+    await auditor.persist("router", route_class, presented=result)
     return None
 
 

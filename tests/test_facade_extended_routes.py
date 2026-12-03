@@ -589,7 +589,7 @@ async def test_unknown_writer_audit_capacity_failure_masks_path_identifier(
     )
     assert (audit["writer_id"], audit["reason"], audit["exception_type"]) == (
         "unknown-writer",
-        "openclaw-unknown-writer",
+        "unknown-api-writer",
         "HttpError",
     )
     assert writer not in repr(audit)
@@ -1153,7 +1153,7 @@ async def test_security_audit_uses_a_bounded_fallback_digest_for_noncanonical_va
     policy = _policy()
 
     await OpenClawFacade(policy)._audit(  # noqa: SLF001
-        "openclaw", "openclaw_suspicious_request", float("nan"), None
+        "openclaw", "suspicious_request", float("nan"), None
     )
 
     policy.quarantine_security_event.assert_awaited_once()

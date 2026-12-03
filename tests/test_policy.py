@@ -9,6 +9,7 @@ from memory_router.errors import HttpError
 from memory_router.hindsight import HindsightGatewayError
 from memory_router.models import WriterRegistry
 from memory_router.policy import RouterPolicy, recalled_content_digest
+from memory_router.request_client import bind_client, release_client
 from tests.fakes import (
     FakeHindsight,
     FakeLimits,
@@ -505,6 +506,29 @@ async def test_denied_endpoint_stamps_path_bank_only_when_named() -> None:
     assert store.items[0]["reason"] == "denied_endpoint"
     assert store.items[0]["bankId"] == "bank-b"
     assert store.items[1]["bankId"] is None
+
+
+@pytest.mark.asyncio
+async def test_denied_endpoints_group_by_method_route_and_client_family() -> None:
+    router, _, store, _ = policy(FakeHindsight())
+
+    async def deny(path: str, agent: bytes, writer: str | None = "agent") -> str:
+        scope = {"type": "http", "method": "GET", "path": path, "headers": [(b"user-agent", agent)]}
+        token = bind_client(scope)
+        try:
+            await router.deny_endpoint("GET", path, writer_id=writer)
+        finally:
+            release_client(token)
+        return str(store.items[-1]["dedupeKey"])
+
+    first = await deny("/v1/default/banks/a/webhooks", b"curl/8.5.0")
+    # Another bank and another unknown resource are the same route template.
+    assert await deny("/v1/default/banks/b/other", b"curl/8.5.0") == first
+    assert await deny("/v1/default/banks/a/webhooks", b"python-httpx/0.28") != first
+    assert await deny("/admin/unknown", b"curl/8.5.0") != first
+    # Without a known writer, the client family does not make a new record.
+    anonymous = await deny("/v1/default/banks/a/webhooks", b"curl/8.5.0", None)
+    assert await deny("/v1/default/banks/a/webhooks", b"scanner/1", None) == anonymous
 
 
 @pytest.mark.asyncio
