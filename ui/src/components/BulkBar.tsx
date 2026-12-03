@@ -271,16 +271,16 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
               Scan again
             </button>
           )}
-          {approvable && !localKey && (
+          {approvable && (
             <input
               type="password"
               value={agentCredential}
               onChange={(event) => setAgentCredential(event.target.value)}
-              placeholder="review agent credential"
+              placeholder={localKey ? "review agent credential (provider-wrapped items)" : "review agent credential"}
               aria-label="review agent credential"
               autoComplete="off"
               data-testid="bulk-agent-credential"
-              className="w-56 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200"
+              className="w-72 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200"
             />
           )}
           <span data-testid="bulk-hint" className="text-xs text-zinc-400">

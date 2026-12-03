@@ -471,6 +471,21 @@ describe("BulkBar", () => {
     ]);
   });
 
+  it("takes the agent credential for a provider-wrapped item when a key is imported", async () => {
+    vi.mocked(api.fetchItem).mockResolvedValue({
+      record: writes[0],
+      encrypted: { version: 2, id: "q_w1", encryption: { provider: { name: "kms" } } },
+    } as unknown as QuarantineItemResponse);
+    vi.mocked(agent.decryptWithReviewAgentKeyId).mockResolvedValue({ decrypted: plaintext("q_w1") });
+    render(createElement(BulkBar, { items: [writes[0]!], tokens: TOKENS, localKey: KEY, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    const credential = "c".repeat(32);
+    fireEvent.change(screen.getByTestId("bulk-agent-credential"), { target: { value: credential } });
+    fireEvent.click(screen.getByTestId("bulk-approve"));
+    await screen.findByTestId("bulk-approve-list");
+    expect(agent.decryptWithReviewAgentKeyId).toHaveBeenCalledWith(expect.anything(), credential);
+    expect(crypto.decryptEnvelope).not.toHaveBeenCalled();
+  });
+
   it("scans the selection again and reports the result", async () => {
     const result = (id: string, would_pass: boolean) => ({
       reevaluated: true as const,

@@ -118,7 +118,7 @@ In hardware-key console mode, one PIN entry and one touch confirm the full selec
 One bulk request has a maximum of 50 items, so the console disables these actions for a larger selection.
 
 To approve a selection, first import the decryption key in one item.
-If you do not import a key, type the review agent credential in the bar.
+If you do not import a key, or an item has a provider-wrapped key, type the review agent credential in the bar.
 The review agent then decrypts each item.
 
 Then select the approve button of the bar.
@@ -130,7 +130,7 @@ Examine the list, then select **Confirm**.
 The console sends no approval before you confirm the list.
 The list does not contain an item that the console cannot decrypt.
 The console reports each such item after the action.
-An item with a provider-wrapped key always needs the review agent.
+An item with a provider-wrapped key always needs the review agent, also when you imported a key.
 
 To scan a selection again, select **Scan again** in the bar.
 The console decrypts each item and sends it to the router for a scan with the current rules.
