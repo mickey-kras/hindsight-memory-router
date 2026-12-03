@@ -17,7 +17,7 @@ import { approveLabel, rejectLabel } from "./itemDetailLogic";
 
 type BulkAction = "approve" | "reject" | "postpone";
 
-const APPROVABLE_KINDS: ReadonlyArray<QuarantineItemSummary["kind"]> = ["retain_request", "recalled_memory", "blocked_content"];
+const APPROVABLE_KINDS: ReadonlySet<QuarantineItemSummary["kind"]> = new Set(["retain_request", "recalled_memory", "blocked_content"]);
 const NOT_REVIEWABLE = "This item waits for a reconcile or a finalize step. Open the item.";
 
 // An item that the browser decrypted and digest-checked, ready for approval.
@@ -75,7 +75,7 @@ interface Props {
 export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUnauthorized }: Props) {
   const [pending, setPending] = useState<BulkAction | null>(null);
   const [busy, setBusy] = useState(false);
-  const [preparedState, setPrepared] = useState<Prepared | null>(null);
+  const [prepared, setPrepared] = useState<Prepared | null>(null);
   const first = items[0];
   if (!first) return null;
   const rejectText = rejectLabel(false, first.kind);
@@ -83,7 +83,7 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
   const actionText = { approve: approveText, reject: rejectText, postpone: "Postpone" } as const;
   const selection = items.map((item) => `${item.quarantine_id} ${item.updated_at}`).join("\n");
   // A list prepared for another selection is not shown and not sent.
-  const prepared = preparedState?.selection === selection ? preparedState : null;
+  const current = prepared?.selection === selection ? prepared : null;
   const overLimit = items.length > MAX_BULK_ITEMS;
   // The bulk routes refuse the full set when one item is in a reconcile or finalize state.
   const reviewable = items.filter((item) => item.status === "pending" || item.status === "postponed");
@@ -137,8 +137,8 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
   };
 
   const runBulk = async (action: "approve" | "reject") => {
-    const opened = prepared?.opened ?? [];
-    const failed: BulkFailure[] = action === "approve" ? [...(prepared?.failed ?? [])] : [...notReviewable];
+    const opened = current?.opened ?? [];
+    const failed: BulkFailure[] = action === "approve" ? [...(current?.failed ?? [])] : [...notReviewable];
     const entries: BulkItemSnapshot[] | BulkApproveItem[] =
       action === "approve"
         ? opened.map((entry) => ({
@@ -186,8 +186,8 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
     (action === "postpone" ? runPostpone() : runBulk(action)).catch(() => undefined);
   };
 
-  const approvable = APPROVABLE_KINDS.includes(first.kind);
-  const counts = { approve: prepared?.opened.length ?? 0, reject: reviewable.length, postpone: items.length };
+  const approvable = APPROVABLE_KINDS.has(first.kind);
+  const counts = { approve: current?.opened.length ?? 0, reject: reviewable.length, postpone: items.length };
 
   return (
     <div
@@ -195,7 +195,7 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
       className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-sm"
     >
       <span className="text-sky-200">{items.length} selected</span>
-      {pending === null || (pending === "approve" && !prepared) ? (
+      {pending === null || (pending === "approve" && !current) ? (
         <>
           {approvable && (
             <button
@@ -268,13 +268,13 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
       >
         Clear selection
       </button>
-      {pending === "approve" && prepared && (
+      {pending === "approve" && current && (
         <div className="flex w-full flex-col gap-1 text-xs">
           <p className="text-zinc-400">
             The browser decrypted these items and checked each digest. Examine the list, then confirm.
           </p>
           <ul data-testid="bulk-approve-list" className="flex max-h-60 list-disc flex-col gap-1 overflow-y-auto pl-4">
-            {prepared.opened.map(({ record, decrypted }) => (
+            {current.opened.map(({ record, decrypted }) => (
               <li key={record.quarantine_id} title={record.quarantine_id} className="break-words text-zinc-200">
                 {summaryLine(summarize(record, decrypted))}
                 <span className={record.reevaluation?.would_pass ? "text-emerald-300" : "text-amber-300"}>
@@ -284,9 +284,9 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
               </li>
             ))}
           </ul>
-          {prepared.failed.length > 0 && (
+          {current.failed.length > 0 && (
             <p data-testid="bulk-approve-skipped" className="text-amber-300">
-              {prepared.failed.length} of {items.length} selected items are not in the list. The result shows the cause.
+              {current.failed.length} of {items.length} selected items are not in the list. The result shows the cause.
             </p>
           )}
         </div>
