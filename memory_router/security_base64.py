@@ -844,8 +844,8 @@ def _scan_encoded(  # NOSONAR
         # The backslash can also be a separator before an encoded letter.
         # A transcript has many escapes, so this reading adds a candidate
         # and never fails closed.
-        for token in _token_runs(canonical) or (canonical,):
-            if "\\" not in token or any(char.isspace() for char in token):
+        for token in dict.fromkeys(canonical.split()):
+            if "\\" not in token:
                 continue
             literal, _ = _normalized_base64_fragment(token, deadline=deadline, escapes=False)
             if literal is not None:
