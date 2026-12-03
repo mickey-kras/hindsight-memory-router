@@ -89,28 +89,28 @@ class QuarantineStore:
             unknown_writer_reserve=unknown_writer_reserve(limits),
         )
 
+    async def _find_existing(
+        self, input_: dict[str, Any], quarantine_id: str
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Return how the item is identified and the stored item with that identity."""
+        if input_["kind"] == "recalled_memory":
+            bank = input_.get("sourceBank")
+            memory = input_.get("sourceMemoryId")
+            if bank is None or memory is None:
+                return "memory", None
+            return "memory", await self.repository.find_memory_state(bank, memory)
+        if input_["kind"] in {"retain_request", "recall_request"} and input_.get("dedupeKey"):
+            return "request", await self.repository.find_request_state(
+                input_["dedupeKey"], legacy_dedupe_key=input_.get("legacyDedupeKey")
+            )
+        return "id", await self.repository.get(quarantine_id)
+
     async def put(self, input_: dict[str, Any]) -> dict[str, str]:
         input_ = dict(input_)
         if input_["kind"] == "security_event":
             input_ = {**input_, "dedupeKey": security_event_identity(input_)}
         quarantine_id = self._resolve_id(input_)
-        mode = "id"
-        if input_["kind"] == "recalled_memory":
-            mode = "memory"
-            bank = input_.get("sourceBank")
-            memory = input_.get("sourceMemoryId")
-            existing_for_charge = (
-                await self.repository.find_memory_state(bank, memory)
-                if bank is not None and memory is not None
-                else None
-            )
-        elif input_["kind"] in {"retain_request", "recall_request"} and input_.get("dedupeKey"):
-            mode = "request"
-            existing_for_charge = await self.repository.find_request_state(
-                input_["dedupeKey"], legacy_dedupe_key=input_.get("legacyDedupeKey")
-            )
-        else:
-            existing_for_charge = await self.repository.get(quarantine_id)
+        mode, existing_for_charge = await self._find_existing(input_, quarantine_id)
         snapshot = AdmissionSnapshot.capture(existing_for_charge)
         if existing_for_charge is not None:
             quarantine_id = str(existing_for_charge["quarantine_id"])
