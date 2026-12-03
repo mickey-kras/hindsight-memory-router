@@ -635,9 +635,9 @@ def _recover_base64_edge_fragments(  # NOSONAR
 
 
 def _normalized_base64_fragment(
-    value: str, *, deadline: float | None = None
+    value: str, *, deadline: float | None = None, escapes: bool = True
 ) -> tuple[str | None, bool]:
-    stripped = _JSON_WHITESPACE_ESCAPE.sub("  ", value).strip()
+    stripped = (_JSON_WHITESPACE_ESCAPE.sub("  ", value) if escapes else value).strip()
     if not stripped:
         return None, False
     if _BASE64_CHARS.fullmatch(stripped):
@@ -654,7 +654,7 @@ def _normalized_base64_fragment(
     if not token_run:
         # A token run inside prose keeps the token-run rule.
         for token in _token_runs(stripped):
-            evidence |= _normalized_base64_fragment(token, deadline=deadline)[1]
+            evidence |= _normalized_base64_fragment(token, deadline=deadline, escapes=escapes)[1]
     for match_index, match in enumerate(_BASE64_PARTS.finditer(stripped), start=1):
         if match_index % 1_024 == 0 and deadline is not None and time.monotonic() >= deadline:
             return None, True
@@ -840,6 +840,16 @@ def _scan_encoded(  # NOSONAR
     # so the escape letter does not attach to the next encoded run.
     text = _JSON_WHITESPACE_ESCAPE.sub("  ", canonical)
     recovered, recovery_fail_closed = _recover_base64_edge_fragments(text, deadline=deadline)
+    if text != canonical:
+        # The backslash can also be a separator before an encoded letter.
+        # A transcript has many escapes, so this reading adds a candidate
+        # and never fails closed.
+        for token in _token_runs(canonical) or (canonical,):
+            if "\\" not in token or any(char.isspace() for char in token):
+                continue
+            literal, _ = _normalized_base64_fragment(token, deadline=deadline, escapes=False)
+            if literal is not None:
+                recovered = (*recovered, literal)
     if any(char.isspace() for char in text.strip()):
         # Prose joins need credible evidence. A token run inside prose keeps
         # the full recovery, so separators cannot hide a poisoned join.
