@@ -13,6 +13,8 @@ import type {
   QuarantineScanFinding,
 } from "../lib/types";
 import { formatBytes } from "../lib/format";
+import { HardwareKeyError } from "../lib/hardwareKey";
+import { unlockDecryptKey, type DecryptKeys } from "../lib/prfDecrypt";
 import { summarize, summaryLine } from "../lib/itemSummary";
 import { describeError, type ErrorText } from "../lib/reviewText";
 import { Banner } from "./Banner";
@@ -32,7 +34,9 @@ import {
   decryptMethod,
   executeAction,
   needsReviewAgent,
+  itemSecurityKeys,
   rejectLabel,
+  securityKeyHint,
   reviewTokenTitle,
   type DecryptMethod,
   type OpenAction,
@@ -52,6 +56,8 @@ interface Props {
   readonly onKeyImported?: (imported: ImportedKey | null) => void;
   // Hardware-key mode: no pasted key; decryption uses the local review agent.
   readonly hardwareKeyMode?: boolean;
+  // Decrypt keys of the enrolled security keys; a touch opens one for this tab.
+  readonly securityKeys?: DecryptKeys | null;
   readonly onAddReviewToken?: (token: string) => void;
   // A scan with the current rules stored a new result on the item.
   readonly onReevaluated?: (record: QuarantineItemSummary) => void;
@@ -61,7 +67,7 @@ interface Props {
   readonly onOpenItem?: (quarantineId: string) => void;
 }
 
-type DecryptPath = "local key" | "review agent";
+type DecryptPath = "local key" | "review agent" | "security key";
 
 export interface ImportedKey {
   readonly key: CryptoKey;
@@ -78,6 +84,7 @@ export function ItemDetail({
   localKey = null,
   onKeyImported,
   hardwareKeyMode = false,
+  securityKeys = null,
   onAddReviewToken,
   onReevaluated,
   sameGroup,
@@ -188,9 +195,19 @@ export function ItemDetail({
     onKeyImported?.(null);
   }, [onKeyImported]);
 
+  const decryptContext = useCallback(
+    () => ({
+      hardwareKeyMode,
+      keyLoaded: keyRef.current !== null,
+      ...(keyIdRef.current === undefined ? {} : { localKeyId: keyIdRef.current }),
+      securityKeys: securityKeys?.keys ?? [],
+    }),
+    [hardwareKeyMode, securityKeys],
+  );
+
   const decrypt = useCallback(async () => {
     if (!detail) return;
-    const agentPath = decryptMethod(detail, { hardwareKeyMode, keyLoaded: keyRef.current !== null, ...(keyIdRef.current === undefined ? {} : { localKeyId: keyIdRef.current }) }) !== "local";
+    const agentPath = decryptMethod(detail, decryptContext()) !== "local";
     const generation = selectionGeneration.current;
     setDecryptError(null);
     try {
@@ -204,14 +221,38 @@ export function ItemDetail({
       if (opened && generation === selectionGeneration.current) {
         decryptKeyIdRef.current = opened.keyId;
         setDecrypted(opened.decrypted);
-        setDecryptedWith(needsReviewAgent(detail, agentPath) ? "review agent" : "local key");
+        const keyPath = hardwareKeyMode ? "security key" : "local key";
+        setDecryptedWith(needsReviewAgent(detail, agentPath) ? "review agent" : keyPath);
       }
     } catch (error) {
       if (generation !== selectionGeneration.current) return;
       setDecrypted(null);
       setDecryptError({ text: error instanceof DecryptError ? error.message : "decryption failed" });
     }
-  }, [detail, hardwareKeyMode, agentCredential, tokens]);
+  }, [detail, decryptContext, hardwareKeyMode, agentCredential, tokens]);
+
+  // One touch opens the decrypt key of the security key, then the item.
+  const decryptWithSecurityKey = useCallback(async () => {
+    if (!detail || !securityKeys) return;
+    const generation = selectionGeneration.current;
+    setDecryptError(null);
+    try {
+      const unlocked = await unlockDecryptKey(securityKeys.rpId, itemSecurityKeys(detail, securityKeys.keys));
+      if (!mounted.current) return;
+      keyRef.current = unlocked.key;
+      keyIdRef.current = unlocked.keyId;
+      setKeyLoaded(true);
+      onKeyImported?.(unlocked);
+    } catch (error) {
+      if (mounted.current && generation === selectionGeneration.current) {
+        setDecryptError({ text: error instanceof HardwareKeyError ? error.message : "security key decryption failed" });
+      }
+      return;
+    }
+    // The key stays loaded, but an item selected during the prompt must not get this item's content.
+    if (generation !== selectionGeneration.current) return;
+    await decrypt();
+  }, [detail, securityKeys, onKeyImported, decrypt]);
 
   const runAction = useCallback(
     async (action: RunnableAction) => {
@@ -353,7 +394,16 @@ export function ItemDetail({
       {detail && !decrypted && (
         <DecryptControls
           detail={detail}
-          method={decryptMethod(detail, { hardwareKeyMode, keyLoaded, ...(keyIdRef.current === undefined ? {} : { localKeyId: keyIdRef.current }) })}
+          method={decryptMethod(detail, { ...decryptContext(), keyLoaded })}
+          securityKeyHint={securityKeyHint(detail, { ...decryptContext(), keyLoaded })}
+          onSecurityKey={() => {
+            setBusy(true);
+            decryptWithSecurityKey()
+              .catch(() => undefined)
+              .finally(() => {
+                if (mounted.current) setBusy(false);
+              });
+          }}
           hardwareKeyMode={hardwareKeyMode}
           agentCredential={agentCredential}
           setAgentCredential={setAgentCredential}
@@ -616,10 +666,16 @@ interface DecryptControlsProps {
   readonly onImport: () => void;
   readonly onDecrypt: () => void;
   readonly onReplaceKey: () => void;
+  // Why a security key cannot open this item; shown in place of the usual hint.
+  readonly securityKeyHint?: string | null;
+  readonly onSecurityKey?: () => void;
 }
 
-function envelopeHint(method: DecryptMethod, keyLoaded: boolean): string {
-  if (method === "local") return " Decryption key imported (non-extractable).";
+function envelopeHint(method: DecryptMethod, keyLoaded: boolean, hardwareKeyMode: boolean): string {
+  if (method === "local") {
+    return hardwareKeyMode ? " Security key unlocked for this tab." : " Decryption key imported (non-extractable).";
+  }
+  if (method === "key") return " Touch an enrolled security key to decrypt, or use the trusted local review agent.";
   if (method === "either") {
     return " Use the trusted local review agent for a hardware-backed key, or paste the quarantine decryption key. A pasted key never leaves this browser tab.";
   }
@@ -630,13 +686,27 @@ function envelopeHint(method: DecryptMethod, keyLoaded: boolean): string {
 export function DecryptControls({
   detail, method, hardwareKeyMode = false, agentCredential, setAgentCredential,
   keyPem, setKeyPem, keyLoaded, busy, authorized, onImport, onDecrypt, onReplaceKey,
+  securityKeyHint = null, onSecurityKey,
 }: DecryptControlsProps) {
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3">
       <div className="text-xs text-zinc-400">
         Encrypted envelope loaded ({formatBytes(JSON.stringify(detail.encrypted).length)}).
-        {envelopeHint(method, keyLoaded)}
+        {securityKeyHint === null ? envelopeHint(method, keyLoaded, hardwareKeyMode) : ""}
+        {securityKeyHint !== null && (
+          <span data-testid="security-key-hint" className="text-amber-300"> {securityKeyHint}</span>
+        )}
       </div>
+      {method === "key" && (
+        <button
+          onClick={onSecurityKey}
+          disabled={busy}
+          data-testid="decrypt-security-key"
+          className="self-start rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+        >
+          Decrypt with security key
+        </button>
+      )}
       {method !== "local" && (
         <>
           <input

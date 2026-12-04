@@ -42,6 +42,10 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_console_sessions_expiry ON console_sessions(expires_at_ms)",
     "CREATE INDEX IF NOT EXISTS idx_console_sessions_credential "
     "ON console_sessions(credential_ref)",
+    "CREATE TABLE IF NOT EXISTS console_decrypt_keys "
+    "(credential_ref TEXT PRIMARY KEY, credential_id TEXT NOT NULL UNIQUE, "
+    "key_id TEXT NOT NULL UNIQUE, public_key TEXT NOT NULL, "
+    "encrypted_private_key TEXT NOT NULL, created_at TEXT NOT NULL)",
 )
 _DUMMY_DIGEST = hashlib.sha256(b"console-session:unknown").hexdigest()
 
@@ -89,6 +93,20 @@ class NewCredential:
     public_key: str = field(repr=False)
     sign_count: int
     label: str
+
+
+@dataclass(frozen=True, slots=True)
+class DecryptKey:
+    """A decrypt recipient whose private key only one security key can open (WebAuthn PRF)."""
+
+    # The enrolled console credential of the security key.
+    credential_ref: str
+    # The PRF credential on the same security key; the browser asks it for the PRF output.
+    credential_id: str
+    key_id: str
+    public_key: str
+    encrypted_private_key: str = field(repr=False)
+    created_at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,9 +232,62 @@ class HardwareKeyStore:
                     f"at least {MIN_ENROLLED_KEYS} security keys must stay enrolled",
                 )
             await tx.execute("DELETE FROM console_credentials WHERE credential_ref=?", (reference,))
+            # New items stop using the decrypt recipient of a removed key at once.
+            await tx.execute(
+                "DELETE FROM console_decrypt_keys WHERE credential_ref=?", (reference,)
+            )
             # A removed key ends every console session it opened.
             await tx.execute("DELETE FROM console_sessions WHERE credential_ref=?", (reference,))
             await _audit(tx, at, audit)
+
+    async def decrypt_keys(self) -> list[DecryptKey]:
+        async with self.db.transaction() as tx:
+            rows = await tx.fetchall("SELECT * FROM console_decrypt_keys ORDER BY created_at")
+        return [
+            DecryptKey(
+                credential_ref=str(row["credential_ref"]),
+                credential_id=str(row["credential_id"]),
+                key_id=str(row["key_id"]),
+                public_key=str(row["public_key"]),
+                encrypted_private_key=str(row["encrypted_private_key"]),
+                created_at=str(row["created_at"]),
+            )
+            for row in rows
+        ]
+
+    async def add_decrypt_key(self, key: DecryptKey, limit: int, audit: AuditRecord) -> None:
+        async with self.db.transaction(capacity_lock=True) as tx:
+            if not await tx.fetchone(
+                "SELECT 1 present FROM console_credentials WHERE credential_ref=?",
+                (key.credential_ref,),
+            ):
+                raise HttpError(404, "hardware_key_not_found", "security key is not enrolled")
+            if await tx.fetchone(
+                "SELECT 1 present FROM console_decrypt_keys "
+                "WHERE credential_ref=? OR credential_id=? OR key_id=?",
+                (key.credential_ref, key.credential_id, key.key_id),
+            ):
+                raise HttpError(
+                    409, "decrypt_key_exists", "this security key can decrypt new items already"
+                )
+            row = await tx.fetchone("SELECT COUNT(*) AS count FROM console_decrypt_keys")
+            if int((row or {"count": 0})["count"]) >= limit:
+                raise HttpError(
+                    409, "decrypt_key_limit", "the quarantine recipient limit is reached"
+                )
+            await tx.execute(
+                "INSERT INTO console_decrypt_keys (credential_ref,credential_id,key_id,"
+                "public_key,encrypted_private_key,created_at) VALUES(?,?,?,?,?,?)",
+                (
+                    key.credential_ref,
+                    key.credential_id,
+                    key.key_id,
+                    key.public_key,
+                    key.encrypted_private_key,
+                    key.created_at,
+                ),
+            )
+            await _audit(tx, key.created_at, audit)
 
     async def record_use(self, reference: str, previous: int, current: int, at: str) -> bool:
         """Compare-and-set the sign count so one assertion cannot be accepted twice."""

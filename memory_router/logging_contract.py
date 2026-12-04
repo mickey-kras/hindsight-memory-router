@@ -312,6 +312,7 @@ ADMIN_ACTIONS = frozenset(
         "revoke",
         "enroll_key",
         "remove_key",
+        "enable_decrypt",
     }
 )
 ADMIN_TOKEN_SCOPES = frozenset({"read", "review", "cleanup", "legacy"})

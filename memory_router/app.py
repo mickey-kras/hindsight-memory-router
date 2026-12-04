@@ -35,7 +35,7 @@ from .config import (
 )
 from .db import Database, PostgresDatabase, create_backend, validate_storage
 from .errors import HttpError, payload_too_large_error, rate_limit_error
-from .hardware_key import HardwareKeyService, start_hardware_key_mode
+from .hardware_key import HardwareKeyService, decrypt_recipient_source, start_hardware_key_mode
 from .hindsight import HindsightGateway, HindsightGatewayError, hindsight_log_fields
 from .human_auth import HumanAuth
 from .human_auth_config import generation_for, load_human_config
@@ -272,9 +272,9 @@ class Runtime:
             limits,
             self.quarantine_limiter,
             self.wrap_provider,
+            decrypt_recipient_source(self.hardware_key),
         )
-        hindsight_limiter = backend.create_limiter()
-        hindsight_limits = HindsightLimits(hconfig, hindsight_limiter)
+        hindsight_limits = HindsightLimits(hconfig, backend.create_limiter())
         self.policy = RouterPolicy(registry, hindsight, hindsight_limits, store, self.repository)
         self.admin = QuarantineAdminService(
             self.repository,

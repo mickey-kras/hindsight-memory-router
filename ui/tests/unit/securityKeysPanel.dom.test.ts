@@ -10,7 +10,10 @@ vi.mock("../../src/lib/hardwareKey", async (importOriginal) => ({
   enrollKey: vi.fn(),
 }));
 
+vi.mock("../../src/lib/prfDecrypt", () => ({ enableDecryption: vi.fn() }));
+
 const hardwareKey = await import("../../src/lib/hardwareKey");
+const prfDecrypt = await import("../../src/lib/prfDecrypt");
 const { SecurityKeysPanel } = await import("../../src/components/SecurityKeysPanel");
 
 const SESSION: HardwareSession = {
@@ -41,5 +44,33 @@ describe("SecurityKeysPanel", () => {
     vi.mocked(hardwareKey.enrollKey).mockResolvedValueOnce(KEY);
     fireEvent.click(screen.getByTestId("enroll-key"));
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+  });
+
+  it("enables decryption for a key and marks a key that decrypts", async () => {
+    const other: EnrolledKey = { ...KEY, credential: "e".repeat(64), label: "desk" };
+    vi.mocked(hardwareKey.listKeys).mockResolvedValue([KEY, other]);
+    const decryptKeys = {
+      available: true,
+      rpId: "localhost",
+      keys: [{ credential: other.credential, credential_id: "AQ", key_id: "f".repeat(64), encrypted_private_key: "AA", created_at: "" }],
+    };
+    const onChanged = vi.fn();
+    render(createElement(SecurityKeysPanel, { session: SESSION, hardwareKeyMode: true, onUnauthorized: vi.fn(), onChanged, decryptKeys }));
+    expect((await screen.findByTestId(`decrypts-${other.credential}`)).textContent).toBe("decrypts new items");
+    expect(screen.queryByTestId(`enable-decrypt-${other.credential}`)).toBeNull();
+    expect(screen.getByTestId("decrypt-keys-note").textContent).toContain("only the items quarantined after");
+    vi.mocked(prfDecrypt.enableDecryption).mockResolvedValueOnce(decryptKeys.keys[0]!);
+    fireEvent.click(screen.getByTestId(`enable-decrypt-${KEY.credential}`));
+    expect(await screen.findByText("backup decrypts the items quarantined from now on")).toBeTruthy();
+    expect(prfDecrypt.enableDecryption).toHaveBeenCalledWith(SESSION, "localhost", KEY.credential);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows no decryption control when the router offers none", async () => {
+    vi.mocked(hardwareKey.listKeys).mockResolvedValue([KEY]);
+    render(createElement(SecurityKeysPanel, { session: SESSION, hardwareKeyMode: true, onUnauthorized: vi.fn(), decryptKeys: { available: false, rpId: "localhost", keys: [] } }));
+    await screen.findByTestId(`key-${KEY.credential}`);
+    expect(screen.queryByTestId(`enable-decrypt-${KEY.credential}`)).toBeNull();
+    expect(screen.queryByTestId("decrypt-keys-note")).toBeNull();
   });
 });

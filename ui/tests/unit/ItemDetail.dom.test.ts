@@ -20,6 +20,7 @@ vi.mock("../../src/lib/api", async (importOriginal) => ({
   reevaluateItem: vi.fn(),
 }));
 vi.mock("../../src/lib/reviewAgent", () => ({ decryptWithReviewAgentKeyId: vi.fn() }));
+vi.mock("../../src/lib/prfDecrypt", () => ({ unlockDecryptKey: vi.fn() }));
 vi.mock("../../src/lib/quarantineCrypto", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/quarantineCrypto")>()),
   importDecryptionKeyPem: vi.fn(),
@@ -30,6 +31,8 @@ vi.mock("../../src/lib/quarantineCrypto", async (importOriginal) => ({
 const api = await import("../../src/lib/api");
 const { decryptWithReviewAgentKeyId: decryptWithReviewAgent } = await import("../../src/lib/reviewAgent");
 const crypto = await import("../../src/lib/quarantineCrypto");
+const prfDecrypt = await import("../../src/lib/prfDecrypt");
+const { HardwareKeyError } = await import("../../src/lib/hardwareKey");
 const { ItemDetail } = await import("../../src/components/ItemDetail");
 
 const KEY = {} as CryptoKey;
@@ -69,6 +72,8 @@ function mount(
     onReevaluated?: (record: QuarantineItemSummary) => void;
     hardwareKeyMode?: boolean;
     localKey?: { key: CryptoKey; keyId: string };
+    securityKeys?: import("../../src/lib/prfDecrypt").DecryptKeys;
+    onKeyImported?: (imported: { key: CryptoKey; keyId: string } | null) => void;
   } = {},
 ) {
   const props = { item, tokens, onAction: vi.fn(), onClose: vi.fn(), onUnauthorized: vi.fn(), ...extra };
@@ -249,6 +254,66 @@ describe("ItemDetail decryption", () => {
     expect(decryptWithReviewAgent).toHaveBeenCalledWith(expect.anything(), "x".repeat(32));
     expect(crypto.importDecryptionKeyPem).not.toHaveBeenCalled();
     expect(crypto.decryptEnvelope).not.toHaveBeenCalled();
+  });
+
+  it("decrypts with a security key in hardware-key mode and explains an older item", async () => {
+    const decryptKey = { credential: "c".repeat(64), credential_id: "AQ", key_id: KEY_ID, encrypted_private_key: "AA", created_at: "" };
+    const securityKeys = { available: true, rpId: "localhost", keys: [decryptKey] };
+    const withRecipients = (...keyIds: string[]) =>
+      ({
+        record: summary("retain_request"),
+        encrypted: { version: 2, encryption: { wrapped_keys: keyIds.map((key_id) => ({ key_id, wrapped_key_b64: "AA==" })) } },
+      }) as unknown as QuarantineItemResponse;
+    vi.mocked(api.fetchItem).mockResolvedValue(withRecipients("b".repeat(64), KEY_ID));
+    const onKeyImported = vi.fn();
+    const first = mount(summary("retain_request"), "host", { hardwareKeyMode: true, securityKeys, onKeyImported });
+    vi.mocked(prfDecrypt.unlockDecryptKey).mockRejectedValueOnce(new HardwareKeyError("hardware_key_cancelled", "prompt cancelled"));
+    fireEvent.click(await screen.findByTestId("decrypt-security-key"));
+    expect(await screen.findByText("prompt cancelled")).toBeTruthy();
+    expect(screen.queryByTestId("security-key-hint")).toBeNull();
+
+    vi.mocked(prfDecrypt.unlockDecryptKey).mockResolvedValueOnce({ key: KEY, keyId: KEY_ID });
+    fireEvent.click(screen.getByTestId("decrypt-security-key"));
+    await screen.findByTestId("payload");
+    expect(prfDecrypt.unlockDecryptKey).toHaveBeenLastCalledWith("localhost", [decryptKey]);
+    expect(crypto.decryptEnvelope).toHaveBeenCalledWith(expect.anything(), KEY, KEY_ID);
+    expect(onKeyImported).toHaveBeenCalledWith({ key: KEY, keyId: KEY_ID });
+    expect(screen.getByTestId("decrypted-with").textContent).toContain("security key");
+    first.view.unmount();
+
+    // An item from before the security key could decrypt has no wrapped key for it.
+    vi.mocked(api.fetchItem).mockResolvedValue(withRecipients("b".repeat(64)));
+    mount(summary("retain_request"), "host", { hardwareKeyMode: true, securityKeys, localKey: { key: KEY, keyId: KEY_ID } });
+    expect((await screen.findByTestId("security-key-hint")).textContent).toContain(
+      "Quarantined before security-key decryption was enabled. Use the review agent.",
+    );
+    expect(screen.queryByTestId("decrypt-security-key")).toBeNull();
+    expect(screen.getByTestId("agent-credential")).toBeTruthy();
+  });
+
+  it("does not decrypt when the selection changes during the security key prompt", async () => {
+    const decryptKey = { credential: "c".repeat(64), credential_id: "AQ", key_id: KEY_ID, encrypted_private_key: "AA", created_at: "" };
+    const securityKeys = { available: true, rpId: "localhost", keys: [decryptKey] };
+    const withRecipient = (record: QuarantineItemSummary) =>
+      ({
+        record,
+        encrypted: { version: 2, encryption: { wrapped_keys: [{ key_id: KEY_ID, wrapped_key_b64: "AA==" }] } },
+      }) as unknown as QuarantineItemResponse;
+    const second = { ...summary("retain_request"), quarantine_id: "q_2" };
+    vi.mocked(api.fetchItem).mockResolvedValueOnce(withRecipient(summary("retain_request")));
+    vi.mocked(api.fetchItem).mockResolvedValueOnce(withRecipient(second));
+    let unlock: (value: { key: CryptoKey; keyId: string }) => void = () => {};
+    vi.mocked(prfDecrypt.unlockDecryptKey).mockReturnValueOnce(new Promise((r) => { unlock = r; }));
+    const { view, onAction, onClose, onUnauthorized } = mount(summary("retain_request"), "host", { hardwareKeyMode: true, securityKeys });
+    fireEvent.click(await screen.findByTestId("decrypt-security-key"));
+    view.rerender(createElement(ItemDetail, {
+      item: second, tokens: "host", onAction, onClose, onUnauthorized, hardwareKeyMode: true, securityKeys,
+    }));
+    await screen.findByTestId("decrypt-security-key");
+    unlock({ key: KEY, keyId: KEY_ID });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(crypto.decryptEnvelope).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("payload")).toBeNull();
   });
 
   it("offers the pasted key and the review agent with hardware-key mode off", async () => {

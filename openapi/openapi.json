@@ -1979,6 +1979,176 @@
         }
       }
     },
+    "/auth/console/decrypt-keys": {
+      "get": {
+        "operationId": "listConsoleDecryptKeys",
+        "summary": "List the decrypt keys of the security keys",
+        "description": "A decrypt key lets one enrolled security key decrypt quarantine items in the browser with the WebAuthn PRF extension. The router adds the public key of each decrypt key to the recipients of the items that it quarantines after that time. `available` is false with the `https-sidecar` provider. This operation needs hardware-key mode and a console session.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "available",
+                    "rp_id",
+                    "keys"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "available": {
+                      "type": "boolean"
+                    },
+                    "rp_id": {
+                      "type": "string",
+                      "description": "The WebAuthn relying party ID for the PRF credentials."
+                    },
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ConsoleDecryptKey"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "409": {
+            "description": "Hardware-key mode is off (hardware_key_mode_off).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      },
+      "post": {
+        "operationId": "enableConsoleDecryptKey",
+        "summary": "Let a security key decrypt new quarantine items",
+        "description": "The browser makes an RSA key pair and encrypts the private key with a key from the PRF output of the security key. The router stores the public key and the encrypted private key. The private key and the PRF output do not leave the browser. An assertion from the same security key must confirm the request (step-up action `enable_decrypt`). The key decrypts only the items that the router quarantines after this request. The removal of the security key also removes its decrypt key.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "credential",
+                  "credential_id",
+                  "public_key",
+                  "encrypted_private_key",
+                  "step_up"
+                ],
+                "properties": {
+                  "credential": {
+                    "$ref": "#/components/schemas/ConsoleCredentialRef"
+                  },
+                  "credential_id": {
+                    "type": "string",
+                    "maxLength": 1400
+                  },
+                  "public_key": {
+                    "type": "string",
+                    "description": "An RSA public key of 2048 to 4096 bits: base64 of the DER SubjectPublicKeyInfo."
+                  },
+                  "encrypted_private_key": {
+                    "type": "string",
+                    "maxLength": 8192
+                  },
+                  "step_up": {
+                    "$ref": "#/components/schemas/StepUpProof"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The security key has a decrypt key. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/ConsoleDecryptKey"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "enabled"
+                      ],
+                      "properties": {
+                        "enabled": {
+                          "const": true
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "description": "The router has no enrolled key with this reference (hardware_key_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The mode is off (hardware_key_mode_off), or the provider is `https-sidecar` (decrypt_keys_unavailable). The security key or the public key has a decrypt key (decrypt_key_exists). The router has no free recipient slot (decrypt_key_limit). Another security key confirmed the request (hardware_key_binding_mismatch).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
     "/admin/quarantine/items/{quarantine_id}/reevaluate": {
       "post": {
         "operationId": "reevaluateQuarantineItem",
@@ -4204,6 +4374,7 @@
               "cleanup",
               "enroll_key",
               "remove_key",
+              "enable_decrypt",
               "bulk_approve",
               "bulk_reject",
               "bulk_postpone"
@@ -4249,6 +4420,11 @@
             "items": {
               "$ref": "#/components/schemas/BulkItemSnapshot"
             }
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The recipient key ID of the new decrypt key (enable_decrypt)."
           }
         }
       },
@@ -4668,6 +4844,39 @@
                 }
               ]
             }
+          }
+        }
+      },
+      "ConsoleDecryptKey": {
+        "type": "object",
+        "required": [
+          "credential",
+          "credential_id",
+          "key_id",
+          "encrypted_private_key",
+          "created_at"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "credential": {
+            "$ref": "#/components/schemas/ConsoleCredentialRef"
+          },
+          "credential_id": {
+            "type": "string",
+            "description": "The base64url ID of the PRF credential on the security key. The browser asks this credential for the PRF output."
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The recipient key ID: the lowercase hex SHA-256 of the DER SubjectPublicKeyInfo."
+          },
+          "encrypted_private_key": {
+            "type": "string",
+            "description": "The private key, encrypted in the browser with a key from the PRF output (base64url). The router cannot decrypt it."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       }
