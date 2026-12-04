@@ -74,6 +74,26 @@ interface Props {
   readonly onUnauthorized: () => void;
 }
 
+interface HintProps {
+  readonly overLimit: boolean;
+  readonly scannable: boolean;
+  readonly approvable: boolean;
+  readonly keyLoaded: boolean;
+  readonly canOpen: boolean;
+  readonly hardware: boolean;
+}
+
+function BulkHint({ overLimit, scannable, approvable, keyLoaded, canOpen, hardware }: HintProps) {
+  return (
+    <span data-testid="bulk-hint" className="text-xs text-zinc-400">
+      {overLimit && `One request takes at most ${MAX_BULK_ITEMS} items. `}
+      {scannable && !keyLoaded && (approvable ? "To approve or scan a set," : "To scan a set,") + (hardware ? " give the review agent credential. " : " import the decryption key in an item or give the review agent credential. ")}
+      {approvable && canOpen && "Approval decrypts each item and shows the list before it sends anything. "}
+      {hardware && "One security key touch confirms the full set."}
+    </span>
+  );
+}
+
 // Approves, rejects, or postpones one group of items. Each action goes to the
 // router as one request; a hardware-key session confirms the set with one
 // touch. Approval first decrypts and digest-checks each item, then shows the
@@ -285,12 +305,7 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
               className="w-72 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200"
             />
           )}
-          <span data-testid="bulk-hint" className="text-xs text-zinc-400">
-            {overLimit && `One request takes at most ${MAX_BULK_ITEMS} items. `}
-            {scannable && !localKey && (approvable ? "To approve or scan a set," : "To scan a set,") + (hardware ? " give the review agent credential. " : " import the decryption key in an item or give the review agent credential. ")}
-            {approvable && canOpen && "Approval decrypts each item and shows the list before it sends anything. "}
-            {hardware && "One security key touch confirms the full set."}
-          </span>
+          <BulkHint overLimit={overLimit} scannable={scannable} approvable={approvable} keyLoaded={localKey !== null} canOpen={canOpen} hardware={hardware} />
         </>
       ) : (
         <>
