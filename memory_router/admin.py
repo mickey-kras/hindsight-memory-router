@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hmac
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, cast
 
 from .bulk_review import BulkEntry, parse_bulk_entries, review_changed
@@ -85,13 +85,16 @@ class AdminActor:
     def for_bulk_entry(self, entry: BulkEntry) -> AdminActor:
         """This actor, bound to the snapshot one bulk entry selected."""
         key_id = entry.body.get("key_id")
-        bound: AdminActor = replace(
-            self,
+        return AdminActor(
+            token_scope=self.token_scope,
+            principal=self.principal,
+            token_key_id=self.token_key_id,
+            credential_ref=self.credential_ref,
+            step_up=self.step_up,
+            decrypt_key_id=key_id if self.step_up and isinstance(key_id, str) else None,
             confirmed_sha256=entry.expected_sha256,
             selected_updated_at=entry.expected_updated_at,
-            decrypt_key_id=key_id if self.step_up and isinstance(key_id, str) else None,
         )
-        return bound
 
     @property
     def label(self) -> str:

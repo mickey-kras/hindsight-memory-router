@@ -329,7 +329,7 @@ export function ItemDetail({
       )}
       {onOpenItem && linkedId && (
         <p data-testid="blocked-content-link" className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-          A separate item holds the content that the router blocked.
+          <span>A separate item holds the content that the router blocked.</span>
           <button
             onClick={() => onOpenItem(linkedId)}
             data-testid="blocked-content-open"

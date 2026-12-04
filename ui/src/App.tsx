@@ -86,6 +86,16 @@ function footerText(session: AdminSession): string {
   return "Tokens in sessionStorage only.";
 }
 
+// The hardware-key session with the end time that the router last gave for its token.
+function renewedSession(tokens: AdminSession | null, expiry: { token: string; expiresAt: string } | null): HardwareSession | null {
+  if (tokens === null || !isHardwareSession(tokens) || expiry?.token !== tokens.token) return null;
+  return { ...tokens, expiresAt: expiry.expiresAt };
+}
+
+function toggleClass(on: boolean): string {
+  return on ? "border-sky-500/50 bg-sky-500/15 text-sky-200" : "border-zinc-700 text-zinc-300 hover:bg-zinc-800";
+}
+
 export default function App() {
   const [host] = useState<{ config: ResolvedUiConfig | null; error: string | null }>(() => {
     try {
@@ -155,12 +165,7 @@ export default function App() {
     }
   }, [host.config]);
 
-  // The hardware-key session with the end time that the router last gave.
-  const renewedAt = tokens !== null && isHardwareSession(tokens) && sessionExpiry?.token === tokens.token ? sessionExpiry.expiresAt : null;
-  const liveSession = useMemo(
-    () => (tokens !== null && isHardwareSession(tokens) && renewedAt !== null ? { ...tokens, expiresAt: renewedAt } : null),
-    [tokens, renewedAt],
-  );
+  const liveSession = useMemo(() => renewedSession(tokens, sessionExpiry), [tokens, sessionExpiry]);
   // A reload of the tab starts from the renewed time.
   useEffect(() => {
     if (liveSession && !sessionEnded) saveHardwareSession(liveSession);
@@ -443,22 +448,14 @@ export default function App() {
               <button
                 onClick={() => setShowKeys((v) => !v)}
                 data-testid="security-keys-toggle"
-                className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                  showKeys
-                    ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
-                    : "border-zinc-700 text-zinc-300 hover:bg-zinc-800"
-                }`}
+                className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${toggleClass(showKeys)}`}
               >
                 Security keys
               </button>
             )}
             <button
               onClick={() => setShowCleanup((v) => !v)}
-              className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                showCleanup
-                  ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
-                  : "border-zinc-700 text-zinc-300 hover:bg-zinc-800"
-              }`}
+              className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${toggleClass(showCleanup)}`}
             >
               Cleanup
             </button>
