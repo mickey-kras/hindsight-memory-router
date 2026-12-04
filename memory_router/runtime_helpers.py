@@ -11,6 +11,7 @@ from .principals import (
     SCOPE_MEMORY_RETAIN,
     PrincipalRegistry,
 )
+from .request_client import parse_network_labels, set_network_labels
 
 
 def build_wrap_provider(settings: RouterSettings) -> WrapProvider | None:
@@ -46,3 +47,7 @@ def capacity_principals(
     retain = sum(SCOPE_MEMORY_RETAIN in granted for granted in scopes.values())
     read = sum(bool(granted & _READ_SCOPES) for granted in scopes.values())
     return retain, read
+
+
+def apply_network_labels(settings: RouterSettings) -> None:
+    set_network_labels(parse_network_labels(settings.memory_router_network_labels))

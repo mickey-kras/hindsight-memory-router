@@ -243,8 +243,14 @@ You can read this summary without decryption. It shows these values:
 - The route template, or the masked path when no route template applies.
   In a masked path, `{id}` replaces each segment that is not the name of a route, and `?...` replaces the query.
 - The user-agent family, which is the first product token of the `User-Agent` header, for example `curl/8.5.0`.
-- The network class of the peer: `loopback`, `tailnet`, `docker bridge`, `private`, or `other`.
+- The network class of the peer: `loopback`, a label from `MEMORY_ROUTER_NETWORK_LABELS`, `private`, or `other`.
   Behind a proxy, the peer is the proxy.
+
+The router has no built-in networks for a deployment.
+To name your networks, set `MEMORY_ROUTER_NETWORK_LABELS` to a list of `<label>=<CIDR network>` entries with commas between them.
+For example, `tailnet=100.64.0.0/10,docker bridge=172.16.0.0/12` gives the labels `tailnet` and `docker bridge`.
+A label can have more than one network. The first network that contains the peer address gives the label.
+In versions before 0.1.28, the labels `tailnet` and `docker bridge` were built-in for these two networks.
 
 An `auth_failed` summary also names the key ID and the principal when a failed token uses a registered key.
 The summary shows the state of the key: a wrong secret, an expired key, or a revoked key.
