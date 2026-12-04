@@ -224,6 +224,9 @@ class RouterSettings(BaseSettings):
     quarantine_expiry_warning_days: NonNegativeInt = Field(
         7, validation_alias="QUARANTINE_EXPIRY_WARNING_DAYS"
     )
+    quarantine_warning_webhook_url: str = Field(
+        "", validation_alias="QUARANTINE_WARNING_WEBHOOK_URL"
+    )
     quarantine_max_postpones: NonNegativeInt = Field(3, validation_alias="QUARANTINE_MAX_POSTPONES")
     quarantine_sweep_interval_seconds: NonNegativeInt = Field(
         3_600, validation_alias="QUARANTINE_SWEEP_INTERVAL_SECONDS"
@@ -559,6 +562,30 @@ def _warn_configuration(conditions: Iterable[tuple[bool, str]]) -> None:
             )
 
 
+def _assert_warning_webhook(settings: RouterSettings) -> None:
+    url = settings.quarantine_warning_webhook_url
+    if not url:
+        return
+    try:
+        httpx.URL(url)
+        parts = urlsplit(url)
+        valid = (
+            parts.scheme in {"http", "https"}
+            and bool(parts.hostname)
+            and parts.username is None
+            and parts.password is None
+            and not any(character.isspace() or ord(character) < 32 for character in url)
+            and (parts.scheme == "https" or is_private_upstream_host(parts.hostname))
+        )
+    except (ValueError, httpx.InvalidURL):
+        valid = False
+    if not valid:
+        raise RuntimeError(
+            "QUARANTINE_WARNING_WEBHOOK_URL must be an absolute URL without credentials,"
+            " and must use https outside private networks"
+        )
+
+
 def _assert_hindsight_transport(settings: RouterSettings) -> None:
     base_url = settings.hindsight_base_url
     try:
@@ -607,6 +634,7 @@ def assert_auth_environment(settings: RouterSettings) -> None:
             " or MEMORY_ROUTER_PRINCIPALS_JSON"
         )
     _assert_hindsight_transport(settings)
+    _assert_warning_webhook(settings)
     if principals:
         if secret_value(settings.memory_router_token):
             raise RuntimeError(

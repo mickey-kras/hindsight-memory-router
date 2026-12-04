@@ -151,6 +151,8 @@ class QueueFilter:
     kind: str | None = None
     status: str | None = None
     bucket: CapacityBucket | None = None
+    # Only items that a scan with the current rules passed.
+    would_pass: bool = False
 
     def active(self) -> bool:
         return any(
@@ -163,6 +165,7 @@ class QueueFilter:
                 self.kind,
                 self.status,
                 self.bucket,
+                self.would_pass or None,
             )
         )
 
@@ -174,10 +177,24 @@ class QueueFilter:
             kind=self.kind,
             status=self.status,
             bucket=self.bucket,
+            would_pass=self.would_pass,
         )
 
 
-QUEUE_FILTER_PARAMS = ("bank_id", "writer_id", "principal_id", "kind", "status", "bucket")
+QUEUE_FILTER_PARAMS = (
+    "bank_id",
+    "writer_id",
+    "principal_id",
+    "kind",
+    "status",
+    "bucket",
+    "would_pass",
+)
+# A stored re-evaluation that passes, for the held digest and the current rules. The pattern
+# follows the key order of reevaluation_record; current_reevaluation makes the same check.
+# The patterns are parameters: a percent sign in the statement is a placeholder for PostgreSQL.
+_CLEAN_RESCAN_SQL = "reevaluation LIKE ? || sha256 || ?"
+_CLEAN_RESCAN_HEAD = '{"would_pass":true,"evaluated_at":"%","sha256":"'
 QUEUE_BUCKETS: frozenset[CapacityBucket] = frozenset({"write", "read", "security"})
 QUEUE_KINDS = frozenset(
     {"retain_request", "recall_request", "recalled_memory", "security_event", "blocked_content"}
@@ -223,6 +240,8 @@ def parse_queue_filter(params: Any) -> QueueFilter:
     bucket = values.get("bucket")
     if bucket is not None and bucket not in QUEUE_BUCKETS:
         raise HttpError(400, "invalid_query", "bucket is invalid")
+    if values.get("would_pass") not in (None, "true"):
+        raise HttpError(400, "invalid_query", "would_pass is invalid")
     return QueueFilter(
         bank_id=values.get("bank_id"),
         writer_id=values.get("writer_id"),
@@ -230,6 +249,7 @@ def parse_queue_filter(params: Any) -> QueueFilter:
         kind=values.get("kind"),
         status=values.get("status"),
         bucket=bucket,
+        would_pass="would_pass" in values,
     )
 
 
@@ -260,6 +280,9 @@ def _filter_clause(filter_: QueueFilter) -> tuple[str, list[Any]]:
         params.append(filter_.status)
     if filter_.bucket is not None:
         conditions.append(f"({_BUCKET_SQL[filter_.bucket]})")
+    if filter_.would_pass:
+        conditions.append(_CLEAN_RESCAN_SQL)
+        params.extend([_CLEAN_RESCAN_HEAD, f'","scanner_policy":"{scanner_policy_digest()}",%'])
     if conditions:
         clause = " AND " + " AND ".join(conditions)
     return clause, params

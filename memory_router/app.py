@@ -7,7 +7,7 @@ import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
@@ -44,6 +44,7 @@ from .key_wrap import WrapProvider
 from .lifecycle import cleanup_result, finish_before_cancelling
 from .limits import HindsightLimitConfig, HindsightLimits
 from .logging import configure_logging, log_event
+from .logging_contract import MaintenancePhase
 from .maintenance import prune_events_before, sweep_expired
 from .observability import current_request_id
 from .paths import _decode_path_segment, _raw_pathname, _route_class
@@ -85,13 +86,13 @@ from .scan_executor import (
     start_scan_executor,
 )
 from .timestamps import iso_format, iso_now
+from .warning_webhook import WarningWebhook, notify_warnings, warning_webhook
 
 logger = logging.getLogger(__name__)
 configure_logging()
 _MAX_JSON_DEPTH = 64
 _AUTH_AUDITOR_COMPONENT = "auth auditor"
 _PRINCIPAL_RESOLVER_COMPONENT = "principal resolver"
-type _MaintenancePhase = Literal["session-prune", "review-recovery", "expiry", "event-retention"]
 _AUTHENTICATION_REQUIRED = {
     "error": "unauthorized",
     "message": "authentication required",
@@ -136,6 +137,7 @@ class Runtime:
         self.principal_limiter: RateLimiter = InMemoryRateLimiter()
         self.principal_concurrency_limiter: ConcurrencyLimiter = InMemoryConcurrencyLimiter()
         self.sweeper: asyncio.Task[None] | None = None
+        self.warning_webhook: WarningWebhook | None = None
         self.settings: RouterSettings | None = None
         self.principal_resolver: PrincipalResolver | None = None
         self.human_auth: HumanAuth | None = None
@@ -289,6 +291,7 @@ class Runtime:
         interval = settings.quarantine_sweep_interval_seconds
         retention = settings.quarantine_event_retention_days
         export_path = settings.quarantine_event_export_path or None
+        self.warning_webhook = warning_webhook(settings.quarantine_warning_webhook_url)
         if interval > 0:
             self.sweeper = asyncio.create_task(self._sweep_loop(interval, retention, export_path))
 
@@ -343,7 +346,7 @@ class Runtime:
             at = iso_now()
             iteration_failed = False
 
-            def report_failure(phase: _MaintenancePhase, exc: Exception) -> None:
+            def report_failure(phase: MaintenancePhase, exc: Exception) -> None:
                 nonlocal iteration_failed
                 if not iteration_failed:
                     metrics.record_sweeper_failure()
@@ -365,7 +368,7 @@ class Runtime:
             except Exception as exc:
                 report_failure("session-prune", exc)
 
-            phase: _MaintenancePhase = "review-recovery"
+            phase: MaintenancePhase = "review-recovery"
             try:
                 await recover_interrupted(repository, at, self.review_stale_seconds)
                 # Expiry depends on recovery completing successfully in this iteration.
@@ -380,6 +383,11 @@ class Runtime:
                     await prune_events_before(repository, cutoff, at, export_path)
             except Exception as exc:
                 report_failure("event-retention", exc)
+
+            try:
+                await notify_warnings(self.warning_webhook, self.admin, at)
+            except Exception as exc:
+                report_failure("warning-webhook", exc)
 
 
 runtime = Runtime()
@@ -875,6 +883,7 @@ async def _authorized_admin_response(
     if method == "POST" and pathname in {
         "/admin/quarantine/bulk/approve",
         "/admin/quarantine/bulk/reject",
+        "/admin/quarantine/bulk/postpone",
     }:
         action = pathname.rsplit("/", 1)[1]
         return JSONResponse(await admin.bulk(action, await _admin_body(request, "bulk"), actor))

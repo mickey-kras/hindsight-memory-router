@@ -274,6 +274,7 @@ export function startMockRouter(port = 8899) {
       const bucket = url.searchParams.get("bucket");
       const list = reviewable()
         .filter((i) => bucket === null || bucketOf(i.record) === bucket)
+        .filter((i) => url.searchParams.get("would_pass") !== "true" || i.record.reevaluation?.would_pass === true)
         .sort((a, b) => a.record.created_at.localeCompare(b.record.created_at))
         .map((i) => i.record);
       return finish(200, { items: list.slice(offset, offset + limit), total: list.length });
@@ -358,7 +359,7 @@ export function startMockRouter(port = 8899) {
     }
 
     // Mirrors memory_router/admin.py bulk: refuse the full set first, then apply each item.
-    const bulk = /^\/admin\/quarantine\/bulk\/(approve|reject)$/.exec(url.pathname);
+    const bulk = /^\/admin\/quarantine\/bulk\/(approve|reject|postpone)$/.exec(url.pathname);
     if (bulk && req.method === "POST") {
       readBody(req).then((raw) => {
         const entries = parseBody(raw).items;
@@ -396,7 +397,7 @@ export function startMockRouter(port = 8899) {
               message: "this quarantine item cannot be approved into memory",
             };
           }
-          item.record.status = bulk[1] === "approve" ? "reviewed_allowed" : "reviewed_blocked";
+          item.record.status = { approve: "reviewed_allowed", reject: "reviewed_blocked", postpone: "postponed" }[bulk[1]];
           eventCount += 1;
           actions.push({ action: bulk[1], quarantine_id: id, bulk: true });
           return { quarantine_id: id, ok: true, result: { quarantine_id: id } };

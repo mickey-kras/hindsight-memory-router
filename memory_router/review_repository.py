@@ -105,6 +105,7 @@ async def postpone(
     *,
     actor: str | None = None,
     expected_sha256: str | None = None,
+    expected_updated_at: str | None = None,
 ) -> dict[str, object]:
     async def apply(tx: Tx, item: dict[str, object]) -> dict[str, object]:
         count = int(cast(int, item.get("postpone_count")) or 0)
@@ -124,7 +125,13 @@ async def postpone(
         return stored(await tx.fetchone(_SELECT_ITEM, (quarantine_id,))) or {}
 
     return await _mutate_review(
-        repository, quarantine_id, at, stale_seconds, apply, expected_sha256=expected_sha256
+        repository,
+        quarantine_id,
+        at,
+        stale_seconds,
+        apply,
+        expected_sha256=expected_sha256,
+        expected_updated_at=expected_updated_at,
     )
 
 

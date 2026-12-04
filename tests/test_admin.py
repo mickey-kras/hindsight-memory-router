@@ -354,7 +354,11 @@ async def test_postpone_paths(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (await svc.postpone(QID, ACTOR))["count"] == 1
     postpone.assert_awaited_once()
     assert postpone.await_args.args[3:] == (300, 2)
-    assert postpone.await_args.kwargs == {"actor": "review", "expected_sha256": None}
+    assert postpone.await_args.kwargs == {
+        "actor": "review",
+        "expected_sha256": None,
+        "expected_updated_at": None,
+    }
 
 
 @pytest.mark.asyncio

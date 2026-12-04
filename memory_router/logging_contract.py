@@ -4,7 +4,7 @@ import hashlib
 import logging
 import math
 import re
-from typing import Any
+from typing import Any, Literal, get_args
 
 from .facade_routes import FACADE_ROUTES
 from .principals import SCOPE_VOCABULARY
@@ -119,7 +119,10 @@ ERROR_KINDS = frozenset(
     }
 )
 OUTCOMES = frozenset({"failed", "degraded", "healthy", "unhealthy"})
-MAINTENANCE_PHASES = frozenset({"session-prune", "review-recovery", "expiry", "event-retention"})
+type MaintenancePhase = Literal[
+    "session-prune", "review-recovery", "expiry", "event-retention", "warning-webhook"
+]
+MAINTENANCE_PHASES = frozenset(get_args(MaintenancePhase.__value__))
 ROUTE_CLASSES = frozenset(
     {"readiness", "liveness", "version", "admin", "metrics", "memory", "openclaw", "unmatched"}
 )

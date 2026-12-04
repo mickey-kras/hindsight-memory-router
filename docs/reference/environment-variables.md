@@ -67,6 +67,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `QUARANTINE_SWEEP_INTERVAL_SECONDS`        |                        `3600` | Sweep cadence. `0` disables the sweeper                         |
 | `QUARANTINE_EVENT_RETENTION_DAYS`          |                          `90` | Audit-event retention. `0` keeps events forever                 |
 | `QUARANTINE_EVENT_EXPORT_PATH`             |                        unset | JSONL file that gets audit events before retention pruning      |
+| `QUARANTINE_WARNING_WEBHOOK_URL`           |                        unset | URL that gets the queue warnings. Needs the sweeper             |
 | `QUARANTINE_WRAP_PROVIDER`                 |                    `rsa-oaep` | DEK wrap provider: `rsa-oaep` or `https-sidecar`                |
 | `QUARANTINE_WRAP_SIDECAR_URL`              |                       unset | Base URL of the wrap sidecar. HTTPS only, or HTTP on loopback   |
 | `QUARANTINE_WRAP_SIDECAR_TOKEN`            |                       unset | Optional bearer token for the wrap sidecar                      |
