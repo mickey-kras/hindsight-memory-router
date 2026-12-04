@@ -392,6 +392,22 @@ With `MEMORY_ROUTER_METRICS_ENABLED=true`, `/metrics` exposes the same condition
 `memory_router_quarantine_items_expiring_soon` counts the items that expire in the warning period.
 Each gauge has a `bucket` label only. The gauges do not identify a principal.
 
+Set `QUARANTINE_WARNING_WEBHOOK_URL` to get these warnings as an HTTP `POST`.
+The sweeper examines the warnings on each cycle, so `QUARANTINE_SWEEP_INTERVAL_SECONDS` must be more than `0`.
+The router sends one request when a warning starts and one request each time the conditions change.
+The router sends no request while the conditions stay the same.
+
+The body is a JSON object with `event: "quarantine_warning"`, the time in `at`, and the `warnings` object.
+The `warnings` object contains principal IDs, so use a receiver that you trust.
+The URL must use HTTPS, or HTTP on a private network, and must not contain credentials.
+
+Each router process remembers its last delivery in memory. After a restart, the router sends an active warning again.
+If a delivery fails, the router logs `quarantine_sweeper_failed` with the phase `warning-webhook` and tries again on the next cycle.
+
+`GET /admin/quarantine/queue` accepts `would_pass=true`.
+The response then has only the items that passed their last scan with the current rules.
+The scan result must be for the current content of the item and the current scanner policy.
+
 Bank capacity counts only items in the same bucket.
 Denied endpoints charge a principal bank only when the principal has a grant for that exact bank.
 Requested paths without grants stay encrypted evidence but do not charge that bank.

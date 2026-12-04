@@ -78,8 +78,10 @@ export function listQueue(
   limit = 100,
   offset = 0,
   bucket?: CapacityBucket,
+  // Only the items that the last scan with the current rules passed.
+  wouldPass = false,
 ): Promise<QuarantineQueueResponse> {
-  const filter = bucket === undefined ? "" : `&bucket=${bucket}`;
+  const filter = `${bucket === undefined ? "" : `&bucket=${bucket}`}${wouldPass ? "&would_pass=true" : ""}`;
   return request(`/admin/quarantine/queue?limit=${limit}&offset=${offset}${filter}`, "read", tokens);
 }
 
@@ -157,21 +159,25 @@ export function postponeItem(
 // The router limit for one bulk request (MAX_BULK_ITEMS in memory_router/bulk_review.py).
 export const MAX_BULK_ITEMS = 50;
 
-// Approves or rejects a set of items. A hardware-key session confirms the full set one time.
+// Approves, rejects, or postpones a set of items. A hardware-key session confirms the full
+// set one time; a postpone needs that confirmation only when the router asks for it.
 export async function bulkReview(
   tokens: AdminSession,
-  action: "approve" | "reject",
+  action: "approve" | "reject" | "postpone",
   // Approval entries are BulkApproveItem: each one also carries its decrypted object.
   items: readonly BulkItemSnapshot[] | readonly BulkApproveItem[],
 ): Promise<BulkReviewResponse> {
-  const confirm: StepUpRequest = {
-    action: `bulk_${action}`,
-    items: items.map(({ quarantine_id, expected_sha256, expected_updated_at }) => ({
-      quarantine_id,
-      expected_sha256,
-      expected_updated_at,
-    })),
-  };
+  const confirmed = action !== "postpone" || (isHardwareSession(tokens) && tokens.postponeStepUp);
+  const confirm: StepUpRequest | null = confirmed
+    ? {
+        action: `bulk_${action}`,
+        items: items.map(({ quarantine_id, expected_sha256, expected_updated_at }) => ({
+          quarantine_id,
+          expected_sha256,
+          expected_updated_at,
+        })),
+      }
+    : null;
   return request(`/admin/quarantine/bulk/${action}`, "review", tokens, {
     method: "POST",
     body: await withStepUp(tokens, confirm, { items }),

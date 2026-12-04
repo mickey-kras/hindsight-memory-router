@@ -134,7 +134,11 @@ describe("api client base URL", () => {
     );
     const { listQueue } = await import("../../src/lib/api");
     await listQueue(tokens);
-    expect(calls).toEqual(["/admin/quarantine/queue?limit=100&offset=0"]);
+    await listQueue(tokens, 10, 0, "read", true);
+    expect(calls).toEqual([
+      "/admin/quarantine/queue?limit=100&offset=0",
+      "/admin/quarantine/queue?limit=10&offset=0&bucket=read&would_pass=true",
+    ]);
   });
 });
 

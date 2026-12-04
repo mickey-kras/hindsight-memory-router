@@ -70,7 +70,7 @@ DISPATCH_BRANCH_COVERAGE = {
     frozenset(
         {
             "method=='POST'",
-            "pathname in {'/admin/quarantine/bulk/approve','/admin/quarantine/bulk/reject'}",
+            "pathname in {'/admin/quarantine/bulk/approve','/admin/quarantine/bulk/postpone','/admin/quarantine/bulk/reject'}",
         }
     ): "bulk review applies a set of items with a snapshot of each item",
     frozenset(

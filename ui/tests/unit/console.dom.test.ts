@@ -420,6 +420,33 @@ describe("App", () => {
     expect(screen.getByTestId("row-q_r1")).toBeTruthy();
   });
 
+  it("loads only the items that pass the current rules when the filter is on", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    render(createElement(App));
+    await screen.findByTestId("row-q_1");
+    vi.mocked(api.listQueue).mockClear();
+    fireEvent.click(screen.getByTestId("clean-only"));
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true));
+    expect(vi.mocked(api.listQueue).mock.calls.every((call) => call[4] === true)).toBe(true);
+  });
+
+  it("keeps the filter when a bulk action ends after the filter changes", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    const reject = deferred<BulkReviewResponse>();
+    vi.mocked(api.bulkReview).mockReturnValue(reject.promise);
+    vi.mocked(api.listQueue).mockResolvedValue(queue([item("q_w1")]));
+    render(createElement(App));
+    fireEvent.click(await screen.findByLabelText("select q_w1 for bulk review"));
+    fireEvent.click(screen.getByTestId("bulk-reject"));
+    fireEvent.click(screen.getByTestId("bulk-confirm"));
+    fireEvent.click(screen.getByTestId("clean-only"));
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true));
+    vi.mocked(api.listQueue).mockClear();
+    reject.resolve({ bulk: true, action: "reject", total: 1, succeeded: 1, failed: 0, results: [{ quarantine_id: "q_w1", ok: true, result: {} }] });
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true));
+    expect(vi.mocked(api.listQueue).mock.calls.every((call) => call[4] === true)).toBe(true);
+  });
+
   it("refreshes the active tab when a bulk action ends after a tab change", async () => {
     sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
     const reject = deferred<BulkReviewResponse>();
@@ -437,8 +464,8 @@ describe("App", () => {
     expect(await screen.findByTestId("row-q_r1")).toBeTruthy();
     vi.mocked(api.listQueue).mockClear();
     reject.resolve({ bulk: true, action: "reject", total: 1, succeeded: 1, failed: 0, results: [{ quarantine_id: "q_w1", ok: true, result: {} }] });
-    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "read"));
-    expect(api.listQueue).not.toHaveBeenCalledWith(TOKENS, 100, 0, "write");
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "read", false));
+    expect(api.listQueue).not.toHaveBeenCalledWith(TOKENS, 100, 0, "write", false);
     expect(screen.getByTestId("row-q_r1")).toBeTruthy();
     expect(screen.queryByTestId("row-q_w1")).toBeNull();
   });

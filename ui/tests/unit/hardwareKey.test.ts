@@ -263,6 +263,18 @@ describe("step-up on review actions", () => {
     expect(get).toHaveBeenCalledOnce();
   });
 
+  it("confirms a bulk postpone only when the router asks for it", async () => {
+    const snapshot = { quarantine_id: QID, expected_sha256: "d".repeat(64), expected_updated_at: "2026-01-01T00:00:00Z" };
+    fetchMock.mockResolvedValueOnce(json({ bulk: true }));
+    await bulkReview(SESSION, "postpone", [snapshot]);
+    expect(urls()).toEqual(["/admin/quarantine/bulk/postpone"]);
+    expect(bodies()[0]).toEqual({ items: [snapshot] });
+    stepUpRound({ bulk: true });
+    await bulkReview({ ...SESSION, postponeStepUp: true }, "postpone", [snapshot]);
+    expect(urls().slice(1)).toEqual(["/auth/console/step-up/options", "/admin/quarantine/bulk/postpone"]);
+    expect(bodies()[1]).toEqual({ action: "bulk_postpone", items: [snapshot] });
+  });
+
   it("scans an item again without a confirmation", async () => {
     const decrypted = { quarantine_id: QID } as DecryptedQuarantineObject;
     fetchMock.mockResolvedValueOnce(json({ reevaluated: true, would_pass: true }));

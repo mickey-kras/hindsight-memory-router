@@ -593,7 +593,7 @@ test("a held conversation reads as a chat with the reason first", async ({ page 
   );
 });
 
-test("bulk postpone acts on every selected item of one group", async ({ page }, testInfo) => {
+test("bulk postpone sends the selected items as one request", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === "phone", "bulk selection lives in the desktop table");
   await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
   await connect(page);
@@ -603,8 +603,7 @@ test("bulk postpone acts on every selected item of one group", async ({ page }, 
   await page.getByTestId("bulk-postpone").click();
   await page.getByTestId("bulk-confirm").click();
   await expect(page.getByText("postpone: 2 of 2 items")).toBeVisible();
-  const postponed = (await mockActions(page)).filter((a) => a["action"] === "postpone").map((a) => a["quarantine_id"]);
-  expect(postponed.sort()).toEqual(ids);
+  expect(await mockActions(page)).toEqual(ids.map((id) => ({ action: "postpone", quarantine_id: id, bulk: true })));
   await expect(page.getByTestId("bulk-bar")).toHaveCount(0);
 });
 
@@ -626,7 +625,7 @@ test("bulk reject sends the selected items as one request", async ({ page }, tes
   await expect(page.getByTestId("bulk-bar")).toHaveCount(0);
 });
 
-test("bulk approve and reject refuse more than 50 items", async ({ page }, testInfo) => {
+test("the bulk actions refuse more than 50 items", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === "phone", "bulk selection lives in the desktop table");
   await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
   await connect(page);
@@ -634,8 +633,8 @@ test("bulk approve and reject refuse more than 50 items", async ({ page }, testI
   await expect(page.getByTestId("bulk-bar")).toContainText("100 selected");
   await expect(page.getByTestId("bulk-reject")).toBeDisabled();
   await expect(page.getByTestId("bulk-approve")).toBeDisabled();
-  await expect(page.getByTestId("bulk-postpone")).toBeEnabled();
-  await expect(page.getByTestId("bulk-hint")).toContainText("take at most 50 items at a time");
+  await expect(page.getByTestId("bulk-postpone")).toBeDisabled();
+  await expect(page.getByTestId("bulk-hint")).toContainText("One request takes at most 50 items.");
 });
 
 test("a scan with the current rules shows the result and releases nothing", async ({ page }, testInfo) => {
@@ -676,7 +675,7 @@ test("bulk approve decrypts the selection, shows the list, and sends one request
   await connect(page);
   await page.getByLabel(`select ${CONVERSATION_ID} for bulk review`).check();
   await expect(page.getByTestId("bulk-approve")).toBeDisabled();
-  await expect(page.getByTestId("bulk-hint")).toContainText("import the decryption key in an item first");
+  await expect(page.getByTestId("bulk-hint")).toContainText("import the decryption key in an item or give the review agent credential");
 
   await openItem(page, false, CONVERSATION_ID);
   await page.getByTestId("key-input").fill(PRIVATE_PEM);

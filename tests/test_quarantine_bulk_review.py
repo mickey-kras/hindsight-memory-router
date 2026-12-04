@@ -30,6 +30,7 @@ from tests.test_hardware_key_http import start as start
 from tests.webauthn_soft_key import SoftKey
 
 REJECT = "/admin/quarantine/bulk/reject"
+POSTPONE = "/admin/quarantine/bulk/postpone"
 APPROVE = "/admin/quarantine/bulk/approve"
 OPTIONS = "/auth/console/step-up/options"
 UPSTREAM = f"https://hindsight.example{MEMORIES_PATH}"
@@ -136,7 +137,7 @@ async def test_token_mode_bulk_reject_applies_each_item_with_its_own_audit_event
         for token in (None, CLEANUP_TOKEN):
             assert (await console.call("POST", REJECT, token, body)).status_code == 401
         assert (await console.call("GET", REJECT, REVIEW_TOKEN)).status_code == 404
-        unknown = await console.call("POST", "/admin/quarantine/bulk/postpone", REVIEW_TOKEN, body)
+        unknown = await console.call("POST", "/admin/quarantine/bulk/revoke", REVIEW_TOKEN, body)
         assert unknown.status_code == 404
         empty = await console.call("POST", REJECT, REVIEW_TOKEN, {"items": []})
         assert empty.status_code == 400
@@ -197,7 +198,9 @@ async def test_bulk_rejects_an_item_that_changed_after_the_preflight(
             nonlocal calls
             calls += 1
             if calls == 1:
-                await self.postpone(later, replace(actor, confirmed_sha256=None))
+                await self.postpone(
+                    later, replace(actor, confirmed_sha256=None, selected_updated_at=None)
+                )
             return await reject(self, quarantine_id, actor, **kwargs)
 
         monkeypatch.setattr(QuarantineAdminService, "reject", postpone_later_first)
@@ -324,7 +327,7 @@ async def test_hardware_key_bulk_reject_takes_one_bound_confirmation(
         )
         assert unknown_item.status_code == 404
         unknown_action = await console.call(
-            "POST", "/admin/quarantine/bulk/postpone", session, {"items": pair}
+            "POST", "/admin/quarantine/bulk/revoke", session, {"items": pair}
         )
         assert unknown_action.status_code == 404
 
@@ -463,3 +466,95 @@ async def test_hardware_key_bulk_approve_checks_each_item_and_records_the_recipi
             assert confirmed["action"] == "bulk_approve"
             assert confirmed["credential"] == first_ref
             assert "approved" in [event["type"] for event in trail]
+
+
+async def test_bulk_postpone_refuses_an_item_postponed_after_the_preflight(
+    start: StartConsole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with start(mode=False) as console:
+        items = await _held(console, 1)
+        postpone = QuarantineAdminService.postpone
+        calls = 0
+
+        async def postpone_first(
+            self: QuarantineAdminService, quarantine_id: str, actor: AdminActor, **kwargs: Any
+        ) -> dict[str, Any]:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                # A second request postpones the same selected version first.
+                await postpone(self, quarantine_id, actor, **kwargs)
+            return await postpone(self, quarantine_id, actor, **kwargs)
+
+        monkeypatch.setattr(QuarantineAdminService, "postpone", postpone_first)
+        body = {"items": [_entry(item) for item in items]}
+        response = await console.call("POST", POSTPONE, REVIEW_TOKEN, body)
+
+        assert response.status_code == 200, response.text
+        result = response.json()["results"][0]
+        assert (result["ok"], result["error"]) == (False, "quarantine_review_changed")
+        trail = await console.events(items[0]["quarantine_id"])
+        assert [event["type"] for event in trail].count("postponed") == 1
+
+
+async def test_token_mode_bulk_postpone_applies_each_item(start: StartConsole) -> None:
+    async with start(mode=False) as console:
+        items = await _held(console, 3)
+        stale = [_entry(items[0]), {**_entry(items[1]), "expected_sha256": "0" * 64}]
+        refused = await console.call("POST", POSTPONE, REVIEW_TOKEN, {"items": stale})
+        assert refused.status_code == 409
+        assert refused.json()["error"] == "quarantine_review_changed"
+        assert await _statuses(console, items) == ["pending"] * 3
+
+        body = {"items": [_entry(item) for item in items[:2]]}
+        response = await console.call("POST", POSTPONE, REVIEW_TOKEN, body)
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert (result["action"], result["succeeded"], result["failed"]) == ("postpone", 2, 0)
+        assert [entry["result"]["count"] for entry in result["results"]] == [1, 1]
+        assert await _statuses(console, items) == ["postponed", "postponed", "pending"]
+        for item in items[:2]:
+            trail = await console.events(item["quarantine_id"])
+            assert [event["actor"] for event in trail if event["type"] == "postponed"] == ["review"]
+
+        # The review version changed, so the same snapshots do not postpone the items again.
+        repeat = await console.call("POST", POSTPONE, REVIEW_TOKEN, body)
+        assert repeat.status_code == 409
+
+
+async def test_hardware_key_bulk_postpone_follows_the_postpone_step_up_setting(
+    start: StartConsole,
+) -> None:
+    first, second = SoftKey(), SoftKey()
+    await _bootstrap(start, first, second)
+    async with start(mode=True) as console:
+        items = await _held(console, 2)
+        session = await console.login(first)
+        pair = [_entry(item) for item in items]
+        # Without the setting, the console session is sufficient, as for one item.
+        postponed = await console.call("POST", POSTPONE, session, {"items": pair})
+        assert postponed.status_code == 200, postponed.text
+        assert postponed.json()["succeeded"] == 2
+        for item in items:
+            assert _confirmed(await console.events(item["quarantine_id"])) == []
+    async with start(mode=True, postpone=True) as console:
+        session = await console.login(first)
+        current = [await console.item(item["quarantine_id"]) for item in items]
+        pair = [_entry(item) for item in current]
+        missing = await console.call("POST", POSTPONE, session, {"items": pair})
+        assert missing.status_code == 400
+        assert missing.json()["error"] == "hardware_key_step_up_required"
+        reject_proof = await console.step_up(
+            session, second, {"action": "bulk_reject", "items": pair}
+        )
+        mismatch = await console.call(
+            "POST", POSTPONE, session, {"items": pair, "step_up": reject_proof}
+        )
+        assert mismatch.status_code == 409
+        assert mismatch.json()["error"] == "hardware_key_binding_mismatch"
+        proof = await console.step_up(session, second, {"action": "bulk_postpone", "items": pair})
+        confirmed = await console.call("POST", POSTPONE, session, {"items": pair, "step_up": proof})
+        assert confirmed.status_code == 200, confirmed.text
+        assert confirmed.json()["succeeded"] == 2
+        for item in items:
+            assert len(_confirmed(await console.events(item["quarantine_id"]))) == 1
