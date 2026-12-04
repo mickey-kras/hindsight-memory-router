@@ -321,12 +321,15 @@ export default function App() {
   // Opens an item by ID, on the tab that holds it.
   const openItem = async (quarantineId: string) => {
     if (!tokens) return;
+    const epoch = hostSessionEpoch.current;
     setError(null);
     try {
       const { record } = await fetchItem(tokens, quarantineId);
+      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
       selectBucket(bucketOf(record));
       setSelected(record);
     } catch (err) {
+      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
       if (sessionExpired(tokens, err)) expireHostSession();
       else setError(errorMessage(err, "open item failed"));
     }
