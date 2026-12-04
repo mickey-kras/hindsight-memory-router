@@ -27,6 +27,7 @@ from .hardware_key_settings import (
     DEFAULT_SESSION_TTL_SECONDS,
     MAX_SESSION_TTL_SECONDS,
     MIN_SESSION_TTL_SECONDS,
+    RecipientAttestation,
     WebAuthnSettings,
     parse_webauthn_origins,
     validate_rp_id,
@@ -45,6 +46,12 @@ from .logging import log_event
 from .logging_contract import WRITER_ID_PATTERN
 from .models import WriterRegistry
 from .principals import PrincipalRegistry, load_principal_registry, parse_principal_registry
+from .recipient_attestation import (
+    ATTESTATIONS_SETTING,
+    RecipientCheck,
+    check_recipients,
+    require_attested,
+)
 from .scan_executor import DEFAULT_SCAN_CONCURRENCY, MAX_SCAN_CONCURRENCY
 
 logger = logging.getLogger(__name__)
@@ -187,6 +194,7 @@ class RouterSettings(BaseSettings):
     quarantine_additional_public_keys: str = Field(
         "", validation_alias=ADDITIONAL_PUBLIC_KEYS_SETTING
     )
+    quarantine_recipient_attestations: str = Field("", validation_alias=ATTESTATIONS_SETTING)
     quarantine_max_item_bytes: PositiveInt = Field(
         1_048_576, validation_alias="QUARANTINE_MAX_ITEM_BYTES"
     )
@@ -372,12 +380,26 @@ def webauthn_settings(settings: RouterSettings) -> WebAuthnSettings | None:
         mode=settings.quarantine_hardware_key_mode,
         session_ttl_seconds=settings.quarantine_hardware_key_session_ttl_seconds,
         postpone_step_up=settings.quarantine_hardware_key_postpone_step_up,
+        recipients=tuple(
+            RecipientAttestation(check.key_id, check.attested)
+            for check in _recipient_checks(settings)
+        ),
     )
 
 
 def additional_public_keys(settings: RouterSettings) -> tuple[str, ...]:
     """Additional rsa-oaep recipients; empty keeps today's single-key envelopes."""
     return split_public_key_list(settings.quarantine_additional_public_keys)
+
+
+def _recipient_checks(settings: RouterSettings) -> tuple[RecipientCheck, ...]:
+    """Attestation checks of the rsa-oaep recipients; empty outside hardware-key mode."""
+    if not settings.quarantine_hardware_key_mode or settings.quarantine_wrap_provider != "rsa-oaep":
+        return ()
+    keys = decode_recipient_public_keys(
+        settings.quarantine_public_key, additional_public_keys(settings)
+    )
+    return check_recipients(keys, settings.quarantine_recipient_attestations)
 
 
 def _validate_rsa_oaep_settings(settings: RouterSettings) -> None:
@@ -419,6 +441,7 @@ def _validate_rsa_oaep_settings(settings: RouterSettings) -> None:
             "QUARANTINE_HARDWARE_KEY_MODE=true with QUARANTINE_WRAP_PROVIDER=rsa-oaep "
             f"requires at least 2 decrypt recipients; set {ADDITIONAL_PUBLIC_KEYS_SETTING}"
         )
+    require_attested(_recipient_checks(settings))
 
 
 def _validate_sidecar_settings(settings: RouterSettings) -> None:
@@ -434,6 +457,8 @@ def _validate_sidecar_settings(settings: RouterSettings) -> None:
         raise ValueError(
             f"{ADDITIONAL_PUBLIC_KEYS_SETTING} requires QUARANTINE_WRAP_PROVIDER=rsa-oaep"
         )
+    if settings.quarantine_recipient_attestations.strip():
+        raise ValueError(f"{ATTESTATIONS_SETTING} requires QUARANTINE_WRAP_PROVIDER=rsa-oaep")
     if not KEY_WRAP_TOKEN_RE.fullmatch(settings.quarantine_wrap_sidecar_name):
         raise ValueError("QUARANTINE_WRAP_SIDECAR_NAME must match [A-Za-z0-9._-]{1,64}")
 

@@ -255,3 +255,35 @@ describe("labels and prompts", () => {
     expect(logic.confirmButtonClass(action)).toContain(style);
   });
 });
+
+describe("decryptMethod", () => {
+  const off = { hardwareKeyMode: false, keyLoaded: false };
+  const multi = (...keyIds: string[]): QuarantineItemResponse => {
+    const detail = detailWith();
+    return {
+      ...detail,
+      encrypted: {
+        ...detail.encrypted,
+        encryption: { ...detail.encrypted.encryption, wrapped_keys: keyIds.map((key_id) => ({ key_id, wrapped_key_b64: "AA==" })) },
+      },
+    };
+  };
+
+  it("uses the review agent for a provider envelope and in hardware-key mode", () => {
+    expect(logic.decryptMethod(detailWith("pkcs11"), { ...off, keyLoaded: true })).toBe("agent");
+    expect(logic.decryptMethod(detailWith(), { hardwareKeyMode: true, keyLoaded: true, localKeyId: "a" })).toBe("agent");
+  });
+
+  it("offers both methods when no key is in the tab", () => {
+    expect(logic.decryptMethod(detailWith(), off)).toBe("either");
+  });
+
+  it("uses the imported key when it can open the envelope", () => {
+    expect(logic.decryptMethod(detailWith(), { ...off, keyLoaded: true })).toBe("local");
+    expect(logic.decryptMethod(multi("a", "b"), { ...off, keyLoaded: true, localKeyId: "b" })).toBe("local");
+  });
+
+  it("uses the review agent when the imported key is not a recipient", () => {
+    expect(logic.decryptMethod(multi("a", "b"), { ...off, keyLoaded: true, localKeyId: "c" })).toBe("agent");
+  });
+});

@@ -8,6 +8,9 @@ Admin tokens and principal tokens do not work on these routes.
 Each review action needs a new PIN entry and a new touch on the key.
 Thus, a stolen console session alone cannot approve, reject, or clean up items.
 
+With the `rsa-oaep` wrap provider, the mode also makes decryption hardware-only.
+Only a key that a YubiKey made can be a decrypt recipient, and the console does not import a software key.
+
 With the mode off, the API and the console work as before.
 This includes token consoles, consoles with host authentication (`auth: "host"`), and the `https-sidecar` wrap provider.
 
@@ -20,6 +23,7 @@ This includes token consoles, consoles with host authentication (`auth: "host"`)
 | `WEBAUTHN_ORIGINS` | unset | Comma-separated list of exact console origins, with the port |
 | `QUARANTINE_HARDWARE_KEY_SESSION_TTL_SECONDS` | `900` | Lifetime of a console session without a confirmed action. Range: `60` to `3600`. The absolute limit is 12 hours from sign-in |
 | `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP` | `false` | When `true`, postpone also needs a new touch |
+| `QUARANTINE_RECIPIENT_ATTESTATIONS` | unset | PIV attestation of each `rsa-oaep` decrypt recipient. With the mode on, each recipient needs one entry. See [Attested decrypt recipients](#attested-decrypt-recipients) |
 
 The router adds the console routes under `/auth/console/` only when you set `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS`.
 Set both values, or neither. Startup fails when you set only one.
@@ -43,10 +47,94 @@ With the mode on, startup fails closed in these conditions:
 
 - The router has fewer than 2 enrolled security keys.
 - The wrap provider is `rsa-oaep` and `QUARANTINE_ADDITIONAL_PUBLIC_KEYS` is empty. The mode needs at least 2 decrypt recipients, so that the loss of one key does not lock the review.
+- The wrap provider is `rsa-oaep` and a decrypt recipient has no valid PIV attestation. The error message gives the key ID of that recipient.
 
-The `https-sidecar` provider skips the recipient check.
-The router cannot count the keys behind a sidecar.
+The `https-sidecar` provider skips the two recipient checks.
+The sidecar owns its keys, and the router cannot count or examine them.
 Make sure that your sidecar wraps each data key for at least 2 independent keys.
+
+## Attested decrypt recipients
+
+With the mode on and the `rsa-oaep` provider, a software key cannot be a decrypt recipient.
+Each recipient must be an RSA key that a YubiKey made in PIV slot 9d, the key management slot.
+A PIV attestation is the proof.
+
+The YubiKey signs an attestation certificate for the key in slot 9d with the attestation key in slot F9.
+Yubico signs the certificate of slot F9.
+The router contains the root certificates that Yubico publishes for PIV attestation.
+It also contains the intermediate certificates of Yubico for firmware 5.7.4 and later.
+
+At startup, the router does these checks for `QUARANTINE_PUBLIC_KEY` and for each key in `QUARANTINE_ADDITIONAL_PUBLIC_KEYS`:
+
+- Each signature in the certificate chain is correct, and the chain ends at a Yubico root in the router.
+- The current time is in the validity period of each certificate.
+- The public key in the attestation certificate is the recipient public key.
+- The attestation certificate is for slot 9d. It has the firmware extension `1.3.6.1.4.1.41482.3.3` and the policy extension `1.3.6.1.4.1.41482.3.8` of Yubico.
+
+If one check fails for one recipient, startup fails.
+The error message gives the key ID and the cause. It never contains a key or a certificate.
+
+Make the key on the YubiKey. A key that you import into a YubiKey cannot get an attestation.
+For each YubiKey, export the attestation certificate of slot 9d and the certificate of slot F9.
+Then read the recipient public key from the attestation certificate:
+
+```bash
+ykman piv keys attest 9d slot-9d-attestation.pem
+ykman piv certificates export f9 slot-f9.pem
+openssl x509 -in slot-9d-attestation.pem -pubkey -noout > recipient-public.pem
+```
+
+Each entry of `QUARANTINE_RECIPIENT_ATTESTATIONS` has the recipient key ID, a colon, and the base64 of the PEM certificates.
+Put the attestation certificate of slot 9d first and the certificate of slot F9 after it.
+One entry can contain a maximum of 6 certificates.
+
+```bash
+KEY_ID=$(openssl pkey -pubin -in recipient-public.pem -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)
+echo "$KEY_ID:$(cat slot-9d-attestation.pem slot-f9.pem | base64 | tr -d '\n')"
+```
+
+Put a comma or whitespace between the entries:
+
+```bash
+QUARANTINE_RECIPIENT_ATTESTATIONS=<key_id>:<base64-pem-certificates>,<key_id>:<base64-pem-certificates>
+```
+
+Startup fails when an entry has a key ID that is not a decrypt recipient, or when two entries have the same key ID.
+Startup also fails when you use the setting with `QUARANTINE_WRAP_PROVIDER=https-sidecar`.
+While the mode is off, the router does not read the setting.
+
+With the mode on, `GET /auth/console/mode` gives the `key_id` of each `rsa-oaep` recipient and the result `attested`.
+The list is empty when the mode is off and with the `https-sidecar` provider.
+
+## Decryption in the console
+
+With the mode on, the console does not show the field for a pasted PKCS8 key.
+The console also refuses to import such a key.
+Decrypt each item with the [local review agent](../operations/quarantine-review.md#provider-wrapped-and-hardware-key-review).
+The agent uses the key in slot 9d of the YubiKey through PKCS#11.
+Thus, without one of the YubiKeys, you cannot decrypt in the console.
+With the mode off, the console shows the pasted key and the review agent as before.
+
+## Move to hardware-only decryption
+
+In the hardware-only layout, each `rsa-oaep` recipient is on a YubiKey:
+
+- `QUARANTINE_PUBLIC_KEY` is the slot 9d public key of the first YubiKey. The primary recipient does not have to be a software key.
+- `QUARANTINE_ADDITIONAL_PUBLIC_KEYS` has the slot 9d public key of the second YubiKey.
+- `QUARANTINE_RECIPIENT_ATTESTATIONS` has one entry for each of these two keys.
+
+Items that the router encrypted to the software key stay readable with that key.
+You cannot revoke this, because the router never wraps stored items again.
+The change protects only the items that the router stores after the change.
+
+1. Make an RSA key in slot 9d of each YubiKey and export the attestations. See [Attested decrypt recipients](#attested-decrypt-recipients).
+2. Switch the recipients. Set the three settings to the YubiKey values and restart the router. New items now have only the hardware recipients.
+3. Clear or approve the old pending and postponed items. Only the software key can decrypt them. The console imports that key only while `QUARANTINE_HARDWARE_KEY_MODE=false`. Reject and cleanup do not need a decryption.
+4. Destroy the software private key and each copy of it.
+5. Set `QUARANTINE_HARDWARE_KEY_MODE=true`, if it is not on, and restart the router.
+
+After a router upgrade, a router that has the mode on and a software recipient does not start.
+Do the steps above. Alternatively, set `QUARANTINE_HARDWARE_KEY_MODE=false` until the YubiKey recipients are ready.
 
 ## Enroll the first keys
 
@@ -88,9 +176,8 @@ A refused confirmation does not change the session, and an ended session stays e
 The console reads the new end time from `GET /auth/console/session` after each action.
 
 When the session ends, the console asks for the security key again on the same page.
-The open item, its decrypted view, and the imported decryption key stay in the tab.
+The open item and its decrypted view stay in the tab.
 Sign in again, then repeat the action that the router refused.
-The console removes the decryption key only when you sign out, replace the key, or close the tab.
 
 These actions need a new assertion (step-up) each time:
 
@@ -168,6 +255,12 @@ Thus, the audit history shows each time that the mode was off.
 Any person who can change the router configuration can use this path.
 Protect the configuration as you protect the admin tokens.
 
+This recovery does not change with attested recipients.
+It gives back the access to the console, not the access to the item contents.
+If you lose all the YubiKeys that are decrypt recipients, you lose the items that the router encrypted to them.
+No other key can decrypt those items.
+Keep the second YubiKey in a safe place.
+
 ## Audit
 
 The router records the security key that confirmed each action:
@@ -181,7 +274,7 @@ The router records the security key that confirmed each action:
 Logs and events never contain challenges, assertions, public keys, or session tokens.
 
 An approval can also send the recipient `key_id` that decrypted a `version: 2` envelope.
-The console sends the key ID of the imported key or the key ID from the review agent.
+The console sends the key ID from the review agent.
 The router makes sure that the envelope has a wrap for this key ID, or it returns `409 recipient_key_mismatch`.
 The router then records the key ID as `decrypt_key_id` in the `hardware_key_confirmed` event and in the `admin_action` log event.
 The review agent also records the key ID in the `key_id` column of its local audit database.

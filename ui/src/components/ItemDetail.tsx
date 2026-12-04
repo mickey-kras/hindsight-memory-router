@@ -29,10 +29,12 @@ import {
   confirmLabel,
   confirmPrompt,
   decryptItemWithKeyId,
+  decryptMethod,
   executeAction,
   needsReviewAgent,
   rejectLabel,
   reviewTokenTitle,
+  type DecryptMethod,
   type OpenAction,
   type PendingAction,
   type RunnableAction,
@@ -48,6 +50,8 @@ interface Props {
   readonly localKey?: ImportedKey | null;
   // null clears the session key (Replace key).
   readonly onKeyImported?: (imported: ImportedKey | null) => void;
+  // Hardware-key mode: no pasted key; decryption uses the local review agent.
+  readonly hardwareKeyMode?: boolean;
   readonly onAddReviewToken?: (token: string) => void;
   // A scan with the current rules stored a new result on the item.
   readonly onReevaluated?: (record: QuarantineItemSummary) => void;
@@ -73,6 +77,7 @@ export function ItemDetail({
   onUnauthorized,
   localKey = null,
   onKeyImported,
+  hardwareKeyMode = false,
   onAddReviewToken,
   onReevaluated,
   sameGroup,
@@ -85,7 +90,6 @@ export function ItemDetail({
   const keyIdRef = useRef<string | undefined>(localKey?.keyId);
   const [keyLoaded, setKeyLoaded] = useState(localKey !== null);
   const [decryptedWith, setDecryptedWith] = useState<DecryptPath | null>(null);
-  const [useAgent, setUseAgent] = useState(false);
   const [agentCredential, setAgentCredential] = useState("");
   const [decrypted, setDecrypted] = useState<DecryptedQuarantineObject | null>(null);
   // Recipient key id that opened a version 2 envelope; a hardware-key approval reports it.
@@ -162,7 +166,8 @@ export function ItemDetail({
   const importKey = useCallback(async () => {
     setDecryptError(null);
     try {
-      const key = await importDecryptionKeyPem(keyPem);
+      // Hardware-key mode shows no import control; the import refuses a call all the same.
+      const key = await (hardwareKeyMode ? importDecryptionKeyPem(keyPem, true) : importDecryptionKeyPem(keyPem));
       const keyId = await recipientKeyIdFromPem(keyPem);
       if (!mounted.current) return;
       keyIdRef.current = keyId;
@@ -173,7 +178,7 @@ export function ItemDetail({
     } catch (error) {
       if (mounted.current) setDecryptError({ text: error instanceof DecryptError ? error.message : "key import failed" });
     }
-  }, [keyPem, onKeyImported]);
+  }, [keyPem, onKeyImported, hardwareKeyMode]);
 
   const replaceKey = useCallback(() => {
     keyRef.current = null;
@@ -185,11 +190,12 @@ export function ItemDetail({
 
   const decrypt = useCallback(async () => {
     if (!detail) return;
+    const agentPath = decryptMethod(detail, { hardwareKeyMode, keyLoaded: keyRef.current !== null, ...(keyIdRef.current === undefined ? {} : { localKeyId: keyIdRef.current }) }) !== "local";
     const generation = selectionGeneration.current;
     setDecryptError(null);
     try {
       const opened = await decryptItemWithKeyId(detail, {
-        useAgent,
+        useAgent: agentPath,
         agentCredential,
         tokens,
         localKey: keyRef.current,
@@ -198,14 +204,14 @@ export function ItemDetail({
       if (opened && generation === selectionGeneration.current) {
         decryptKeyIdRef.current = opened.keyId;
         setDecrypted(opened.decrypted);
-        setDecryptedWith(needsReviewAgent(detail, useAgent) ? "review agent" : "local key");
+        setDecryptedWith(needsReviewAgent(detail, agentPath) ? "review agent" : "local key");
       }
     } catch (error) {
       if (generation !== selectionGeneration.current) return;
       setDecrypted(null);
       setDecryptError({ text: error instanceof DecryptError ? error.message : "decryption failed" });
     }
-  }, [detail, useAgent, agentCredential, tokens]);
+  }, [detail, hardwareKeyMode, agentCredential, tokens]);
 
   const runAction = useCallback(
     async (action: RunnableAction) => {
@@ -293,7 +299,6 @@ export function ItemDetail({
   const supportsApproval = ["retain_request", "recalled_memory", "blocked_content"].includes(record.kind);
   const explanation = kindExplanation(record.kind);
   const canReconcile = record.status === "review_side_effect_started";
-  const needsAgent = detail ? needsReviewAgent(detail, useAgent) : useAgent;
   const authorized = hasScope(tokens, "review");
 
   return (
@@ -348,9 +353,8 @@ export function ItemDetail({
       {detail && !decrypted && (
         <DecryptControls
           detail={detail}
-          needsAgent={needsAgent}
-          useAgent={useAgent}
-          setUseAgent={setUseAgent}
+          method={decryptMethod(detail, { hardwareKeyMode, keyLoaded, ...(keyIdRef.current === undefined ? {} : { localKeyId: keyIdRef.current }) })}
+          hardwareKeyMode={hardwareKeyMode}
           agentCredential={agentCredential}
           setAgentCredential={setAgentCredential}
           keyPem={keyPem}
@@ -599,9 +603,9 @@ export function ConfirmBar({ pendingAction, kind, busy, onConfirm, onCancel }: C
 
 interface DecryptControlsProps {
   readonly detail: QuarantineItemResponse;
-  readonly needsAgent: boolean;
-  readonly useAgent: boolean;
-  readonly setUseAgent: (value: boolean) => void;
+  readonly method: DecryptMethod;
+  // Hides the pasted key: the review agent is the only path.
+  readonly hardwareKeyMode?: boolean;
   readonly agentCredential: string;
   readonly setAgentCredential: (value: string) => void;
   readonly keyPem: string;
@@ -614,34 +618,26 @@ interface DecryptControlsProps {
   readonly onReplaceKey: () => void;
 }
 
-function envelopeHint(needsAgent: boolean, keyLoaded: boolean): string {
-  if (needsAgent) return " Use the trusted local review agent; no token private key enters the browser.";
-  if (keyLoaded) return " Decryption key imported (non-extractable).";
-  return " Paste the quarantine decryption key. It never leaves this browser tab.";
+function envelopeHint(method: DecryptMethod, keyLoaded: boolean): string {
+  if (method === "local") return " Decryption key imported (non-extractable).";
+  if (method === "either") {
+    return " Use the trusted local review agent for a hardware-backed key, or paste the quarantine decryption key. A pasted key never leaves this browser tab.";
+  }
+  if (keyLoaded) return " The imported key is not a recipient of this item. Use the trusted local review agent or replace the key.";
+  return " Use the trusted local review agent; no token private key enters the browser.";
 }
 
 export function DecryptControls({
-  detail, needsAgent, useAgent, setUseAgent, agentCredential, setAgentCredential,
+  detail, method, hardwareKeyMode = false, agentCredential, setAgentCredential,
   keyPem, setKeyPem, keyLoaded, busy, authorized, onImport, onDecrypt, onReplaceKey,
 }: DecryptControlsProps) {
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3">
       <div className="text-xs text-zinc-400">
         Encrypted envelope loaded ({formatBytes(JSON.stringify(detail.encrypted).length)}).
-        {envelopeHint(needsAgent, keyLoaded)}
+        {envelopeHint(method, keyLoaded)}
       </div>
-      {detail.encrypted.encryption.provider === undefined && (
-        <label className="flex items-center gap-2 text-xs text-zinc-300">
-          <input
-            type="checkbox"
-            checked={useAgent}
-            onChange={(e) => setUseAgent(e.target.checked)}
-            data-testid="use-agent"
-          />
-          {"Use a hardware-backed key via local review agent"}
-        </label>
-      )}
-      {needsAgent && (
+      {method !== "local" && (
         <>
           <input
             type="password"
@@ -660,9 +656,18 @@ export function DecryptControls({
           >
             Decrypt with local agent
           </button>
+          {keyLoaded && !hardwareKeyMode && detail.encrypted.encryption.provider === undefined && (
+            <button
+              onClick={onReplaceKey}
+              data-testid="replace-key"
+              className="self-start rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+            >
+              Replace key
+            </button>
+          )}
         </>
       )}
-      {!needsAgent && !keyLoaded && (
+      {method === "either" && (
         <>
           <textarea
             value={keyPem}
@@ -683,7 +688,7 @@ export function DecryptControls({
           </button>
         </>
       )}
-      {!needsAgent && keyLoaded && (
+      {method === "local" && (
         <div className="flex gap-2">
           <button
             onClick={onDecrypt}

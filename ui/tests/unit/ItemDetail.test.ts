@@ -164,31 +164,43 @@ describe("ItemDetail subcomponents", () => {
   });
 
   const controls = {
-    useAgent: false, setUseAgent: noop, agentCredential: "", setAgentCredential: noop,
+    agentCredential: "", setAgentCredential: noop,
     keyPem: "", setKeyPem: noop, keyLoaded: false, busy: false, authorized: true,
     onImport: noop, onDecrypt: noop, onReplaceKey: noop,
   };
   const localDetail = { encrypted: { encryption: {} } } as unknown as QuarantineItemResponse;
 
   it("asks for a key before local decryption", () => {
-    const out = html(DecryptControls, { ...controls, detail: localDetail, needsAgent: false });
+    const out = html(DecryptControls, { ...controls, detail: localDetail, method: "either" });
     expect(out).toContain('data-testid="key-input"');
     expect(out).toMatch(/disabled=""[^>]*data-testid="import-key"/);
-    expect(out).toContain('data-testid="use-agent"');
-    expect(out).toContain("Paste the quarantine decryption key");
+    expect(out).toContain('data-testid="agent-credential"');
+    expect(out).not.toContain('data-testid="use-agent"');
+    expect(out).toContain("paste the quarantine decryption key");
   });
 
   it("decrypts locally once the key is imported", () => {
-    const out = html(DecryptControls, { ...controls, detail: localDetail, needsAgent: false, keyLoaded: true });
+    const out = html(DecryptControls, { ...controls, detail: localDetail, method: "local", keyLoaded: true });
     expect(out).toContain('data-testid="decrypt"');
     expect(out).not.toContain('data-testid="key-input"');
+    expect(out).not.toContain('data-testid="agent-credential"');
     expect(out).toContain("Decryption key imported");
+  });
+
+  it("hides the pasted key and the agent choice in hardware-key mode", () => {
+    const out = html(DecryptControls, { ...controls, detail: localDetail, method: "agent", hardwareKeyMode: true });
+    expect(out).toContain('data-testid="agent-credential"');
+    expect(out).toContain('data-testid="decrypt-agent"');
+    expect(out).not.toContain('data-testid="use-agent"');
+    expect(out).not.toContain('data-testid="key-input"');
+    expect(out).not.toContain('data-testid="import-key"');
+    expect(out).not.toContain("paste the quarantine decryption key");
   });
 
   it("uses only the review agent for provider-backed envelopes", () => {
     const out = html(DecryptControls, {
       ...controls, detail: { encrypted: { encryption: { provider: "pkcs11" } } } as unknown as QuarantineItemResponse,
-      needsAgent: true,
+      method: "agent",
       agentCredential: "x".repeat(32),
     });
     expect(out).toContain('data-testid="agent-credential"');
@@ -198,7 +210,15 @@ describe("ItemDetail subcomponents", () => {
   });
 
   it("requires a full-length agent credential", () => {
-    const out = html(DecryptControls, { ...controls, detail: localDetail, needsAgent: true, useAgent: true, agentCredential: "short" });
+    const out = html(DecryptControls, { ...controls, detail: localDetail, method: "either", agentCredential: "short" });
     expect(out).toMatch(/disabled=""[^>]*data-testid="decrypt-agent"/);
+  });
+
+  it("offers the review agent and a key change when the imported key is not a recipient", () => {
+    const out = html(DecryptControls, { ...controls, detail: localDetail, method: "agent", keyLoaded: true });
+    expect(out).toContain('data-testid="agent-credential"');
+    expect(out).toContain('data-testid="replace-key"');
+    expect(out).toContain("not a recipient of this item");
+    expect(out).not.toContain('data-testid="decrypt"');
   });
 });

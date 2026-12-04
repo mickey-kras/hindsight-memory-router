@@ -65,7 +65,11 @@ function detail(record: QuarantineItemSummary, provider?: string): QuarantineIte
 function mount(
   item: QuarantineItemSummary,
   tokens: "host" | { read: string; review: string; cleanup: string } = "host",
-  extra: { onReevaluated?: (record: QuarantineItemSummary) => void } = {},
+  extra: {
+    onReevaluated?: (record: QuarantineItemSummary) => void;
+    hardwareKeyMode?: boolean;
+    localKey?: { key: CryptoKey; keyId: string };
+  } = {},
 ) {
   const props = { item, tokens, onAction: vi.fn(), onClose: vi.fn(), onUnauthorized: vi.fn(), ...extra };
   const view = render(createElement(ItemDetail, props));
@@ -221,15 +225,42 @@ describe("ItemDetail decryption", () => {
     expect(await screen.findByText("decryption failed")).toBeTruthy();
   });
 
-  it("decrypts through the opted-in review agent", async () => {
+  it("decrypts through the review agent when no key is in the tab", async () => {
     vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
     vi.mocked(decryptWithReviewAgent).mockResolvedValue({ decrypted: PLAINTEXT });
     mount(summary("retain_request"));
-    fireEvent.click(await screen.findByTestId("use-agent"));
-    fireEvent.change(screen.getByTestId("agent-credential"), { target: { value: "x".repeat(32) } });
+    fireEvent.change(await screen.findByTestId("agent-credential"), { target: { value: "x".repeat(32) } });
     fireEvent.click(screen.getByTestId("decrypt-agent"));
     await screen.findByTestId("payload");
     expect(decryptWithReviewAgent).toHaveBeenCalledWith(expect.anything(), "x".repeat(32));
+  });
+
+  it("offers only the review agent in hardware-key mode", async () => {
+    vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
+    vi.mocked(decryptWithReviewAgent).mockResolvedValue({ decrypted: PLAINTEXT, keyId: KEY_ID });
+    mount(summary("retain_request"), "host", { hardwareKeyMode: true, localKey: { key: KEY, keyId: KEY_ID } });
+    fireEvent.change(await screen.findByTestId("agent-credential"), { target: { value: "x".repeat(32) } });
+    for (const hidden of ["key-input", "import-key", "use-agent", "decrypt", "replace-key"]) {
+      expect(screen.queryByTestId(hidden)).toBeNull();
+    }
+    fireEvent.click(screen.getByTestId("decrypt-agent"));
+    await screen.findByTestId("payload");
+    expect(screen.getByTestId("decrypted-with").textContent).toContain("review agent");
+    expect(decryptWithReviewAgent).toHaveBeenCalledWith(expect.anything(), "x".repeat(32));
+    expect(crypto.importDecryptionKeyPem).not.toHaveBeenCalled();
+    expect(crypto.decryptEnvelope).not.toHaveBeenCalled();
+  });
+
+  it("offers the pasted key and the review agent with hardware-key mode off", async () => {
+    vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
+    mount(summary("retain_request"), "host", { hardwareKeyMode: false });
+    expect(await screen.findByTestId("key-input")).toBeTruthy();
+    expect(screen.getByTestId("import-key")).toBeTruthy();
+    expect(screen.queryByTestId("use-agent")).toBeNull();
+    expect(screen.getByTestId("agent-credential")).toBeTruthy();
+    await decryptLocally();
+    expect(crypto.importDecryptionKeyPem).toHaveBeenCalledWith("PEM");
+    expect(screen.getByTestId("decrypted-with").textContent).toContain("local key");
   });
 });
 
