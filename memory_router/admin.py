@@ -85,12 +85,13 @@ class AdminActor:
     def for_bulk_entry(self, entry: BulkEntry) -> AdminActor:
         """This actor, bound to the snapshot one bulk entry selected."""
         key_id = entry.body.get("key_id")
-        return replace(
+        bound: AdminActor = replace(
             self,
             confirmed_sha256=entry.expected_sha256,
             selected_updated_at=entry.expected_updated_at,
             decrypt_key_id=key_id if self.step_up and isinstance(key_id, str) else None,
         )
+        return bound
 
     @property
     def label(self) -> str:

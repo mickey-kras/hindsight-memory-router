@@ -84,7 +84,7 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
   const [busy, setBusy] = useState(false);
   const [agentCredential, setAgentCredential] = useState("");
   const [prepared, setPrepared] = useState<Prepared | null>(null);
-  const [scanState, setScanResult] = useState<ScanResult | null>(null);
+  const [scanState, setScanState] = useState<ScanResult | null>(null);
   const first = items[0];
   if (!first) return null;
   const rejectText = rejectLabel(false, first.kind);
@@ -178,7 +178,7 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
     setBusy(false);
     onReevaluated?.(scanned);
     const passed = scanned.filter((record) => record.reevaluation?.would_pass).length;
-    setScanResult({ selection, text: `Scanned ${scanned.length} of ${items.length} items: ${passed} pass the current rules.`, failed });
+    setScanState({ selection, text: `Scanned ${scanned.length} of ${items.length} items: ${passed} pass the current rules.`, failed });
   };
 
   const runBulk = async (action: BulkAction) => {

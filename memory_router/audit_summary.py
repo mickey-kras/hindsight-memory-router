@@ -79,34 +79,48 @@ def _presented_token(payload: dict[str, Any]) -> str | None:
     return f"token key {key_id} of {principal} {state}"
 
 
-def _event_summary(item: dict[str, Any], client: RequestClient | None) -> str | None:
+def _auth_failed_summary(payload: dict[str, Any], client: RequestClient | None) -> str:
+    group = payload.get("route_group")
+    parts = [
+        f"Authentication failed: {group if group in ('router', 'admin') else 'unmatched'}",
+        _presented_token(payload),
+        f"{client.method} {client.path}" if client is not None else None,
+    ]
+    return "; ".join(part for part in parts if part)
+
+
+def _denied_endpoint_summary(payload: dict[str, Any], client: RequestClient | None) -> str:
+    route = normalized_route(payload.get("path"))
+    # A route template names the endpoint. Without one, the masked path shows its shape.
+    if client is not None and "unmatched" in route:
+        route = client.path
+    return f"Denied: {normalized_method(payload.get('method'))} {route}"
+
+
+def _unknown_writer_summary(item: dict[str, Any]) -> str:
     payload = item["payload"]
+    writer = item.get("writerId")
+    if not isinstance(writer, str):
+        label = "unknown"
+    elif re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", writer):
+        label = writer
+    else:
+        label = f"sha256:{sha256_hex(writer)[:16]}"
+    resource = payload.get("resource")
+    resource = resource if isinstance(resource, str) and resource in _RESOURCES else "unmatched"
+    return (
+        f"Unknown writer: {label}; {normalized_method(payload.get('method'))} {resource or 'bank'}"
+    )
+
+
+def _event_summary(item: dict[str, Any], client: RequestClient | None) -> str | None:
     reason = item.get("reason")
     if reason == "auth_failed":
-        group = payload.get("route_group")
-        parts = [
-            f"Authentication failed: {group if group in ('router', 'admin') else 'unmatched'}",
-            _presented_token(payload),
-            f"{client.method} {client.path}" if client is not None else None,
-        ]
-        return "; ".join(part for part in parts if part)
+        return _auth_failed_summary(item["payload"], client)
     if reason == "denied_endpoint":
-        route = normalized_route(payload.get("path"))
-        # A route template names the endpoint. Without one, the masked path shows its shape.
-        if client is not None and "unmatched" in route:
-            route = client.path
-        return f"Denied: {normalized_method(payload.get('method'))} {route}"
+        return _denied_endpoint_summary(item["payload"], client)
     if reason in UNKNOWN_API_WRITER_REASONS:
-        writer = item.get("writerId")
-        if not isinstance(writer, str):
-            label = "unknown"
-        elif re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", writer):
-            label = writer
-        else:
-            label = f"sha256:{sha256_hex(writer)[:16]}"
-        resource = payload.get("resource")
-        resource = resource if isinstance(resource, str) and resource in _RESOURCES else "unmatched"
-        return f"Unknown writer: {label}; {normalized_method(payload.get('method'))} {resource or 'bank'}"
+        return _unknown_writer_summary(item)
     return None
 
 

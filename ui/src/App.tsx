@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiError,
+  fetchItem,
   fetchStats,
   hasScope,
   listQueue,
@@ -25,7 +26,7 @@ import {
 } from "./lib/hardwareKey";
 import { ConfigError, resolveUiConfig, THEME_VARS, type ResolvedUiConfig, type UiTheme } from "./lib/config";
 import type { CapacityBucket, QuarantineItemSummary, QuarantineStats } from "./lib/types";
-import { BUCKETS } from "./lib/format";
+import { BUCKETS, bucketOf } from "./lib/format";
 import { ConnectScreen } from "./components/ConnectScreen";
 import { StatsBar } from "./components/StatsBar";
 import { groupKey, QueueView } from "./components/QueueView";
@@ -317,6 +318,20 @@ export default function App() {
     setBucket(next);
   };
 
+  // Opens an item by ID, on the tab that holds it.
+  const openItem = async (quarantineId: string) => {
+    if (!tokens) return;
+    setError(null);
+    try {
+      const { record } = await fetchItem(tokens, quarantineId);
+      selectBucket(bucketOf(record));
+      setSelected(record);
+    } catch (err) {
+      if (sessionExpired(tokens, err)) expireHostSession();
+      else setError(errorMessage(err, "open item failed"));
+    }
+  };
+
   const actionEpoch = hostSessionEpoch.current;
   const onAction = (message: string) => {
     if (tokens !== null && isManagedSession(tokens) && actionEpoch !== hostSessionEpoch.current) return;
@@ -459,7 +474,7 @@ export default function App() {
         <div className="flex min-w-0 flex-col gap-2">
           <label className="flex items-center gap-2 text-xs text-zinc-400">
             <input type="checkbox" checked={cleanOnly} onChange={toggleCleanOnly} data-testid="clean-only" />
-            Show only the items that pass the current rules
+            <span>Show only the items that pass the current rules</span>
           </label>
           <QueueView
             key={bucket}
@@ -492,6 +507,9 @@ export default function App() {
               onKeyImported={setLocalKey}
               onAddReviewToken={(value) => addToken("review", value)}
               onReevaluated={(record) => onReevaluated([record])}
+              onOpenItem={(id) => {
+                openItem(id).catch(() => undefined);
+              }}
               sameGroup={canReview ? { others: selectedGroup.length - 1, onSelect: () => setBulkSelected(new Set(selectedGroup)) } : undefined}
             />
           </div>
