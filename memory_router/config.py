@@ -45,6 +45,7 @@ from .logging import log_event
 from .logging_contract import WRITER_ID_PATTERN
 from .models import WriterRegistry
 from .principals import PrincipalRegistry, load_principal_registry, parse_principal_registry
+from .request_client import NETWORK_LABELS_SETTING, parse_network_labels
 from .scan_executor import DEFAULT_SCAN_CONCURRENCY, MAX_SCAN_CONCURRENCY
 
 logger = logging.getLogger(__name__)
@@ -124,6 +125,7 @@ class RouterSettings(BaseSettings):
         "127.0.0.1", validation_alias="MEMORY_ROUTER_HOST"
     )
     memory_router_port: PositiveInt = Field(8890, validation_alias="MEMORY_ROUTER_PORT")
+    memory_router_network_labels: str = Field("", validation_alias=NETWORK_LABELS_SETTING)
     memory_router_max_body_bytes: PositiveInt = Field(
         1_048_576, validation_alias="MEMORY_ROUTER_MAX_BODY_BYTES"
     )
@@ -318,6 +320,12 @@ class RouterSettings(BaseSettings):
     def validate_token_length(cls, value: SecretStr | None) -> SecretStr | None:
         if value is not None and 0 < len(value.get_secret_value()) < 32:
             raise ValueError("must contain at least 32 characters")
+        return value
+
+    @field_validator("memory_router_network_labels")
+    @classmethod
+    def validate_network_labels(cls, value: str) -> str:
+        parse_network_labels(value)
         return value
 
     @model_validator(mode="after")

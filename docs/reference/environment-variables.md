@@ -14,6 +14,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | ------------------------------------------ | ----------------------------: | --------------------------------------------------------------- |
 | `MEMORY_ROUTER_HOST`                       |                   `127.0.0.1` | Bind address of the HTTP listener                               |
 | `MEMORY_ROUTER_PORT`                       |                        `8890` | HTTP listener port                                              |
+| `MEMORY_ROUTER_NETWORK_LABELS`             |                         empty | `<label>=<CIDR network>` entries that name peer networks in security events |
 | `MEMORY_ROUTER_DEPLOYMENT_MODE`            |                      `single` | `single` or `cluster`                                           |
 | `MEMORY_ROUTER_EXTERNAL_ADMIN_RATE_LIMIT`  |                       `false` | Confirms external shared admin limiting in cluster mode         |
 | `MEMORY_ROUTER_METRICS_ENABLED`            |                       `false` | Expose `/metrics` (Prometheus text) behind admin read auth      |

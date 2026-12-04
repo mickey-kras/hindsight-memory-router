@@ -78,8 +78,8 @@ from .request_dispatch import (
 )
 from .request_outcomes import RejectionResponse, RequestOutcomeMiddleware, request_outcome
 from .review_repository import REVIEW_STALE_SECONDS, recover_interrupted
+from .runtime_helpers import apply_network_labels, capacity_principals
 from .runtime_helpers import build_wrap_provider as _build_wrap_provider
-from .runtime_helpers import capacity_principals
 from .scan_executor import (
     WAIT_FOR_SCAN_CAPACITY,
     shutdown_scan_executor_async,
@@ -150,8 +150,8 @@ class Runtime:
         self.review_stale_seconds = REVIEW_STALE_SECONDS
 
     def configure(self, settings: RouterSettings) -> None:
-        settings = validate_settings(settings)
-        self.settings = settings
+        self.settings = settings = validate_settings(settings)
+        apply_network_labels(settings)
         self._apply_request_settings(settings)
 
     def _apply_request_settings(self, settings: RouterSettings) -> None:
