@@ -81,7 +81,8 @@ export function listQueue(
   // Only the items that the last scan with the current rules passed.
   wouldPass = false,
 ): Promise<QuarantineQueueResponse> {
-  const filter = `${bucket === undefined ? "" : `&bucket=${bucket}`}${wouldPass ? "&would_pass=true" : ""}`;
+  const bucketFilter = bucket === undefined ? "" : `&bucket=${bucket}`;
+  const filter = bucketFilter + (wouldPass ? "&would_pass=true" : "");
   return request(`/admin/quarantine/queue?limit=${limit}&offset=${offset}${filter}`, "read", tokens);
 }
 

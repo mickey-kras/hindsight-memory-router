@@ -277,6 +277,7 @@ class RouterPolicy:
         ):
             return True
         blocked_review.log_blocked_aggregate(writer_id, scan)
+        scope = (writer_id, source, "recalled_suspicious_aggregate", bank_id)
         try:
             await self.quarantine_security_event(
                 {
@@ -289,6 +290,7 @@ class RouterPolicy:
                     "payload": {
                         "action": "recalled_aggregate_blocked",
                         "content_sha256": digest,
+                        **blocked_review.blocked_content_link(self, scope, payload, scan),
                         "score_certification": score_certification,
                         "findings": [
                             {
@@ -308,10 +310,7 @@ class RouterPolicy:
                 exc,
             )
         await self.capture_blocked_content(
-            writer_id,
-            source,
-            "recalled_suspicious_aggregate",
-            bank_id,
+            *scope,
             payload,
             scan,
             location=ScanLocation("recalled_response", "/response", response),
@@ -539,6 +538,7 @@ class RouterPolicy:
             "content_sha256": digest,
         }
         key_suffix = "" if key is None else f".{key}"
+        scope = (writer_id, source, "recalled_suspicious_supplemental", bank_id)
         if await self.blocked_content_allowed(
             writer_id, source, "recalled_suspicious_supplemental", bank_id, payload, scan
         ):
@@ -565,6 +565,7 @@ class RouterPolicy:
                         "field": field,
                         "entry_key_sha256": sha256_hex(key) if key is not None else None,
                         "content_sha256": digest,
+                        **blocked_review.blocked_content_link(self, scope, payload, scan),
                         "findings": [finding.public() for finding in scan.findings],
                     },
                     "scanFindings": audit_scan_findings(scan),
@@ -582,10 +583,7 @@ class RouterPolicy:
                 exc,
             )
         await self.capture_blocked_content(
-            writer_id,
-            source,
-            "recalled_suspicious_supplemental",
-            bank_id,
+            *scope,
             payload,
             scan,
             location=ScanLocation(f"recalled_memory.{field}{key_suffix}", "/entry", value),

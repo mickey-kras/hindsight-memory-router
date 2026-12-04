@@ -18,6 +18,7 @@ import { describeError, type ErrorText } from "../lib/reviewText";
 import { Banner } from "./Banner";
 import { TokenPrompt } from "./TokenPrompt";
 import { DecryptedView } from "./DecryptedView";
+import { blockedContentId } from "../lib/payloadView";
 import { CurrentRules, ItemDetails, StatusLine, TechnicalDetails, WhyHeld } from "./ItemFacts";
 import {
   actionHint,
@@ -52,6 +53,8 @@ interface Props {
   readonly onReevaluated?: (record: QuarantineItemSummary) => void;
   // Other loaded items with the same kind, reason, and writer, and a way to select them all.
   readonly sameGroup?: { readonly others: number; readonly onSelect: () => void };
+  // Opens another item by ID: the blocked content that a security event reports.
+  readonly onOpenItem?: (quarantineId: string) => void;
 }
 
 type DecryptPath = "local key" | "review agent";
@@ -73,6 +76,7 @@ export function ItemDetail({
   onAddReviewToken,
   onReevaluated,
   sameGroup,
+  onOpenItem,
 }: Props) {
   const [detail, setDetail] = useState<QuarantineItemResponse | null>(null);
   const [loadError, setLoadError] = useState<ErrorText | null>(null);
@@ -105,6 +109,7 @@ export function ItemDetail({
     };
   }, []);
   const record = detail?.record ?? item;
+  const linkedId = record.kind === "security_event" && decrypted ? blockedContentId(decrypted.payload) : null;
   // The loader reads the session through a ref. A new session (a new sign-in after
   // the old one ended, or an added token) must not reload the item: a reload
   // clears the decrypted view.
@@ -319,6 +324,18 @@ export function ItemDetail({
             className="rounded-md border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
           >
             Select all {sameGroup.others + 1} for bulk review
+          </button>
+        </p>
+      )}
+      {onOpenItem && linkedId && (
+        <p data-testid="blocked-content-link" className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          A separate item holds the content that the router blocked.
+          <button
+            onClick={() => onOpenItem(linkedId)}
+            data-testid="blocked-content-open"
+            className="rounded-md border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
+          >
+            Open the blocked content
           </button>
         </p>
       )}

@@ -377,12 +377,12 @@ class Runtime:
             except Exception as exc:
                 report_failure(phase, exc)
 
-            try:
-                if retention_days > 0:
+            if retention_days > 0:
+                try:
                     cutoff = iso_format(datetime.now(UTC) - timedelta(days=retention_days))
                     await prune_events_before(repository, cutoff, at, export_path)
-            except Exception as exc:
-                report_failure("event-retention", exc)
+                except Exception as exc:
+                    report_failure("event-retention", exc)
 
             try:
                 await notify_warnings(self.warning_webhook, self.admin, at)

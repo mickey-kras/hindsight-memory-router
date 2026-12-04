@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  blockedContentId,
   contentCards,
   contextText,
   findingLocation,
@@ -144,6 +145,14 @@ describe("requestSummary", () => {
       { label: "Action", value: "suspicious provider response" },
       { label: "resource", value: "recall" },
     ]);
+  });
+
+  it("reads the linked item of a security event and keeps it out of the rows", () => {
+    const payload = { action: "suspicious_request", blocked_content_id: "q_blocked" };
+    expect(blockedContentId(payload)).toBe("q_blocked");
+    expect(blockedContentId({ action: "auth_failed" })).toBeNull();
+    expect(blockedContentId(null)).toBeNull();
+    expect(requestSummary(payload)).toEqual([{ label: "Action", value: "suspicious request" }]);
   });
 
   it("summarizes blocked reads", () => {
