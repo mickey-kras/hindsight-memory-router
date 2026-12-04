@@ -283,6 +283,28 @@ describe("decryptMethod", () => {
     expect(logic.decryptMethod(multi("a", "b"), { ...off, keyLoaded: true, localKeyId: "b" })).toBe("local");
   });
 
+  it("asks a security key in hardware-key mode when the item has its decrypt key", () => {
+    const key = (key_id: string) => ({ credential: key_id, credential_id: key_id, key_id, encrypted_private_key: "", created_at: "" });
+    const on = { hardwareKeyMode: true, keyLoaded: false, securityKeys: [key("p"), key("q")] };
+    const fresh = multi("a", "b", "p");
+    const old = multi("a", "b");
+    expect(logic.itemSecurityKeys(fresh, on.securityKeys).map((entry) => entry.key_id)).toEqual(["p"]);
+    expect(logic.decryptMethod(fresh, on)).toBe("key");
+    expect(logic.securityKeyHint(fresh, on)).toBeNull();
+    expect(logic.decryptMethod(fresh, { ...on, keyLoaded: true, localKeyId: "p" })).toBe("local");
+    // The other security key is unlocked: this item needs the first one.
+    expect(logic.decryptMethod(fresh, { ...on, keyLoaded: true, localKeyId: "q" })).toBe("key");
+    expect(logic.securityKeyHint(fresh, { ...on, keyLoaded: true, localKeyId: "q" })).toBe(
+      "Not encrypted for the unlocked security key. Use another security key.",
+    );
+    expect(logic.decryptMethod(old, on)).toBe("agent");
+    expect(logic.securityKeyHint(old, on)).toBe("Quarantined before security-key decryption was enabled. Use the review agent.");
+    // No hint without decrypt keys, outside hardware-key mode, or for a provider envelope.
+    expect(logic.securityKeyHint(old, { ...on, securityKeys: [] })).toBeNull();
+    expect(logic.securityKeyHint(old, { ...on, hardwareKeyMode: false })).toBeNull();
+    expect(logic.securityKeyHint(detailWith("pkcs11"), on)).toBeNull();
+  });
+
   it("uses the review agent when the imported key is not a recipient", () => {
     expect(logic.decryptMethod(multi("a", "b"), { ...off, keyLoaded: true, localKeyId: "c" })).toBe("agent");
   });

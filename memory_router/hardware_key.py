@@ -5,7 +5,7 @@ from __future__ import annotations
 import hmac
 import logging
 import secrets
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -60,6 +60,8 @@ PURPOSE_LOGIN = LOGIN_PURPOSE
 PURPOSE_STEP_UP = "step_up"
 PURPOSE_REGISTER = "register"
 STEP_UP_EVENT = "hardware_key_confirmed"
+# Step-up action that lets one security key decrypt new items (WebAuthn PRF).
+ENABLE_DECRYPT = "enable_decrypt"
 MAX_LABEL_LENGTH = 64
 MAX_CREDENTIAL_ID_LENGTH = 1_400  # base64url of the 1023-byte WebAuthn maximum
 
@@ -157,11 +159,24 @@ class HardwareKeyService:
     def mode(self) -> bool:
         return self.settings.mode
 
+    @property
+    def decrypt_keys_available(self) -> bool:
+        """Security-key decrypt recipients need the mode and the rsa-oaep recipients."""
+        return self.mode and bool(self.settings.recipients)
+
     def needs_step_up(self, action: str) -> bool:
         return action != "postpone" or self.settings.postpone_step_up
 
-    async def _assertion_options(self, purpose: str, binding: str, session_ref: str | None) -> Any:
-        credentials = await self.store.credentials()
+    async def _assertion_options(
+        self, purpose: str, binding: str, session_ref: str | None, only: str | None = None
+    ) -> Any:
+        credentials = [
+            item
+            for item in await self.store.credentials()
+            if only is None or item.credential_ref == only
+        ]
+        if only is not None and not credentials:
+            raise HttpError(404, "hardware_key_not_found", "security key is not enrolled")
         if not credentials:
             raise HttpError(409, "hardware_key_none_enrolled", "no security key is enrolled")
         options = generate_authentication_options(
@@ -191,8 +206,12 @@ class HardwareKeyService:
     async def step_up_options(
         self, session: ConsoleSession, binding: StepUpBinding
     ) -> dict[str, Any]:
+        # Only the security key that gets the decrypt recipient can confirm it.
+        only = binding.detail.get("credential") if binding.action == ENABLE_DECRYPT else None
         return dict(
-            await self._assertion_options(PURPOSE_STEP_UP, binding.canonical(), session.session_ref)
+            await self._assertion_options(
+                PURPOSE_STEP_UP, binding.canonical(), session.session_ref, only
+            )
         )
 
     async def verify_step_up(
@@ -353,6 +372,20 @@ class HardwareKeyService:
         return StoredCredential(
             reference, credential_id, new.public_key, new.sign_count, label, at, None
         )
+
+
+def decrypt_recipient_source(
+    service: HardwareKeyService | None,
+) -> Callable[[], Awaitable[tuple[str, ...]]] | None:
+    """Reads the public keys of the security-key decrypt recipients; None when they are off."""
+    if service is None or not service.decrypt_keys_available:
+        return None
+    store = service.store
+
+    async def source() -> tuple[str, ...]:
+        return tuple(key.public_key for key in await store.decrypt_keys())
+
+    return source
 
 
 async def start_hardware_key_mode(

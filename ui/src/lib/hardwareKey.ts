@@ -48,7 +48,9 @@ export type StepUpRequest =
   | { readonly action: "bulk_approve" | "bulk_reject" | "bulk_postpone"; readonly items: readonly BulkItemSnapshot[] }
   | { readonly action: "cleanup"; readonly cleanup: Record<string, unknown> }
   | { readonly action: "enroll_key"; readonly credential_id: string }
-  | { readonly action: "remove_key"; readonly credential: string };
+  | { readonly action: "remove_key"; readonly credential: string }
+  // The security key with this reference gets the decrypt recipient with this key id.
+  | { readonly action: "enable_decrypt"; readonly credential: string; readonly key_id: string };
 
 export interface StepUpProof {
   readonly challenge_id: string;

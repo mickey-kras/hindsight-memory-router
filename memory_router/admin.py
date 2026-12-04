@@ -117,6 +117,7 @@ _ACTION_OPERATIONS = {
     "cleanup": "quarantine_maintenance",
     "enroll_key": "configuration",
     "remove_key": "configuration",
+    "enable_decrypt": "configuration",
 }
 
 

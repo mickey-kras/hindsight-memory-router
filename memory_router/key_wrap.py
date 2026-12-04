@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import json
 import re
 from collections.abc import Awaitable, Sequence
@@ -120,6 +121,16 @@ class RsaOaepWrapProvider(WrapProvider):
     def recipients(self) -> tuple[tuple[str, int], ...]:
         """(key id, wrapped bytes) per recipient; empty in single-key mode."""
         return tuple((key_id, key.key_size // 8) for key_id, key in self._recipients)
+
+    def with_recipients(self, additional: Sequence[rsa.RSAPublicKey]) -> RsaOaepWrapProvider:
+        """A copy that also wraps for these keys. Single-key mode stays single-key."""
+        if not additional or not self._recipients:
+            return self
+        extended = copy.copy(self)
+        extended._recipients = self._recipients + tuple(
+            (recipient_key_id(key), key) for key in additional
+        )
+        return extended
 
     def envelope_provider(self) -> WrapProviderInfo | None:
         return None

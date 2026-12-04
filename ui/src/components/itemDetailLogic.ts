@@ -6,6 +6,7 @@ import {
   type AdminSession,
 } from "../lib/api";
 import { isHardwareSession } from "../lib/hardwareKey";
+import type { DecryptKey } from "../lib/prfDecrypt";
 import { hasScope } from "../lib/sessionAccess";
 import { DecryptError, decryptEnvelope } from "../lib/quarantineCrypto";
 import { decryptWithReviewAgentKeyId } from "../lib/reviewAgent";
@@ -202,22 +203,46 @@ export function needsReviewAgent(detail: QuarantineItemResponse, useAgent: boole
   return detail.encrypted.encryption.provider !== undefined || useAgent;
 }
 
-export type DecryptMethod = "agent" | "local" | "either";
+// "key" asks a security key for its decrypt key; "local" has a key in the tab.
+export type DecryptMethod = "agent" | "local" | "either" | "key";
 
 export interface DecryptContext {
   readonly hardwareKeyMode: boolean;
   readonly keyLoaded: boolean;
   readonly localKeyId?: string;
+  // Decrypt keys of the enrolled security keys (hardware-key mode).
+  readonly securityKeys?: readonly DecryptKey[];
+}
+
+// The decrypt keys of security keys that are recipients of this item.
+export function itemSecurityKeys(detail: QuarantineItemResponse, keys: readonly DecryptKey[]): DecryptKey[] {
+  const recipients = detail.encrypted.encryption.wrapped_keys ?? [];
+  return keys.filter((key) => recipients.some((entry) => entry.key_id === key.key_id));
 }
 
 // The envelope and the session decide the method. "either" means that no key is in the tab yet.
 export function decryptMethod(detail: QuarantineItemResponse, context: DecryptContext): DecryptMethod {
   const encryption = detail.encrypted.encryption;
-  if (encryption.provider !== undefined || context.hardwareKeyMode) return "agent";
-  if (!context.keyLoaded) return "either";
+  if (encryption.provider !== undefined) return "agent";
   const recipients = encryption.wrapped_keys;
+  const unlocked = context.keyLoaded && recipients?.some((entry) => entry.key_id === context.localKeyId) === true;
+  if (context.hardwareKeyMode) {
+    if (unlocked) return "local";
+    return itemSecurityKeys(detail, context.securityKeys ?? []).length > 0 ? "key" : "agent";
+  }
+  if (!context.keyLoaded) return "either";
   if (recipients === undefined || context.localKeyId === undefined) return "local";
-  return recipients.some((entry) => entry.key_id === context.localKeyId) ? "local" : "agent";
+  return unlocked ? "local" : "agent";
+}
+
+// Why this item gives no security-key decryption; null when it does or when no key is set up.
+export function securityKeyHint(detail: QuarantineItemResponse, context: DecryptContext): string | null {
+  const keys = context.securityKeys ?? [];
+  if (!context.hardwareKeyMode || keys.length === 0 || detail.encrypted.encryption.provider !== undefined) return null;
+  const method = decryptMethod(detail, context);
+  if (method === "agent") return "Quarantined before security-key decryption was enabled. Use the review agent.";
+  if (method === "key" && context.keyLoaded) return "Not encrypted for the unlocked security key. Use another security key.";
+  return null;
 }
 
 export interface DecryptOptions {

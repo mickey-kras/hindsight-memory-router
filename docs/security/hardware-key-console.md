@@ -115,6 +115,42 @@ The agent uses the key in slot 9d of the YubiKey through PKCS#11.
 Thus, without one of the YubiKeys, you cannot decrypt in the console.
 With the mode off, the console shows the pasted key and the review agent as before.
 
+### Decrypt with a security key in the browser
+
+An enrolled security key can also decrypt in the browser, without the review agent.
+This path uses the WebAuthn PRF extension and the `rsa-oaep` provider.
+The `https-sidecar` provider does not support it.
+
+1. Sign in and open **Security keys**.
+2. Select **Enable decryption** on the row of the key that is in the reader.
+3. Complete each prompt with that same key. The browser asks two or three times.
+
+The browser makes a second credential on the key, because a key enables PRF only when it makes a credential.
+The browser then makes an RSA key pair and encrypts the private key with the PRF output of the new credential.
+The router stores the public key and the encrypted private key, and adds the public key to the recipients of each new item.
+The PRF output and the private key do not leave the browser tab.
+Do the procedure one time for each key.
+
+A key decrypts only the items that the router quarantines after you enable decryption for it.
+The router never wraps stored items again, thus it cannot add a recipient to an older item.
+Use the review agent for the older items.
+
+On an item, **Decrypt with security key** asks for one PIN and one touch.
+The tab then keeps the private key in memory, not extractable, until you sign out or close the tab.
+Each approval still needs its own confirmation.
+
+When you remove an enrolled key, the router also removes its decrypt key.
+New items then do not have that recipient.
+The number of configured recipients and decrypt keys together cannot be more than the recipient limit of the router.
+
+The browser and the key must support PRF, which is the CTAP `hmac-secret` extension.
+If they do not, the console reports that the key gives no PRF output, and you use the review agent.
+Support for external keys is different in each browser and each operating system, and for USB and NFC.
+Do a test on each device before you rely on this path.
+
+The router cannot make sure that the stored private key came from a security key.
+It trusts the confirmation of the enrolled key that sent it.
+
 ## Move to hardware-only decryption
 
 In the hardware-only layout, each `rsa-oaep` recipient is on a YubiKey:
@@ -269,6 +305,7 @@ The router records the security key that confirmed each action:
 - An extra `hardware_key_confirmed` event records the action and the credential. For cleanup, the router writes this event on `quarantine_cleanup`.
 - The `admin_action` log event has the `credential_ref` field.
 - Enrollment and removal write `credential_enrolled` and `credential_removed` events on `console_credentials`. With the mode on, these events also have `confirmed_by`.
+- `enable_decrypt` writes a `decrypt_key_enabled` event on `console_credentials` with the credential and the `key_id` of the new recipient.
 
 `<credential>` is the lowercase hex SHA-256 of the WebAuthn credential ID.
 Logs and events never contain challenges, assertions, public keys, or session tokens.

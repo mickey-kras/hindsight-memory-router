@@ -130,6 +130,9 @@ Each review action asks for a PIN and a touch on the key.
 A bulk approve or a bulk reject asks one time for the full selection.
 A scan with the current rules does not ask.
 
+**Security keys** can [enable decryption](../docs/security/hardware-key-console.md#decrypt-with-a-security-key-in-the-browser) for a key.
+That key then decrypts in the browser the items that the router quarantines from that time.
+
 The console shows the time that remains in the session.
 When the session ends, the console asks for the security key again and keeps the open item and the imported decryption key.
 Host mode does not support hardware-key mode, because the router refuses injected admin tokens in this mode.

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,7 +36,7 @@ function seededKey(): SeededKey {
 
 // Configures the mock router and gives Chromium a virtual FIDO2 authenticator
 // (CTAP2, PIN verified, touch simulated) that holds the seeded keys.
-async function hardwareMode(page: Page, options: { mode?: boolean; postpone?: boolean } = {}) {
+async function hardwareMode(page: Page, options: { mode?: boolean; postpone?: boolean; prf?: boolean } = {}) {
   const keys = [seededKey(), seededKey()];
   const configured = await page.request.post(`${MOCK_ORIGIN}/__hardware`, {
     data: {
@@ -51,7 +51,9 @@ async function hardwareMode(page: Page, options: { mode?: boolean; postpone?: bo
   const { authenticatorId } = await client.send("WebAuthn.addVirtualAuthenticator", {
     options: {
       protocol: "ctap2",
-      transport: "internal",
+      // A PRF credential is made on a roaming security key.
+      transport: options.prf ? "usb" : "internal",
+      ...(options.prf ? { hasPrf: true } : {}),
       hasResidentKey: false,
       hasUserVerification: true,
       isUserVerified: true,
@@ -286,4 +288,33 @@ test("with the mode off the console keeps the token form", async ({ page }) => {
   await page.goto(UI);
   await expect(page.getByPlaceholder("MEMORY_ROUTER_ADMIN_READ_TOKEN")).toBeVisible();
   await expect(page.getByTestId("hardware-login")).toHaveCount(0);
+});
+
+test("a security key decrypts an item quarantined after decryption was enabled", async ({ page }, testInfo) => {
+  const phone = testInfo.project.name === "phone";
+  const [key] = await hardwareMode(page, { prf: true });
+  const reference = createHash("sha256").update(key.id).digest("hex");
+  await signIn(page);
+
+  await page.getByTestId("security-keys-toggle").click();
+  await expect(page.getByTestId("decrypt-keys-note")).toContainText("only the items quarantined after");
+  await page.getByTestId(`enable-decrypt-${reference}`).click();
+  await expect(page.getByTestId(`decrypts-${reference}`)).toBeVisible();
+  expect((await confirmations(page)).map(({ action }) => action)).toEqual(["enable_decrypt"]);
+  await page.getByTestId("security-keys-toggle").click();
+
+  // The mock encrypted this item again for the new recipient, as the router does for new items.
+  await openItem(page, phone, RETAIN_ID);
+  await expect(page.getByTestId("security-key-hint")).toHaveCount(0);
+  await page.getByTestId("decrypt-security-key").click();
+  await expect(page.getByTestId("decrypted-with")).toContainText("security key");
+  await expect(page.getByTestId("item-detail")).toContainText("correct-horse-battery-staple");
+
+  // An item from before has no wrapped key for the security key.
+  await openItem(page, phone, RECALL_ID);
+  await expect(page.getByTestId("security-key-hint")).toHaveText(
+    "Quarantined before security-key decryption was enabled. Use the review agent.",
+  );
+  await expect(page.getByTestId("decrypt-security-key")).toHaveCount(0);
+  await expect(page.getByTestId("agent-credential")).toBeVisible();
 });

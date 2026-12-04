@@ -37,6 +37,7 @@ import { Banner } from "./components/Banner";
 import { BulkBar } from "./components/BulkBar";
 import { HardwareLogin } from "./components/HardwareLogin";
 import { SecurityKeysPanel } from "./components/SecurityKeysPanel";
+import { listDecryptKeys, type DecryptKeys } from "./lib/prfDecrypt";
 import { SessionBar } from "./components/SessionBar";
 import { bulkFailureText, describeError, warningTexts, type BulkFailure } from "./lib/reviewText";
 
@@ -129,6 +130,9 @@ export default function App() {
   // The latest end time from the router for the session with this token.
   const [sessionExpiry, setSessionExpiry] = useState<{ token: string; expiresAt: string } | null>(null);
   const [showKeys, setShowKeys] = useState(false);
+  // Decrypt keys of the security keys; null with a token session or an older router.
+  const [decryptKeys, setDecryptKeys] = useState<DecryptKeys | null>(null);
+  const [decryptKeysVersion, setDecryptKeysVersion] = useState(0);
   const hostSessionEpoch = useRef(0);
   // Bumped on each tab change so responses for the previous tab are ignored.
   const queueGeneration = useRef(0);
@@ -199,6 +203,25 @@ export default function App() {
 
   // Reads the end time of the hardware-key session. It does not depend on the
   // queue requests, and a router without the route keeps the time from sign-in.
+  useEffect(() => {
+    if (tokens === null || !isHardwareSession(tokens)) {
+      setDecryptKeys(null);
+      return;
+    }
+    let active = true;
+    listDecryptKeys(tokens)
+      .then((keys) => {
+        if (active) setDecryptKeys(keys);
+      })
+      // A router without the route has no security-key decryption.
+      .catch(() => {
+        if (active) setDecryptKeys(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [tokens, decryptKeysVersion]);
+
   const syncSessionExpiry = useCallback(() => {
     if (tokens === null || !isHardwareSession(tokens)) return;
     const epoch = hostSessionEpoch.current;
@@ -499,7 +522,11 @@ export default function App() {
           session={tokens}
           hardwareKeyMode={consoleMode.hardwareKeyMode}
           onUnauthorized={expireHostSession}
-          onChanged={syncSessionExpiry}
+          onChanged={() => {
+            syncSessionExpiry();
+            setDecryptKeysVersion((version) => version + 1);
+          }}
+          decryptKeys={decryptKeys}
         />
       )}
 
@@ -560,6 +587,7 @@ export default function App() {
               localKey={localKey}
               onKeyImported={setLocalKey}
               hardwareKeyMode={consoleMode?.hardwareKeyMode === true || isHardwareSession(tokens)}
+              securityKeys={decryptKeys}
               onAddReviewToken={(value) => addToken("review", value)}
               onReevaluated={(record) => onReevaluated([record])}
               onOpenItem={(id) => {

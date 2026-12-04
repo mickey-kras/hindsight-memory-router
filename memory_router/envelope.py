@@ -188,6 +188,17 @@ def decode_public_key(value: str, *, name: str = "QUARANTINE_PUBLIC_KEY") -> rsa
     return key
 
 
+def decode_der_public_key(value: str) -> rsa.RSAPublicKey:
+    """Decode a base64 DER SubjectPublicKeyInfo of an RSA key of 2048 to 4096 bits."""
+    try:
+        key = serialization.load_der_public_key(base64.b64decode(value, validate=True))
+    except Exception as exc:
+        raise ValueError("public key must be a base64 DER SubjectPublicKeyInfo") from exc
+    if not isinstance(key, rsa.RSAPublicKey) or not 2048 <= key.key_size <= 4096:
+        raise ValueError("public key must be an RSA key of 2048 to 4096 bits")
+    return key
+
+
 def recipient_key_id(key: rsa.RSAPublicKey) -> str:
     """Return the lowercase hex SHA-256 of the key's DER SubjectPublicKeyInfo."""
     der = key.public_bytes(

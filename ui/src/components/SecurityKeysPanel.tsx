@@ -1,6 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, hasScope, sessionExpired, type AdminSession } from "../lib/api";
-import { enrollKey, HardwareKeyError, listKeys, removeKey, type EnrolledKey } from "../lib/hardwareKey";
+import {
+  enrollKey,
+  HardwareKeyError,
+  isHardwareSession,
+  listKeys,
+  removeKey,
+  type EnrolledKey,
+} from "../lib/hardwareKey";
+import { enableDecryption, type DecryptKeys } from "../lib/prfDecrypt";
 import { formatTime } from "../lib/format";
 import { Banner } from "./Banner";
 
@@ -13,6 +21,8 @@ interface Props {
   readonly onUnauthorized: () => void;
   // A key was enrolled or removed; the confirmation renewed a hardware-key session.
   readonly onChanged?: () => void;
+  // Decrypt keys of the security keys; null when the router has none to offer.
+  readonly decryptKeys?: DecryptKeys | null;
 }
 
 function describe(err: unknown, fallback: string): string {
@@ -21,7 +31,7 @@ function describe(err: unknown, fallback: string): string {
 
 // Lists, enrolls, and removes console security keys. With the mode off the
 // review token enrolls (bootstrap); with the mode on an enrolled key confirms.
-export function SecurityKeysPanel({ session, hardwareKeyMode, onUnauthorized, onChanged }: Props) {
+export function SecurityKeysPanel({ session, hardwareKeyMode, onUnauthorized, onChanged, decryptKeys = null }: Props) {
   const [keys, setKeys] = useState<EnrolledKey[] | null>(null);
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
@@ -77,7 +87,15 @@ export function SecurityKeysPanel({ session, hardwareKeyMode, onUnauthorized, on
       return `removed ${key.label}`;
     });
 
+  const enableDecrypt = (key: EnrolledKey) =>
+    run(async () => {
+      if (!isHardwareSession(session) || !decryptKeys) throw new HardwareKeyError("hardware_key_failed", "sign in with a security key");
+      await enableDecryption(session, decryptKeys.rpId, key.credential);
+      return `${key.label} decrypts the items quarantined from now on`;
+    });
+
   const atMinimum = (keys?.length ?? 0) <= MIN_KEYS;
+  const canDecrypt = decryptKeys?.available === true;
 
   return (
     <section data-testid="security-keys" className="flex flex-col gap-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
@@ -88,6 +106,12 @@ export function SecurityKeysPanel({ session, hardwareKeyMode, onUnauthorized, on
           : "Hardware-key mode is off. Enroll at least two keys with the review token, then turn the mode on."}{" "}
         The router keeps at least {MIN_KEYS} keys.
       </p>
+      {canDecrypt && (
+        <p data-testid="decrypt-keys-note" className="text-xs text-zinc-400">
+          A key decrypts only the items quarantined after you enable decryption for it. The router cannot
+          encrypt older items again. Use the same key for each prompt.
+        </p>
+      )}
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}
       {notice && <Banner kind="ok" text={notice} onDismiss={() => setNotice(null)} />}
       <ul className="flex flex-col gap-2 text-sm">
@@ -102,6 +126,24 @@ export function SecurityKeysPanel({ session, hardwareKeyMode, onUnauthorized, on
             <span className="text-xs text-zinc-500">
               {key.last_used_at ? `used ${formatTime(key.last_used_at)}` : "not used yet"}
             </span>
+            {canDecrypt &&
+              (decryptKeys.keys.some((entry) => entry.credential === key.credential) ? (
+                <span data-testid={`decrypts-${key.credential}`} className="text-xs text-emerald-400">
+                  decrypts new items
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-testid={`enable-decrypt-${key.credential}`}
+                  onClick={() => {
+                    enableDecrypt(key).catch(() => undefined);
+                  }}
+                  className="rounded-lg border border-sky-700 px-2 py-1 text-xs text-sky-300 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  Enable decryption
+                </button>
+              ))}
             <button
               type="button"
               disabled={busy || !canChange || atMinimum}

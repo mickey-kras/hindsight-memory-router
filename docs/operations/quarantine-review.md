@@ -252,7 +252,8 @@ The console selects the decryption method automatically.
 For a native RSA envelope with no key in the browser tab, the console shows the review agent and the key import together.
 Give the agent credential to use a hardware-held RSA key.
 After a key import, the console uses that key for each envelope that has it as a recipient, and the review agent for the others.
-In [hardware-key console mode](../security/hardware-key-console.md#decryption-in-the-console), the console does not import a PKCS8 key, and the review agent is the only decryption path.
+In [hardware-key console mode](../security/hardware-key-console.md#decryption-in-the-console), the console does not import a PKCS8 key.
+The review agent decrypts each item, and a security key with [decryption enabled](../security/hardware-key-console.md#decrypt-with-a-security-key-in-the-browser) decrypts the newer items in the browser.
 
 The agent is not a router endpoint.
 It listens only on `127.0.0.1:8765`.

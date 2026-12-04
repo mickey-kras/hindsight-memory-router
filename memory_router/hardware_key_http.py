@@ -21,9 +21,17 @@ from .bulk_review import (
     parse_bulk_entries,
     review_changed,
 )
-from .envelope import QUARANTINE_ID_RE, RECIPIENT_KEY_ID_RE
+from .envelope import (
+    MAX_QUARANTINE_RECIPIENTS,
+    QUARANTINE_ID_RE,
+    RECIPIENT_KEY_ID_RE,
+    decode_der_public_key,
+    recipient_key_id,
+)
 from .errors import HttpError
 from .hardware_key import (
+    ENABLE_DECRYPT,
+    MAX_CREDENTIAL_ID_LENGTH,
     HardwareKeyService,
     StepUpBinding,
     StepUpProof,
@@ -35,6 +43,7 @@ from .hardware_key_store import (
     CREDENTIAL_AUDIT_ID,
     AuditRecord,
     ConsoleSession,
+    DecryptKey,
     StoredCredential,
 )
 from .paths import _decode_path_segment
@@ -46,8 +55,14 @@ CONSOLE_PREFIX = "/auth/console/"
 ITEM_ACTIONS = frozenset({"approve", "reject", "postpone", "reconcile", "revoke"})
 _BULK_STEP_UP_ACTIONS = {f"bulk_{action}": action for action in BULK_ACTIONS}
 STEP_UP_ACTIONS = (
-    ITEM_ACTIONS | {"cleanup", "enroll_key", "remove_key"} | set(_BULK_STEP_UP_ACTIONS)
+    ITEM_ACTIONS
+    | {"cleanup", "enroll_key", "remove_key", ENABLE_DECRYPT}
+    | set(_BULK_STEP_UP_ACTIONS)
 )
+_CREDENTIAL_REF_RE = re.compile(r"[0-9a-f]{64}")
+_BASE64URL_RE = re.compile(r"[A-Za-z0-9_-]+")
+# AES-GCM of an RSA PKCS8 private key of at most 4096 bits, as base64url.
+_MAX_ENCRYPTED_PRIVATE_KEY_LENGTH = 8_192
 _ITEM_ACTION_PATH = re.compile(
     r"/admin/quarantine/items/([^/]+)/(approve|reject|postpone|reconcile|revoke)"
 )
@@ -167,6 +182,8 @@ async def console_response(request: Request, operation: str, deps: ConsoleDeps) 
         return await _session_operation(request, operation, deps)
     if operation == "credentials" and method in {"GET", "POST"}:
         return await _credentials(request, deps)
+    if operation == "decrypt-keys" and method in {"GET", "POST"}:
+        return await _decrypt_keys(request, deps)
     if method == "POST" and operation == "credentials/options":
         return await _registration_options(request, deps)
     removal = _REMOVE_PATH.fullmatch(operation)
@@ -277,6 +294,99 @@ async def _remove_credential(request: Request, reference: str, deps: ConsoleDeps
     return _json({"removed": True, "credential": reference})
 
 
+def _decrypt_key_view(key: DecryptKey) -> dict[str, Any]:
+    return {
+        "credential": key.credential_ref,
+        "credential_id": key.credential_id,
+        "key_id": key.key_id,
+        "encrypted_private_key": key.encrypted_private_key,
+        "created_at": key.created_at,
+    }
+
+
+def _base64url(value: Any, name: str, limit: int) -> str:
+    if not isinstance(value, str) or len(value) > limit or not _BASE64URL_RE.fullmatch(value):
+        raise HttpError(400, "invalid_request", f"{name} must be base64url")
+    return value
+
+
+def _new_decrypt_key(body: dict[str, Any]) -> DecryptKey:
+    reference = body.get("credential")
+    if not isinstance(reference, str) or not _CREDENTIAL_REF_RE.fullmatch(reference):
+        raise HttpError(400, "invalid_request", "credential must be a credential reference")
+    public_key = body.get("public_key")
+    try:
+        key_id = recipient_key_id(decode_der_public_key(_string(public_key, "public_key")))
+    except ValueError as exc:
+        raise HttpError(400, "invalid_request", str(exc)) from None
+    return DecryptKey(
+        credential_ref=reference,
+        credential_id=_base64url(
+            body.get("credential_id"), "credential_id", MAX_CREDENTIAL_ID_LENGTH
+        ),
+        key_id=key_id,
+        public_key=str(public_key),
+        encrypted_private_key=_base64url(
+            body.get("encrypted_private_key"),
+            "encrypted_private_key",
+            _MAX_ENCRYPTED_PRIVATE_KEY_LENGTH,
+        ),
+        created_at=iso_now(),
+    )
+
+
+async def _decrypt_keys(request: Request, deps: ConsoleDeps) -> Response:
+    """Security-key decrypt recipients (WebAuthn PRF); the browser keeps the private keys."""
+    if not deps.service.mode:
+        raise _mode_off()
+    session = await _session(request, deps)
+    if session is None:
+        return _session_required()
+    await deps.admin_rate(request.method)
+    available = deps.service.decrypt_keys_available
+    if request.method == "GET":
+        keys = await deps.service.store.decrypt_keys() if available else []
+        return _json(
+            {
+                "available": available,
+                "rp_id": deps.service.settings.rp_id,
+                "keys": [_decrypt_key_view(key) for key in keys],
+            }
+        )
+    if not available:
+        raise HttpError(
+            409,
+            "decrypt_keys_unavailable",
+            "security-key decryption needs QUARANTINE_WRAP_PROVIDER=rsa-oaep",
+        )
+    body = await _object_body(request, deps)
+    key = _new_decrypt_key(body)
+    configured = {recipient.key_id for recipient in deps.service.settings.recipients}
+    if key.key_id in configured:
+        raise HttpError(409, "decrypt_key_exists", "this public key is a recipient already")
+    binding = StepUpBinding(
+        ENABLE_DECRYPT, detail={"credential": key.credential_ref, "key_id": key.key_id}
+    )
+    confirmed = await _confirm(session, body, binding, CREDENTIAL_AUDIT_ID, deps)
+    if confirmed != key.credential_ref:
+        raise HttpError(
+            409,
+            "hardware_key_binding_mismatch",
+            "the security key confirmation was made with another security key",
+        )
+    audit = AuditRecord(
+        CREDENTIAL_AUDIT_ID,
+        "decrypt_key_enabled",
+        {"credential": key.credential_ref, "key_id": key.key_id, "confirmed_by": confirmed},
+        f"hardware_key:{confirmed}",
+    )
+    await deps.service.store.add_decrypt_key(
+        key, MAX_QUARANTINE_RECIPIENTS - len(configured), audit
+    )
+    log_admin_action(ENABLE_DECRYPT, AdminActor(credential_ref=confirmed, step_up=True))
+    return _json({"enabled": True, **_decrypt_key_view(key)}, status_code=201)
+
+
 def _admin_actor(caller: _Caller, audit: AuditRecord) -> AdminActor:
     confirmed = audit.details.get("confirmed_by")
     if isinstance(confirmed, str):
@@ -376,6 +486,14 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
     if action == "remove_key":
         reference = _string(body.get("credential"), "credential")
         return StepUpBinding(action, detail={"credential": reference})
+    if action == ENABLE_DECRYPT:
+        key_id = _string(body.get("key_id"), "key_id")
+        if not RECIPIENT_KEY_ID_RE.fullmatch(key_id):
+            raise HttpError(
+                400, "invalid_recipient_key_id", "key_id must be a lowercase SHA-256 hex"
+            )
+        reference = _string(body.get("credential"), "credential")
+        return StepUpBinding(action, detail={"credential": reference, "key_id": key_id})
     if action in _BULK_STEP_UP_ACTIONS:
         return (await _bulk_binding(deps, _BULK_STEP_UP_ACTIONS[action], body))[0]
     quarantine_id = _string(body.get("quarantine_id"), "quarantine_id")

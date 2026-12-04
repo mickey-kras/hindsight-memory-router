@@ -2,7 +2,14 @@
 // assertions from the Chromium virtual authenticator with node:crypto, binds
 // each step-up challenge to one action, and refuses admin tokens when on.
 
+import { execFileSync } from "node:child_process";
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+// The item that the mock encrypts again when a security key gets a decrypt key.
+const REWRAPPED_ITEM = "q_retain_0123456789abcdef";
 
 const ORIGIN = `http://localhost:${process.env.UI_PORT ?? 4173}`;
 const RP_ID = "localhost";
@@ -29,6 +36,7 @@ export function createHardwareKeyMock() {
       mode: false,
       postponeStepUp: false,
       credentials: new Map(),
+      decryptKeys: [],
       challenges: new Map(),
       sessions: new Map(),
       confirmations: [],
@@ -38,7 +46,7 @@ export function createHardwareKeyMock() {
 
   const fail = (status, error, message = error) => ({ status, body: { error, message } });
 
-  const options = (purpose, binding, session) => {
+  const options = (purpose, binding, session, only = null) => {
     const id = randomBytes(16).toString("hex");
     const challenge = randomBytes(32).toString("base64url");
     state.challenges.set(id, { purpose, binding, session, challenge });
@@ -48,7 +56,9 @@ export function createHardwareKeyMock() {
         challenge,
         timeout: 60000,
         rpId: RP_ID,
-        allowCredentials: [...state.credentials.values()].map((entry) => ({ id: entry.id, type: "public-key" })),
+        allowCredentials: [...state.credentials.values()]
+          .filter((entry) => only === null || entry.ref === only)
+          .map((entry) => ({ id: entry.id, type: "public-key" })),
         userVerification: "required",
       },
     };
@@ -137,10 +147,35 @@ export function createHardwareKeyMock() {
     expected_count: body.expected_count ?? null,
   });
 
+  const decryptBinding = (credential, keyId) => ({
+    action: "enable_decrypt", quarantine_id: null, sha256: null, detail: { credential, key_id: keyId },
+  });
+
+  // Stores the decrypt key and encrypts one item again, as the router does for new items.
+  const enableDecrypt = (session, body, items) => {
+    const keyId = sha256(Buffer.from(body.public_key, "base64")).toString("hex");
+    const confirmed = confirm(session, body.step_up, decryptBinding(body.credential, keyId));
+    if (!confirmed.ref) return confirmed;
+    if (confirmed.ref !== body.credential) return fail(409, "hardware_key_binding_mismatch");
+    const key = {
+      credential: body.credential,
+      credential_id: body.credential_id,
+      key_id: keyId,
+      encrypted_private_key: body.encrypted_private_key,
+      created_at: new Date().toISOString(),
+    };
+    state.decryptKeys.push(key);
+    const item = items.get(REWRAPPED_ITEM);
+    const decrypted = path.join(HERE, "../fixtures", `${REWRAPPED_ITEM}.decrypted.json`);
+    item.encrypted = JSON.parse(execFileSync("python3", [path.join(HERE, "rewrap.py"), decrypted, body.public_key], { encoding: "utf8" }));
+    return { status: 201, body: { enabled: true, ...key } };
+  };
+
   const requestedBinding = (body, items) => {
     if (body.action === "cleanup") return { action: "cleanup", quarantine_id: null, sha256: null, detail: cleanupDetail(body.cleanup ?? {}) };
     if (body.action === "enroll_key") return { action: "enroll_key", quarantine_id: null, sha256: null, detail: { credential_id: body.credential_id } };
     if (body.action === "remove_key") return { action: "remove_key", quarantine_id: null, sha256: null, detail: { credential: body.credential } };
+    if (body.action === "enable_decrypt") return decryptBinding(body.credential, body.key_id);
     if (["bulk_approve", "bulk_reject", "bulk_postpone"].includes(body.action)) {
       return bulkBinding(body.action.slice("bulk_".length), body.items, items);
     }
@@ -194,7 +229,12 @@ export function createHardwareKeyMock() {
       const binding = requestedBinding(body, items);
       if (binding === "changed") return fail(409, "quarantine_review_changed");
       if (!binding) return fail(404, "quarantine_not_found");
-      return { status: 200, body: options("step_up", canonical(binding), session) };
+      const only = body.action === "enable_decrypt" ? body.credential : null;
+      return { status: 200, body: options("step_up", canonical(binding), session, only) };
+    }
+    if (operation === "decrypt-keys" && state.mode) {
+      if (req.method === "GET") return { status: 200, body: { available: true, rp_id: RP_ID, keys: state.decryptKeys } };
+      if (req.method === "POST") return enableDecrypt(session, body, items);
     }
     if (operation === "credentials" && req.method === "GET") return { status: 200, body: credentialsList() };
     if (operation === "credentials/options" && req.method === "POST") {

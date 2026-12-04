@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import re
 import secrets
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, cast
@@ -19,6 +20,7 @@ from .envelope import (
     _estimate_prepared_envelope_size,
     _prepare_decrypted,
     _PreparedDecrypted,
+    decode_der_public_key,
 )
 from .errors import HttpError
 from .key_wrap import RsaOaepWrapProvider, WrapProvider, provider_envelope_metadata
@@ -76,9 +78,13 @@ class QuarantineStore:
         limits: QuarantineLimits,
         rate_limiter: RateLimiter,
         wrap_provider: WrapProvider | None = None,
+        decrypt_recipients: Callable[[], Awaitable[Sequence[str]]] | None = None,
     ) -> None:
         self.public_key = public_key
         self.wrap_provider = wrap_provider or RsaOaepWrapProvider(public_key)
+        # Public keys of security-key decrypt recipients; they can change while the router runs.
+        self._decrypt_recipients = decrypt_recipients
+        self._extended: tuple[tuple[str, ...], RsaOaepWrapProvider] | None = None
         self.repository = repository
         self.limits = limits
         self.rate_limiter = rate_limiter
@@ -116,6 +122,7 @@ class QuarantineStore:
         if input_["kind"] == "security_event":
             input_ = {**input_, "dedupeKey": security_event_identity(input_)}
         quarantine_id = self._resolve_id(input_)
+        await self._refresh_recipients()
         mode, existing_for_charge = await self._find_existing(input_, quarantine_id)
         snapshot = AdmissionSnapshot.capture(existing_for_charge)
         if existing_for_charge is not None:
@@ -263,9 +270,25 @@ class QuarantineStore:
             == [key_id for key_id, _ in (recipients.recipients if recipients else ())]
         )
 
+    async def _refresh_recipients(self) -> None:
+        """Add the current security-key decrypt recipients to a multi-recipient provider."""
+        base = self.wrap_provider
+        if (
+            self._decrypt_recipients is None
+            or not isinstance(base, RsaOaepWrapProvider)
+            or not base.recipients
+        ):
+            return
+        keys = tuple(await self._decrypt_recipients())
+        if self._extended is None or self._extended[0] != keys:
+            self._extended = (
+                keys,
+                base.with_recipients([decode_der_public_key(key) for key in keys]),
+            )
+
     def _recipient_provider(self) -> RsaOaepWrapProvider | None:
         # Only the native RSA-OAEP provider with additional recipients writes v2 envelopes.
-        provider = self.wrap_provider
+        provider = self._extended[1] if self._extended else self.wrap_provider
         if isinstance(provider, RsaOaepWrapProvider) and provider.recipients:
             return provider
         return None
