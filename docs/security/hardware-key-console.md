@@ -141,7 +141,9 @@ Each approval still needs its own confirmation.
 
 When you remove an enrolled key, the router also removes its decrypt key.
 New items then do not have that recipient.
-The number of configured recipients and decrypt keys together cannot be more than the recipient limit of the router.
+The configured recipients and the decrypt keys together cannot be more than eight.
+The router refuses a new decrypt key above this limit.
+Startup fails when a configuration change makes the total larger than the limit.
 
 The browser and the key must support PRF, which is the CTAP `hmac-secret` extension.
 If they do not, the console reports that the key gives no PRF output, and you use the review agent.

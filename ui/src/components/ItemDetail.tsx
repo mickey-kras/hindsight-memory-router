@@ -234,6 +234,7 @@ export function ItemDetail({
   // One touch opens the decrypt key of the security key, then the item.
   const decryptWithSecurityKey = useCallback(async () => {
     if (!detail || !securityKeys) return;
+    const generation = selectionGeneration.current;
     setDecryptError(null);
     try {
       const unlocked = await unlockDecryptKey(securityKeys.rpId, itemSecurityKeys(detail, securityKeys.keys));
@@ -243,11 +244,13 @@ export function ItemDetail({
       setKeyLoaded(true);
       onKeyImported?.(unlocked);
     } catch (error) {
-      if (mounted.current) {
+      if (mounted.current && generation === selectionGeneration.current) {
         setDecryptError({ text: error instanceof HardwareKeyError ? error.message : "security key decryption failed" });
       }
       return;
     }
+    // The key stays loaded, but an item selected during the prompt must not get this item's content.
+    if (generation !== selectionGeneration.current) return;
     await decrypt();
   }, [detail, securityKeys, onKeyImported, decrypt]);
 

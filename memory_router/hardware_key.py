@@ -32,6 +32,7 @@ from webauthn.helpers.structs import (
 
 from .canonical import canonical_json
 from .db import Database
+from .envelope import MAX_QUARANTINE_RECIPIENTS
 from .errors import HttpError
 from .hardware_key_settings import WebAuthnSettings
 from .hardware_key_store import (
@@ -405,6 +406,14 @@ async def start_hardware_key_mode(
                 f"enrolled security keys; {count} enrolled. Enroll keys with the mode off first"
             )
         service = HardwareKeyService(settings, store)
+        if service.decrypt_keys_available:
+            total = len(settings.recipients) + len(await store.decrypt_keys())
+            if total > MAX_QUARANTINE_RECIPIENTS:
+                raise RuntimeError(
+                    f"quarantine recipients and security-key decrypt keys together must not "
+                    f"exceed {MAX_QUARANTINE_RECIPIENTS}; {total} found. Remove a recipient, "
+                    "or start with the mode off and remove a security key"
+                )
     if (service is None or not service.mode) and count:
         await _record_mode_disabled(database, count)
     return service

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ from memory_router.hardware_key import (
     validate_label,
 )
 from memory_router.hardware_key_settings import (
+    RecipientAttestation,
     WebAuthnSettings,
     parse_webauthn_origins,
     validate_rp_id,
@@ -30,6 +32,7 @@ from memory_router.hardware_key_store import (
     SESSION_MAX_LIFETIME_MS,
     AuditRecord,
     ConsoleSession,
+    DecryptKey,
     HardwareKeyStore,
     enrolled_credential_count,
     parse_session_token,
@@ -595,6 +598,27 @@ async def test_startup_fails_closed_with_fewer_than_two_keys(database: Database)
     await enroll(service, SoftKey())
     started = await start_hardware_key_mode(database, settings())
     assert started is not None and started.mode
+
+
+async def test_startup_fails_when_decrypt_keys_exceed_the_recipient_limit(
+    database: Database,
+) -> None:
+    store = HardwareKeyStore(database)
+    await store.initialize()
+    service = HardwareKeyService(settings(), store)
+    reference = await enroll(service, SoftKey())
+    await enroll(service, SoftKey())
+    audit = AuditRecord(CREDENTIAL_AUDIT_ID, "decrypt_key_enabled", {}, OWNER)
+    key = DecryptKey(reference, "cHJm", "a" * 64, "cHVibGlj", "ZW5j", "2026-12-04T00:00:00Z")
+    await store.add_decrypt_key(key, 1, audit)
+
+    def with_recipients(count: int) -> WebAuthnSettings:
+        recipients = tuple(RecipientAttestation(f"{index:064x}", True) for index in range(count))
+        return replace(settings(), recipients=recipients)
+
+    assert await start_hardware_key_mode(database, with_recipients(7)) is not None
+    with pytest.raises(RuntimeError, match="must not exceed 8; 9 found"):
+        await start_hardware_key_mode(database, with_recipients(8))
 
 
 async def test_startup_with_mode_off_and_enrolled_keys_is_audited(
