@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -10,6 +11,7 @@ from memory_router.hindsight import HindsightGatewayError
 from memory_router.models import WriterRegistry
 from memory_router.policy import RouterPolicy, recalled_content_digest
 from memory_router.request_client import bind_client, release_client
+from memory_router.security_models import SafetyFinding, SafetyResult
 from tests.fakes import (
     FakeHindsight,
     FakeLimits,
@@ -623,3 +625,38 @@ async def test_reordered_approved_fields_suppress_and_requarantine(first: str) -
     assert await router.recall("main", {"query": "status"}) == {"results": []}
     assert store.items[0]["kind"] == "recalled_memory"
     assert store.items[0]["sourceContentSha256"] == recalled_content_digest(approved)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("findings", "reason"),
+    [
+        ([SafetyFinding("split_base64_limit", "span_limit")], "scan_incomplete"),
+        ([SafetyFinding("span_limit", "encoded_payload")], "scan_incomplete"),
+        ([SafetyFinding("decoded_size_limit", "encoded_payload")], "scan_incomplete"),
+        (
+            [
+                SafetyFinding("time_limit", "span_limit"),
+                SafetyFinding("system prompt", "prompt_injection"),
+            ],
+            "suspicious_content",
+        ),
+        ([SafetyFinding("invalid_base64", "encoded_payload")], "suspicious_content"),
+    ],
+)
+async def test_retain_at_a_scan_limit_without_a_rule_match_is_held_as_incomplete(
+    monkeypatch: pytest.MonkeyPatch, findings: list[SafetyFinding], reason: str
+) -> None:
+    hindsight = FakeHindsight()
+    router, _, store, _ = policy(hindsight)
+    monkeypatch.setattr(
+        "memory_router.policy.scan_request", AsyncMock(return_value=SafetyResult(findings))
+    )
+    result = await router.retain("main", {"items": [{"content": "note"}]})
+    assert (result["queued"], result["reason"]) == (True, reason)
+    assert store.items[0]["reason"] == reason
+    assert hindsight.retain_calls == []
+
+
+def test_a_result_without_findings_is_not_incomplete() -> None:
+    assert not SafetyResult().incomplete

@@ -218,6 +218,13 @@ The record contains `would_pass`, the time, the item digest, the scanner version
 Each stored finding has the name of the rule or detector and the category.
 It has no matched text and no payload position.
 
+### Scan limits
+
+The scan has limits on time, on the number of fields, and on the quantity of encoded text.
+If a retain reaches a limit and no rule matched its content, the router holds it with the reason `scan_incomplete`.
+If a rule matched, the reason is `suspicious_content`.
+The router does not send an item with either reason to Hindsight before a reviewer approves it.
+
 ## Security event context
 
 A security event for `auth_failed`, `denied_endpoint`, or `unknown_api_writer` has an `audit_summary` in plaintext item metadata.

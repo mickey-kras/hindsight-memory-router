@@ -612,13 +612,14 @@ async def test_reject_finish_failure_resumes_without_replaying_invalidation(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["suspicious_content", "scan_incomplete"])
 async def test_approve_after_requarantine_ignores_preserved_row_created_at(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, reason: str
 ) -> None:
     decrypted = {
         "quarantine_id": QID,
         "created_at": "2026-08-09T02:00:00.000Z",
-        "reason": "suspicious_content",
+        "reason": reason,
         "writer_id": "main",
         "source": "http",
         "payload": {
@@ -632,7 +633,7 @@ async def test_approve_after_requarantine_ignores_preserved_row_created_at(
     item = {
         "quarantine_id": QID,
         "created_at": "2026-08-09T01:00:00.000Z",
-        "reason": "suspicious_content",
+        "reason": reason,
         "writer_id": "main",
         "source": "http",
         "kind": "retain_request",

@@ -35,6 +35,8 @@ QUARANTINE_ID_RE = re.compile(r"^q_[0-9A-Za-z]+_[0-9a-f]{16}$")
 QuarantineReason = Literal[
     "unknown_writer",
     "suspicious_content",
+    # The scan reached a limit and no rule matched the content.
+    "scan_incomplete",
     "suspicious_query",
     "recalled_suspicious_memory",
     "recalled_suspicious_supplemental",
