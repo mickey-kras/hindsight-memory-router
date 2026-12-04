@@ -93,6 +93,7 @@ export function warningTexts(warnings: QuarantineWarnings): string[] {
 const REASON_TEXT: Record<ReviewReason, string> = {
   unknown_writer: "The writer is not registered with the router.",
   suspicious_content: "The security scan flagged the content of this write.",
+  scan_incomplete: "The security scan reached a limit before it finished. No rule matched the content.",
   suspicious_query: "The security scan flagged the query of this read.",
   recalled_suspicious_memory: "The security scan flagged a stored memory when it was recalled.",
   recalled_suspicious_supplemental: "The security scan flagged supplemental data in a recall result.",

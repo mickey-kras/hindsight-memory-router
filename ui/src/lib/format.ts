@@ -53,6 +53,7 @@ export function formatCountdown(milliseconds: number): string {
 export const REASON_STYLE: Record<ReviewReason, string> = {
   unknown_writer: "bg-amber-500/15 text-amber-300 border-amber-500/30",
   suspicious_content: "bg-red-500/15 text-red-300 border-red-500/30",
+  scan_incomplete: "bg-amber-500/15 text-amber-300 border-amber-500/30",
   suspicious_query: "bg-red-500/15 text-red-300 border-red-500/30",
   recalled_suspicious_memory: "bg-red-500/15 text-red-300 border-red-500/30",
   recalled_suspicious_supplemental: "bg-red-500/15 text-red-300 border-red-500/30",
@@ -87,6 +88,7 @@ export const KIND_LABEL: Record<QuarantineKind, string> = {
 export const REASON_LABEL: Record<ReviewReason, string> = {
   unknown_writer: "unknown writer",
   suspicious_content: "suspicious content",
+  scan_incomplete: "scan incomplete",
   suspicious_query: "suspicious query",
   recalled_suspicious_memory: "suspicious recalled memory",
   recalled_suspicious_supplemental: "suspicious recall supplement",

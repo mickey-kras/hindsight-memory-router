@@ -122,8 +122,9 @@ class RouterPolicy:
         await self.limits.consume_retain(identity)
         scan = await scan_request(body, operation="retain", writer_id=identity)
         if not scan.safe:
+            reason = "scan_incomplete" if scan.incomplete else "suspicious_content"
             return await self._quarantine_retain(
-                identity, source, "suspicious_content", body, target_bank, scan, identity_mode
+                identity, source, reason, body, target_bank, scan, identity_mode
             )
         rewritten = prepare_retain_body(body, identity, source, target_bank)
         value = await self.hindsight.retain(target_bank, rewritten)
