@@ -155,7 +155,13 @@ export function requestSummary(payload: unknown, record?: RecordContext): Field[
   return fields;
 }
 
-const METADATA_SKIPPED_KEYS = new Set(["action", "bank_id", "writer_id"]);
+// blocked_content_id is a link in the detail panel, not a row.
+const METADATA_SKIPPED_KEYS = new Set(["action", "bank_id", "writer_id", "blocked_content_id"]);
+
+// The ID of the item that holds the content a security event reports, if the event names one.
+export function blockedContentId(payload: unknown): string | null {
+  return isObject(payload) ? text(payload.blocked_content_id) : null;
+}
 
 // Security events carry metadata only: show the rest of the scalar fields.
 function metadataFields(payload: JsonObject): Field[] {

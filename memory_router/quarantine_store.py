@@ -38,6 +38,11 @@ _DEDUPE_DIGEST_PREFIX_LENGTH = 48
 _MAX_CONCURRENT_WRAPS = 5
 
 
+def blocked_content_item_id(exception_key: str) -> str:
+    """Return the ID of the blocked-content item that holds one exact decision."""
+    return _deduped_id("blocked", f"blocked-content:{exception_key}")
+
+
 def _deduped_id(prefix: str, key: str) -> str:
     digest = sha256_hex(key)
     return (

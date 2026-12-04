@@ -140,7 +140,14 @@ async def test_final_aggregate_is_suppressed_and_audited(location: str) -> None:
     assert len(store.items) == 2
     audit = store.items[0]
     assert audit["reason"] == "recalled_suspicious_aggregate"
-    assert set(audit["payload"]) == {"action", "content_sha256", "findings", "score_certification"}
+    assert set(audit["payload"]) == {
+        "action",
+        "blocked_content_id",
+        "content_sha256",
+        "findings",
+        "score_certification",
+    }
+    assert audit["payload"]["blocked_content_id"].startswith("q_blocked")
     assert len(audit["payload"]["content_sha256"]) == 64
     assert all(
         "reason" in finding and set(finding) <= {"reason", "detector"}
@@ -384,7 +391,13 @@ async def test_aggregate_audit_is_persisted_encrypted_with_private_content_omitt
         assert envelope["reason"] == "recalled_suspicious_aggregate"
         decrypted = decrypt_envelope(envelope, private)
         payload = decrypted["payload"]
-        assert set(payload) == {"action", "content_sha256", "findings", "score_certification"}
+        assert set(payload) == {
+            "action",
+            "blocked_content_id",
+            "content_sha256",
+            "findings",
+            "score_certification",
+        }
         assert payload["score_certification"] == {"ineligible": 2}
         assert payload["action"] == "recalled_aggregate_blocked"
         assert len(payload["content_sha256"]) == 64 and payload["findings"]
@@ -616,7 +629,8 @@ async def test_repeated_blocked_aggregate_keeps_one_pending_review_item(
     repository = QuarantineRepository(await create_database(f"sqlite:{tmp_path / 'repeat.db'}"))
     router.repository = repository
     limits = QuarantineLimits(max_pending_items=60)
-    router.store = QuarantineStore(rsa_keypair()[0], repository, limits, InMemoryRateLimiter())
+    public, private = rsa_keypair()
+    router.store = QuarantineStore(public, repository, limits, InMemoryRateLimiter())
     # More repeats than the writer rate and the principal's read capacity permit.
     repeats = max(limits.rate_limit_max, router.store.capacity.max_pending_reads_per_principal) + 5
     try:
@@ -636,6 +650,11 @@ async def test_repeated_blocked_aggregate_keeps_one_pending_review_item(
         assert held["requarantine_count"] == audit["requarantine_count"] == repeats - 1
         assert held["quarantine_id"].startswith("q_blocked")
         assert held["dedupe_key"] == f"blocked-content:{held['source_content_sha256']}"
+        # The audit record names the item that holds the blocked content.
+        event = await repository.get(audit["quarantine_id"])
+        assert event is not None
+        payload = decrypt_envelope(event["encrypted"], private)["payload"]
+        assert payload["blocked_content_id"] == held["quarantine_id"]
         # A different request context is different review evidence. It gets its own item.
         await router.recall("main", {"query": "other"})
         async with repository.db.transaction() as tx:

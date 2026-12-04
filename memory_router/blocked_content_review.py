@@ -10,6 +10,7 @@ from .envelope import SUSPICIOUS_PROVIDER_RESPONSE_REASONS
 from .logging import log_event
 from .observability import current_request_id
 from .quarantine_findings import ScanLocation, quarantine_scan_findings
+from .quarantine_store import blocked_content_item_id
 from .review_capture import contains_credentials
 from .security_models import SafetyResult
 
@@ -88,6 +89,21 @@ def blocked_content_key(
             }
         )
     )
+
+
+def blocked_content_link(
+    policy: RouterPolicy,
+    scope: tuple[str, str, str, str | None],
+    payload: dict[str, Any],
+    scan: SafetyResult,
+) -> dict[str, str]:
+    """Return the audit payload field that names the paired blocked-content item."""
+    try:
+        key = policy.blocked_content_key(*scope, payload, scan)
+    except Exception:
+        # The exception lookup and the capture fail for the same cause and log it.
+        return {}
+    return {} if key is None else {"blocked_content_id": blocked_content_item_id(key)}
 
 
 async def capture_blocked_content(

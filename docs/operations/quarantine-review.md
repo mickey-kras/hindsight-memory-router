@@ -236,6 +236,12 @@ Use normal quarantine cleanup to remove them.
 The console shows a bounded summary for authentication failures, denied endpoints, and unknown OpenClaw writers without decryption.
 The summary excludes request bodies, credentials, and query values.
 
+A security event for blocked content contains `blocked_content_id`, the ID of the `blocked_content` item that holds the content.
+After decryption, the console shows **Open the blocked content** on the event.
+The button opens that item on its tab.
+If the router did not store the item, or a review or cleanup removed it, the console reports that the item does not exist.
+Events from before this field have no button.
+
 ## Provider-wrapped and hardware-key review
 
 The review console uses a separate trusted local agent for provider-wrapped envelopes.

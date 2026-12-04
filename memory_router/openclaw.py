@@ -4,6 +4,7 @@ import logging
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from .blocked_content_review import blocked_content_link
 from .canonical import canonical_json, sha256_hex
 from .errors import HttpError
 from .facade_routes import FacadeRoute
@@ -133,7 +134,10 @@ class OpenClawFacade:
             writer_id, source, "suspicious_request", bank_id, payload, scan
         ):
             return
-        await self._audit(writer_id, "suspicious_request", evidence, scan, source, bank_id)
+        link = blocked_content_link(
+            self.policy, (writer_id, source, "suspicious_request", bank_id), payload, scan
+        )
+        await self._audit(writer_id, "suspicious_request", evidence, scan, source, bank_id, link)
         await self.policy.capture_blocked_content(
             writer_id,
             source,
@@ -210,14 +214,6 @@ class OpenClawFacade:
             )
         if response_scan.safe:
             return
-        await self._audit(
-            writer_id,
-            "suspicious_provider_response",
-            {"resource": resource, "response": value},
-            response_scan,
-            source,
-            bank_id,
-        )
         context: dict[str, Any] = {"resource": resource}
         if route is not None:
             context.update(_operation_context(route))
@@ -237,6 +233,20 @@ class OpenClawFacade:
             }
         )
         payload = {"response": value, "context": context}
+        await self._audit(
+            writer_id,
+            "suspicious_provider_response",
+            {"resource": resource, "response": value},
+            response_scan,
+            source,
+            bank_id,
+            blocked_content_link(
+                self.policy,
+                (writer_id, source, "suspicious_provider_response", bank_id),
+                payload,
+                response_scan,
+            ),
+        )
         if await self.policy.blocked_content_allowed(
             writer_id,
             source,
@@ -269,6 +279,7 @@ class OpenClawFacade:
         scan: SafetyResult | None,
         source: str = "openclaw",
         bank_id: str | None = None,
+        link: dict[str, str] | None = None,
     ) -> None:
         try:
             digest = sha256_hex(canonical_json(value))
@@ -292,6 +303,7 @@ class OpenClawFacade:
                             else {}
                         ),
                         "content_sha256": digest,
+                        **(link or {}),
                         "findings": findings,
                     },
                     "scanFindings": audit_scan_findings(scan),

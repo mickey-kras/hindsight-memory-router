@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   BulkReviewResponse,
   CleanupResponse,
+  DecryptedQuarantineObject,
+  QuarantineItemResponse,
   QuarantineItemSummary,
   QuarantineQueueResponse,
   QuarantineStats,
@@ -20,7 +22,15 @@ vi.mock("../../src/lib/api", async (importOriginal) => ({
   fetchLiveness: vi.fn(),
 }));
 
+vi.mock("../../src/lib/quarantineCrypto", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/quarantineCrypto")>()),
+  importDecryptionKeyPem: vi.fn(),
+  recipientKeyIdFromPem: vi.fn(),
+  decryptEnvelope: vi.fn(),
+}));
+
 const api = await import("../../src/lib/api");
+const crypto = await import("../../src/lib/quarantineCrypto");
 const { CONFIG_KEY } = await import("../../src/lib/config");
 const { default: App } = await import("../../src/App");
 const { Banner } = await import("../../src/components/Banner");
@@ -482,6 +492,106 @@ describe("App", () => {
       expect(screen.getByLabelText<HTMLInputElement>(`select ${id} for bulk review`).checked).toBe(true);
     }
     expect(screen.getByLabelText<HTMLInputElement>("select q_other for bulk review").checked).toBe(false);
+  });
+
+  it("opens the blocked content that a security event names, on its tab", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    const event = item("q_event", { kind: "security_event", reason: "suspicious_request" });
+    const blocked = item("q_blocked", { kind: "blocked_content", reason: "suspicious_request" });
+    vi.mocked(api.listQueue).mockResolvedValue(queue([event]));
+    vi.mocked(api.fetchItem).mockImplementation((_tokens, id) =>
+      Promise.resolve({ record: id === "q_blocked" ? blocked : event, encrypted: { encryption: {} } } as unknown as QuarantineItemResponse),
+    );
+    vi.mocked(crypto.importDecryptionKeyPem).mockResolvedValue({} as CryptoKey);
+    vi.mocked(crypto.recipientKeyIdFromPem).mockResolvedValue("a".repeat(64));
+    vi.mocked(crypto.decryptEnvelope).mockResolvedValue({
+      quarantine_id: "q_event",
+      payload: { action: "suspicious_request", content_sha256: "c".repeat(64), blocked_content_id: "q_blocked" },
+    } as unknown as DecryptedQuarantineObject);
+    render(createElement(App));
+    fireEvent.click(await screen.findByTestId("row-q_event"));
+    expect(screen.queryByTestId("blocked-content-link")).toBeNull();
+    fireEvent.change(await screen.findByTestId("key-input"), { target: { value: "PEM" } });
+    fireEvent.click(screen.getByTestId("import-key"));
+    fireEvent.click(await screen.findByTestId("decrypt"));
+    fireEvent.click(await screen.findByTestId("blocked-content-open"));
+    await waitFor(() => expect(screen.getByTestId("detail-id").textContent).toContain("q_blocked"));
+    // The full page of the Security events tab, not the one-item count request.
+    expect(vi.mocked(api.listQueue).mock.calls.some((call) => (call[1] ?? 0) > 1 && call[3] === "security")).toBe(true);
+
+    vi.mocked(api.fetchItem).mockImplementation((_tokens, id) =>
+      id === "q_blocked"
+        ? Promise.reject(new api.ApiError(404, "quarantine_not_found", "missing"))
+        : Promise.resolve({ record: event, encrypted: { encryption: {} } } as unknown as QuarantineItemResponse),
+    );
+    fireEvent.click(await screen.findByTestId("row-q_event"));
+    fireEvent.click(await screen.findByTestId("decrypt"));
+    fireEvent.click(await screen.findByTestId("blocked-content-open"));
+    expect(await screen.findByText(/This item no longer exists\./)).toBeTruthy();
+  });
+
+  it("drops a linked item that loads after a tab change", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    const event = item("q_event", { kind: "security_event", reason: "suspicious_request" });
+    const blocked = item("q_blocked", { kind: "blocked_content", reason: "suspicious_request" });
+    const linked = deferred<QuarantineItemResponse>();
+    vi.mocked(api.listQueue).mockResolvedValue(queue([event]));
+    vi.mocked(api.fetchItem).mockImplementation((_tokens, id) =>
+      id === "q_blocked" ? linked.promise : Promise.resolve({ record: event, encrypted: { encryption: {} } } as unknown as QuarantineItemResponse),
+    );
+    vi.mocked(crypto.importDecryptionKeyPem).mockResolvedValue({} as CryptoKey);
+    vi.mocked(crypto.recipientKeyIdFromPem).mockResolvedValue("a".repeat(64));
+    vi.mocked(crypto.decryptEnvelope).mockResolvedValue({
+      quarantine_id: "q_event",
+      payload: { action: "suspicious_request", blocked_content_id: "q_blocked" },
+    } as unknown as DecryptedQuarantineObject);
+    render(createElement(App));
+    fireEvent.click(await screen.findByTestId("tab-security"));
+    fireEvent.click(await screen.findByTestId("row-q_event"));
+    fireEvent.change(await screen.findByTestId("key-input"), { target: { value: "PEM" } });
+    fireEvent.click(screen.getByTestId("import-key"));
+    fireEvent.click(await screen.findByTestId("decrypt"));
+    fireEvent.click(await screen.findByTestId("blocked-content-open"));
+    fireEvent.click(screen.getByTestId("tab-read"));
+    await act(async () => {
+      linked.resolve({ record: blocked, encrypted: { encryption: {} } } as unknown as QuarantineItemResponse);
+      await linked.promise;
+    });
+    // The item belongs on Security events; the Blocked reads tab stays as it is.
+    expect(vi.mocked(api.fetchItem).mock.calls.map((call) => call[1])).toEqual(["q_event", "q_blocked"]);
+  });
+
+  it("drops a linked item that loads after the host session expired", async () => {
+    host[CONFIG_KEY] = { auth: "host" };
+    const event = item("q_event", { kind: "security_event", reason: "suspicious_request" });
+    const blocked = item("q_blocked", { kind: "blocked_content", reason: "suspicious_request" });
+    const linked = deferred<QuarantineItemResponse>();
+    vi.mocked(api.listQueue).mockResolvedValue(queue([event]));
+    vi.mocked(api.fetchItem).mockImplementation((_tokens, id) =>
+      id === "q_blocked" ? linked.promise : Promise.resolve({ record: event, encrypted: { encryption: {} } } as unknown as QuarantineItemResponse),
+    );
+    vi.mocked(crypto.importDecryptionKeyPem).mockResolvedValue({} as CryptoKey);
+    vi.mocked(crypto.recipientKeyIdFromPem).mockResolvedValue("a".repeat(64));
+    vi.mocked(crypto.decryptEnvelope).mockResolvedValue({
+      quarantine_id: "q_event",
+      payload: { action: "suspicious_request", blocked_content_id: "q_blocked" },
+    } as unknown as DecryptedQuarantineObject);
+    render(createElement(App));
+    fireEvent.click(await screen.findByTestId("row-q_event"));
+    fireEvent.change(await screen.findByTestId("key-input"), { target: { value: "PEM" } });
+    fireEvent.click(screen.getByTestId("import-key"));
+    fireEvent.click(await screen.findByTestId("decrypt"));
+    fireEvent.click(await screen.findByTestId("blocked-content-open"));
+    vi.mocked(api.listQueue).mockRejectedValue(UNAUTHORIZED);
+    fireEvent.click(screen.getByTestId("refresh"));
+    expect(await screen.findByText("401 unauthorized - sign in through the host, then refresh")).toBeTruthy();
+    await act(async () => {
+      linked.resolve({ record: blocked, encrypted: { encryption: {} } } as unknown as QuarantineItemResponse);
+      await linked.promise;
+    });
+    // The dropped result opens no detail panel, so nothing loads the item a second time.
+    expect(vi.mocked(api.fetchItem).mock.calls.map((call) => call[1])).toEqual(["q_event", "q_blocked"]);
+    expect(screen.getByText("401 unauthorized - sign in through the host, then refresh")).toBeTruthy();
   });
 
   it("refreshes the active tab when a bulk action ends after a tab change", async () => {
