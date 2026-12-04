@@ -240,6 +240,10 @@ class HardwareKeyService:
                     f"hardware_key:{reference}",
                 ),
             )
+        # A verified assertion is the proof that a sign-in needs, so it renews the session.
+        await self.store.extend_session(
+            session.session_ref, self.settings.session_ttl_seconds * 1000
+        )
         return reference
 
     async def _verify_assertion(self, challenge: str, credential: dict[str, Any]) -> str:

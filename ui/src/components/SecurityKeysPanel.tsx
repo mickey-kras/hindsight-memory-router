@@ -11,6 +11,8 @@ interface Props {
   readonly session: AdminSession;
   readonly hardwareKeyMode: boolean;
   readonly onUnauthorized: () => void;
+  // A key was enrolled or removed; the confirmation renewed a hardware-key session.
+  readonly onChanged?: () => void;
 }
 
 function describe(err: unknown, fallback: string): string {
@@ -19,7 +21,7 @@ function describe(err: unknown, fallback: string): string {
 
 // Lists, enrolls, and removes console security keys. With the mode off the
 // review token enrolls (bootstrap); with the mode on an enrolled key confirms.
-export function SecurityKeysPanel({ session, hardwareKeyMode, onUnauthorized }: Props) {
+export function SecurityKeysPanel({ session, hardwareKeyMode, onUnauthorized, onChanged }: Props) {
   const [keys, setKeys] = useState<EnrolledKey[] | null>(null);
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
@@ -53,6 +55,7 @@ export function SecurityKeysPanel({ session, hardwareKeyMode, onUnauthorized }: 
     setNotice(null);
     try {
       setNotice(await work());
+      onChanged?.();
       await load();
     } catch (err) {
       fail(err, "security key change failed");

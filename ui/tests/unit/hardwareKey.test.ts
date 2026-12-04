@@ -21,6 +21,7 @@ import {
   enrollKey,
   HardwareKeyError,
   listKeys,
+  fetchSessionExpiry,
   probeConsoleMode,
   removeKey,
   requestOptions,
@@ -154,6 +155,15 @@ describe("console mode probe and sign-in", () => {
     expect(await probeConsoleMode()).toBeNull();
     fetchMock.mockResolvedValueOnce(json({ hardware_key_mode: "yes", postpone_step_up: false }));
     expect(await probeConsoleMode()).toBeNull();
+  });
+
+  it("reads the end time of the session and rejects a malformed response", async () => {
+    fetchMock.mockResolvedValueOnce(json({ expires_at: "2099-01-01T00:15:00Z", credential: "c".repeat(64) }));
+    expect(await fetchSessionExpiry(SESSION)).toBe("2099-01-01T00:15:00Z");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/auth/console/session");
+    expect(new Headers((fetchMock.mock.calls[0]?.[1] as RequestInit).headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
+    fetchMock.mockResolvedValueOnce(json({ expires_at: "soon" }));
+    await expect(fetchSessionExpiry(SESSION)).rejects.toThrow("invalid router session response");
   });
 
   it("signs in with one assertion and keeps the postpone setting", async () => {

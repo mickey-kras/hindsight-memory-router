@@ -276,6 +276,16 @@ export async function signInWithKey(mode: ConsoleMode): Promise<HardwareSession>
   };
 }
 
+// The end time of the session now. A confirmed action starts the session
+// lifetime again on the router, so this time can be later than at sign-in.
+export async function fetchSessionExpiry(session: HardwareSession): Promise<string> {
+  const body = record(await sendJson<unknown>(`${CONSOLE}/session`, bearer(session), { cache: "no-store" }));
+  if (typeof body.expires_at !== "string" || Number.isNaN(Date.parse(body.expires_at))) {
+    throw new HardwareKeyError("hardware_key_failed", "invalid router session response");
+  }
+  return body.expires_at;
+}
+
 export async function signOut(session: HardwareSession): Promise<void> {
   await sendJson<unknown>(`${CONSOLE}/logout`, bearer(session), post({}));
 }

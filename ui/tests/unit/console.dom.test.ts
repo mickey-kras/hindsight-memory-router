@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { signInWithKey } from "../../src/lib/hardwareKey";
 import type {
   BulkReviewResponse,
   CleanupResponse,
@@ -12,6 +13,10 @@ import type {
   QuarantineStats,
 } from "../../src/lib/types";
 
+vi.mock("../../src/lib/hardwareKey", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/hardwareKey")>()),
+  signInWithKey: vi.fn(),
+}));
 vi.mock("../../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/api")>()),
   listQueue: vi.fn(),
@@ -55,6 +60,20 @@ const STATS: QuarantineStats = {
   event_count: 42,
   banks: [],
 };
+
+// Answers the mode probe, and the session route with the given body or a 404.
+function stubConsoleFetch(sessionBody: Record<string, unknown> | null): void {
+  const reply = (body: unknown, status = 200) =>
+    Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (!url.endsWith("/auth/console/session")) return reply({ hardware_key_mode: true, postpone_step_up: false });
+      return sessionBody === null ? reply({ error: "not_found" }, 404) : reply(sessionBody);
+    }),
+  );
+}
 
 function item(id: string, overrides: Partial<QuarantineItemSummary> = {}): QuarantineItemSummary {
   return {
@@ -492,6 +511,126 @@ describe("App", () => {
       expect(screen.getByLabelText<HTMLInputElement>(`select ${id} for bulk review`).checked).toBe(true);
     }
     expect(screen.getByLabelText<HTMLInputElement>("select q_other for bulk review").checked).toBe(false);
+  });
+
+  it("shows the end time that the router gives after a confirmed action renews the session", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    const renewed = new Date(Date.now() + 900_000).toISOString();
+    stubConsoleFetch({ expires_at: renewed, credential: session.credential });
+    try {
+      render(createElement(App));
+      await waitFor(() => expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in 1[45]:/));
+      // A reload of the tab starts from the renewed time.
+      await waitFor(() => expect(JSON.parse(sessionStorage.getItem("mr-console-session") ?? "{}")).toMatchObject({ token, expiresAt: renewed }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the renewed end time when an older session answer arrives later", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    stubConsoleFetch({ expires_at: new Date(Date.now() + 900_000).toISOString(), credential: session.credential });
+    try {
+      render(createElement(App));
+      await waitFor(() => expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in 1[45]:/));
+      stubConsoleFetch({ expires_at: session.expiresAt, credential: session.credential });
+      fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+      await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => (input instanceof Request ? input.url : input.toString()).endsWith("/auth/console/session"))).toBe(true));
+      await screen.findByRole("button", { name: "Refresh" });
+      expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in 1[45]:/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("asks the router before it ends a session whose time ran out", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 1500).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    stubConsoleFetch({ expires_at: session.expiresAt, credential: session.credential });
+    try {
+      render(createElement(App));
+      await screen.findByTestId("row-q_1");
+      // A confirmed action that failed afterwards renewed the session on the router.
+      stubConsoleFetch({ expires_at: new Date(Date.now() + 900_000).toISOString(), credential: session.credential });
+      await waitFor(() => expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in 1[45]:/), { timeout: 4000 });
+      expect(screen.queryByTestId("session-ended")).toBeNull();
+      // The router agrees that the time ran out.
+      stubConsoleFetch(null);
+      cleanup();
+      sessionStorage.setItem("mr-console-session", JSON.stringify({ ...session, expiresAt: new Date(Date.now() + 1500).toISOString() }));
+      render(createElement(App));
+      expect(await screen.findByTestId("session-ended", undefined, { timeout: 4000 })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("ignores a pending end-time check of the old session after a new sign-in", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 1500).toISOString(), credential: "c".repeat(64), postponeStepUp: false } as const;
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    stubConsoleFetch({ expires_at: session.expiresAt, credential: session.credential });
+    const pending = deferred<Response>();
+    const next = { ...session, token: `mrhk_${"d".repeat(32)}.${"e".repeat(43)}`, expiresAt: new Date(Date.now() + 900_000).toISOString() };
+    vi.mocked(signInWithKey).mockResolvedValue(next);
+    try {
+      render(createElement(App));
+      await screen.findByTestId("row-q_1");
+      const answered = vi.mocked(fetch);
+      let held = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: string | URL | Request, init?: RequestInit) => {
+          const url = input instanceof Request ? input.url : input.toString();
+          if (!url.endsWith("/auth/console/session") || held) return answered(input, init);
+          held = true;
+          return pending.promise;
+        }),
+      );
+      await waitFor(() => expect(held).toBe(true), { timeout: 4000 });
+      stubConsoleFetch({ expires_at: next.expiresAt, credential: next.credential });
+      fireEvent.click(screen.getByTestId("session-sign-in"));
+      await waitFor(() => expect(JSON.parse(sessionStorage.getItem("mr-console-session") ?? "{}")).toMatchObject({ token: next.token }));
+      pending.resolve(new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers: { "content-type": "application/json" } }));
+      await new Promise((done) => setTimeout(done, 50));
+      expect(screen.queryByTestId("session-ended")).toBeNull();
+      expect(JSON.parse(sessionStorage.getItem("mr-console-session") ?? "{}")).toMatchObject({ token: next.token });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("applies the renewed end time when a queue request fails", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    stubConsoleFetch({ expires_at: new Date(Date.now() + 900_000).toISOString(), credential: session.credential });
+    vi.mocked(api.fetchStats).mockRejectedValue(new api.ApiError(500, "internal_error", "boom"));
+    try {
+      render(createElement(App));
+      await waitFor(() => expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in 1[45]:/));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the end time from sign-in when the router has no session route", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    stubConsoleFetch(null);
+    try {
+      render(createElement(App));
+      await screen.findByTestId("row-q_1");
+      expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in (1:00|0:5\d)/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("opens the blocked content that a security event names, on its tab", async () => {

@@ -1605,6 +1605,49 @@
         }
       }
     },
+    "/auth/console/session": {
+      "get": {
+        "operationId": "getConsoleSession",
+        "summary": "Read the end time of a console session",
+        "description": "A verified security key confirmation of an action starts the session lifetime again. This operation gives the current end time.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsoleSessionState"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "409": {
+            "description": "Hardware-key mode is off (hardware_key_mode_off).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
     "/auth/console/step-up/options": {
       "post": {
         "operationId": "startConsoleStepUp",
@@ -4059,6 +4102,23 @@
             "$ref": "#/components/schemas/ConsoleCredentialRef"
           }
         }
+      },
+      "ConsoleSessionState": {
+        "type": "object",
+        "required": [
+          "expires_at",
+          "credential"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "credential": {
+            "$ref": "#/components/schemas/ConsoleCredentialRef"
+          }
+        },
+        "additionalProperties": false
       },
       "ConsoleCredentialRef": {
         "type": "string",

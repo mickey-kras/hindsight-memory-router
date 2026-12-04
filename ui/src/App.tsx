@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   fetchItem,
@@ -18,6 +18,7 @@ import {
   saveTokens,
 } from "./lib/session";
 import {
+  fetchSessionExpiry,
   isHardwareSession,
   probeConsoleMode,
   signOut,
@@ -115,6 +116,8 @@ export default function App() {
   const [consoleMode, setConsoleMode] = useState<ConsoleMode | null>(null);
   // The router ended the hardware-key session; the console asks for the key again in place.
   const [sessionEnded, setSessionEnded] = useState(false);
+  // The latest end time from the router for the session with this token.
+  const [sessionExpiry, setSessionExpiry] = useState<{ token: string; expiresAt: string } | null>(null);
   const [showKeys, setShowKeys] = useState(false);
   const hostSessionEpoch = useRef(0);
   // Bumped on each tab change so responses for the previous tab are ignored.
@@ -152,6 +155,17 @@ export default function App() {
     }
   }, [host.config]);
 
+  // The hardware-key session with the end time that the router last gave.
+  const renewedAt = tokens !== null && isHardwareSession(tokens) && sessionExpiry?.token === tokens.token ? sessionExpiry.expiresAt : null;
+  const liveSession = useMemo(
+    () => (tokens !== null && isHardwareSession(tokens) && renewedAt !== null ? { ...tokens, expiresAt: renewedAt } : null),
+    [tokens, renewedAt],
+  );
+  // A reload of the tab starts from the renewed time.
+  useEffect(() => {
+    if (liveSession && !sessionEnded) saveHardwareSession(liveSession);
+  }, [liveSession, sessionEnded]);
+
   const expireHostSession = useCallback(() => {
     hostSessionEpoch.current += 1;
     setLoading(false);
@@ -178,6 +192,38 @@ export default function App() {
     setError(HOST_UNAUTHORIZED);
   }, [tokens]);
 
+  // Reads the end time of the hardware-key session. It does not depend on the
+  // queue requests, and a router without the route keeps the time from sign-in.
+  const syncSessionExpiry = useCallback(() => {
+    if (tokens === null || !isHardwareSession(tokens)) return;
+    const epoch = hostSessionEpoch.current;
+    fetchSessionExpiry(tokens)
+      .then((expiresAt) => {
+        if (epoch !== hostSessionEpoch.current) return;
+        // The router only moves the end time forward, so a late answer does not undo a renewal.
+        setSessionExpiry((current) =>
+          current?.token === tokens.token && Date.parse(current.expiresAt) >= Date.parse(expiresAt) ? current : { token: tokens.token, expiresAt },
+        );
+      })
+      .catch(() => undefined);
+  }, [tokens]);
+
+  // A confirmed action that failed later still renewed the session, so the
+  // router decides if the time ran out.
+  const sessionLapsed = useCallback(() => {
+    if (tokens === null || !isHardwareSession(tokens)) return;
+    const epoch = hostSessionEpoch.current;
+    fetchSessionExpiry(tokens)
+      .then((expiresAt) => {
+        if (epoch !== hostSessionEpoch.current) return;
+        if (Date.parse(expiresAt) > Date.now()) setSessionExpiry({ token: tokens.token, expiresAt });
+        else expireHostSession();
+      })
+      .catch(() => {
+        if (epoch === hostSessionEpoch.current) expireHostSession();
+      });
+  }, [tokens, expireHostSession]);
+
   const refresh = useCallback(async () => {
     if (!tokens) return;
     const epoch = hostSessionEpoch.current;
@@ -189,6 +235,7 @@ export default function App() {
     setError(null);
     try {
       const others = BUCKETS.filter((other) => other !== active);
+      syncSessionExpiry();
       const [queue, nextStats, ...otherQueues] = await Promise.all([
         listQueue(tokens, QUEUE_PAGE_SIZE, 0, active, clean),
         fetchStats(tokens),
@@ -212,7 +259,7 @@ export default function App() {
     } finally {
       if (!stale()) setLoading(false);
     }
-  }, [tokens, bucket, cleanOnly, expireHostSession]);
+  }, [tokens, bucket, cleanOnly, expireHostSession, syncSessionExpiry]);
 
   const loadMore = useCallback(async () => {
     if (!tokens || loadingMore || items.length >= total) return;
@@ -255,6 +302,8 @@ export default function App() {
   const signedIn = (session: HardwareSession) => {
     // A new sign-in before the old session ended leaves no second session open.
     if (isHardwareSession(tokens) && !sessionEnded) signOut(tokens).catch(() => undefined);
+    // Answers that are pending for the old session do not apply to the new one.
+    hostSessionEpoch.current += 1;
     saveHardwareSession(session);
     setSessionEnded(false);
     setError(null);
@@ -262,6 +311,7 @@ export default function App() {
   };
 
   const disconnect = () => {
+    hostSessionEpoch.current += 1;
     if (isHardwareSession(tokens)) {
       signOut(tokens).catch(() => undefined);
       clearHardwareSession();
@@ -431,7 +481,7 @@ export default function App() {
       )}
 
       {isHardwareSession(tokens) && (
-        <SessionBar session={tokens} ended={sessionEnded} onEnded={expireHostSession} onSignedIn={signedIn} />
+        <SessionBar session={liveSession ?? tokens} ended={sessionEnded} onEnded={sessionLapsed} onSignedIn={signedIn} />
       )}
 
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}
@@ -452,6 +502,7 @@ export default function App() {
           session={tokens}
           hardwareKeyMode={consoleMode.hardwareKeyMode}
           onUnauthorized={expireHostSession}
+          onChanged={syncSessionExpiry}
         />
       )}
 

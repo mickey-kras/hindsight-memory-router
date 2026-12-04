@@ -8,6 +8,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -195,6 +196,7 @@ async def test_mode_off_keeps_tokens_and_bootstraps_enrollment(start: StartConso
         refused = await console.call("POST", "/auth/console/login/options")
         assert refused.status_code == 409
         assert refused.json()["error"] == "hardware_key_mode_off"
+        assert (await console.call("GET", "/auth/console/session")).status_code == 409
         unauthorized = await console.call(
             "POST", "/auth/console/credentials/options", body={"label": "a"}
         )
@@ -281,6 +283,10 @@ async def test_mode_on_rejects_admin_and_principal_tokens(
         session = await console.login(second)
         items = await console.call("GET", "/admin/quarantine/queue", session)
         assert items.status_code == 200
+        state = await console.call("GET", "/auth/console/session", session)
+        assert state.status_code == 200 and set(state.json()) == {"expires_at", "credential"}
+        assert datetime.fromisoformat(state.json()["expires_at"]) > datetime.now(UTC)
+        assert (await console.call("GET", "/auth/console/session")).status_code == 401
         assert (await console.call("POST", "/auth/console/logout", session)).status_code == 200
         expired = await console.call("GET", "/admin/quarantine/queue", session)
         assert expired.json()["error"] == "hardware_key_session_required"
