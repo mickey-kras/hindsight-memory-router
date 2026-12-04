@@ -129,6 +129,25 @@ async def test_real_queue_and_envelope_inputs_use_documented_reasons(
                 parse_envelope({**envelope, "reason": invalid})
 
 
+async def test_cleanup_preview_counts_the_items_for_each_reason_and_writer(
+    populated_queue: tuple[QuarantineRepository, QuarantineAdminService],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository, service = populated_queue
+    preview = await service.cleanup({}, ACTOR)
+    assert preview["by_reason"] == [
+        {"reason": reason, "count": 1} for reason in sorted(EXPECTED_REASONS)
+    ]
+    assert sum(entry["count"] for entry in preview["by_writer"]) == preview["count"]
+    async with repository.db.transaction() as tx:
+        await tx.execute("UPDATE quarantine_items SET writer_id=quarantine_id")
+    monkeypatch.setattr("memory_router.maintenance.BREAKDOWN_WRITERS", 3)
+    assert len((await service.cleanup({}, ACTOR))["by_writer"]) == 3
+    assert (await service.cleanup({"reasons": ["auth_failed"]}, ACTOR))["by_reason"] == [
+        {"reason": "auth_failed", "count": 1}
+    ]
+
+
 async def test_cleanup_preview_and_execution_accept_each_documented_reason(
     populated_queue: tuple[QuarantineRepository, QuarantineAdminService],
 ) -> None:
@@ -137,6 +156,8 @@ async def test_cleanup_preview_and_execution_accept_each_documented_reason(
         preview = await service.cleanup({"reasons": [reason]}, ACTOR)
         assert preview["dry_run"] is True and preview["count"] == 1
         assert preview["encrypted_bytes"] > 0
+        assert preview.pop("by_reason") == [{"reason": reason, "count": 1}]
+        assert [entry["count"] for entry in preview.pop("by_writer")] == [1]
         result = await service.cleanup(
             {"reasons": [reason], "dry_run": False, "expected_count": preview["count"]}, ACTOR
         )

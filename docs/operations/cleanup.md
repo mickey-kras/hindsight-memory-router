@@ -22,6 +22,10 @@ Preview example:
 }
 ```
 
+The preview gives the number of selected items and their encrypted size.
+It also gives `by_reason`, the number of items for each reason.
+`by_writer` gives the number of items for each writer, for the 10 writers with the most items.
+
 Execute with the count returned by the preview:
 
 ```json

@@ -50,6 +50,8 @@ interface Props {
   readonly onAddReviewToken?: (token: string) => void;
   // A scan with the current rules stored a new result on the item.
   readonly onReevaluated?: (record: QuarantineItemSummary) => void;
+  // Other loaded items with the same kind, reason, and writer, and a way to select them all.
+  readonly sameGroup?: { readonly others: number; readonly onSelect: () => void };
 }
 
 type DecryptPath = "local key" | "review agent";
@@ -70,6 +72,7 @@ export function ItemDetail({
   onKeyImported,
   onAddReviewToken,
   onReevaluated,
+  sameGroup,
 }: Props) {
   const [detail, setDetail] = useState<QuarantineItemResponse | null>(null);
   const [loadError, setLoadError] = useState<ErrorText | null>(null);
@@ -307,6 +310,18 @@ export function ItemDetail({
       </div>
       <StatusLine record={record} />
       <WhyHeld record={record} decrypted={decrypted} />
+      {sameGroup && sameGroup.others > 0 && (
+        <p data-testid="same-group" className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          {sameGroup.others} other loaded {sameGroup.others === 1 ? "item has" : "items have"} the same kind, reason, and writer.
+          <button
+            onClick={sameGroup.onSelect}
+            data-testid="same-group-select"
+            className="rounded-md border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
+          >
+            Select all {sameGroup.others + 1} for bulk review
+          </button>
+        </p>
+      )}
 
       {!authorized && onAddReviewToken && (
         <TokenPrompt scope="review" onSubmit={onAddReviewToken} />

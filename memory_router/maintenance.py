@@ -19,6 +19,8 @@ from .repository import (
 from .timestamps import iso_format
 
 BATCH_LIMIT = 1000
+# A cleanup preview lists this many writers at most.
+BREAKDOWN_WRITERS = 10
 
 _CLEANUP_TIME = re.compile(
     r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}"
@@ -54,6 +56,29 @@ async def preview_cleanup(
     return {
         "count": int(row.get("count") or 0),
         "encrypted_bytes": int(row.get("encrypted_bytes") or 0),
+    }
+
+
+async def preview_breakdown(
+    repository: QuarantineRepository, scope: str, reasons: list[str] | None, older_than: str | None
+) -> dict[str, list[dict[str, Any]]]:
+    """Counts of the selected items for each reason and for the writers with the most items."""
+    where, params = cleanup_params(scope, reasons, older_than)
+    async with repository.db.transaction() as tx:
+        by_reason = await tx.fetchall(
+            _cleanup_query("reason, COUNT(*) count", where) + " GROUP BY reason ORDER BY reason",
+            params,
+        )
+        by_writer = await tx.fetchall(
+            _cleanup_query("writer_id, COUNT(*) count", where)
+            + " GROUP BY writer_id ORDER BY count DESC, writer_id LIMIT ?",
+            [*params, BREAKDOWN_WRITERS],
+        )
+    return {
+        "by_reason": [{"reason": row["reason"], "count": int(row["count"])} for row in by_reason],
+        "by_writer": [
+            {"writer_id": row["writer_id"], "count": int(row["count"])} for row in by_writer
+        ],
     }
 
 

@@ -28,7 +28,7 @@ import type { CapacityBucket, QuarantineItemSummary, QuarantineStats } from "./l
 import { BUCKETS } from "./lib/format";
 import { ConnectScreen } from "./components/ConnectScreen";
 import { StatsBar } from "./components/StatsBar";
-import { QueueView } from "./components/QueueView";
+import { groupKey, QueueView } from "./components/QueueView";
 import { ItemDetail, type ImportedKey } from "./components/ItemDetail";
 import { CleanupPanel } from "./components/CleanupPanel";
 import { Banner } from "./components/Banner";
@@ -332,6 +332,10 @@ export default function App() {
 
   const canReview = tokens !== null && hasScope(tokens, "review");
   const bulkItems = items.filter((item) => bulkSelected.has(item.quarantine_id));
+  // IDs of the loaded items in the group of the open item.
+  const selectedGroup = selected
+    ? items.filter((item) => groupKey(item) === groupKey(selected)).map((item) => item.quarantine_id)
+    : [];
   const warnings = stats?.warnings ? warningTexts(stats.warnings) : [];
 
   if (!host.config) {
@@ -488,6 +492,7 @@ export default function App() {
               onKeyImported={setLocalKey}
               onAddReviewToken={(value) => addToken("review", value)}
               onReevaluated={(record) => onReevaluated([record])}
+              sameGroup={canReview ? { others: selectedGroup.length - 1, onSelect: () => setBulkSelected(new Set(selectedGroup)) } : undefined}
             />
           </div>
         )}

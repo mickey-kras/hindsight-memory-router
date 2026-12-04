@@ -181,6 +181,26 @@ describe("ConnectScreen", () => {
 describe("CleanupPanel", () => {
   const preview: CleanupResponse = { dry_run: true, count: 2, encrypted_bytes: 1024 };
 
+  it("shows the cleanup preview for each reason and writer", async () => {
+    vi.mocked(api.runCleanup).mockResolvedValueOnce({
+      dry_run: true,
+      count: 5,
+      encrypted_bytes: 10,
+      by_reason: [
+        { reason: "auth_failed", count: 3 },
+        { reason: "unknown_writer", count: 2 },
+      ],
+      by_writer: [
+        { writer_id: "main", count: 3 },
+        { writer_id: null, count: 1 },
+      ],
+    });
+    render(createElement(CleanupPanel, { tokens: TOKENS, onDone: vi.fn(), onUnauthorized: vi.fn() }));
+    fireEvent.click(screen.getByTestId("cleanup-preview-run"));
+    expect((await screen.findByTestId("cleanup-by-reason")).textContent).toBe("By reason: authentication failed 3, unknown writer 2");
+    expect(screen.getByTestId("cleanup-by-writer").textContent).toBe("By writer: main 3, no writer 1, other writers 1");
+  });
+
   it("previews the selected filters, then executes with the previewed count", async () => {
     vi.mocked(api.runCleanup)
       .mockResolvedValueOnce(preview)
@@ -445,6 +465,23 @@ describe("App", () => {
     reject.resolve({ bulk: true, action: "reject", total: 1, succeeded: 1, failed: 0, results: [{ quarantine_id: "q_w1", ok: true, result: {} }] });
     await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true));
     expect(vi.mocked(api.listQueue).mock.calls.every((call) => call[4] === true)).toBe(true);
+  });
+
+  it("selects the items with the same kind, reason, and writer from the open item", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    vi.mocked(api.listQueue).mockResolvedValue(
+      queue([item("q_w1"), item("q_w2"), item("q_w3"), item("q_other", { writer_id: "other" })]),
+    );
+    render(createElement(App));
+    fireEvent.click(await screen.findByTestId("row-q_other"));
+    expect(screen.queryByTestId("same-group")).toBeNull();
+    fireEvent.click(screen.getByTestId("row-q_w2"));
+    expect((await screen.findByTestId("same-group")).textContent).toContain("2 other loaded items have the same kind, reason, and writer.");
+    fireEvent.click(screen.getByTestId("same-group-select"));
+    for (const id of ["q_w1", "q_w2", "q_w3"]) {
+      expect(screen.getByLabelText<HTMLInputElement>(`select ${id} for bulk review`).checked).toBe(true);
+    }
+    expect(screen.getByLabelText<HTMLInputElement>("select q_other for bulk review").checked).toBe(false);
   });
 
   it("refreshes the active tab when a bulk action ends after a tab change", async () => {

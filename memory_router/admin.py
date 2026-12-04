@@ -12,7 +12,7 @@ from .envelope import QUARANTINE_ID_RE, canonical_decrypted, parse_decrypted
 from .errors import HttpError
 from .hindsight import HindsightGatewayError
 from .logging import log_event
-from .maintenance import cleanup, preview_cleanup
+from .maintenance import cleanup, preview_breakdown, preview_cleanup
 from .observability import current_request_id
 from .policy import prepare_retain_body
 from .principals import SCOPE_MEMORY_RETAIN, PrincipalResolver
@@ -756,7 +756,8 @@ class QuarantineAdminService:
         older_than = body.get("older_than")
         preview = await preview_cleanup(self.repository, scope, reasons, older_than)
         if body.get("dry_run") is not False:
-            return {"dry_run": True, **preview}
+            breakdown = await preview_breakdown(self.repository, scope, reasons, older_than)
+            return {"dry_run": True, **preview, **breakdown}
         expected = body.get("expected_count")
         if not isinstance(expected, int) or isinstance(expected, bool) or expected < 0:
             raise HttpError(

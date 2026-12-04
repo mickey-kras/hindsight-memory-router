@@ -267,6 +267,9 @@ export interface CleanupResponse {
   dry_run: boolean;
   count: number;
   encrypted_bytes: number;
+  // Only a preview has the two lists.
+  by_reason?: { reason: ReviewReason; count: number }[];
+  by_writer?: { writer_id: string | null; count: number }[];
 }
 
 export interface RouterError {

@@ -29,6 +29,8 @@ export function CleanupPanel({ tokens, onDone, onUnauthorized, onAddToken }: Pro
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const olderThanUtc = olderThan ? new Date(olderThan).toISOString() : null;
 
+  const listed = (entries: CleanupResponse["by_writer"]) => (entries ?? []).reduce((sum, entry) => sum + entry.count, 0);
+
   const toggleReason = (reason: ReviewReason) => {
     setReasons((current) =>
       current.includes(reason) ? current.filter((r) => r !== reason) : [...current, reason],
@@ -136,6 +138,17 @@ export function CleanupPanel({ tokens, onDone, onUnauthorized, onAddToken }: Pro
       {preview && (
         <div data-testid="cleanup-preview" className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200">
           Preview: {preview.count} items, {formatBytes(preview.encrypted_bytes)} would be removed.
+          {preview.count > 0 && (preview.by_reason?.length ?? 0) > 0 && (
+            <div data-testid="cleanup-by-reason" className="mt-1 text-xs">
+              By reason: {preview.by_reason?.map((entry) => `${REASON_LABEL[entry.reason]} ${entry.count}`).join(", ")}
+            </div>
+          )}
+          {preview.count > 0 && (preview.by_writer?.length ?? 0) > 0 && (
+            <div data-testid="cleanup-by-writer" className="mt-1 text-xs">
+              By writer: {preview.by_writer?.map((entry) => `${entry.writer_id ?? "no writer"} ${entry.count}`).join(", ")}
+              {listed(preview.by_writer) < preview.count && `, other writers ${preview.count - listed(preview.by_writer)}`}
+            </div>
+          )}
         </div>
       )}
 
