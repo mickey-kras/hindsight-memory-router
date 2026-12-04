@@ -2134,7 +2134,7 @@
             }
           },
           "409": {
-            "description": "The mode is off (hardware_key_mode_off), the provider is `https-sidecar` (decrypt_keys_unavailable), the security key or the public key has a decrypt key (decrypt_key_exists), the recipient limit is reached (decrypt_key_limit), or another security key confirmed the request (hardware_key_binding_mismatch).",
+            "description": "The mode is off (hardware_key_mode_off), or the provider is `https-sidecar` (decrypt_keys_unavailable). The security key or the public key has a decrypt key (decrypt_key_exists). The router has no free recipient slot (decrypt_key_limit). Another security key confirmed the request (hardware_key_binding_mismatch).",
             "content": {
               "application/json": {
                 "schema": {
