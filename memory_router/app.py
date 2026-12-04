@@ -274,8 +274,7 @@ class Runtime:
             self.wrap_provider,
             decrypt_recipient_source(self.hardware_key),
         )
-        hindsight_limiter = backend.create_limiter()
-        hindsight_limits = HindsightLimits(hconfig, hindsight_limiter)
+        hindsight_limits = HindsightLimits(hconfig, backend.create_limiter())
         self.policy = RouterPolicy(registry, hindsight, hindsight_limits, store, self.repository)
         self.admin = QuarantineAdminService(
             self.repository,
