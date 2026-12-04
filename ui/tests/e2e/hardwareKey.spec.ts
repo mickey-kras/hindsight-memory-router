@@ -194,6 +194,26 @@ test("a cleanup execution needs a touch bound to the preview", async ({ page }) 
   expect((await confirmations(page)).map(({ action }) => action)).toEqual(["cleanup"]);
 });
 
+test("a restored session keeps key import hidden before the mode request completes", async ({ page }, testInfo) => {
+  await hardwareMode(page);
+  await signIn(page);
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/auth/console/mode", async (route) => {
+    await held;
+    await route.continue();
+  });
+  await page.reload();
+  await expect(page.getByTestId("stats")).toBeVisible();
+  await openItem(page, testInfo.project.name === "phone", RETAIN_ID);
+  await expect(page.getByTestId("agent-credential")).toBeVisible();
+  await expect(page.getByTestId("key-input")).toHaveCount(0);
+  await expect(page.getByTestId("import-key")).toHaveCount(0);
+  release();
+});
+
 test("an ended session asks for the security key again and keeps the page", async ({ page }, testInfo) => {
   await hardwareMode(page);
   await signIn(page);

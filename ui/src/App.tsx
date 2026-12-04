@@ -559,7 +559,7 @@ export default function App() {
               onClose={() => setSelected(null)}
               localKey={localKey}
               onKeyImported={setLocalKey}
-              hardwareKeyMode={consoleMode?.hardwareKeyMode === true}
+              hardwareKeyMode={consoleMode?.hardwareKeyMode === true || isHardwareSession(tokens)}
               onAddReviewToken={(value) => addToken("review", value)}
               onReevaluated={(record) => onReevaluated([record])}
               onOpenItem={(id) => {
