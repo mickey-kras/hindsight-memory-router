@@ -17,12 +17,13 @@ from starlette.types import Scope
 from .facade_routes import FACADE_ROUTES
 
 _USER_AGENT_FAMILY = re.compile(r"[A-Za-z][A-Za-z0-9._-]{0,39}(?:/[A-Za-z0-9._-]{1,24})?")
-_TAILNETS = (
-    ipaddress.ip_network("100.64.0.0/10"),
-    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
-)
-# Docker assigns its default bridge networks from this range.
-_DOCKER_BRIDGES = ipaddress.ip_network("172.16.0.0/12")
+NETWORK_LABELS_SETTING = "MEMORY_ROUTER_NETWORK_LABELS"
+MAX_NETWORK_LABELS = 32
+_NETWORK_LABEL = re.compile(r"[a-z][a-z0-9 _-]{0,23}")
+_BUILT_IN_CLASSES = frozenset({"loopback", "private", "other"})
+type _Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+type NetworkLabels = tuple[tuple[str, _Network], ...]
+_network_labels: NetworkLabels = ()
 # Path segments that name a route. Every other segment can be an identifier or a secret.
 _ROUTE_WORDS = frozenset(
     {"v1", "default", "banks", "admin", "quarantine", "health", "live", "ready", "version"}
@@ -60,6 +61,34 @@ def user_agent_family(value: str | None) -> str:
     return match.group(0) if match else "other"
 
 
+def parse_network_labels(value: str) -> NetworkLabels:
+    """Parse comma-separated ``<label>=<CIDR network>`` entries. A label can have more than one."""
+    entries = [entry.strip() for entry in value.split(",") if entry.strip()]
+    if len(entries) > MAX_NETWORK_LABELS:
+        raise ValueError(f"{NETWORK_LABELS_SETTING} has more than {MAX_NETWORK_LABELS} entries")
+    labels: list[tuple[str, _Network]] = []
+    for index, entry in enumerate(entries, start=1):
+        label, separator, network = (part.strip() for part in entry.partition("="))
+        if not separator or not _NETWORK_LABEL.fullmatch(label) or label in _BUILT_IN_CLASSES:
+            raise ValueError(
+                f"{NETWORK_LABELS_SETTING} entry {index} must be <label>=<CIDR network> with a "
+                "lowercase label of 1 to 24 characters that is not loopback, private, or other"
+            )
+        try:
+            labels.append((label, ipaddress.ip_network(network)))
+        except ValueError:
+            raise ValueError(
+                f"{NETWORK_LABELS_SETTING} entry {index} has no valid CIDR network"
+            ) from None
+    return tuple(labels)
+
+
+def set_network_labels(labels: NetworkLabels) -> None:
+    """Set the operator labels of this process. The first network that has the peer gives it."""
+    global _network_labels  # noqa: PLW0603
+    _network_labels = labels
+
+
 def network_class(host: str | None) -> str:
     """The network class of the direct peer. Behind a proxy, the peer is the proxy."""
     try:
@@ -70,10 +99,9 @@ def network_class(host: str | None) -> str:
         address = address.ipv4_mapped
     if address.is_loopback:
         return "loopback"
-    if any(address in network for network in _TAILNETS):
-        return "tailnet"
-    if address in _DOCKER_BRIDGES:
-        return "docker bridge"
+    for label, network in _network_labels:
+        if address.version == network.version and address in network:
+            return label
     return "private" if address.is_private else "other"
 
 
