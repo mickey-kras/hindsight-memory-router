@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections import Counter
 from datetime import datetime
 from typing import Any, get_args
 
@@ -61,23 +62,35 @@ async def preview_cleanup(
 
 async def preview_breakdown(
     repository: QuarantineRepository, scope: str, reasons: list[str] | None, older_than: str | None
-) -> dict[str, list[dict[str, Any]]]:
-    """Counts of the selected items for each reason and for the writers with the most items."""
+) -> dict[str, Any]:
+    """The preview totals, with counts for each reason and for the writers with the most items.
+
+    One statement reads all values, so the lists and the totals describe the same items.
+    """
     where, params = cleanup_params(scope, reasons, older_than)
     async with repository.db.transaction() as tx:
-        by_reason = await tx.fetchall(
-            _cleanup_query("reason, COUNT(*) count", where) + " GROUP BY reason ORDER BY reason",
+        rows = await tx.fetchall(
+            _cleanup_query(
+                "reason, writer_id, COUNT(*) count, COALESCE(SUM(encrypted_bytes), 0) encrypted_bytes",
+                where,
+            )
+            + " GROUP BY reason, writer_id",
             params,
         )
-        by_writer = await tx.fetchall(
-            _cleanup_query("writer_id, COUNT(*) count", where)
-            + " GROUP BY writer_id ORDER BY count DESC, writer_id LIMIT ?",
-            [*params, BREAKDOWN_WRITERS],
-        )
+    by_reason: Counter[str] = Counter()
+    by_writer: Counter[str | None] = Counter()
+    for row in rows:
+        by_reason[row["reason"]] += int(row["count"])
+        by_writer[row["writer_id"]] += int(row["count"])
+    writers = sorted(by_writer.items(), key=lambda entry: (-entry[1], entry[0] or ""))
     return {
-        "by_reason": [{"reason": row["reason"], "count": int(row["count"])} for row in by_reason],
+        "count": sum(by_reason.values()),
+        "encrypted_bytes": sum(int(row["encrypted_bytes"]) for row in rows),
+        "by_reason": [
+            {"reason": reason, "count": count} for reason, count in sorted(by_reason.items())
+        ],
         "by_writer": [
-            {"writer_id": row["writer_id"], "count": int(row["count"])} for row in by_writer
+            {"writer_id": writer, "count": count} for writer, count in writers[:BREAKDOWN_WRITERS]
         ],
     }
 

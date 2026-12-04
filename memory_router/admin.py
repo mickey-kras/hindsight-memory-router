@@ -754,10 +754,11 @@ class QuarantineAdminService:
             raise HttpError(400, "invalid_request", "scope must be pending or all")
         reasons = body.get("reasons")
         older_than = body.get("older_than")
-        preview = await preview_cleanup(self.repository, scope, reasons, older_than)
         if body.get("dry_run") is not False:
             breakdown = await preview_breakdown(self.repository, scope, reasons, older_than)
-            return {"dry_run": True, **preview, **breakdown}
+            return {"dry_run": True, **breakdown}
+        # The count check runs in cleanup. This call rejects an invalid filter first.
+        await preview_cleanup(self.repository, scope, reasons, older_than)
         expected = body.get("expected_count")
         if not isinstance(expected, int) or isinstance(expected, bool) or expected < 0:
             raise HttpError(
