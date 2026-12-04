@@ -322,14 +322,17 @@ export default function App() {
   const openItem = async (quarantineId: string) => {
     if (!tokens) return;
     const epoch = hostSessionEpoch.current;
+    const generation = queueGeneration.current;
+    // A tab or filter change, or an ended session, drops the result.
+    const stale = () => generation !== queueGeneration.current || isStaleHostResult(tokens, epoch, hostSessionEpoch.current);
     setError(null);
     try {
       const { record } = await fetchItem(tokens, quarantineId);
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       selectBucket(bucketOf(record));
       setSelected(record);
     } catch (err) {
-      if (isStaleHostResult(tokens, epoch, hostSessionEpoch.current)) return;
+      if (stale()) return;
       if (sessionExpired(tokens, err)) expireHostSession();
       else setError(errorMessage(err, "open item failed"));
     }
