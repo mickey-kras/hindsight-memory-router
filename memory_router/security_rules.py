@@ -438,7 +438,7 @@ def _add_unicode_findings(  # NOSONAR
 
 
 # A bare ``*`` is a value only on the line of the label. On the next line it is a list bullet.
-_WILDCARD_VALUE = re.compile(r"[ \t]*\*|\s*\[\s*['\"]?\*|\s*['\"]\*")
+_WILDCARD_VALUE = re.compile(r"[ \t]*\*|[\s\['\"`]*[\['\"`]\s*\*")
 _LINE_END = re.compile(r"\n")
 _BOLD_MARKER = re.compile(r"\*\*")
 

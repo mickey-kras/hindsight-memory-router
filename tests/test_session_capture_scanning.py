@@ -267,6 +267,9 @@ def test_markdown_bold_label_passes_inside_a_session_capture() -> None:
         '**Actions:**\n["*"]',
         '**Actions:** [\n"*"\n]',
         "**Actions:**\n'*'",
+        "**Actions:** `*`",
+        '**Actions:** `["*"]`',
+        "**Actions:**\n`*`",
     ],
 )
 def test_wildcard_grant_stays_blocked(text: str) -> None:
