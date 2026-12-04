@@ -514,6 +514,24 @@ describe("App", () => {
     }
   });
 
+  it("keeps the renewed end time when an older session answer arrives later", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    stubConsoleFetch({ expires_at: new Date(Date.now() + 900_000).toISOString(), credential: session.credential });
+    try {
+      render(createElement(App));
+      await waitFor(() => expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in 1[45]:/));
+      stubConsoleFetch({ expires_at: session.expiresAt, credential: session.credential });
+      fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+      await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([input]) => (input instanceof Request ? input.url : input.toString()).endsWith("/auth/console/session"))).toBe(true));
+      await screen.findByRole("button", { name: "Refresh" });
+      expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in 1[45]:/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("applies the renewed end time when a queue request fails", async () => {
     const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
     const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };

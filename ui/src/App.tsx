@@ -198,7 +198,11 @@ export default function App() {
     const epoch = hostSessionEpoch.current;
     fetchSessionExpiry(tokens)
       .then((expiresAt) => {
-        if (epoch === hostSessionEpoch.current) setSessionExpiry({ token: tokens.token, expiresAt });
+        if (epoch !== hostSessionEpoch.current) return;
+        // The router only moves the end time forward, so a late answer does not undo a renewal.
+        setSessionExpiry((current) =>
+          current?.token === tokens.token && Date.parse(current.expiresAt) >= Date.parse(expiresAt) ? current : { token: tokens.token, expiresAt },
+        );
       })
       .catch(() => undefined);
   }, [tokens]);
