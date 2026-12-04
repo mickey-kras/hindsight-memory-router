@@ -343,7 +343,7 @@ class QuarantineAdminService:
         target_bank = self._retain_target(item, payload, writer_id)
         retain_body = parse_retain_body(payload.get("body"))
         scan = await scan_request(retain_body, operation="retain", writer_id=writer_id)
-        if not scan.safe and item.get("reason") != "suspicious_content":
+        if not scan.safe and item.get("reason") not in {"suspicious_content", "scan_incomplete"}:
             raise HttpError(
                 409,
                 "quarantine_security_review_required",

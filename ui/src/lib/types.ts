@@ -19,6 +19,7 @@ export type QuarantineStatus =
 export const REASONS = [
   "unknown_writer",
   "suspicious_content",
+  "scan_incomplete",
   "suspicious_query",
   "recalled_suspicious_memory",
   "recalled_suspicious_supplemental",
