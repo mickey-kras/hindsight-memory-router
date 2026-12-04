@@ -207,6 +207,22 @@ export default function App() {
       .catch(() => undefined);
   }, [tokens]);
 
+  // A confirmed action that failed later still renewed the session, so the
+  // router decides if the time ran out.
+  const sessionLapsed = useCallback(() => {
+    if (tokens === null || !isHardwareSession(tokens)) return;
+    const epoch = hostSessionEpoch.current;
+    fetchSessionExpiry(tokens)
+      .then((expiresAt) => {
+        if (epoch !== hostSessionEpoch.current) return;
+        if (Date.parse(expiresAt) > Date.now()) setSessionExpiry({ token: tokens.token, expiresAt });
+        else expireHostSession();
+      })
+      .catch(() => {
+        if (epoch === hostSessionEpoch.current) expireHostSession();
+      });
+  }, [tokens, expireHostSession]);
+
   const refresh = useCallback(async () => {
     if (!tokens) return;
     const epoch = hostSessionEpoch.current;
@@ -441,7 +457,7 @@ export default function App() {
       )}
 
       {isHardwareSession(tokens) && (
-        <SessionBar session={liveSession ?? tokens} ended={sessionEnded} onEnded={expireHostSession} onSignedIn={signedIn} />
+        <SessionBar session={liveSession ?? tokens} ended={sessionEnded} onEnded={sessionLapsed} onSignedIn={signedIn} />
       )}
 
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}

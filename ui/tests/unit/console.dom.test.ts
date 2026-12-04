@@ -532,6 +532,29 @@ describe("App", () => {
     }
   });
 
+  it("asks the router before it ends a session whose time ran out", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 1500).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    stubConsoleFetch({ expires_at: session.expiresAt, credential: session.credential });
+    try {
+      render(createElement(App));
+      await screen.findByTestId("row-q_1");
+      // A confirmed action that failed afterwards renewed the session on the router.
+      stubConsoleFetch({ expires_at: new Date(Date.now() + 900_000).toISOString(), credential: session.credential });
+      await waitFor(() => expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in 1[45]:/), { timeout: 4000 });
+      expect(screen.queryByTestId("session-ended")).toBeNull();
+      // The router agrees that the time ran out.
+      stubConsoleFetch(null);
+      cleanup();
+      sessionStorage.setItem("mr-console-session", JSON.stringify({ ...session, expiresAt: new Date(Date.now() + 1500).toISOString() }));
+      render(createElement(App));
+      expect(await screen.findByTestId("session-ended", undefined, { timeout: 4000 })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("applies the renewed end time when a queue request fails", async () => {
     const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
     const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
