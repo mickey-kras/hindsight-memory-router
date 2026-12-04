@@ -529,6 +529,25 @@ describe("App", () => {
     }
   });
 
+  it("offers only the review agent for an open item in hardware-key mode", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 600_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    stubConsoleFetch({ expires_at: session.expiresAt, credential: session.credential });
+    vi.mocked(api.listQueue).mockResolvedValue(queue([item("q_w1")]));
+    vi.mocked(api.fetchItem).mockResolvedValue({ record: item("q_w1"), encrypted: { encryption: {} } } as unknown as QuarantineItemResponse);
+    try {
+      render(createElement(App));
+      fireEvent.click(await screen.findByTestId("row-q_w1"));
+      expect(await screen.findByTestId("agent-credential")).toBeTruthy();
+      expect(screen.queryByTestId("key-input")).toBeNull();
+      expect(screen.queryByTestId("import-key")).toBeNull();
+      expect(screen.queryByTestId("use-agent")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps the renewed end time when an older session answer arrives later", async () => {
     const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
     const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };

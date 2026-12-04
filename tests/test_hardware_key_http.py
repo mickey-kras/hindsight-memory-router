@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import logging
@@ -14,16 +15,20 @@ from typing import Any
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from pydantic import SecretStr
 from pytest_httpx import HTTPXMock
 
 from memory_router import app as app_module
+from memory_router import recipient_attestation
 from memory_router.admin import AdminActor, QuarantineAdminService
 from memory_router.config import RouterSettings
 from memory_router.envelope import decrypt_envelope, recipient_key_id
 from memory_router.hardware_key_store import CREDENTIAL_AUDIT_ID
+from memory_router.key_wrap import SidecarWrapProvider
 from tests.key_material import rsa_keypair
+from tests.piv_attestation import device
 from tests.webauthn_soft_key import SoftKey
 
 RP_ID = "localhost"
@@ -35,6 +40,7 @@ CLEANUP_TOKEN = "cleanup-" + "c" * 32  # noqa: S105 - test credential
 BANK = "private-bank"
 MEMORIES_PATH = f"/v1/default/banks/{BANK}/memories"
 REVIEW = {"authorization": f"Bearer {REVIEW_TOKEN}"}
+SIDECAR = "https://wrap.internal"
 JsonObject = dict[str, Any]
 
 
@@ -120,6 +126,12 @@ class Keys:
 StartConsole = Callable[..., Any]
 
 
+def _public_key(public_pem: str) -> rsa.RSAPublicKey:
+    key = load_pem_public_key(public_pem.encode())
+    assert isinstance(key, rsa.RSAPublicKey)
+    return key
+
+
 @pytest.fixture
 def keys() -> Keys:
     primary_public, primary_private = rsa_keypair()
@@ -150,8 +162,25 @@ def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keys: Keys) -> StartC
         )
     )
 
+    # The runtime validates its settings, so the test root replaces the bundled Yubico roots.
+    yubikey = device()
+    monkeypatch.setattr(recipient_attestation, "yubico_trust_anchors", lambda: yubikey.anchors)
+    attestations = ",".join(
+        yubikey.attest(_public_key(pem)) for pem in (keys.primary_public, keys.second_public)
+    )
+
     @asynccontextmanager
-    async def running(*, mode: bool, postpone: bool = False) -> AsyncIterator[Console]:
+    async def running(
+        *, mode: bool, postpone: bool = False, sidecar: bool = False
+    ) -> AsyncIterator[Console]:
+        recipients = (
+            {"quarantine_wrap_provider": "https-sidecar", "quarantine_wrap_sidecar_url": SIDECAR}
+            if sidecar
+            else {
+                "quarantine_additional_public_keys": keys.second_public,
+                "quarantine_recipient_attestations": attestations,
+            }
+        )
         runtime = app_module.Runtime(
             RouterSettings.model_construct(
                 memory_router_principals=str(registry),
@@ -159,7 +188,7 @@ def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keys: Keys) -> StartC
                 memory_router_admin_cleanup_token=SecretStr(CLEANUP_TOKEN),
                 quarantine_database_url=f"sqlite:{tmp_path / 'quarantine.db'}",
                 quarantine_public_key=keys.primary_public,
-                quarantine_additional_public_keys=keys.second_public,
+                **recipients,
                 quarantine_sweep_interval_seconds=0,
                 hindsight_base_url="https://hindsight.example",
                 quarantine_hardware_key_mode=mode,
@@ -191,7 +220,11 @@ async def test_mode_off_keeps_tokens_and_bootstraps_enrollment(start: StartConso
     first, second = SoftKey(), SoftKey()
     async with start(mode=False) as console:
         mode = await console.call("GET", "/auth/console/mode")
-        assert mode.json() == {"hardware_key_mode": False, "postpone_step_up": False}
+        assert mode.json() == {
+            "hardware_key_mode": False,
+            "postpone_step_up": False,
+            "recipients": [],
+        }
         assert mode.headers["cache-control"] == "no-store"
         refused = await console.call("POST", "/auth/console/login/options")
         assert refused.status_code == 409
@@ -260,8 +293,43 @@ async def test_mode_on_refuses_to_start_with_one_key(start: StartConsole) -> Non
             pass
 
 
+async def _sidecar_envelope(
+    start: StartConsole, httpx_mock: HTTPXMock, *, mode: bool
+) -> tuple[JsonObject, JsonObject]:
+    """The mode response and the encryption metadata of one item wrapped by the sidecar."""
+    wrapped = base64.b64encode(b"w" * 256).decode()
+    httpx_mock.add_response(url=f"{SIDECAR}/wrap", json={"wrapped_key_b64": wrapped})
+    async with start(mode=mode, sidecar=True) as console:
+        assert isinstance(console.runtime.wrap_provider, SidecarWrapProvider)
+        mode_body: JsonObject = (await console.call("GET", "/auth/console/mode")).json()
+        item = await console.item(await console.quarantine())
+        encryption: JsonObject = item["encrypted"]["encryption"]
+    return mode_body, {
+        name: encryption[name] for name in ("key_wrap", "provider", "wrapped_key_b64")
+    }
+
+
+async def test_sidecar_is_unchanged_by_mode_and_needs_no_attestation(
+    start: StartConsole, httpx_mock: HTTPXMock
+) -> None:
+    key = SoftKey()
+    mode_off, envelope_off = await _sidecar_envelope(start, httpx_mock, mode=False)
+    assert mode_off == {"hardware_key_mode": False, "postpone_step_up": False, "recipients": []}
+    async with start(mode=False, sidecar=True) as console:
+        await console.enroll(key, "key-0", REVIEW_TOKEN)
+        await console.enroll(SoftKey(), "key-1", REVIEW_TOKEN)
+    mode_on, envelope_on = await _sidecar_envelope(start, httpx_mock, mode=True)
+    assert mode_on == {"hardware_key_mode": True, "postpone_step_up": False, "recipients": []}
+    assert envelope_on == envelope_off
+    assert envelope_on["key_wrap"] == "WRAP-SIDECAR"
+    assert envelope_on["provider"] == {"name": "https-sidecar", "version": 1}
+    async with start(mode=True, sidecar=True) as console:
+        session = await console.login(key)
+        assert (await console.call("GET", "/admin/quarantine/queue", session)).status_code == 200
+
+
 async def test_mode_on_rejects_admin_and_principal_tokens(
-    start: StartConsole, caplog: pytest.LogCaptureFixture
+    start: StartConsole, keys: Keys, caplog: pytest.LogCaptureFixture
 ) -> None:
     first, second = SoftKey(), SoftKey()
     await _bootstrap(start, first, second)
@@ -279,7 +347,14 @@ async def test_mode_on_rejects_admin_and_principal_tokens(
         assert "hardware-key-session-required" in reasons
 
         mode = await console.call("GET", "/auth/console/mode")
-        assert mode.json() == {"hardware_key_mode": True, "postpone_step_up": False}
+        assert mode.json() == {
+            "hardware_key_mode": True,
+            "postpone_step_up": False,
+            "recipients": [
+                {"key_id": recipient_key_id(_public_key(pem)), "attested": True}
+                for pem in (keys.primary_public, keys.second_public)
+            ],
+        }
         session = await console.login(second)
         items = await console.call("GET", "/admin/quarantine/queue", session)
         assert items.status_code == 200

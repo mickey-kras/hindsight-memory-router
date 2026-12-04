@@ -75,7 +75,6 @@ for (const outcome of ["success", "error"] as const) {
         return result;
       };
     });
-    await page.getByTestId("use-agent").check();
     await page.getByTestId("agent-credential").fill("a".repeat(32));
     await page.getByTestId("decrypt-agent").click();
     await started;

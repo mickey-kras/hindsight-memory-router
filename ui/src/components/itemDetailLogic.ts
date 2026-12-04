@@ -202,6 +202,24 @@ export function needsReviewAgent(detail: QuarantineItemResponse, useAgent: boole
   return detail.encrypted.encryption.provider !== undefined || useAgent;
 }
 
+export type DecryptMethod = "agent" | "local" | "either";
+
+export interface DecryptContext {
+  readonly hardwareKeyMode: boolean;
+  readonly keyLoaded: boolean;
+  readonly localKeyId?: string;
+}
+
+// The envelope and the session decide the method. "either" means that no key is in the tab yet.
+export function decryptMethod(detail: QuarantineItemResponse, context: DecryptContext): DecryptMethod {
+  const encryption = detail.encrypted.encryption;
+  if (encryption.provider !== undefined || context.hardwareKeyMode) return "agent";
+  if (!context.keyLoaded) return "either";
+  const recipients = encryption.wrapped_keys;
+  if (recipients === undefined || context.localKeyId === undefined) return "local";
+  return recipients.some((entry) => entry.key_id === context.localKeyId) ? "local" : "agent";
+}
+
 export interface DecryptOptions {
   readonly useAgent: boolean;
   readonly agentCredential: string;
