@@ -8,6 +8,8 @@ const ORIGIN = `http://localhost:${process.env.UI_PORT ?? 4173}`;
 const RP_ID = "localhost";
 const SESSION_RE = /^Bearer (mrhk_[0-9a-f]{32}\.[A-Za-z0-9_-]{43})$/;
 const ITEM_ACTION = /^\/admin\/quarantine\/items\/([^/]+)\/(approve|reject|postpone|reconcile)$/;
+// Recipient key ids that the mode route reports as attested.
+const RECIPIENTS = ["a".repeat(64), "b".repeat(64)];
 const BULK_ACTION = /^\/admin\/quarantine\/bulk\/(approve|reject|postpone)$/;
 
 const sha256 = (value) => createHash("sha256").update(value).digest();
@@ -163,7 +165,8 @@ export function createHardwareKeyMock() {
   const handleConsole = (req, operation, body, items, adminAuthorized) => {
     if (!state.configured) return fail(404, "not_found");
     if (req.method === "GET" && operation === "mode") {
-      return { status: 200, body: { hardware_key_mode: state.mode, postpone_step_up: state.mode && state.postponeStepUp } };
+      const recipients = state.mode ? RECIPIENTS.map((key_id) => ({ key_id, attested: true })) : [];
+      return { status: 200, body: { hardware_key_mode: state.mode, postpone_step_up: state.mode && state.postponeStepUp, recipients } };
     }
     if (operation === "login/options" && req.method === "POST") {
       return state.mode ? { status: 200, body: options("login", "{}", null) } : fail(409, "hardware_key_mode_off");

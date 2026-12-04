@@ -51,6 +51,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `HINDSIGHT_RECALL_MAX_TOKENS`              |                        `8192` | Recall `max_tokens` ceiling                                     |
 | `QUARANTINE_PUBLIC_KEY`                    |                          none | Necessary for `rsa-oaep` only. The private key must stay off the router host |
 | `QUARANTINE_ADDITIONAL_PUBLIC_KEYS`        |                        unset | Optional extra `rsa-oaep` recipients. When set, new items use `version: 2` envelopes. See [multiple recipient keys](../security/quarantine.md#multiple-recipient-keys) |
+| `QUARANTINE_RECIPIENT_ATTESTATIONS`        |                        unset | PIV attestation of each `rsa-oaep` recipient. Necessary with `QUARANTINE_HARDWARE_KEY_MODE=true`. See [attested decrypt recipients](../security/hardware-key-console.md#attested-decrypt-recipients) |
 | `QUARANTINE_DATABASE_URL`                  | `sqlite:./data/quarantine.db` | SQLite or PostgreSQL quarantine database                        |
 | `QUARANTINE_MAX_POSTPONES`                 |                           `3` | Maximum review postpones                                        |
 | `QUARANTINE_MAX_ITEM_BYTES`                |                     `1048576` | Maximum encrypted item size. Must be positive                   |
@@ -107,7 +108,13 @@ Set both values or neither.
 Each origin must use HTTPS, with an exception for `http://localhost`.
 The host of each origin must be the RP ID or a subdomain of the RP ID.
 `QUARANTINE_HARDWARE_KEY_MODE=true` needs both values.
-With `rsa-oaep`, the mode also needs `QUARANTINE_ADDITIONAL_PUBLIC_KEYS`.
+With `rsa-oaep`, the mode also needs `QUARANTINE_ADDITIONAL_PUBLIC_KEYS` and `QUARANTINE_RECIPIENT_ATTESTATIONS`.
+
+`QUARANTINE_RECIPIENT_ATTESTATIONS` lists one PIV attestation for each `rsa-oaep` recipient.
+Each entry is `<key_id>:<base64-pem-certificates>`. Put a comma or whitespace between the entries.
+With the mode on, startup fails when a recipient has no valid attestation of YubiKey slot 9d.
+While the mode is off, the router does not read the setting.
+Startup fails when you use the setting with `QUARANTINE_WRAP_PROVIDER=https-sidecar`.
 
 With the mode on, startup fails when the router has fewer than 2 enrolled security keys.
 See [hardware-key console mode](../security/hardware-key-console.md) for enrollment and recovery.

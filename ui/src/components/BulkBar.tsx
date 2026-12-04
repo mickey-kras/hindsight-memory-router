@@ -287,7 +287,7 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
           )}
           <span data-testid="bulk-hint" className="text-xs text-zinc-400">
             {overLimit && `One request takes at most ${MAX_BULK_ITEMS} items. `}
-            {scannable && !localKey && (approvable ? "To approve or scan a set," : "To scan a set,") + " import the decryption key in an item or give the review agent credential. "}
+            {scannable && !localKey && (approvable ? "To approve or scan a set," : "To scan a set,") + (hardware ? " give the review agent credential. " : " import the decryption key in an item or give the review agent credential. ")}
             {approvable && canOpen && "Approval decrypts each item and shows the list before it sends anything. "}
             {hardware && "One security key touch confirms the full set."}
           </span>

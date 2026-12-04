@@ -153,6 +153,10 @@ async def console_response(request: Request, operation: str, deps: ConsoleDeps) 
             {
                 "hardware_key_mode": deps.service.mode,
                 "postpone_step_up": deps.service.mode and deps.service.settings.postpone_step_up,
+                "recipients": [
+                    {"key_id": recipient.key_id, "attested": recipient.attested}
+                    for recipient in deps.service.settings.recipients
+                ],
             }
         )
     if method == "GET" and operation == "session":

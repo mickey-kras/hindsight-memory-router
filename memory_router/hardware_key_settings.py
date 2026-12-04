@@ -17,12 +17,22 @@ _DEFAULT_PORTS = {"https": 443, "http": 80}
 
 
 @dataclass(frozen=True, slots=True)
+class RecipientAttestation:
+    """One rsa-oaep decrypt recipient and the result of its PIV attestation check."""
+
+    key_id: str
+    attested: bool
+
+
+@dataclass(frozen=True, slots=True)
 class WebAuthnSettings:
     rp_id: str
     origins: tuple[str, ...]
     mode: bool
     session_ttl_seconds: int
     postpone_step_up: bool
+    # Checked rsa-oaep recipients; empty with the mode off or with https-sidecar.
+    recipients: tuple[RecipientAttestation, ...] = ()
 
 
 def validate_rp_id(value: str) -> str:

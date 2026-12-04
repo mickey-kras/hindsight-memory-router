@@ -128,8 +128,13 @@ export async function recipientKeyIdFromPem(pem: string): Promise<string> {
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+export const HARDWARE_KEY_MODE_IMPORT_REFUSED =
+  "hardware-key mode: the console does not import a pasted key; decrypt with the local review agent";
+
 // Import a PKCS8 PEM decryption key as a non-extractable CryptoKey.
-export async function importDecryptionKeyPem(pem: string): Promise<CryptoKey> {
+// Hardware-key mode refuses a pasted software key.
+export async function importDecryptionKeyPem(pem: string, hardwareKeyMode = false): Promise<CryptoKey> {
+  if (hardwareKeyMode) throw new DecryptError(HARDWARE_KEY_MODE_IMPORT_REFUSED);
   const der = pkcs8Der(pem);
   try {
     return await crypto.subtle.importKey(
