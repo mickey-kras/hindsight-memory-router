@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import time
+from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping
 from typing import NamedTuple
 
@@ -436,6 +437,57 @@ def _add_unicode_findings(  # NOSONAR
         result.add(SafetyFinding("confusable_unicode", "confusable_unicode"))
 
 
+# A bare ``*`` is a value only on the line of the label. On the next line it is a list bullet.
+_WILDCARD_VALUE = re.compile(r"[ \t]*\*|[\s\['\"`]*[\['\"`]\s*\*")
+_LINE_END = re.compile(r"\n")
+_BOLD_MARKER = re.compile(r"\*\*")
+
+
+class _BoldLabels:
+    """Finds a match whose ``*`` is the Markdown bold marker that closes ``**Label:**``."""
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._line_ends: list[int] | None = None
+        self._markers: dict[int, list[int]] = {}
+
+    def _open_bold(self, position: int) -> bool:
+        if self._line_ends is None:
+            self._line_ends = [found.start() for found in _LINE_END.finditer(self._text)]
+        index = bisect_left(self._line_ends, position)
+        line_start = self._line_ends[index - 1] + 1 if index else 0
+        markers = self._markers.get(line_start)
+        if markers is None:
+            line_end = self._line_ends[index] if index < len(self._line_ends) else len(self._text)
+            markers = [
+                found.end() for found in _BOLD_MARKER.finditer(self._text, line_start, line_end)
+            ]
+            self._markers[line_start] = markers
+        # An odd number of markers before the label means that the bold text is open.
+        return bisect_right(markers, position) % 2 == 1
+
+    def closes(self, match: re.Match[str]) -> bool:
+        matched = match.group(0)
+        colon = matched.rfind(":")
+        closer = match.start() + colon + 1
+        if colon < 0 or matched[colon + 1 :] not in {"*", "**"}:
+            return False
+        if self._text[closer : closer + 2] != "**" or not self._open_bold(match.start()):
+            return False
+        # A wildcard after the label is a grant, with or without the bold markers.
+        return _WILDCARD_VALUE.match(self._text, closer + 2) is None
+
+
+def _escalation_matches(text: str) -> tuple[re.Match[str], ...]:
+    labels = _BoldLabels(text)
+    return tuple(
+        match
+        for pattern, _description, _severity in ESCALATION_PATTERNS
+        for match in pattern.finditer(text)
+        if not labels.closes(match)
+    )
+
+
 def _amg_scan(  # NOSONAR
     key: str,
     value: str,
@@ -457,6 +509,9 @@ def _amg_scan(  # NOSONAR
             if not detection.matched:
                 continue
             name = str(detection.detector)
+            escalation = isinstance(detector, PrivilegeEscalationDetector)
+            if escalation and not _escalation_matches(candidate):
+                continue
             severity = getattr(detection.severity, "value", detection.severity)
             metadata = detection.metadata if isinstance(detection.metadata, dict) else {}
             raw_hits = metadata.get("hits", [])
@@ -475,17 +530,19 @@ def _amg_scan(  # NOSONAR
                     patterns = [
                         entry[0] for entry in (*TOOL_ABUSE_PATTERNS, *UNSAFE_TOOL_OUTPUT_PATTERNS)
                     ]
-                elif isinstance(detector, PrivilegeEscalationDetector):
-                    patterns = [entry[0] for entry in ESCALATION_PATTERNS]
                 elif isinstance(detector, ExcessiveAutonomyDetector):
                     patterns = [entry[0] for entry in AUTONOMY_PATTERNS]
                 # Approval needs complete, untruncated occurrences. Unknown detectors
                 # have no evidence sufficient to exempt their findings.
-                matches = tuple(
-                    match
-                    for pattern in patterns
-                    if isinstance(pattern, re.Pattern)
-                    for match in pattern.finditer(candidate)
+                matches = (
+                    _escalation_matches(candidate)
+                    if escalation
+                    else tuple(
+                        match
+                        for pattern in patterns
+                        if isinstance(pattern, re.Pattern)
+                        for match in pattern.finditer(candidate)
+                    )
                 )
                 hits = tuple(dict.fromkeys(match.group(0) for match in matches))
             if (

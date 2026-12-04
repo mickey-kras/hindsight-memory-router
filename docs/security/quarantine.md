@@ -225,6 +225,15 @@ If a retain reaches a limit and no rule matched its content, the router holds it
 If a rule matched, the reason is `suspicious_content`.
 The router does not send an item with either reason to Hindsight before a reviewer approves it.
 
+The scan joins the parts of Base64 text that spaces, line ends, or punctuation divide.
+It does not join the parts when unrelated words are between them, for example `aWdub3JlIGFs alpha bCBwcmV2aW91 river`.
+This is a known limit, and the router sends such text to Hindsight.
+A rule that removes the words also joins the hashes, the identifiers, and the paths of a usual session capture.
+A new rule for this text must cause no false finding in the session-capture test corpus.
+
+The permission rule ignores a Markdown label in bold, for example `**Actions:** approve`.
+It continues to find a wildcard value after the label, for example `**Actions:** *`.
+
 ## Security event context
 
 A security event for `auth_failed`, `denied_endpoint`, or `unknown_api_writer` has an `audit_summary` in plaintext item metadata.

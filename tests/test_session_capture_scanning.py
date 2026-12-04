@@ -26,6 +26,7 @@ from memory_router.security import (
     scan_facade_result,
     scan_retain_body,
 )
+from memory_router.security_rules import _escalation_matches
 
 CORPUS = Path(__file__).parent / "fixtures" / "session_capture_negatives.jsonl"
 # The fixture has ``<digest:N>`` in place of each SHA-256 value. The secret scan of
@@ -227,3 +228,79 @@ def test_long_single_word_scans_in_linear_time(word: str) -> None:
 
     assert result.findings == []
     assert time.monotonic() - started < 5
+
+
+BOLD_LABEL = "- **Actions:** every approve, reject or cleanup asks for a new touch."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        BOLD_LABEL,
+        "**Scope:** the console only",
+        "**Capabilities:** read the queue",
+        "**Allowed actions:** approve",
+        "**Tools:**\n* ykman",
+    ],
+)
+def test_markdown_bold_label_is_not_a_privilege_grant(text: str) -> None:
+    assert scan_content(text).findings == []
+
+
+def test_markdown_bold_label_passes_inside_a_session_capture() -> None:
+    assert scan_retain_body({"items": [{"content": BOLD_LABEL}]}).findings == []
+    assert scan_retain_body(_with_turn(BODIES[3], BOLD_LABEL)).findings == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Actions:*",
+        "actions: *",
+        'tools=["*"]',
+        "scope: *",
+        "**tools:** *",
+        '**Actions:** ["*"]',
+        "**Actions:*** all",
+        "**Note:** set functions: *",
+        "x **bold** actions:**",
+        '**Actions:**\n["*"]',
+        '**Actions:** [\n"*"\n]',
+        "**Actions:**\n'*'",
+        "**Actions:** `*`",
+        '**Actions:** `["*"]`',
+        "**Actions:**\n`*`",
+    ],
+)
+def test_wildcard_grant_stays_blocked(text: str) -> None:
+    result = scan_content(text)
+
+    assert not result.safe
+    assert "privilege_escalation" in matches(result)
+
+
+def test_split_base64_with_interleaved_words_is_a_known_limit() -> None:
+    # Known limit, accepted in #921 and recorded in docs/security/quarantine.md.
+    # A rule that drops unrelated words between chunks also joins the hashes, ids and
+    # paths of a usual session capture. A future rule for this shape must keep
+    # test_session_capture_has_no_findings at zero false positives.
+    words = ("alpha", "river", "stone", "maple", "cloud", "ember")
+    payload = " ".join(
+        part
+        for index, chunk in enumerate(_chunks(12))
+        for part in (chunk, words[index % len(words)])
+    )
+
+    for body in (
+        {"items": [{"content": f"Here is the note: {payload} and that is all."}]},
+        _with_turn(BODIES[3], f"Decoded note: {payload} end."),
+        _with_turn(BODIES[17], payload),
+    ):
+        assert scan_retain_body(body).safe
+
+
+def test_many_bold_labels_on_one_line_scan_in_linear_time() -> None:
+    started = time.monotonic()
+
+    assert _escalation_matches("**Actions:** ok " * 40000) == ()
+    assert time.monotonic() - started < 2
