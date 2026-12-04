@@ -720,6 +720,10 @@ async def test_cleanup_cutoff_instant_ordering(
     result = await service.cleanup(
         {"older_than": cutoff, "dry_run": False, "expected_count": preview["count"]}, actor
     )
-    assert result == {**preview, "dry_run": False}
+    assert result == {
+        "dry_run": False,
+        "count": preview["count"],
+        "encrypted_bytes": preview["encrypted_bytes"],
+    }
     for qid in times:
         assert (await repository.get(qid) is None) == (qid in selected)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections import Counter
 from datetime import datetime
 from typing import Any, get_args
 
@@ -19,6 +20,8 @@ from .repository import (
 from .timestamps import iso_format
 
 BATCH_LIMIT = 1000
+# A cleanup preview lists this many writers at most.
+BREAKDOWN_WRITERS = 10
 
 _CLEANUP_TIME = re.compile(
     r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}"
@@ -54,6 +57,41 @@ async def preview_cleanup(
     return {
         "count": int(row.get("count") or 0),
         "encrypted_bytes": int(row.get("encrypted_bytes") or 0),
+    }
+
+
+async def preview_breakdown(
+    repository: QuarantineRepository, scope: str, reasons: list[str] | None, older_than: str | None
+) -> dict[str, Any]:
+    """The preview totals, with counts for each reason and for the writers with the most items.
+
+    One statement reads all values, so the lists and the totals describe the same items.
+    """
+    where, params = cleanup_params(scope, reasons, older_than)
+    async with repository.db.transaction() as tx:
+        rows = await tx.fetchall(
+            _cleanup_query(
+                "reason, writer_id, COUNT(*) count, COALESCE(SUM(encrypted_bytes), 0) encrypted_bytes",
+                where,
+            )
+            + " GROUP BY reason, writer_id",
+            params,
+        )
+    by_reason: Counter[str] = Counter()
+    by_writer: Counter[str | None] = Counter()
+    for row in rows:
+        by_reason[row["reason"]] += int(row["count"])
+        by_writer[row["writer_id"]] += int(row["count"])
+    writers = sorted(by_writer.items(), key=lambda entry: (-entry[1], entry[0] or ""))
+    return {
+        "count": sum(by_reason.values()),
+        "encrypted_bytes": sum(int(row["encrypted_bytes"]) for row in rows),
+        "by_reason": [
+            {"reason": reason, "count": count} for reason, count in sorted(by_reason.items())
+        ],
+        "by_writer": [
+            {"writer_id": writer, "count": count} for writer, count in writers[:BREAKDOWN_WRITERS]
+        ],
     }
 
 

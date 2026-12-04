@@ -367,9 +367,16 @@ async def test_cleanup_dry_run_commit_and_validation(monkeypatch: pytest.MonkeyP
     svc, _, _, _ = service(item)
     preview = AsyncMock(return_value={"count": 2, "encrypted_bytes": 10})
     perform = AsyncMock(return_value={"count": 2, "encrypted_bytes": 10})
+    breakdown = {
+        "count": 2,
+        "encrypted_bytes": 10,
+        "by_reason": [{"reason": "auth_failed", "count": 2}],
+        "by_writer": [{"writer_id": "main", "count": 2}],
+    }
     monkeypatch.setattr(admin_module, "preview_cleanup", preview)
+    monkeypatch.setattr(admin_module, "preview_breakdown", AsyncMock(return_value=breakdown))
     monkeypatch.setattr(admin_module, "cleanup", perform)
-    assert await svc.cleanup({}, ACTOR) == {"dry_run": True, "count": 2, "encrypted_bytes": 10}
+    assert await svc.cleanup({}, ACTOR) == {"dry_run": True, **breakdown}
     assert (
         await svc.cleanup(
             {
@@ -405,6 +412,13 @@ async def test_admin_mutations_emit_unthrottled_admin_action_audit_events(
         admin_module,
         "preview_cleanup",
         AsyncMock(return_value={"count": 0, "encrypted_bytes": 0}),
+    )
+    monkeypatch.setattr(
+        admin_module,
+        "preview_breakdown",
+        AsyncMock(
+            return_value={"count": 0, "encrypted_bytes": 0, "by_reason": [], "by_writer": []}
+        ),
     )
     monkeypatch.setattr(
         admin_module, "cleanup", AsyncMock(return_value={"count": 0, "encrypted_bytes": 0})

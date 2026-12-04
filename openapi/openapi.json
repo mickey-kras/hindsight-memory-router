@@ -3530,6 +3530,52 @@
           "encrypted_bytes": {
             "type": "integer",
             "minimum": 0
+          },
+          "by_reason": {
+            "type": "array",
+            "description": "Only a preview has this field. It gives the number of selected items for each reason.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "reason",
+                "count"
+              ],
+              "properties": {
+                "reason": {
+                  "$ref": "#/components/schemas/ReviewReason"
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "by_writer": {
+            "type": "array",
+            "maxItems": 10,
+            "description": "Only a preview has this field. It gives the number of selected items for each writer, for the 10 writers with the most items.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "writer_id",
+                "count"
+              ],
+              "properties": {
+                "writer_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "count": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
           }
         }
       },

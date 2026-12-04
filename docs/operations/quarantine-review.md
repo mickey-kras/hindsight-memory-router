@@ -112,6 +112,9 @@ Refer to [Scan a held item again](#scan-a-held-item-again).
 ### Review a set of items in the console
 
 Select the checkboxes of items in one group.
+An open item shows the number of other loaded items with the same kind, reason, and writer.
+Its button selects all of them.
+
 The console then shows a bar with the actions for the selection: approve, reject, and postpone.
 Each action sends one bulk request for the full selection.
 In hardware-key console mode, one PIN entry and one touch confirm the full selection.
