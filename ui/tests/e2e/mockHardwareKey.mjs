@@ -179,6 +179,10 @@ export function createHardwareKeyMock() {
     const session = sessionOf(req);
     if (state.mode && !session) return fail(401, "hardware_key_session_required");
     if (!state.mode && !adminAuthorized(req.method === "GET" ? "read" : "review")) return fail(401, "unauthorized");
+    if (operation === "session" && req.method === "GET") {
+      if (!state.mode) return fail(409, "hardware_key_mode_off");
+      return { status: 200, body: { expires_at: new Date(Date.now() + 900_000).toISOString(), credential: state.sessions.get(session) } };
+    }
     if (operation === "logout" && req.method === "POST") {
       state.sessions.delete(session);
       return { status: 200, body: { signed_out: true } };

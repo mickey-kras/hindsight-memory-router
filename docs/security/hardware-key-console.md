@@ -79,8 +79,10 @@ An assertion from any enrolled key opens a console session.
 
 The console keeps the session token in `sessionStorage` only.
 The console shows the time that remains in the session.
-The router gives the end time only at sign-in.
-A confirmation touch for a review action does not make the session longer.
+A verified confirmation of an action starts the session lifetime again.
+The router asks for the same proof at sign-in: one assertion with user verification.
+A refused confirmation does not change the session, and an ended session stays ended.
+The console reads the new end time from `GET /auth/console/session` after each action.
 
 When the session ends, the console asks for the security key again on the same page.
 The open item, its decrypted view, and the imported decryption key stay in the tab.

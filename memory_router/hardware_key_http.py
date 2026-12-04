@@ -155,6 +155,19 @@ async def console_response(request: Request, operation: str, deps: ConsoleDeps) 
                 "postpone_step_up": deps.service.mode and deps.service.settings.postpone_step_up,
             }
         )
+    if method == "GET" and operation == "session":
+        if not deps.service.mode:
+            raise _mode_off()
+        session = await _session(request, deps)
+        if session is None:
+            return _session_required()
+        await deps.admin_rate(method)
+        return _json(
+            {
+                "expires_at": _expires_at(session.expires_at_ms),
+                "credential": session.credential_ref,
+            }
+        )
     if method == "POST" and operation in {"login/options", "login", "logout", "step-up/options"}:
         if not deps.service.mode:
             raise _mode_off()

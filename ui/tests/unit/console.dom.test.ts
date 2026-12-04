@@ -46,6 +46,20 @@ const STATS: QuarantineStats = {
   banks: [],
 };
 
+// Answers the mode probe, and the session route with the given body or a 404.
+function stubConsoleFetch(sessionBody: Record<string, unknown> | null): void {
+  const reply = (body: unknown, status = 200) =>
+    Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn((input: string | URL | Request) => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (!url.endsWith("/auth/console/session")) return reply({ hardware_key_mode: true, postpone_step_up: false });
+      return sessionBody === null ? reply({ error: "not_found" }, 404) : reply(sessionBody);
+    }),
+  );
+}
+
 function item(id: string, overrides: Partial<QuarantineItemSummary> = {}): QuarantineItemSummary {
   return {
     quarantine_id: id,
@@ -482,6 +496,36 @@ describe("App", () => {
       expect(screen.getByLabelText<HTMLInputElement>(`select ${id} for bulk review`).checked).toBe(true);
     }
     expect(screen.getByLabelText<HTMLInputElement>("select q_other for bulk review").checked).toBe(false);
+  });
+
+  it("shows the end time that the router gives after a confirmed action renews the session", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    const renewed = new Date(Date.now() + 900_000).toISOString();
+    stubConsoleFetch({ expires_at: renewed, credential: session.credential });
+    try {
+      render(createElement(App));
+      await waitFor(() => expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in 1[45]:/));
+      // A reload of the tab starts from the renewed time.
+      await waitFor(() => expect(JSON.parse(sessionStorage.getItem("mr-console-session") ?? "{}")).toMatchObject({ token, expiresAt: renewed }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the end time from sign-in when the router has no session route", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    stubConsoleFetch(null);
+    try {
+      render(createElement(App));
+      await screen.findByTestId("row-q_1");
+      expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in (1:00|0:5\d)/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("refreshes the active tab when a bulk action ends after a tab change", async () => {

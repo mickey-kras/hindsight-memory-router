@@ -22,7 +22,7 @@ export function SessionBar({ session, ended, onEnded, onSignedIn }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const expires = Date.parse(session.expiresAt);
-  // The router gives the expiry time at sign-in only; without it there is no countdown.
+  // Without an end time from the router there is no countdown.
   const remaining = Number.isNaN(expires) ? null : expires - now;
   const lapsed = remaining !== null && remaining <= 0;
 
@@ -83,7 +83,7 @@ export function SessionBar({ session, ended, onEnded, onSignedIn }: Props) {
     <div data-testid="session-countdown" className="flex flex-wrap items-center justify-end gap-2 text-xs">
       {error && <span role="alert" className="text-red-300">{error}</span>}
       <span
-        title={`The console session ends at ${formatTime(session.expiresAt)}. A new sign-in starts a new session.`}
+        title={`The console session ends at ${formatTime(session.expiresAt)}. A confirmed action starts the time again.`}
         className={low ? "text-amber-300" : "text-zinc-500"}
       >
         Session ends in <span className="mono">{formatCountdown(remaining)}</span>

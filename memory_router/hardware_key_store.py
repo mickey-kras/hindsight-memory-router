@@ -344,6 +344,15 @@ class HardwareKeyStore:
             return None
         return ConsoleSession(session_ref, str(row["credential_ref"]), int(row["expires_at_ms"]))
 
+    async def extend_session(self, session_ref: str, ttl_ms: int) -> None:
+        """Start the lifetime of an open session again. An ended session stays ended."""
+        async with self.db.transaction() as tx:
+            now = await now_ms(tx)
+            await tx.execute(
+                "UPDATE console_sessions SET expires_at_ms=? WHERE session_ref=? AND expires_at_ms>?",
+                (now + ttl_ms, session_ref, now),
+            )
+
     async def revoke_session(self, session_ref: str) -> None:
         async with self.db.transaction() as tx:
             await tx.execute("DELETE FROM console_sessions WHERE session_ref=?", (session_ref,))

@@ -326,6 +326,58 @@ async def test_step_up_confirms_bound_action_once_and_audits(
     assert error.value.code == "hardware_key_challenge_invalid"
 
 
+async def _set_expiry(database: Database, session_ref: str, expires_at_ms: int) -> None:
+    async with database.transaction() as tx:
+        await tx.execute(
+            "UPDATE console_sessions SET expires_at_ms=? WHERE session_ref=?",
+            (expires_at_ms, session_ref),
+        )
+
+
+async def test_verified_step_up_starts_the_session_lifetime_again(
+    service: HardwareKeyService, database: Database
+) -> None:
+    key = SoftKey()
+    await enroll(service, key)
+    token = await login(service, key)
+    session = await _session_for(service, token)
+    # Leave one minute of the lifetime.
+    almost_over = session.expires_at_ms - (service.settings.session_ttl_seconds - 60) * 1000
+    await _set_expiry(database, session.session_ref, almost_over)
+    binding = StepUpBinding("reject", ITEM, SHA)
+
+    options = await service.step_up_options(session, binding)
+    wrong = StepUpBinding("approve", ITEM, SHA)
+    proof = StepUpProof(options["challenge_id"], key.assertion(options, origin=ORIGIN))
+    with pytest.raises(HttpError):
+        await service.verify_step_up(session, proof, wrong, ITEM)
+    # A refused confirmation does not renew the session.
+    assert (await _session_for(service, token)).expires_at_ms == almost_over
+
+    options = await service.step_up_options(session, binding)
+    proof = StepUpProof(options["challenge_id"], key.assertion(options, origin=ORIGIN))
+    await service.verify_step_up(session, proof, binding, ITEM)
+    assert (await _session_for(service, token)).expires_at_ms >= session.expires_at_ms
+
+
+async def test_an_ended_session_is_not_renewed(
+    service: HardwareKeyService, database: Database
+) -> None:
+    key = SoftKey()
+    await enroll(service, key)
+    token = await login(service, key)
+    session = await _session_for(service, token)
+    await _set_expiry(database, session.session_ref, 1)
+    await service.store.extend_session(session.session_ref, 60_000)
+    assert await service.store.authenticate(f"Bearer {token}") is None
+
+
+async def _session_for(service: HardwareKeyService, token: str) -> ConsoleSession:
+    session = await service.store.authenticate(f"Bearer {token}")
+    assert session is not None
+    return session
+
+
 @pytest.mark.parametrize(
     "other",
     [

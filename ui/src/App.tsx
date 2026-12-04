@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
   fetchStats,
@@ -17,6 +17,7 @@ import {
   saveTokens,
 } from "./lib/session";
 import {
+  fetchSessionExpiry,
   isHardwareSession,
   probeConsoleMode,
   signOut,
@@ -114,6 +115,8 @@ export default function App() {
   const [consoleMode, setConsoleMode] = useState<ConsoleMode | null>(null);
   // The router ended the hardware-key session; the console asks for the key again in place.
   const [sessionEnded, setSessionEnded] = useState(false);
+  // The latest end time from the router for the session with this token.
+  const [sessionExpiry, setSessionExpiry] = useState<{ token: string; expiresAt: string } | null>(null);
   const [showKeys, setShowKeys] = useState(false);
   const hostSessionEpoch = useRef(0);
   // Bumped on each tab change so responses for the previous tab are ignored.
@@ -150,6 +153,17 @@ export default function App() {
       if (value !== undefined) document.documentElement.style.setProperty(cssVar, value);
     }
   }, [host.config]);
+
+  // The hardware-key session with the end time that the router last gave.
+  const renewedAt = tokens !== null && isHardwareSession(tokens) && sessionExpiry?.token === tokens.token ? sessionExpiry.expiresAt : null;
+  const liveSession = useMemo(
+    () => (tokens !== null && isHardwareSession(tokens) && renewedAt !== null ? { ...tokens, expiresAt: renewedAt } : null),
+    [tokens, renewedAt],
+  );
+  // A reload of the tab starts from the renewed time.
+  useEffect(() => {
+    if (liveSession && !sessionEnded) saveHardwareSession(liveSession);
+  }, [liveSession, sessionEnded]);
 
   const expireHostSession = useCallback(() => {
     hostSessionEpoch.current += 1;
@@ -188,12 +202,16 @@ export default function App() {
     setError(null);
     try {
       const others = BUCKETS.filter((other) => other !== active);
+      // A router without the session route keeps the end time from sign-in.
+      const expiry = isHardwareSession(tokens) ? fetchSessionExpiry(tokens).catch(() => null) : null;
       const [queue, nextStats, ...otherQueues] = await Promise.all([
         listQueue(tokens, QUEUE_PAGE_SIZE, 0, active, clean),
         fetchStats(tokens),
         ...others.map((other) => listQueue(tokens, 1, 0, other, clean)),
       ]);
+      const renewed = await expiry;
       if (stale()) return;
+      if (isHardwareSession(tokens) && renewed !== null) setSessionExpiry({ token: tokens.token, expiresAt: renewed });
       setItems(queue.items);
       setTotal(queue.total);
       setStats(nextStats);
@@ -410,7 +428,7 @@ export default function App() {
       )}
 
       {isHardwareSession(tokens) && (
-        <SessionBar session={tokens} ended={sessionEnded} onEnded={expireHostSession} onSignedIn={signedIn} />
+        <SessionBar session={liveSession ?? tokens} ended={sessionEnded} onEnded={expireHostSession} onSignedIn={signedIn} />
       )}
 
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}
