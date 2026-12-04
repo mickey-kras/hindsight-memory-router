@@ -191,6 +191,18 @@ export default function App() {
     setError(HOST_UNAUTHORIZED);
   }, [tokens]);
 
+  // Reads the end time of the hardware-key session. It does not depend on the
+  // queue requests, and a router without the route keeps the time from sign-in.
+  const syncSessionExpiry = useCallback(() => {
+    if (tokens === null || !isHardwareSession(tokens)) return;
+    const epoch = hostSessionEpoch.current;
+    fetchSessionExpiry(tokens)
+      .then((expiresAt) => {
+        if (epoch === hostSessionEpoch.current) setSessionExpiry({ token: tokens.token, expiresAt });
+      })
+      .catch(() => undefined);
+  }, [tokens]);
+
   const refresh = useCallback(async () => {
     if (!tokens) return;
     const epoch = hostSessionEpoch.current;
@@ -202,16 +214,13 @@ export default function App() {
     setError(null);
     try {
       const others = BUCKETS.filter((other) => other !== active);
-      // A router without the session route keeps the end time from sign-in.
-      const expiry = isHardwareSession(tokens) ? fetchSessionExpiry(tokens).catch(() => null) : null;
+      syncSessionExpiry();
       const [queue, nextStats, ...otherQueues] = await Promise.all([
         listQueue(tokens, QUEUE_PAGE_SIZE, 0, active, clean),
         fetchStats(tokens),
         ...others.map((other) => listQueue(tokens, 1, 0, other, clean)),
       ]);
-      const renewed = await expiry;
       if (stale()) return;
-      if (isHardwareSession(tokens) && renewed !== null) setSessionExpiry({ token: tokens.token, expiresAt: renewed });
       setItems(queue.items);
       setTotal(queue.total);
       setStats(nextStats);
@@ -229,7 +238,7 @@ export default function App() {
     } finally {
       if (!stale()) setLoading(false);
     }
-  }, [tokens, bucket, cleanOnly, expireHostSession]);
+  }, [tokens, bucket, cleanOnly, expireHostSession, syncSessionExpiry]);
 
   const loadMore = useCallback(async () => {
     if (!tokens || loadingMore || items.length >= total) return;
@@ -449,6 +458,7 @@ export default function App() {
           session={tokens}
           hardwareKeyMode={consoleMode.hardwareKeyMode}
           onUnauthorized={expireHostSession}
+          onChanged={syncSessionExpiry}
         />
       )}
 

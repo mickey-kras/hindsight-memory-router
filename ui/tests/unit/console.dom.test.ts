@@ -514,6 +514,20 @@ describe("App", () => {
     }
   });
 
+  it("applies the renewed end time when a queue request fails", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    stubConsoleFetch({ expires_at: new Date(Date.now() + 900_000).toISOString(), credential: session.credential });
+    vi.mocked(api.fetchStats).mockRejectedValue(new api.ApiError(500, "internal_error", "boom"));
+    try {
+      render(createElement(App));
+      await waitFor(() => expect(screen.getByTestId("session-countdown").textContent).toMatch(/Session ends in 1[45]:/));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps the end time from sign-in when the router has no session route", async () => {
     const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
     const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 60_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
