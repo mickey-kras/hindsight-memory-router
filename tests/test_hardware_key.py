@@ -27,6 +27,7 @@ from memory_router.hardware_key_settings import (
 )
 from memory_router.hardware_key_store import (
     CREDENTIAL_AUDIT_ID,
+    SESSION_MAX_LIFETIME_MS,
     AuditRecord,
     ConsoleSession,
     HardwareKeyStore,
@@ -370,6 +371,68 @@ async def test_an_ended_session_is_not_renewed(
     await _set_expiry(database, session.session_ref, 1)
     await service.store.extend_session(session.session_ref, 60_000)
     assert await service.store.authenticate(f"Bearer {token}") is None
+
+
+async def test_a_renewal_does_not_pass_the_absolute_session_lifetime(
+    service: HardwareKeyService, database: Database
+) -> None:
+    key = SoftKey()
+    await enroll(service, key)
+    token = await login(service, key)
+    session = await _session_for(service, token)
+    ttl_ms = service.settings.session_ttl_seconds * 1000
+    signed_in = session.expires_at_ms - ttl_ms
+    async with database.transaction() as tx:
+        row = await tx.fetchone(
+            "SELECT absolute_expires_at_ms FROM console_sessions WHERE session_ref=?",
+            (session.session_ref,),
+        )
+    assert row is not None
+    assert int(row["absolute_expires_at_ms"]) == signed_in + SESSION_MAX_LIFETIME_MS
+
+    # One minute remains before the absolute end, so a renewal gives no more than that.
+    limit = session.expires_at_ms + 60_000
+    async with database.transaction() as tx:
+        await tx.execute(
+            "UPDATE console_sessions SET absolute_expires_at_ms=? WHERE session_ref=?",
+            (limit, session.session_ref),
+        )
+    await service.store.extend_session(session.session_ref, 10 * ttl_ms)
+    assert (await _session_for(service, token)).expires_at_ms == limit
+    await service.store.extend_session(session.session_ref, 10 * ttl_ms)
+    assert (await _session_for(service, token)).expires_at_ms == limit
+
+
+async def test_initialize_adds_the_absolute_end_time_to_an_existing_table(
+    database: Database,
+) -> None:
+    async with database.transaction() as tx:
+        await tx.execute(
+            "CREATE TABLE console_sessions (session_ref TEXT PRIMARY KEY, "
+            "secret_digest TEXT NOT NULL, credential_ref TEXT NOT NULL, "
+            "expires_at_ms BIGINT NOT NULL)"
+        )
+    store = HardwareKeyStore(database)
+    await store.initialize()
+    await store.initialize()
+    async with database.transaction() as tx:
+        assert await tx.column_exists("console_sessions", "absolute_expires_at_ms")
+
+
+async def test_a_session_from_before_the_absolute_limit_is_not_renewed(
+    service: HardwareKeyService, database: Database
+) -> None:
+    key = SoftKey()
+    await enroll(service, key)
+    token = await login(service, key)
+    session = await _session_for(service, token)
+    async with database.transaction() as tx:
+        await tx.execute(
+            "UPDATE console_sessions SET absolute_expires_at_ms=NULL WHERE session_ref=?",
+            (session.session_ref,),
+        )
+    await service.store.extend_session(session.session_ref, 3_600_000)
+    assert (await _session_for(service, token)).expires_at_ms == session.expires_at_ms
 
 
 async def _session_for(service: HardwareKeyService, token: str) -> ConsoleSession:

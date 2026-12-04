@@ -22,6 +22,8 @@ MAX_OPEN_CHALLENGES = 64
 MAX_OPEN_LOGIN_CHALLENGES = 16
 LOGIN_PURPOSE = "login"
 MAX_OPEN_SESSIONS = 64
+# A renewal never moves the end of a session past this time after sign-in.
+SESSION_MAX_LIFETIME_MS = 12 * 60 * 60 * 1000
 # Pseudo item ids for audit events that belong to no quarantine item.
 CREDENTIAL_AUDIT_ID = "console_credentials"
 CLEANUP_AUDIT_ID = "quarantine_cleanup"
@@ -145,6 +147,10 @@ class HardwareKeyStore:
         async with self.db.transaction(capacity_lock=True) as tx:
             for statement in _SCHEMA:
                 await tx.execute(statement)
+            if not await tx.column_exists("console_sessions", "absolute_expires_at_ms"):
+                await tx.execute(
+                    "ALTER TABLE console_sessions ADD COLUMN absolute_expires_at_ms BIGINT"
+                )
 
     async def credential_count(self) -> int:
         async with self.db.transaction() as tx:
@@ -318,9 +324,9 @@ class HardwareKeyStore:
                 )
             expires = now + ttl_ms
             await tx.execute(
-                "INSERT INTO console_sessions(session_ref,secret_digest,credential_ref,expires_at_ms) "
-                "VALUES(?,?,?,?)",
-                (session_ref, digest, reference, expires),
+                "INSERT INTO console_sessions(session_ref,secret_digest,credential_ref,"
+                "expires_at_ms,absolute_expires_at_ms) VALUES(?,?,?,?,?)",
+                (session_ref, digest, reference, expires, now + SESSION_MAX_LIFETIME_MS),
             )
         return IssuedConsoleSession(
             token=f"{SESSION_TOKEN_PREFIX}{session_ref}.{secret}",
@@ -345,12 +351,22 @@ class HardwareKeyStore:
         return ConsoleSession(session_ref, str(row["credential_ref"]), int(row["expires_at_ms"]))
 
     async def extend_session(self, session_ref: str, ttl_ms: int) -> None:
-        """Start the lifetime of an open session again. An ended session stays ended."""
+        """Start the lifetime of an open session again, up to its absolute end time."""
         async with self.db.transaction() as tx:
             now = await now_ms(tx)
+            row = await tx.fetchone(
+                "SELECT expires_at_ms,absolute_expires_at_ms FROM console_sessions "
+                "WHERE session_ref=? AND expires_at_ms>?",
+                (session_ref, now),
+            )
+            if row is None:
+                return
+            # A session from before the absolute limit existed keeps its end time.
+            limit = row["absolute_expires_at_ms"]
+            ceiling = int(row["expires_at_ms"]) if limit is None else int(limit)
             await tx.execute(
                 "UPDATE console_sessions SET expires_at_ms=? WHERE session_ref=? AND expires_at_ms>?",
-                (now + ttl_ms, session_ref, now),
+                (min(now + ttl_ms, ceiling), session_ref, now),
             )
 
     async def revoke_session(self, session_ref: str) -> None:
