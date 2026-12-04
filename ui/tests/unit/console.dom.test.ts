@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { signInWithKey } from "../../src/lib/hardwareKey";
 import type {
   BulkReviewResponse,
   CleanupResponse,
@@ -10,6 +11,10 @@ import type {
   QuarantineStats,
 } from "../../src/lib/types";
 
+vi.mock("../../src/lib/hardwareKey", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/hardwareKey")>()),
+  signInWithKey: vi.fn(),
+}));
 vi.mock("../../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/api")>()),
   listQueue: vi.fn(),
@@ -550,6 +555,41 @@ describe("App", () => {
       sessionStorage.setItem("mr-console-session", JSON.stringify({ ...session, expiresAt: new Date(Date.now() + 1500).toISOString() }));
       render(createElement(App));
       expect(await screen.findByTestId("session-ended", undefined, { timeout: 4000 })).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("ignores a pending end-time check of the old session after a new sign-in", async () => {
+    const token = `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`;
+    const session = { kind: "hardware", token, expiresAt: new Date(Date.now() + 1500).toISOString(), credential: "c".repeat(64), postponeStepUp: false } as const;
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    stubConsoleFetch({ expires_at: session.expiresAt, credential: session.credential });
+    const pending = deferred<Response>();
+    const next = { ...session, token: `mrhk_${"d".repeat(32)}.${"e".repeat(43)}`, expiresAt: new Date(Date.now() + 900_000).toISOString() };
+    vi.mocked(signInWithKey).mockResolvedValue(next);
+    try {
+      render(createElement(App));
+      await screen.findByTestId("row-q_1");
+      const answered = vi.mocked(fetch);
+      let held = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: string | URL | Request, init?: RequestInit) => {
+          const url = input instanceof Request ? input.url : input.toString();
+          if (!url.endsWith("/auth/console/session") || held) return answered(input, init);
+          held = true;
+          return pending.promise;
+        }),
+      );
+      await waitFor(() => expect(held).toBe(true), { timeout: 4000 });
+      stubConsoleFetch({ expires_at: next.expiresAt, credential: next.credential });
+      fireEvent.click(screen.getByTestId("session-sign-in"));
+      await waitFor(() => expect(JSON.parse(sessionStorage.getItem("mr-console-session") ?? "{}")).toMatchObject({ token: next.token }));
+      pending.resolve(new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers: { "content-type": "application/json" } }));
+      await new Promise((done) => setTimeout(done, 50));
+      expect(screen.queryByTestId("session-ended")).toBeNull();
+      expect(JSON.parse(sessionStorage.getItem("mr-console-session") ?? "{}")).toMatchObject({ token: next.token });
     } finally {
       vi.unstubAllGlobals();
     }

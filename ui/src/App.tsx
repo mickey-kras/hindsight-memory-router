@@ -301,6 +301,8 @@ export default function App() {
   const signedIn = (session: HardwareSession) => {
     // A new sign-in before the old session ended leaves no second session open.
     if (isHardwareSession(tokens) && !sessionEnded) signOut(tokens).catch(() => undefined);
+    // Answers that are pending for the old session do not apply to the new one.
+    hostSessionEpoch.current += 1;
     saveHardwareSession(session);
     setSessionEnded(false);
     setError(null);
@@ -308,6 +310,7 @@ export default function App() {
   };
 
   const disconnect = () => {
+    hostSessionEpoch.current += 1;
     if (isHardwareSession(tokens)) {
       signOut(tokens).catch(() => undefined);
       clearHardwareSession();
