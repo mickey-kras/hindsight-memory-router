@@ -602,6 +602,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch, **values: str) -> config.RouterSe
         "WEBAUTHN_RP_ID",
         "WEBAUTHN_ORIGINS",
         "QUARANTINE_ADDITIONAL_PUBLIC_KEYS",
+        "QUARANTINE_RECIPIENT_ATTESTATIONS",
         "QUARANTINE_WRAP_PROVIDER",
         "QUARANTINE_WRAP_SIDECAR_URL",
     ):
@@ -636,13 +637,22 @@ def test_settings_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
             WEBAUTHN_ORIGINS=ORIGIN,
             QUARANTINE_PUBLIC_KEY=public_pem,
         )
+    with pytest.raises(RuntimeError, match="requires a PIV attestation for every rsa-oaep"):
+        _settings(
+            monkeypatch,
+            QUARANTINE_HARDWARE_KEY_MODE="true",
+            WEBAUTHN_RP_ID=RP_ID,
+            WEBAUTHN_ORIGINS=ORIGIN,
+            QUARANTINE_PUBLIC_KEY=public_pem,
+            QUARANTINE_ADDITIONAL_PUBLIC_KEYS=second_pem,
+        )
     loaded = _settings(
         monkeypatch,
         QUARANTINE_HARDWARE_KEY_MODE="true",
         WEBAUTHN_RP_ID=RP_ID,
         WEBAUTHN_ORIGINS=ORIGIN,
-        QUARANTINE_PUBLIC_KEY=public_pem,
-        QUARANTINE_ADDITIONAL_PUBLIC_KEYS=second_pem,
+        QUARANTINE_WRAP_PROVIDER="https-sidecar",
+        QUARANTINE_WRAP_SIDECAR_URL="https://wrap.internal/wrap",
         QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP="true",
         QUARANTINE_HARDWARE_KEY_SESSION_TTL_SECONDS="300",
     )

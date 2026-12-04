@@ -3,12 +3,13 @@
 // the Python implementation, these tests fail.
 
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canonicalDecrypted,
   decryptEnvelope,
   importDecryptionKeyPem,
   DecryptError,
+  HARDWARE_KEY_MODE_IMPORT_REFUSED,
   verifyReviewedObject,
   recipientKeyIdFromPem,
   validateEnvelope,
@@ -56,6 +57,17 @@ describe("decryptEnvelope conformance", () => {
     const expectedCanonical = readFileSync(new URL(`${id}.canonical.txt`, FIXTURES), "utf8");
     const decrypted = fixture<DecryptedQuarantineObject>(`${id}.decrypted.json`);
     expect(canonicalDecrypted(decrypted)).toBe(expectedCanonical);
+  });
+
+  it("refuses a pasted key in hardware-key mode and imports it with the mode off", async () => {
+    const importKey = vi.spyOn(crypto.subtle, "importKey");
+    await expect(importDecryptionKeyPem(privatePem, true)).rejects.toThrow(DecryptError);
+    await expect(importDecryptionKeyPem(privatePem, true)).rejects.toThrow(HARDWARE_KEY_MODE_IMPORT_REFUSED);
+    expect(importKey).not.toHaveBeenCalled();
+    expect((await importDecryptionKeyPem(privatePem, false)).extractable).toBe(false);
+    expect((await importDecryptionKeyPem(privatePem)).type).toBe("private");
+    expect(importKey).toHaveBeenCalledTimes(2);
+    importKey.mockRestore();
   });
 
   it("rejects the wrong decryption key", async () => {

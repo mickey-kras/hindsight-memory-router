@@ -185,6 +185,16 @@ describe("ItemDetail subcomponents", () => {
     expect(out).toContain("Decryption key imported");
   });
 
+  it("hides the pasted key and the agent choice in hardware-key mode", () => {
+    const out = html(DecryptControls, { ...controls, detail: localDetail, needsAgent: true, hardwareKeyMode: true });
+    expect(out).toContain('data-testid="agent-credential"');
+    expect(out).toContain('data-testid="decrypt-agent"');
+    expect(out).not.toContain('data-testid="use-agent"');
+    expect(out).not.toContain('data-testid="key-input"');
+    expect(out).not.toContain('data-testid="import-key"');
+    expect(out).not.toContain("Paste the quarantine decryption key");
+  });
+
   it("uses only the review agent for provider-backed envelopes", () => {
     const out = html(DecryptControls, {
       ...controls, detail: { encrypted: { encryption: { provider: "pkcs11" } } } as unknown as QuarantineItemResponse,

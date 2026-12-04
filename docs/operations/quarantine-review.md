@@ -248,6 +248,7 @@ The review console uses a separate trusted local agent for provider-wrapped enve
 The reviewer runs the agent on their workstation.
 Native RSA envelopes still work with an imported PKCS8 key.
 Select **Use a hardware-backed key via local review agent** to use a hardware-held RSA key.
+In [hardware-key console mode](../security/hardware-key-console.md#decryption-in-the-console), the console does not import a PKCS8 key, and the review agent is the only decryption path.
 
 The agent is not a router endpoint.
 It listens only on `127.0.0.1:8765`.

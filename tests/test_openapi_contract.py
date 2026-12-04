@@ -178,6 +178,30 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
     assert "match_facade_route(method, pathname)" in source
 
 
+def test_console_mode_openapi_exposes_only_recipient_key_id_and_attested() -> None:
+    from dataclasses import fields
+
+    from memory_router.envelope import MAX_QUARANTINE_RECIPIENTS, RECIPIENT_KEY_ID_RE
+    from memory_router.hardware_key_settings import RecipientAttestation
+
+    spec = _spec()
+    assert spec["paths"]["/auth/console/mode"]["get"]["security"] == []
+    schemas = spec["components"]["schemas"]
+    mode = schemas["ConsoleMode"]
+    assert mode["additionalProperties"] is False
+    assert mode["required"] == ["hardware_key_mode", "postpone_step_up", "recipients"]
+    assert mode["properties"]["recipients"]["maxItems"] == MAX_QUARANTINE_RECIPIENTS
+    assert mode["properties"]["recipients"]["items"] == {
+        "$ref": "#/components/schemas/ConsoleRecipient"
+    }
+    recipient = schemas["ConsoleRecipient"]
+    assert recipient["additionalProperties"] is False
+    names = [field.name for field in fields(RecipientAttestation)]
+    assert recipient["required"] == names == list(recipient["properties"])
+    assert recipient["properties"]["key_id"]["pattern"] == f"^{RECIPIENT_KEY_ID_RE.pattern}$"
+    assert recipient["properties"]["attested"]["type"] == "boolean"
+
+
 def test_metrics_openapi_describes_authenticated_prometheus_text() -> None:
     from memory_router.metrics import CONTENT_TYPE
 

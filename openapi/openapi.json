@@ -1416,7 +1416,7 @@
       "get": {
         "operationId": "getConsoleMode",
         "summary": "Get the console sign-in mode",
-        "description": "The review console calls this route without a token. The response tells the console to show the token form or the security key sign-in. Without WEBAUTHN_RP_ID, the router has no console routes, and this path gives the usual error of an unknown route.",
+        "description": "The review console calls this route without a token. The response tells the console to show the token form or the security key sign-in. In hardware-key mode, the response also gives the attestation status of each rsa-oaep decrypt recipient. Without WEBAUTHN_RP_ID, the router has no console routes, and this path gives the usual error of an unknown route.",
         "tags": [
           "Console security keys"
         ],
@@ -4052,7 +4052,8 @@
         "additionalProperties": false,
         "required": [
           "hardware_key_mode",
-          "postpone_step_up"
+          "postpone_step_up",
+          "recipients"
         ],
         "properties": {
           "hardware_key_mode": {
@@ -4061,6 +4062,33 @@
           "postpone_step_up": {
             "type": "boolean",
             "description": "True when postpone also needs a security key confirmation."
+          },
+          "recipients": {
+            "type": "array",
+            "maxItems": 8,
+            "description": "The rsa-oaep decrypt recipients that the router checked in hardware-key mode. The list is empty when the mode is off. The list is also empty with the https-sidecar provider.",
+            "items": {
+              "$ref": "#/components/schemas/ConsoleRecipient"
+            }
+          }
+        }
+      },
+      "ConsoleRecipient": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key_id",
+          "attested"
+        ],
+        "properties": {
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The recipient key ID: the SHA-256 of the public key in DER format."
+          },
+          "attested": {
+            "type": "boolean",
+            "description": "True when a PIV attestation shows that slot 9d of a YubiKey made this key."
           }
         }
       },

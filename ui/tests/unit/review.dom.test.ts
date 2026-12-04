@@ -420,6 +420,9 @@ describe("BulkBar", () => {
     expect(screen.getByTestId<HTMLButtonElement>("bulk-approve").disabled).toBe(true);
     expect(screen.getByTestId<HTMLButtonElement>("bulk-scan").disabled).toBe(true);
     expect(screen.getByTestId("bulk-hint").textContent).toContain("import the decryption key in an item or give the review agent credential");
+    view.rerender(createElement(BulkBar, { items: writes, tokens: SESSION, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    expect(screen.getByTestId("bulk-hint").textContent).toContain("To approve or scan a set, give the review agent credential.");
+    expect(screen.getByTestId("bulk-hint").textContent).not.toContain("import the decryption key");
     const many = Array.from({ length: 51 }, (_unused, index) => item(`q_m${index}`));
     view.rerender(createElement(BulkBar, { items: many, tokens: TOKENS, localKey: KEY, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
     expect(screen.getByTestId<HTMLButtonElement>("bulk-approve").disabled).toBe(true);
