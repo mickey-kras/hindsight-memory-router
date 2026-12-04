@@ -225,12 +225,11 @@ describe("ItemDetail decryption", () => {
     expect(await screen.findByText("decryption failed")).toBeTruthy();
   });
 
-  it("decrypts through the opted-in review agent", async () => {
+  it("decrypts through the review agent when no key is in the tab", async () => {
     vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
     vi.mocked(decryptWithReviewAgent).mockResolvedValue({ decrypted: PLAINTEXT });
     mount(summary("retain_request"));
-    fireEvent.click(await screen.findByTestId("use-agent"));
-    fireEvent.change(screen.getByTestId("agent-credential"), { target: { value: "x".repeat(32) } });
+    fireEvent.change(await screen.findByTestId("agent-credential"), { target: { value: "x".repeat(32) } });
     fireEvent.click(screen.getByTestId("decrypt-agent"));
     await screen.findByTestId("payload");
     expect(decryptWithReviewAgent).toHaveBeenCalledWith(expect.anything(), "x".repeat(32));
@@ -252,13 +251,13 @@ describe("ItemDetail decryption", () => {
     expect(crypto.decryptEnvelope).not.toHaveBeenCalled();
   });
 
-  it("keeps the pasted key and the agent choice with hardware-key mode off", async () => {
+  it("offers the pasted key and the review agent with hardware-key mode off", async () => {
     vi.mocked(api.fetchItem).mockResolvedValue(detail(summary("retain_request")));
     mount(summary("retain_request"), "host", { hardwareKeyMode: false });
     expect(await screen.findByTestId("key-input")).toBeTruthy();
     expect(screen.getByTestId("import-key")).toBeTruthy();
-    expect(screen.getByTestId("use-agent")).toBeTruthy();
-    expect(screen.queryByTestId("agent-credential")).toBeNull();
+    expect(screen.queryByTestId("use-agent")).toBeNull();
+    expect(screen.getByTestId("agent-credential")).toBeTruthy();
     await decryptLocally();
     expect(crypto.importDecryptionKeyPem).toHaveBeenCalledWith("PEM");
     expect(screen.getByTestId("decrypted-with").textContent).toContain("local key");

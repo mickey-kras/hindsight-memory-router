@@ -453,9 +453,8 @@ for (const mode of ["provider", "hardware"] as const) {
     await connect(page);
     const prefix = testInfo.project.name === "phone" ? "card" : "row";
     await openItem(page, prefix === "card", RETAIN_ID);
-    if (mode === "hardware") await page.getByTestId("use-agent").check();
-    else await expect(page.getByTestId("use-agent")).toHaveCount(0);
-    await expect(page.getByTestId("key-input")).toHaveCount(0);
+    await expect(page.getByTestId("use-agent")).toHaveCount(0);
+    await expect(page.getByTestId("key-input")).toHaveCount(mode === "hardware" ? 1 : 0);
     await expect(page.getByTestId("approve-open")).toBeDisabled();
     await page.getByTestId("agent-credential").fill("a".repeat(32));
     await page.getByTestId("decrypt-agent").click();

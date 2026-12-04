@@ -247,7 +247,11 @@ Events from before this field have no button.
 The review console uses a separate trusted local agent for provider-wrapped envelopes.
 The reviewer runs the agent on their workstation.
 Native RSA envelopes still work with an imported PKCS8 key.
-Select **Use a hardware-backed key via local review agent** to use a hardware-held RSA key.
+
+The console selects the decryption method automatically.
+For a native RSA envelope with no key in the browser tab, the console shows the review agent and the key import together.
+Give the agent credential to use a hardware-held RSA key.
+After a key import, the console uses that key for each envelope that has it as a recipient, and the review agent for the others.
 In [hardware-key console mode](../security/hardware-key-console.md#decryption-in-the-console), the console does not import a PKCS8 key, and the review agent is the only decryption path.
 
 The agent is not a router endpoint.
@@ -345,7 +349,7 @@ The router's authenticated approval and rejection audit remains unchanged.
 
 1. Create a **synthetic** native RSA envelope with the token's public key. Check the envelope's `key_wrap` and confirm that it has no `provider` metadata. Do not use production evidence.
 2. Start the agent with the PKCS#11 module, token label, key label, credential, and console origin. Enter the token PIN.
-3. Select the synthetic item. Enable **Use a hardware-backed key**. Paste the agent credential. Click **Decrypt with local agent**.
+3. Select the synthetic item. Paste the agent credential. Click **Decrypt with local agent**.
 4. Check the token touch prompt, decrypted object, and `verified` audit record.
 5. Retry with an incorrect key or denied PIN or touch. Confirm failure and a `failed` audit event. Approval must stay disabled.
 6. Change the ciphertext, AAD metadata, and digest in separate tests. Confirm the console shows no plaintext and approval stays disabled.
