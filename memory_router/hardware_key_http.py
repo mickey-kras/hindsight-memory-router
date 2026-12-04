@@ -164,21 +164,10 @@ async def _caller(request: Request, deps: ConsoleDeps, scope: str) -> _Caller | 
 async def console_response(request: Request, operation: str, deps: ConsoleDeps) -> Response:
     method = request.method
     if method == "GET" and operation == "mode":
-        return _json(
-            {
-                "hardware_key_mode": deps.service.mode,
-                "postpone_step_up": deps.service.mode and deps.service.settings.postpone_step_up,
-                "recipients": [
-                    {"key_id": recipient.key_id, "attested": recipient.attested}
-                    for recipient in deps.service.settings.recipients
-                ],
-            }
-        )
+        return _mode_state(deps.service)
     if method == "GET" and operation == "session":
         return await _session_state(request, deps)
     if method == "POST" and operation in {"login/options", "login", "logout", "step-up/options"}:
-        if not deps.service.mode:
-            raise _mode_off()
         return await _session_operation(request, operation, deps)
     if operation == "credentials" and method in {"GET", "POST"}:
         return await _credentials(request, deps)
@@ -190,6 +179,19 @@ async def console_response(request: Request, operation: str, deps: ConsoleDeps) 
     if method == "POST" and removal is not None:
         return await _remove_credential(request, removal.group(1), deps)
     raise HttpError(404, "not_found", "not found")
+
+
+def _mode_state(service: HardwareKeyService) -> Response:
+    return _json(
+        {
+            "hardware_key_mode": service.mode,
+            "postpone_step_up": service.mode and service.settings.postpone_step_up,
+            "recipients": [
+                {"key_id": recipient.key_id, "attested": recipient.attested}
+                for recipient in service.settings.recipients
+            ],
+        }
+    )
 
 
 async def _session_state(request: Request, deps: ConsoleDeps) -> Response:
@@ -205,6 +207,8 @@ async def _session_state(request: Request, deps: ConsoleDeps) -> Response:
 
 
 async def _session_operation(request: Request, operation: str, deps: ConsoleDeps) -> Response:
+    if not deps.service.mode:
+        raise _mode_off()
     if operation == "login/options":
         return _json(await deps.service.login_options())
     if operation == "login":
