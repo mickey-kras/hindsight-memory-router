@@ -309,10 +309,12 @@ class RouterPolicy:
                 {"writer_id": writer_id, "security_category": "recalled_suspicious_aggregate"},
                 exc,
             )
-        await self.capture_blocked_content(
-            *scope,
+        await blocked_review.capture_blocked_content(
+            self,
+            scope,
             payload,
             scan,
+            scanner_policy_digest,
             location=ScanLocation("recalled_response", "/response", response),
         )
         return False
@@ -582,10 +584,12 @@ class RouterPolicy:
                 },
                 exc,
             )
-        await self.capture_blocked_content(
-            *scope,
+        await blocked_review.capture_blocked_content(
+            self,
+            scope,
             payload,
             scan,
+            scanner_policy_digest,
             location=ScanLocation(f"recalled_memory.{field}{key_suffix}", "/entry", value),
         )
         return False

@@ -340,54 +340,58 @@ class Runtime:
     async def _sweep_loop(
         self, interval: int, retention_days: int, export_path: str | None = None
     ) -> None:
-        repository = _require_runtime(self.repository, "repository")
+        _require_runtime(self.repository, "repository")
         while True:
             await asyncio.sleep(interval)
-            at = iso_now()
-            iteration_failed = False
+            await self._sweep_once(retention_days, export_path)
 
-            def report_failure(phase: MaintenancePhase, exc: Exception) -> None:
-                nonlocal iteration_failed
-                if not iteration_failed:
-                    metrics.record_sweeper_failure()
-                    iteration_failed = True
-                log_event(
-                    logger,
-                    "error",
-                    "quarantine_sweeper_failed",
-                    operation="quarantine_maintenance",
-                    maintenance_phase=phase,
-                    error_kind="unexpected",
-                    error=exc,
-                    outcome="failed",
-                )
+    async def _sweep_once(self, retention_days: int, export_path: str | None) -> None:
+        repository = _require_runtime(self.repository, "repository")
+        at = iso_now()
+        iteration_failed = False
 
+        def report_failure(phase: MaintenancePhase, exc: Exception) -> None:
+            nonlocal iteration_failed
+            if not iteration_failed:
+                metrics.record_sweeper_failure()
+                iteration_failed = True
+            log_event(
+                logger,
+                "error",
+                "quarantine_sweeper_failed",
+                operation="quarantine_maintenance",
+                maintenance_phase=phase,
+                error_kind="unexpected",
+                error=exc,
+                outcome="failed",
+            )
+
+        try:
+            if self.human_auth is not None:
+                await self.human_auth.store.prune()
+        except Exception as exc:
+            report_failure("session-prune", exc)
+
+        phase: MaintenancePhase = "review-recovery"
+        try:
+            await recover_interrupted(repository, at, self.review_stale_seconds)
+            # Expiry depends on recovery completing successfully in this iteration.
+            phase = "expiry"
+            await sweep_expired(repository, at)
+        except Exception as exc:
+            report_failure(phase, exc)
+
+        if retention_days > 0:
             try:
-                if self.human_auth is not None:
-                    await self.human_auth.store.prune()
+                cutoff = iso_format(datetime.now(UTC) - timedelta(days=retention_days))
+                await prune_events_before(repository, cutoff, at, export_path)
             except Exception as exc:
-                report_failure("session-prune", exc)
+                report_failure("event-retention", exc)
 
-            phase: MaintenancePhase = "review-recovery"
-            try:
-                await recover_interrupted(repository, at, self.review_stale_seconds)
-                # Expiry depends on recovery completing successfully in this iteration.
-                phase = "expiry"
-                await sweep_expired(repository, at)
-            except Exception as exc:
-                report_failure(phase, exc)
-
-            if retention_days > 0:
-                try:
-                    cutoff = iso_format(datetime.now(UTC) - timedelta(days=retention_days))
-                    await prune_events_before(repository, cutoff, at, export_path)
-                except Exception as exc:
-                    report_failure("event-retention", exc)
-
-            try:
-                await notify_warnings(self.warning_webhook, self.admin, at)
-            except Exception as exc:
-                report_failure("warning-webhook", exc)
+        try:
+            await notify_warnings(self.warning_webhook, self.admin, at)
+        except Exception as exc:
+            report_failure("warning-webhook", exc)
 
 
 runtime = Runtime()
@@ -400,33 +404,29 @@ async def _cleanup_failed_start(*, runtime_started: bool, scanner_started: bool)
         await _run_startup_cleanup(runtime.stop())
 
 
+def _log_stop_failed(error: BaseException) -> None:
+    log_event(
+        logger,
+        "error",
+        "application_stop_failed",
+        operation="shutdown",
+        error_kind="unexpected",
+        error=error,
+        outcome="failed",
+    )
+
+
 async def _run_startup_cleanup(cleanup: Awaitable[None]) -> None:
     result = await cleanup_result(cleanup)
     if result is not None:
-        log_event(
-            logger,
-            "error",
-            "application_stop_failed",
-            operation="shutdown",
-            error_kind="unexpected",
-            error=result,
-            outcome="failed",
-        )
+        _log_stop_failed(result)
 
 
 async def _stop_runtime(*, reraise: bool) -> None:
     try:
         await runtime.stop()
     except BaseException as exc:
-        log_event(
-            logger,
-            "error",
-            "application_stop_failed",
-            operation="shutdown",
-            error_kind="unexpected",
-            error=exc,
-            outcome="failed",
-        )
+        _log_stop_failed(exc)
         if reraise:
             raise
     finally:
