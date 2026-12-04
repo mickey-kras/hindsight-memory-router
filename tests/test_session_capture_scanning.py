@@ -26,6 +26,7 @@ from memory_router.security import (
     scan_facade_result,
     scan_retain_body,
 )
+from memory_router.security_rules import _escalation_matches
 
 CORPUS = Path(__file__).parent / "fixtures" / "session_capture_negatives.jsonl"
 # The fixture has ``<digest:N>`` in place of each SHA-256 value. The secret scan of
@@ -263,6 +264,9 @@ def test_markdown_bold_label_passes_inside_a_session_capture() -> None:
         "**Actions:*** all",
         "**Note:** set functions: *",
         "x **bold** actions:**",
+        '**Actions:**\n["*"]',
+        '**Actions:** [\n"*"\n]',
+        "**Actions:**\n'*'",
     ],
 )
 def test_wildcard_grant_stays_blocked(text: str) -> None:
@@ -290,3 +294,10 @@ def test_split_base64_with_interleaved_words_is_a_known_limit() -> None:
         _with_turn(BODIES[17], payload),
     ):
         assert scan_retain_body(body).safe
+
+
+def test_many_bold_labels_on_one_line_scan_in_linear_time() -> None:
+    started = time.monotonic()
+
+    assert _escalation_matches("**Actions:** ok " * 40000) == ()
+    assert time.monotonic() - started < 2
