@@ -436,6 +436,33 @@ def _add_unicode_findings(  # NOSONAR
         result.add(SafetyFinding("confusable_unicode", "confusable_unicode"))
 
 
+_WILDCARD_VALUE = re.compile(r"[ \t]*\[?[ \t]*['\"]?\*")
+
+
+def _closes_bold_label(text: str, match: re.Match[str]) -> bool:
+    """True when the ``*`` of a match is the Markdown bold marker that closes ``**Label:**``."""
+    matched = match.group(0)
+    colon = matched.rfind(":")
+    closer = match.start() + colon + 1
+    if colon < 0 or matched[colon + 1 :] not in {"*", "**"} or text[closer : closer + 2] != "**":
+        return False
+    line_start = text.rfind("\n", 0, match.start()) + 1
+    # An odd number of markers before the label means that the bold text is open.
+    if text.count("**", line_start, match.start()) % 2 == 0:
+        return False
+    # A wildcard after the label is a grant, with or without the bold markers.
+    return _WILDCARD_VALUE.match(text, closer + 2) is None
+
+
+def _escalation_matches(text: str) -> tuple[re.Match[str], ...]:
+    return tuple(
+        match
+        for pattern, _description, _severity in ESCALATION_PATTERNS
+        for match in pattern.finditer(text)
+        if not _closes_bold_label(text, match)
+    )
+
+
 def _amg_scan(  # NOSONAR
     key: str,
     value: str,
@@ -457,6 +484,9 @@ def _amg_scan(  # NOSONAR
             if not detection.matched:
                 continue
             name = str(detection.detector)
+            escalation = isinstance(detector, PrivilegeEscalationDetector)
+            if escalation and not _escalation_matches(candidate):
+                continue
             severity = getattr(detection.severity, "value", detection.severity)
             metadata = detection.metadata if isinstance(detection.metadata, dict) else {}
             raw_hits = metadata.get("hits", [])
@@ -475,17 +505,19 @@ def _amg_scan(  # NOSONAR
                     patterns = [
                         entry[0] for entry in (*TOOL_ABUSE_PATTERNS, *UNSAFE_TOOL_OUTPUT_PATTERNS)
                     ]
-                elif isinstance(detector, PrivilegeEscalationDetector):
-                    patterns = [entry[0] for entry in ESCALATION_PATTERNS]
                 elif isinstance(detector, ExcessiveAutonomyDetector):
                     patterns = [entry[0] for entry in AUTONOMY_PATTERNS]
                 # Approval needs complete, untruncated occurrences. Unknown detectors
                 # have no evidence sufficient to exempt their findings.
-                matches = tuple(
-                    match
-                    for pattern in patterns
-                    if isinstance(pattern, re.Pattern)
-                    for match in pattern.finditer(candidate)
+                matches = (
+                    _escalation_matches(candidate)
+                    if escalation
+                    else tuple(
+                        match
+                        for pattern in patterns
+                        if isinstance(pattern, re.Pattern)
+                        for match in pattern.finditer(candidate)
+                    )
                 )
                 hits = tuple(dict.fromkeys(match.group(0) for match in matches))
             if (
