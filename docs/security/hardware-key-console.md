@@ -18,7 +18,7 @@ This includes token consoles, consoles with host authentication (`auth: "host"`)
 | `QUARANTINE_HARDWARE_KEY_MODE` | `false` | Turns the mode on. Admin quarantine routes then need a security key session |
 | `WEBAUTHN_RP_ID` | unset | WebAuthn relying party ID: the host name of the console, without a scheme or port |
 | `WEBAUTHN_ORIGINS` | unset | Comma-separated list of exact console origins, with the port |
-| `QUARANTINE_HARDWARE_KEY_SESSION_TTL_SECONDS` | `900` | Lifetime of a console session. Range: `60` to `3600` |
+| `QUARANTINE_HARDWARE_KEY_SESSION_TTL_SECONDS` | `900` | Lifetime of a console session without a confirmed action. Range: `60` to `3600`. The absolute limit is 12 hours from sign-in |
 | `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP` | `false` | When `true`, postpone also needs a new touch |
 
 The router adds the console routes under `/auth/console/` only when you set `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS`.
@@ -80,6 +80,9 @@ An assertion from any enrolled key opens a console session.
 The console keeps the session token in `sessionStorage` only.
 The console shows the time that remains in the session.
 A verified confirmation of an action starts the session lifetime again.
+A session ends 12 hours after sign-in at the latest, and a confirmation does not move the end time past that limit.
+After that limit, sign in again with the security key.
+
 The router asks for the same proof at sign-in: one assertion with user verification.
 A refused confirmation does not change the session, and an ended session stays ended.
 The console reads the new end time from `GET /auth/console/session` after each action.

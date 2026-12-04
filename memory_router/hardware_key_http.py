@@ -156,18 +156,7 @@ async def console_response(request: Request, operation: str, deps: ConsoleDeps) 
             }
         )
     if method == "GET" and operation == "session":
-        if not deps.service.mode:
-            raise _mode_off()
-        session = await _session(request, deps)
-        if session is None:
-            return _session_required()
-        await deps.admin_rate(method)
-        return _json(
-            {
-                "expires_at": _expires_at(session.expires_at_ms),
-                "credential": session.credential_ref,
-            }
-        )
+        return await _session_state(request, deps)
     if method == "POST" and operation in {"login/options", "login", "logout", "step-up/options"}:
         if not deps.service.mode:
             raise _mode_off()
@@ -180,6 +169,18 @@ async def console_response(request: Request, operation: str, deps: ConsoleDeps) 
     if method == "POST" and removal is not None:
         return await _remove_credential(request, removal.group(1), deps)
     raise HttpError(404, "not_found", "not found")
+
+
+async def _session_state(request: Request, deps: ConsoleDeps) -> Response:
+    if not deps.service.mode:
+        raise _mode_off()
+    session = await _session(request, deps)
+    if session is None:
+        return _session_required()
+    await deps.admin_rate(request.method)
+    return _json(
+        {"expires_at": _expires_at(session.expires_at_ms), "credential": session.credential_ref}
+    )
 
 
 async def _session_operation(request: Request, operation: str, deps: ConsoleDeps) -> Response:

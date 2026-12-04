@@ -1609,7 +1609,7 @@
       "get": {
         "operationId": "getConsoleSession",
         "summary": "Read the end time of a console session",
-        "description": "A verified security key confirmation of an action starts the session lifetime again. This operation gives the current end time.",
+        "description": "A verified security key confirmation of an action starts the session lifetime again. The end time never passes 12 hours after sign-in. This operation gives the current end time.",
         "tags": [
           "Console security keys"
         ],
