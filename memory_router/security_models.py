@@ -17,6 +17,10 @@ class SafetyFinding:
         return {"matched": self.matched, "reason": self.reason}
 
 
+# Encoded-text limits. Other limits carry the "span_limit" reason.
+_ENCODED_LIMITS = frozenset({"span_limit", "decoded_size_limit"})
+
+
 @dataclass(slots=True)
 class SafetyResult:
     findings: list[SafetyFinding] = field(default_factory=list)
@@ -25,6 +29,14 @@ class SafetyResult:
     @property
     def safe(self) -> bool:
         return not self.findings
+
+    @property
+    def incomplete(self) -> bool:
+        """True when each finding is a scan limit and no rule matched content."""
+        return bool(self.findings) and all(
+            finding.reason == "span_limit" or finding.matched in _ENCODED_LIMITS
+            for finding in self.findings
+        )
 
     def add(self, finding: SafetyFinding) -> None:
         if finding not in self.findings:
