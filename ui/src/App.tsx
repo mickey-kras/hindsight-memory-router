@@ -100,7 +100,8 @@ const PAGE_TITLE: Record<View, string> = { ...BUCKET_LABEL, cleanup: "Cleanup", 
 const ACTION_STATUSES = ["review_side_effect_started", "review_side_effect_completed"] as const;
 const ACTION_PAGE_SIZE = 500;
 
-// One page of a list. "action" merges the two statuses that wait for a reconcile or a finalize step.
+// One page of a list. "action" merges the two statuses that wait for a reconcile or a finalize step:
+// it loads all their pages, so the merged list is complete and sorted.
 async function loadList(
   tokens: AdminSession,
   bucket: CapacityBucket,
@@ -109,8 +110,16 @@ async function loadList(
   offset: number,
 ): Promise<QuarantineQueueResponse> {
   if (status !== "action") return listQueue(tokens, QUEUE_PAGE_SIZE, offset, bucket, wouldPass, status);
-  const pages = await Promise.all(ACTION_STATUSES.map((entry) => listQueue(tokens, ACTION_PAGE_SIZE, 0, bucket, wouldPass, entry)));
-  const items = pages.flatMap((page) => page.items).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const loadAll = async (entry: (typeof ACTION_STATUSES)[number]): Promise<QuarantineQueueResponse["items"]> => {
+    const items: QuarantineQueueResponse["items"] = [];
+    for (;;) {
+      const page = await listQueue(tokens, ACTION_PAGE_SIZE, items.length, bucket, wouldPass, entry);
+      items.push(...page.items);
+      if (page.items.length === 0 || items.length >= page.total) return items;
+    }
+  };
+  const lists = await Promise.all(ACTION_STATUSES.map(loadAll));
+  const items = lists.flat().sort((a, b) => a.created_at.localeCompare(b.created_at));
   return { items, total: items.length };
 }
 

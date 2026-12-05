@@ -369,6 +369,25 @@ describe("App", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("loads every page of the items that need action", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    const started = Array.from({ length: 501 }, (_, index) =>
+      item(`q_s${index}`, { status: "review_side_effect_started", created_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() }),
+    );
+    vi.mocked(api.listQueue).mockImplementation((_tokens, limit, offset, _bucket, _wouldPass, status) => {
+      if (status === "review_side_effect_started") return Promise.resolve(queue(started.slice(offset ?? 0, (offset ?? 0) + (limit ?? 0)), started.length));
+      if (status === "review_side_effect_completed") return Promise.resolve(queue([item("q_done", { status })]));
+      if (limit === 1) return Promise.resolve(queue([], status === undefined ? 502 : 0));
+      return Promise.resolve(queue([]));
+    });
+    render(createElement(App));
+    fireEvent.click(await screen.findByTestId("status-action"));
+    expect(await screen.findByTestId("row-q_done")).toBeTruthy();
+    const startedOffsets = vi.mocked(api.listQueue).mock.calls.filter((call) => call[5] === "review_side_effect_started").map((call) => call[2]);
+    expect(startedOffsets).toEqual([0, 500]);
+    expect(screen.getByText(/^502 shown \/ 502 in this list$/)).toBeTruthy();
+  });
+
   it("connects with tokens, loads the queue, and disconnects", async () => {
     render(createElement(App));
     fireEvent.change(screen.getByPlaceholderText("MEMORY_ROUTER_ADMIN_READ_TOKEN"), { target: { value: "r" } });

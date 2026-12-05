@@ -23,7 +23,7 @@ import { TokenPrompt } from "./TokenPrompt";
 import { DecryptedView } from "./DecryptedView";
 import { blockedContentId } from "../lib/payloadView";
 import { Details, StatusChips, WhyHeld } from "./ItemFacts";
-import { isEditable } from "./QueueView";
+import { shortcutsOff } from "./QueueView";
 import { Button, Dialog, Section, type ButtonTone } from "./ui";
 import {
   approveLabel,
@@ -378,7 +378,7 @@ export function ItemDetail({
   // d decrypts; a, r and p open approve, reject and postpone. Each action still asks for a confirmation.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (isEditable(event.target) || event.altKey || event.ctrlKey || event.metaKey || busy || pendingAction !== null) return;
+      if (shortcutsOff(event) || busy) return;
       if (event.key === "d" && detail && !decrypted && !decrypting) {
         event.preventDefault();
         if (method === "key") handleSecurityKey();
@@ -395,7 +395,7 @@ export function ItemDetail({
     };
     globalThis.addEventListener("keydown", onKey);
     return () => globalThis.removeEventListener("keydown", onKey);
-  }, [authorized, busy, canReject, canReview, decrypted, decrypting, detail, handleDecrypt, handleRunAction, handleSecurityKey, method, pendingAction, record, showApprove]);
+  }, [authorized, busy, canReject, canReview, decrypted, decrypting, detail, handleDecrypt, handleRunAction, handleSecurityKey, method, record, showApprove]);
 
   const actions = (
     <ActionBar

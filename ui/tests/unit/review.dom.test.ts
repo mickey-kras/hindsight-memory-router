@@ -285,6 +285,12 @@ describe("QueueView", () => {
     fireEvent.keyDown(window, { key: "x" });
     fireEvent.keyDown(window, { key: "j", ctrlKey: true });
     expect(onNavigate).toHaveBeenCalledTimes(3);
+    // A key does not act on the list behind a dialog.
+    const dialog = document.body.appendChild(Object.assign(document.createElement("div"), { role: "dialog" }));
+    dialog.setAttribute("aria-modal", "true");
+    fireEvent.keyDown(window, { key: "j" });
+    expect(onNavigate).toHaveBeenCalledTimes(3);
+    dialog.remove();
   });
 
   it("limits bulk selection to one group and says why on the page", () => {

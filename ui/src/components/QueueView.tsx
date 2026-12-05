@@ -85,10 +85,16 @@ export function CopyId({ id, full = false }: Readonly<{ id: string; full?: boole
   );
 }
 
-export function isEditable(target: EventTarget | null): boolean {
+// Single-key shortcuts stop while the user types or while a dialog is open:
+// a key must not act on the list or the item behind a dialog.
+export function shortcutsOff(event: KeyboardEvent): boolean {
+  const target = event.target;
   return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName))
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    document.querySelector('[aria-modal="true"]') !== null ||
+    (target instanceof HTMLElement && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)))
   );
 }
 
@@ -377,7 +383,7 @@ export function QueueView({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (isEditable(event.target) || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (shortcutsOff(event)) return;
       if (event.key === "x" && bulk && selectedId !== null) {
         const item = items.find((entry) => entry.quarantine_id === selectedId);
         if (!item || (bulkGroup !== null && groupKey(item) !== bulkGroup)) return;
