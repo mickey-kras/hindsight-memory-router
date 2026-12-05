@@ -12,12 +12,12 @@ from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationErr
 from . import metrics
 from .canonical import assert_json_depth, canonical_json, reject_json_constant
 from .errors import HttpError
+from .facade_routes import MAX_FACADE_RESPONSE_BYTES
 from .models import RecallResponse
 from .observability import current_duration_ms, current_request_id
 
 DEFAULT_HINDSIGHT_TIMEOUT_MS = 10_000
 DEFAULT_HINDSIGHT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024
-MAX_FACADE_RESPONSE_BYTES = 256 * 1024
 MAX_HINDSIGHT_JSON_DEPTH = 64
 BANK_LIST_PAGE_LIMIT = 500
 MAX_BANK_LIST_PAGES = 1_000
@@ -81,6 +81,7 @@ class HindsightGatewayError(HttpError):
         timeout_ms: int | None = None,
         client_status: int | None = None,
         write_uncertain: bool = False,
+        detail: str | None = None,
     ) -> None:
         code = {
             "timeout": "hindsight_timeout",
@@ -104,6 +105,8 @@ class HindsightGatewayError(HttpError):
             kind == "http" and upstream_status is not None and 400 <= upstream_status < 500
         ):
             message += "; the write may already have completed; verify its status before retrying"
+        if detail is not None:
+            message += f"; {detail}"
         default_status = 504 if kind == "timeout" else 502
         status = client_status if client_status is not None else default_status
         super().__init__(status, code, message)
@@ -343,6 +346,7 @@ class HindsightGateway:
         *,
         expected_status: int = 200,
         allow_empty_response: bool = False,
+        response_limit: int = MAX_FACADE_RESPONSE_BYTES,
     ) -> Any:
         return await self._request(
             operation,
@@ -350,7 +354,7 @@ class HindsightGateway:
             path,
             body,
             preserve_http_status=True,
-            response_limit=min(self.max_response_bytes, MAX_FACADE_RESPONSE_BYTES),
+            response_limit=min(self.max_response_bytes, response_limit),
             expected_status=expected_status,
             allow_empty_response=allow_empty_response,
         )

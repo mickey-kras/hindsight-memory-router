@@ -5988,6 +5988,104 @@
         }
       }
     },
+    "/v1/default/banks/{bank_id}/stats/summary": {
+      "get": {
+        "summary": "Get a summary of the resolved bank for a time window",
+        "operationId": "hindsightGetStatsSummary",
+        "security": [
+          {
+            "RouterToken": []
+          },
+          {
+            "PrincipalToken": []
+          },
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/BankId"
+          },
+          {
+            "description": "ISO-8601, inclusive.",
+            "explode": true,
+            "in": "query",
+            "name": "start_date",
+            "required": true,
+            "schema": {
+              "description": "ISO-8601, inclusive.",
+              "format": "date-time",
+              "type": "string"
+            },
+            "style": "form"
+          },
+          {
+            "description": "ISO-8601, exclusive.",
+            "explode": true,
+            "in": "query",
+            "name": "end_date",
+            "required": true,
+            "schema": {
+              "description": "ISO-8601, exclusive.",
+              "format": "date-time",
+              "type": "string"
+            },
+            "style": "form"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Hindsight-compatible response forwarded through Memory Router",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationOrBlocked"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "4XX": {
+            "$ref": "#/components/responses/UpstreamClientError"
+          },
+          "502": {
+            "$ref": "#/components/responses/UpstreamFailure"
+          },
+          "503": {
+            "$ref": "#/components/responses/ScanUnavailable"
+          },
+          "504": {
+            "$ref": "#/components/responses/UpstreamTimeout"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/v1/default/banks/{bank_id}/tags": {
       "get": {
         "summary": "List tags in the resolved bank",

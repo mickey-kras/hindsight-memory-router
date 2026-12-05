@@ -1280,6 +1280,7 @@ def _grant_facade_scope(scope: str) -> None:
     "resource",
     [
         "graph",
+        "stats/summary?start_date=2026-01-01T00:00:00Z&end_date=2027-01-01T00:00:00Z",
         "audit-logs",
         "llm-requests",
         "operations/op-1?include_payload=true",
