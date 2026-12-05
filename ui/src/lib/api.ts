@@ -18,6 +18,7 @@ import type {
   DecryptedQuarantineObject,
   QuarantineItemResponse,
   QuarantineQueueResponse,
+  QuarantineStatus,
   QuarantineStats,
   ReconcileRequest,
   ReconcileResponse,
@@ -80,9 +81,11 @@ export function listQueue(
   bucket?: CapacityBucket,
   // Only the items that the last scan with the current rules passed.
   wouldPass = false,
+  // Only the items with this status; all open items without it.
+  status?: QuarantineStatus,
 ): Promise<QuarantineQueueResponse> {
   const bucketFilter = bucket === undefined ? "" : `&bucket=${bucket}`;
-  const filter = bucketFilter + (wouldPass ? "&would_pass=true" : "");
+  const filter = bucketFilter + (wouldPass ? "&would_pass=true" : "") + (status === undefined ? "" : `&status=${status}`);
   return request(`/admin/quarantine/queue?limit=${limit}&offset=${offset}${filter}`, "read", tokens);
 }
 

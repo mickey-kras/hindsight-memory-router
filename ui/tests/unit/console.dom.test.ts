@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signInWithKey } from "../../src/lib/hardwareKey";
@@ -42,7 +42,6 @@ const { Banner } = await import("../../src/components/Banner");
 const { CleanupPanel } = await import("../../src/components/CleanupPanel");
 const { ConnectScreen } = await import("../../src/components/ConnectScreen");
 const { QueueView } = await import("../../src/components/QueueView");
-const { StatsBar } = await import("../../src/components/StatsBar");
 
 const host = globalThis as Record<string, unknown>;
 const TOKENS = { read: "r", review: "rv", cleanup: "c" };
@@ -97,8 +96,8 @@ function queue(items: QuarantineItemSummary[], total = items.length): Quarantine
 // Feeds the active blocked-writes list in order; the count-only calls for the
 // other tabs get an empty page.
 function writeList(...responses: Array<() => Promise<QuarantineQueueResponse>>) {
-  vi.mocked(api.listQueue).mockImplementation((_tokens, _limit, _offset, bucket) => {
-    if (bucket !== "write") return Promise.resolve(queue([]));
+  vi.mocked(api.listQueue).mockImplementation((_tokens, limit, _offset, bucket) => {
+    if (bucket !== "write" || limit === 1) return Promise.resolve(queue([]));
     return responses.shift()?.() ?? Promise.resolve(queue([item("q_1")]));
   });
 }
@@ -108,6 +107,16 @@ function deferred<T>() {
   let reject: (reason: unknown) => void = () => {};
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
+}
+
+// A row holds a bulk checkbox and one button that opens the item.
+function openRow(id: string): void {
+  fireEvent.click(within(screen.getByTestId(`row-${id}`)).getByRole("button"));
+}
+
+async function openRowWhenListed(id: string): Promise<void> {
+  await screen.findByTestId(`row-${id}`);
+  openRow(id);
 }
 
 beforeEach(() => {
@@ -135,19 +144,13 @@ describe("Banner", () => {
   });
 });
 
-describe("StatsBar", () => {
-  it("sums stuck items and formats sizes", () => {
-    render(createElement(StatsBar, { stats: STATS }));
-    const text = screen.getByTestId("stats").textContent ?? "";
-    expect(text).toContain("Reviewed:kept 2 / dropped 1");
-    expect(text).toContain("Stuck2");
-    expect(text).toContain("Events42");
-    expect(text).toContain("2.0 KiB");
-  });
-});
-
 describe("QueueView", () => {
-  const base = { selectedId: null, loadingMore: false, onSelect: vi.fn(), onLoadMore: vi.fn() };
+  const base = {
+    selectedId: null, loadingMore: false, onSelect: vi.fn(), onLoadMore: vi.fn(),
+    status: "pending" as const, statusCounts: {}, onStatus: vi.fn(), wouldPass: false, onWouldPass: vi.fn(),
+    compact: true, decryptedTitles: new Map<string, string>(), expiryWindowDays: 7,
+  };
+  const open = (id: string) => fireEvent.click(screen.getByTestId(`row-${id}`).querySelector("button[aria-current]") as HTMLElement);
 
   it("shows the empty state", () => {
     render(createElement(QueueView, { ...base, items: [], total: 0 }));
@@ -158,20 +161,19 @@ describe("QueueView", () => {
     const event = item("q_1", { kind: "security_event", reason: "auth_failed", requarantine_count: 6 });
     const write = item("q_2", { requarantine_count: 6 });
     render(createElement(QueueView, { ...base, items: [event, write], total: 2 }));
-    expect(screen.getByTestId("card-q_1").textContent).toContain("seen ×7");
-    expect(screen.getByTestId("card-q_2").textContent).toContain("requarantined ×6");
+    expect(screen.getByTestId("row-q_1").textContent).toContain("Seen ×7");
+    expect(screen.getByTestId("row-q_2").textContent).toContain("Held again ×6");
   });
 
-  it("selects rows and cards and loads more", () => {
+  it("selects rows and loads more", () => {
     const onSelect = vi.fn();
     const onLoadMore = vi.fn();
-    const first = item("q_1", { writer_id: "w1", postpone_count: 2 });
     render(createElement(QueueView, {
-      ...base, items: [first, item("q_2")], total: 5, selectedId: "q_1", onSelect, onLoadMore,
+      ...base, items: [item("q_1", { writer_id: "w1" }), item("q_2")], total: 5, selectedId: "q_1", onSelect, onLoadMore,
     }));
-    expect(screen.getByTestId("card-q_1").textContent).toContain("postponed ×2");
-    fireEvent.click(screen.getByTestId("row-q_2"));
-    fireEvent.click(screen.getByTestId("card-q_1"));
+    expect(screen.getByTestId("row-q_1").dataset["selected"]).toBe("true");
+    open("q_2");
+    open("q_1");
     expect(onSelect.mock.calls.map(([selected]) => (selected as QuarantineItemSummary).quarantine_id))
       .toEqual(["q_2", "q_1"]);
     fireEvent.click(screen.getByText("Load more (3 remaining)"));
@@ -189,20 +191,20 @@ describe("ConnectScreen", () => {
   it("reports a reachable router and submits trimmed tokens", async () => {
     const onConnect = vi.fn();
     render(createElement(ConnectScreen, { onConnect }));
-    expect(await screen.findByText("router reachable")).toBeTruthy();
-    fireEvent.submit(screen.getByText("Connect").closest("form") as HTMLFormElement);
+    expect(await screen.findByText("Router reachable")).toBeTruthy();
+    fireEvent.submit(screen.getByRole("button", { name: "Connect" }).closest("form") as HTMLFormElement);
     expect(onConnect).not.toHaveBeenCalled();
     fireEvent.change(screen.getByPlaceholderText("MEMORY_ROUTER_ADMIN_READ_TOKEN"), { target: { value: " r " } });
     fireEvent.change(screen.getByPlaceholderText("MEMORY_ROUTER_ADMIN_REVIEW_TOKEN"), { target: { value: " rv " } });
     fireEvent.change(screen.getByPlaceholderText("MEMORY_ROUTER_ADMIN_CLEANUP_TOKEN"), { target: { value: " c " } });
-    fireEvent.click(screen.getByText("Connect"));
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(onConnect).toHaveBeenCalledWith(TOKENS);
   });
 
   it("reports an unreachable router and hides branding when embedded", async () => {
     vi.mocked(api.fetchLiveness).mockRejectedValue(new Error("down"));
     render(createElement(ConnectScreen, { onConnect: vi.fn(), embed: true }));
-    expect(await screen.findByText("router not reachable on this origin")).toBeTruthy();
+    expect(await screen.findByText("Router not reachable on this origin")).toBeTruthy();
     expect(screen.queryByText("Memory Router")).toBeNull();
   });
 });
@@ -239,11 +241,14 @@ describe("CleanupPanel", () => {
     fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "all" } });
     fireEvent.change(screen.getByLabelText("Older than"), { target: { value: "2026-01-01T00:00" } });
     // Reasons show in plain language; the code stays in the tooltip and in the request.
-    expect(screen.getByText("suspicious provider response").getAttribute("title")).toBe("suspicious_provider_response");
+    // An earlier code has the name of its current code: one choice selects both.
+    expect(screen.getByText("Suspicious provider response").getAttribute("title")).toBe(
+      "suspicious_provider_response, openclaw_suspicious_provider_response",
+    );
     expect(screen.getByTestId("cleanup").textContent).not.toContain("unknown_writer");
-    fireEvent.click(screen.getByLabelText("unknown writer"));
-    fireEvent.click(screen.getByLabelText("denied endpoint"));
-    fireEvent.click(screen.getByLabelText("denied endpoint"));
+    fireEvent.click(screen.getByLabelText("Unknown writer"));
+    fireEvent.click(screen.getByLabelText("Denied endpoint"));
+    fireEvent.click(screen.getByLabelText("Denied endpoint"));
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
     expect(screen.getByTestId("cleanup-time-zone").textContent).toBe(
       `Local time (${zone}) = ${new Date("2026-01-01T00:00").toISOString()} UTC`,
@@ -281,7 +286,7 @@ describe("CleanupPanel", () => {
     expect(button.disabled).toBe(false);
     expect(button.title).toBe("");
     expect(screen.getByTestId("cleanup").textContent).not.toContain("cleanup token");
-    expect(screen.getByTestId("cleanup").textContent).toContain("Execute asks for a security key touch.");
+    expect(screen.getByTestId("cleanup").textContent).toContain("Delete asks for a security key touch.");
   });
 
   it("explains a changed selection in plain language", async () => {
@@ -344,30 +349,55 @@ describe("App", () => {
       warnings: {
         ...quiet,
         principals_near_cap: [{ bucket: "write", principal_id: "claude-code", pending_items: 46, limit: 50, at_cap: false }],
-        expiring_items: 3,
+        expiring_items: 4,
+        expiring_by_bucket: { write: 3, read: 1, security: 0 },
       },
     });
     render(createElement(App));
     expect(await screen.findByTestId("row-q_1")).toBeTruthy();
     expect(screen.queryByTestId("queue-warnings")).toBeNull();
+    expect(screen.queryByTestId("warn-dot")).toBeNull();
     fireEvent.click(screen.getByTestId("refresh"));
-    const banners = (await screen.findByTestId("queue-warnings")).querySelectorAll("output");
-    expect(banners).toHaveLength(2);
-    expect(banners[0]?.textContent).toContain("claude-code: 46 of 50 pending held writes.");
-    expect(banners[1]?.textContent).toContain("3 held items expire in the next 7 days.");
+    // One strip for the open list; a dot marks each list with a warning.
+    const strip = await screen.findByTestId("queue-warnings");
+    expect(strip.textContent).toContain("claude-code is near the limit: 46 of 50 pending.");
+    expect(strip.textContent).toContain("3 items expire within 7 days.");
+    expect(strip.textContent).not.toContain("1 item expires");
+    expect(screen.getByTestId("tab-write").querySelector('[data-testid="warn-dot"]')).toBeTruthy();
+    expect(screen.getByTestId("tab-read").querySelector('[data-testid="warn-dot"]')).toBeTruthy();
+    expect(screen.getByTestId("tab-security").querySelector('[data-testid="warn-dot"]')).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("loads every page of the items that need action", async () => {
+    sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
+    const started = Array.from({ length: 501 }, (_, index) =>
+      item(`q_s${index}`, { status: "review_side_effect_started", created_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() }),
+    );
+    vi.mocked(api.listQueue).mockImplementation((_tokens, limit, offset, _bucket, _wouldPass, status) => {
+      if (status === "review_side_effect_started") return Promise.resolve(queue(started.slice(offset ?? 0, (offset ?? 0) + (limit ?? 0)), started.length));
+      if (status === "review_side_effect_completed") return Promise.resolve(queue([item("q_done", { status })]));
+      if (limit === 1) return Promise.resolve(queue([], status === undefined ? 502 : 0));
+      return Promise.resolve(queue([]));
+    });
+    render(createElement(App));
+    fireEvent.click(await screen.findByTestId("status-action"));
+    expect(await screen.findByTestId("row-q_done")).toBeTruthy();
+    const startedOffsets = vi.mocked(api.listQueue).mock.calls.filter((call) => call[5] === "review_side_effect_started").map((call) => call[2]);
+    expect(startedOffsets).toEqual([0, 500]);
+    expect(screen.getByText(/^502 shown \/ 502 in this list$/)).toBeTruthy();
   });
 
   it("connects with tokens, loads the queue, and disconnects", async () => {
     render(createElement(App));
     fireEvent.change(screen.getByPlaceholderText("MEMORY_ROUTER_ADMIN_READ_TOKEN"), { target: { value: "r" } });
-    fireEvent.click(screen.getByText("Connect"));
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(await screen.findByTestId("row-q_1")).toBeTruthy();
     expect(screen.getByTestId("stats")).toBeTruthy();
     expect(sessionStorage.length).toBe(1);
-    expect(screen.getByText(/Tokens in sessionStorage only/)).toBeTruthy();
-    fireEvent.click(screen.getByText("Disconnect"));
-    expect(screen.getByText("Connect")).toBeTruthy();
+    expect(screen.getByTestId("session-card").textContent).toContain("Tokens stay in this tab (sessionStorage).");
+    fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
     expect(sessionStorage.length).toBe(0);
   });
 
@@ -397,9 +427,11 @@ describe("App", () => {
     render(createElement(App));
     expect(await screen.findByText("401 unauthorized - sign in through the host, then refresh")).toBeTruthy();
     expect(document.documentElement.style.getPropertyValue("--mr-accent")).toBe("#123456");
+    // The host frames the console: no sidebar, no brand, no sign-out.
     expect(screen.queryByText("Disconnect")).toBeNull();
-    expect(screen.getByText(/Authentication is managed by the host/)).toBeTruthy();
-    expect(screen.queryByText(/- Quarantine$/)).toBeNull();
+    expect(screen.queryByTestId("session-card")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Memory Router" })).toBeNull();
+    expect(screen.getByTestId("tab-write")).toBeTruthy();
   });
 
   it("toggles cleanup, selects items, and pages through the queue", async () => {
@@ -411,18 +443,18 @@ describe("App", () => {
       () => Promise.reject(new api.ApiError(503, "unavailable", "busy")),
     );
     render(createElement(App));
-    expect(await screen.findByText("Memory Router - Quarantine")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Cleanup" }));
+    expect(await screen.findByRole("heading", { name: "Memory Router" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("nav-cleanup"));
     expect(screen.getByTestId("cleanup")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Cleanup" }));
+    fireEvent.click(screen.getByTestId("tab-write"));
     expect(screen.queryByTestId("cleanup")).toBeNull();
 
-    fireEvent.click(await screen.findByTestId("row-q_1"));
+    await openRowWhenListed("q_1");
     expect(await screen.findByTestId("item-detail")).toBeTruthy();
     fireEvent.click(screen.getByLabelText("close detail"));
     expect(screen.queryByTestId("item-detail")).toBeNull();
-    fireEvent.click(screen.getByTestId("row-q_1"));
-    fireEvent.click(screen.getByTestId("row-q_1"));
+    openRow("q_1");
+    openRow("q_1");
     expect(screen.queryByTestId("item-detail")).toBeNull();
 
     fireEvent.click(screen.getByTestId("load-more"));
@@ -450,7 +482,8 @@ describe("App", () => {
       return writes.shift()?.() ?? Promise.resolve(queue([item("q_w1")], 3));
     });
     render(createElement(App));
-    fireEvent.click(await screen.findByTestId("row-q_w1"));
+    await openRowWhenListed("q_w1");
+    fireEvent.click(screen.getByTestId("filter-open"));
     fireEvent.change(screen.getByLabelText("filter by kind"), { target: { value: "retain_request" } });
     fireEvent.click(screen.getByTestId("load-more"));
     fireEvent.click(screen.getByTestId("tab-read"));
@@ -474,9 +507,11 @@ describe("App", () => {
     render(createElement(App));
     await screen.findByTestId("row-q_1");
     vi.mocked(api.listQueue).mockClear();
+    fireEvent.click(screen.getByTestId("filter-open"));
     fireEvent.click(screen.getByTestId("clean-only"));
-    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true));
-    expect(vi.mocked(api.listQueue).mock.calls.every((call) => call[4] === true)).toBe(true);
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true, "pending"));
+    // The badges of the three lists count every open item; the list and its counts take the filter.
+    expect(vi.mocked(api.listQueue).mock.calls.filter((call) => call[4] !== true).map((call) => call[3])).toEqual(["write", "read", "security"]);
   });
 
   it("keeps the filter when a bulk action ends after the filter changes", async () => {
@@ -488,29 +523,48 @@ describe("App", () => {
     fireEvent.click(await screen.findByLabelText("select q_w1 for bulk review"));
     fireEvent.click(screen.getByTestId("bulk-reject"));
     fireEvent.click(screen.getByTestId("bulk-confirm"));
+    fireEvent.click(screen.getByTestId("filter-open"));
     fireEvent.click(screen.getByTestId("clean-only"));
-    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true));
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true, "pending"));
     vi.mocked(api.listQueue).mockClear();
     reject.resolve({ bulk: true, action: "reject", total: 1, succeeded: 1, failed: 0, results: [{ quarantine_id: "q_w1", ok: true, result: {} }] });
-    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true));
-    expect(vi.mocked(api.listQueue).mock.calls.every((call) => call[4] === true)).toBe(true);
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "write", true, "pending"));
+    expect(api.listQueue).not.toHaveBeenCalledWith(TOKENS, 100, 0, "write", false, "pending");
   });
 
-  it("selects the items with the same kind, reason, and writer from the open item", async () => {
+  it("selects a group, shows the bulk result per item, and selects the failed items again", async () => {
     sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
     vi.mocked(api.listQueue).mockResolvedValue(
       queue([item("q_w1"), item("q_w2"), item("q_w3"), item("q_other", { writer_id: "other" })]),
     );
+    vi.mocked(api.bulkReview).mockResolvedValue({
+      bulk: true, action: "postpone", total: 3, succeeded: 2, failed: 1,
+      results: [
+        { quarantine_id: "q_w1", ok: true, result: {} },
+        { quarantine_id: "q_w2", ok: false, status: 409, error: "quarantine_review_changed", message: "changed" },
+        { quarantine_id: "q_w3", ok: true, result: {} },
+      ],
+    });
     render(createElement(App));
-    fireEvent.click(await screen.findByTestId("row-q_other"));
-    expect(screen.queryByTestId("same-group")).toBeNull();
-    fireEvent.click(screen.getByTestId("row-q_w2"));
-    expect((await screen.findByTestId("same-group")).textContent).toContain("2 other loaded items have the same kind, reason, and writer.");
-    fireEvent.click(screen.getByTestId("same-group-select"));
+    await screen.findByTestId("row-q_w1");
+    // Groups keep the order of their first item; q_w1 is first.
+    fireEvent.click(screen.getAllByTestId("select-group")[0] as HTMLElement);
     for (const id of ["q_w1", "q_w2", "q_w3"]) {
       expect(screen.getByLabelText<HTMLInputElement>(`select ${id} for bulk review`).checked).toBe(true);
     }
     expect(screen.getByLabelText<HTMLInputElement>("select q_other for bulk review").checked).toBe(false);
+    expect(screen.getByLabelText<HTMLInputElement>("select q_other for bulk review").disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("bulk-postpone"));
+    expect(screen.getByTestId("bulk-list").querySelectorAll("li")).toHaveLength(3);
+    fireEvent.click(screen.getByTestId("bulk-confirm"));
+    const result = await screen.findByTestId("bulk-result");
+    expect(result.textContent).toContain("postpone: 2 of 3 items");
+    expect(result.querySelectorAll("li")).toHaveLength(1);
+    expect(result.querySelector("li [title]")?.getAttribute("title")).toBe("q_w2");
+    fireEvent.click(screen.getByTestId("bulk-select-again"));
+    expect(screen.queryByTestId("bulk-result")).toBeNull();
+    await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>("select q_w2 for bulk review").checked).toBe(true));
+    expect(screen.getByLabelText<HTMLInputElement>("select q_w1 for bulk review").checked).toBe(false);
   });
 
   it("shows the end time that the router gives after a confirmed action renews the session", async () => {
@@ -538,7 +592,7 @@ describe("App", () => {
     vi.mocked(api.fetchItem).mockResolvedValue({ record: item("q_w1"), encrypted: { encryption: {} } } as unknown as QuarantineItemResponse);
     try {
       render(createElement(App));
-      fireEvent.click(await screen.findByTestId("row-q_w1"));
+      await openRowWhenListed("q_w1");
       expect(await screen.findByTestId("agent-credential")).toBeTruthy();
       expect(screen.queryByTestId("key-input")).toBeNull();
       expect(screen.queryByTestId("import-key")).toBeNull();
@@ -667,7 +721,7 @@ describe("App", () => {
       payload: { action: "suspicious_request", content_sha256: "c".repeat(64), blocked_content_id: "q_blocked" },
     } as unknown as DecryptedQuarantineObject);
     render(createElement(App));
-    fireEvent.click(await screen.findByTestId("row-q_event"));
+    await openRowWhenListed("q_event");
     expect(screen.queryByTestId("blocked-content-link")).toBeNull();
     fireEvent.change(await screen.findByTestId("key-input"), { target: { value: "PEM" } });
     fireEvent.click(screen.getByTestId("import-key"));
@@ -682,7 +736,7 @@ describe("App", () => {
         ? Promise.reject(new api.ApiError(404, "quarantine_not_found", "missing"))
         : Promise.resolve({ record: event, encrypted: { encryption: {} } } as unknown as QuarantineItemResponse),
     );
-    fireEvent.click(await screen.findByTestId("row-q_event"));
+    await openRowWhenListed("q_event");
     fireEvent.click(await screen.findByTestId("decrypt"));
     fireEvent.click(await screen.findByTestId("blocked-content-open"));
     expect(await screen.findByText(/This item no longer exists\./)).toBeTruthy();
@@ -705,7 +759,7 @@ describe("App", () => {
     } as unknown as DecryptedQuarantineObject);
     render(createElement(App));
     fireEvent.click(await screen.findByTestId("tab-security"));
-    fireEvent.click(await screen.findByTestId("row-q_event"));
+    await openRowWhenListed("q_event");
     fireEvent.change(await screen.findByTestId("key-input"), { target: { value: "PEM" } });
     fireEvent.click(screen.getByTestId("import-key"));
     fireEvent.click(await screen.findByTestId("decrypt"));
@@ -735,7 +789,7 @@ describe("App", () => {
       payload: { action: "suspicious_request", blocked_content_id: "q_blocked" },
     } as unknown as DecryptedQuarantineObject);
     render(createElement(App));
-    fireEvent.click(await screen.findByTestId("row-q_event"));
+    await openRowWhenListed("q_event");
     fireEvent.change(await screen.findByTestId("key-input"), { target: { value: "PEM" } });
     fireEvent.click(screen.getByTestId("import-key"));
     fireEvent.click(await screen.findByTestId("decrypt"));
@@ -769,8 +823,8 @@ describe("App", () => {
     expect(await screen.findByTestId("row-q_r1")).toBeTruthy();
     vi.mocked(api.listQueue).mockClear();
     reject.resolve({ bulk: true, action: "reject", total: 1, succeeded: 1, failed: 0, results: [{ quarantine_id: "q_w1", ok: true, result: {} }] });
-    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "read", false));
-    expect(api.listQueue).not.toHaveBeenCalledWith(TOKENS, 100, 0, "write", false);
+    await waitFor(() => expect(api.listQueue).toHaveBeenCalledWith(TOKENS, 100, 0, "read", false, "pending"));
+    expect(api.listQueue).not.toHaveBeenCalledWith(TOKENS, 100, 0, "write", false, "pending");
     expect(screen.getByTestId("row-q_r1")).toBeTruthy();
     expect(screen.queryByTestId("row-q_w1")).toBeNull();
   });
@@ -820,11 +874,12 @@ describe("App", () => {
       .mockResolvedValueOnce({ dry_run: false, count: 1, encrypted_bytes: 10 });
     render(createElement(App));
     await screen.findByTestId("row-q_1");
-    fireEvent.click(screen.getByRole("button", { name: "Cleanup" }));
+    fireEvent.click(screen.getByTestId("nav-cleanup"));
     fireEvent.click(screen.getByTestId("cleanup-preview-run"));
     fireEvent.click(await screen.findByTestId("cleanup-execute"));
     expect(await screen.findByText("cleanup removed 1 items (10 B)")).toBeTruthy();
-    expect(vi.mocked(api.listQueue).mock.calls.filter((call) => call[3] === "write")).toHaveLength(2);
+    // The page of the list, not the count requests.
+    expect(vi.mocked(api.listQueue).mock.calls.filter((call) => call[3] === "write" && (call[1] ?? 0) > 1)).toHaveLength(2);
     fireEvent.click(screen.getByLabelText("dismiss"));
     expect(screen.queryByText("cleanup removed 1 items (10 B)")).toBeNull();
   });

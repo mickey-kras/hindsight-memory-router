@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { KeyRound, LockOpen, Plus, Trash2 } from "lucide-react";
 import { ApiError, hasScope, sessionExpired, type AdminSession } from "../lib/api";
 import {
   enrollKey,
@@ -11,6 +12,7 @@ import {
 import { enableDecryption, type DecryptKeys } from "../lib/prfDecrypt";
 import { formatTime } from "../lib/format";
 import { Banner } from "./Banner";
+import { Button, Chip, Section } from "./ui";
 
 // The router refuses to go below this many enrolled keys.
 const MIN_KEYS = 2;
@@ -98,96 +100,92 @@ export function SecurityKeysPanel({ session, hardwareKeyMode, onUnauthorized, on
   const canDecrypt = decryptKeys?.available === true;
 
   return (
-    <section data-testid="security-keys" className="flex flex-col gap-3 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4">
-      <h2 className="text-sm font-semibold text-zinc-200">Security keys</h2>
-      <p className="text-xs text-zinc-400">
+    <div data-testid="security-keys" className="flex flex-col gap-4">
+      <p className="text-sm text-muted">
         {hardwareKeyMode
           ? "Hardware-key mode is on. An enrolled key confirms each enrollment and removal."
           : "Hardware-key mode is off. Enroll at least two keys with the review token, then turn the mode on."}{" "}
         The router keeps at least {MIN_KEYS} keys.
       </p>
       {canDecrypt && (
-        <p data-testid="decrypt-keys-note" className="text-xs text-zinc-400">
+        <p data-testid="decrypt-keys-note" className="text-sm text-muted">
           A key decrypts only the items quarantined after you enable decryption for it. The router cannot
           encrypt older items again. Use the same key for each prompt.
         </p>
       )}
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}
       {notice && <Banner kind="ok" text={notice} onDismiss={() => setNotice(null)} />}
-      <ul className="flex flex-col gap-2 text-sm">
-        {keys?.map((key) => (
-          <li
-            key={key.credential}
-            data-testid={`key-${key.credential}`}
-            className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2"
-          >
-            <span className="font-medium text-zinc-200">{key.label}</span>
-            <span className="font-mono text-[11px] text-zinc-500">{key.credential.slice(0, 12)}</span>
-            <span className="text-xs text-zinc-500">
-              {key.last_used_at ? `used ${formatTime(key.last_used_at)}` : "not used yet"}
-            </span>
-            {canDecrypt &&
-              (decryptKeys.keys.some((entry) => entry.credential === key.credential) ? (
-                <span data-testid={`decrypts-${key.credential}`} className="text-xs text-emerald-400">
-                  decrypts new items
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  disabled={busy}
-                  data-testid={`enable-decrypt-${key.credential}`}
-                  onClick={() => {
-                    enableDecrypt(key).catch(() => undefined);
-                  }}
-                  className="rounded-lg border border-sky-700 px-2 py-1 text-xs text-sky-300 hover:bg-zinc-800 disabled:opacity-40"
-                >
-                  Enable decryption
-                </button>
-              ))}
-            <button
-              type="button"
-              disabled={busy || !canChange || atMinimum}
-              title={atMinimum ? `at least ${MIN_KEYS} keys stay enrolled` : ""}
-              data-testid={`remove-key-${key.credential}`}
-              onClick={() => {
-                remove(key).catch(() => undefined);
-              }}
-              className="ml-auto rounded-lg border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
-            >
-              Remove
-            </button>
-          </li>
-        ))}
-        {keys?.length === 0 && <li className="text-xs text-zinc-500">No security key is enrolled.</li>}
-      </ul>
+      <Section title="Enrolled keys" icon={KeyRound}>
+        <ul className="-mx-4 -my-3 flex flex-col divide-y divide-line">
+          {keys?.map((key) => (
+            <li key={key.credential} data-testid={`key-${key.credential}`} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
+              <span className="flex min-w-0 flex-1 basis-48 flex-col">
+                <span className="font-medium">{key.label}</span>
+                <span className="font-mono text-xs text-muted">{key.credential.slice(0, 12)}</span>
+              </span>
+              <span className="text-xs text-muted">{key.last_used_at ? `Used ${formatTime(key.last_used_at)}` : "Not used yet"}</span>
+              {canDecrypt &&
+                (decryptKeys.keys.some((entry) => entry.credential === key.credential) ? (
+                  <span data-testid={`decrypts-${key.credential}`}>
+                    <Chip tone="ok" icon={LockOpen}>Decrypts new items</Chip>
+                  </span>
+                ) : (
+                  <Button
+                    tone="secondary"
+                    size="sm"
+                    icon={LockOpen}
+                    disabled={busy}
+                    data-testid={`enable-decrypt-${key.credential}`}
+                    onClick={() => {
+                      enableDecrypt(key).catch(() => undefined);
+                    }}
+                  >
+                    Enable decryption
+                  </Button>
+                ))}
+              <Button
+                tone="danger"
+                size="sm"
+                icon={Trash2}
+                disabled={busy || !canChange || atMinimum}
+                title={atMinimum ? `at least ${MIN_KEYS} keys stay enrolled` : ""}
+                data-testid={`remove-key-${key.credential}`}
+                onClick={() => {
+                  remove(key).catch(() => undefined);
+                }}
+              >
+                Remove
+              </Button>
+            </li>
+          ))}
+          {keys?.length === 0 && <li className="px-4 py-3 text-muted">No security key is enrolled.</li>}
+        </ul>
+      </Section>
       {canChange && (
-        <form
-          className="flex flex-wrap items-center gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (label.trim()) enroll().catch(() => undefined);
-          }}
-        >
-          <input
-            value={label}
-            maxLength={64}
-            disabled={busy}
-            onChange={(event) => setLabel(event.target.value)}
-            aria-label="security key label"
-            data-testid="key-label"
-            placeholder="label, for example yubikey-desk"
-            className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-sm outline-none focus:border-sky-500"
-          />
-          <button
-            type="submit"
-            disabled={busy || !label.trim()}
-            data-testid="enroll-key"
-            className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+        <Section title="Enroll a key" icon={Plus}>
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (label.trim()) enroll().catch(() => undefined);
+            }}
           >
-            {busy ? "waiting for the security key..." : "Enroll key"}
-          </button>
-        </form>
+            <input
+              value={label}
+              maxLength={64}
+              disabled={busy}
+              onChange={(event) => setLabel(event.target.value)}
+              aria-label="security key label"
+              data-testid="key-label"
+              placeholder="Label, for example yubikey-desk"
+              className="min-w-0 flex-1 rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-brand"
+            />
+            <Button type="submit" tone="primary" icon={KeyRound} disabled={busy || !label.trim()} data-testid="enroll-key">
+              {busy ? "Waiting for the security key..." : "Enroll key"}
+            </Button>
+          </form>
+        </Section>
       )}
-    </section>
+    </div>
   );
 }

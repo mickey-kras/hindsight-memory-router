@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { KeyRound } from "lucide-react";
 import { formatCountdown, formatTime } from "../lib/format";
 import { signInWithKey, type HardwareSession } from "../lib/hardwareKey";
 import { describeError } from "../lib/reviewText";
@@ -12,12 +13,14 @@ interface Props {
   readonly ended: boolean;
   readonly onEnded: () => void;
   readonly onSignedIn: (session: HardwareSession) => void;
+  // Narrow screens show the countdown on the page only when little time is left.
+  readonly onlyWhenLow?: boolean;
 }
 
 // Remaining time of the hardware-key console session, and a new sign-in in
 // place when it ends. The page state (open item, decrypted view, imported
 // decryption key) stays in memory; only the session is replaced.
-export function SessionBar({ session, ended, onEnded, onSignedIn }: Props) {
+export function SessionBar({ session, ended, onEnded, onSignedIn, onlyWhenLow = false }: Props) {
   const [now, setNow] = useState(() => Date.now());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -55,9 +58,10 @@ export function SessionBar({ session, ended, onEnded, onSignedIn }: Props) {
       onClick={() => {
         signIn().catch(() => undefined);
       }}
-      className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+      className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-brand px-3 py-1.5 text-xs font-medium text-white hover:brightness-110 disabled:opacity-45"
     >
-      {busy ? "waiting for the security key..." : label}
+      <KeyRound aria-hidden="true" className="size-3.5" />
+      {busy ? "Waiting for the security key..." : label}
     </button>
   );
 
@@ -66,12 +70,12 @@ export function SessionBar({ session, ended, onEnded, onSignedIn }: Props) {
       <div
         role="alert"
         data-testid="session-ended"
-        className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-200"
+        className="flex flex-wrap items-center gap-3 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2 text-sm"
       >
         <span className="min-w-0 flex-1 basis-64">
           The console session ended. Sign in again to continue. The open item and the imported decryption key stay
           in this tab.
-          {error && <span className="block text-red-200">{error}</span>}
+          {error && <span className="block text-danger-fg">{error}</span>}
         </span>
         {button("Sign in with security key")}
       </div>
@@ -79,15 +83,18 @@ export function SessionBar({ session, ended, onEnded, onSignedIn }: Props) {
   }
   if (remaining === null) return null;
   const low = remaining <= WARN_MS;
+  if (onlyWhenLow && !low) return null;
   return (
-    <div data-testid="session-countdown" className="flex flex-wrap items-center justify-end gap-2 text-xs">
-      {error && <span role="alert" className="text-red-300">{error}</span>}
-      <span
+    <div className="flex flex-col gap-2 text-xs">
+      <div
+        data-testid="session-countdown"
         title={`The console session ends at ${formatTime(session.expiresAt)}. A confirmed action starts the time again.`}
-        className={low ? "text-amber-300" : "text-zinc-500"}
+        className={`flex items-center justify-between ${low ? "text-warn-fg" : "text-muted"}`}
       >
-        Session ends in <span className="mono">{formatCountdown(remaining)}</span>
-      </span>
+        <span>Session ends in </span>
+        <span className="font-mono">{formatCountdown(remaining)}</span>
+      </div>
+      {error && <span role="alert" className="text-danger-fg">{error}</span>}
       {low && button("Sign in again")}
     </div>
   );

@@ -322,3 +322,24 @@ export function highlight(value: string, needles: readonly Needle[]): Segment[] 
   if (cursor < value.length) segments.push({ start: cursor, text: value.slice(cursor), mark: null, kind: null });
   return segments;
 }
+
+// The DOM id of a content card, for links from a finding to its place in the content.
+export function cardAnchor(path: string): string {
+  return `content${path.replaceAll("/", "-")}`;
+}
+
+export const ELIDED = "[shown under Content]";
+
+// A copy of the decrypted object with the texts that the content cards show replaced
+// by a marker, so the raw JSON does not repeat the content.
+export function withoutContent(decrypted: DecryptedQuarantineObject): unknown {
+  const copy = JSON.parse(JSON.stringify(decrypted)) as JsonObject;
+  for (const entry of contentCards(decrypted.payload)) {
+    const keys = entry.path.split("/").slice(1);
+    const last = keys.pop();
+    let parent: unknown = copy.payload;
+    for (const key of keys) parent = isObject(parent) || Array.isArray(parent) ? (parent as JsonObject)[key] : undefined;
+    if (last !== undefined && (isObject(parent) || Array.isArray(parent))) (parent as JsonObject)[last] = ELIDED;
+  }
+  return copy;
+}

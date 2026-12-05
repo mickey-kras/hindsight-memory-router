@@ -56,7 +56,7 @@ describe("SecurityKeysPanel", () => {
     };
     const onChanged = vi.fn();
     render(createElement(SecurityKeysPanel, { session: SESSION, hardwareKeyMode: true, onUnauthorized: vi.fn(), onChanged, decryptKeys }));
-    expect((await screen.findByTestId(`decrypts-${other.credential}`)).textContent).toBe("decrypts new items");
+    expect((await screen.findByTestId(`decrypts-${other.credential}`)).textContent).toBe("Decrypts new items");
     expect(screen.queryByTestId(`enable-decrypt-${other.credential}`)).toBeNull();
     expect(screen.getByTestId("decrypt-keys-note").textContent).toContain("only the items quarantined after");
     vi.mocked(prfDecrypt.enableDecryption).mockResolvedValueOnce(decryptKeys.keys[0]!);

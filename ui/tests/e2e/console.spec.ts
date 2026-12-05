@@ -31,10 +31,35 @@ async function connect(page: Page, tokens: { read?: string; review?: string; cle
 
 const READ_IDS = new Set([RECALL_ID, QUERY_ID]);
 
-// Opens an item from the list it belongs to (blocked writes or blocked reads).
-async function openItem(page: Page, phone: boolean, id: string) {
+// On a phone an open item is a full page without the tab bar: go back to the list first.
+async function backToList(page: Page) {
+  const close = page.getByLabel("close detail");
+  if (await close.isVisible()) await close.click();
+}
+
+type ListStatus = "pending" | "postponed" | "action";
+
+// Opens an item from the list it belongs to (blocked writes or blocked reads), in the given status.
+async function openItem(page: Page, id: string, status: ListStatus = "pending") {
+  await backToList(page);
   await page.getByTestId(`tab-${READ_IDS.has(id) ? "read" : "write"}`).click();
-  await page.getByTestId(`${phone ? "card" : "row"}-${id}`).click();
+  if (status !== "pending") await page.getByTestId(`status-${status}`).click();
+  await openRow(page, id);
+}
+
+// A row holds a bulk checkbox and one button that opens the item.
+async function openRow(page: Page, id: string) {
+  await page.getByTestId(`row-${id}`).getByRole("button").click();
+}
+
+// Cleanup is in the sidebar, or under More on a phone.
+async function openCleanup(page: Page, phone: boolean) {
+  if (phone) await page.getByTestId("tab-more").click();
+  await page.getByTestId("nav-cleanup").click();
+}
+
+async function openDetails(page: Page) {
+  await page.getByTestId("technical-details").locator("summary").click();
 }
 
 async function mockActions(page: Page): Promise<Array<Record<string, unknown>>> {
@@ -50,36 +75,34 @@ test.beforeEach(async ({ page }) => {
 test("connect screen reaches a secured router without a router token", async ({ page }) => {
   expect((await page.request.get("/version")).status()).toBe(401);
   await page.goto("/");
-  await expect(page.getByText("router reachable", { exact: true })).toBeVisible();
+  await expect(page.getByText("Router reachable", { exact: true })).toBeVisible();
 });
 
 test("connect screen reports a failed liveness probe", async ({ page }) => {
   await page.route("**/health/live", (route) => route.abort("connectionfailed"));
   await page.goto("/");
-  await expect(page.getByText("router not reachable on this origin")).toBeVisible();
+  await expect(page.getByText("Router not reachable on this origin")).toBeVisible();
 });
 
-test("stats and queue render after connect", async ({ page }, testInfo) => {
+test("navigation and queue render after connect", async ({ page }) => {
   await connect(page);
-  await expect(page.getByTestId("stats")).toContainText("Pending");
-  await expect(page.getByText("1 shown / 1 in this list")).toBeVisible();
-  if (testInfo.project.name === "phone") {
-    await expect(page.getByTestId(`card-${RETAIN_ID}`)).toBeVisible();
-    await expect(page.getByTestId(`row-${RETAIN_ID}`)).toBeHidden();
-  } else {
-    await expect(page.getByTestId(`row-${RETAIN_ID}`)).toBeVisible();
-  }
+  await expect(page.getByTestId("status-pending")).toHaveText("Pending1");
+  await expect(page.getByText("1 shown / 1 in this list")).toBeAttached();
+  await expect(page.getByTestId(`row-${RETAIN_ID}`)).toBeVisible();
   await expect(page.getByTestId("tab-read")).toContainText("2");
   await page.getByTestId("tab-read").click();
-  await expect(page.getByText("2 shown / 2 in this list")).toBeVisible();
+  // One read is pending and one is postponed: each status has its own list.
+  await expect(page.getByTestId("status-pending")).toHaveText("Pending1");
+  await expect(page.getByTestId("status-postponed")).toHaveText("Postponed1");
+  await expect(page.getByText("1 shown / 1 in this list")).toBeAttached();
 });
 
 test("loads reviewable items beyond the first page", async ({ page }) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
   await connect(page);
-  await expect(page.getByText("100 shown / 103 in this list")).toBeVisible();
+  await expect(page.getByText("100 shown / 103 in this list")).toBeAttached();
   await page.getByTestId("load-more").click();
-  await expect(page.getByText("103 shown / 103 in this list")).toBeVisible();
+  await expect(page.getByText("103 shown / 103 in this list")).toBeAttached();
   await expect(page.getByTestId("load-more")).toHaveCount(0);
 });
 
@@ -90,12 +113,9 @@ test("wrong read token surfaces a 401", async ({ page }) => {
   await expect(page.getByRole("alert")).toContainText("401");
 });
 
-test("decrypt an item with the real key and approve it", async ({ page }, testInfo) => {
+test("decrypt an item with the real key and approve it", async ({ page }) => {
   await connect(page);
-  const opener = page.getByTestId(
-    `${testInfo.project.name === "phone" ? "card" : "row"}-${RETAIN_ID}`,
-  );
-  await opener.click();
+  await openRow(page, RETAIN_ID);
   await expect(page.getByTestId("item-detail")).toBeVisible();
 
   await page.getByTestId("key-input").fill(PRIVATE_PEM);
@@ -104,11 +124,12 @@ test("decrypt an item with the real key and approve it", async ({ page }, testIn
 
   await expect(page.getByTestId("content-text")).toHaveText(/correct-horse-battery-staple/);
   await expect(page.getByTestId("detail-id")).toContainText(RETAIN_ID);
-  // Technical details start collapsed; the raw JSON there still holds the full decrypted object.
+  // Details start collapsed; the raw JSON there holds the decrypted object without the content shown above.
   const payload = page.getByTestId("payload");
   await expect(payload).toBeHidden();
   await expect(payload).toContainText(RETAIN_ID);
-  await page.getByText("Technical details").click();
+  await expect(payload).not.toContainText("correct-horse-battery-staple");
+  await openDetails(page);
   await expect(payload).toBeVisible();
 
   await page.getByTestId("approve-open").click();
@@ -126,9 +147,9 @@ test("decrypt an item with the real key and approve it", async ({ page }, testIn
   await expect(page.getByText("No blocked writes to review.")).toBeVisible();
 });
 
-test("reject flow removes the item from the reviewable queue", async ({ page }, testInfo) => {
+test("reject flow removes the item from the reviewable queue", async ({ page }) => {
   await connect(page);
-  await openItem(page, testInfo.project.name === "phone", RECALL_ID);
+  await openItem(page, RECALL_ID);
   await page.getByTestId("reject-open").click();
   const rejectRequest = page.waitForRequest(`**/admin/quarantine/items/${RECALL_ID}/reject`);
   await page.getByTestId("confirm-action").click();
@@ -138,9 +159,9 @@ test("reject flow removes the item from the reviewable queue", async ({ page }, 
   expect(actions.some((a) => a["action"] === "reject" && a["quarantine_id"] === RECALL_ID)).toBe(true);
 });
 
-test("postpone keeps the item and increments the count", async ({ page }, testInfo) => {
+test("postpone keeps the item and increments the count", async ({ page }) => {
   await connect(page);
-  await openItem(page, testInfo.project.name === "phone", RECALL_ID);
+  await openItem(page, RECALL_ID);
   const postponeRequest = page.waitForRequest(`**/admin/quarantine/items/${RECALL_ID}/postpone`);
   await page.getByTestId("postpone").click();
   expect((await postponeRequest).postDataJSON()).toEqual({ expected_sha256: RECALL_SHA });
@@ -149,7 +170,7 @@ test("postpone keeps the item and increments the count", async ({ page }, testIn
   expect(actions.some((a) => a["action"] === "postpone")).toBe(true);
 });
 
-test("review actions stay bound to the evidence shown in the detail", async ({ page }, testInfo) => {
+test("review actions stay bound to the evidence shown in the detail", async ({ page }) => {
   const detailHash = "b".repeat(64);
   const latestHash = "c".repeat(64);
   let releaseDetail!: () => void;
@@ -171,15 +192,15 @@ test("review actions stay bound to the evidence shown in the detail", async ({ p
   });
 
   await connect(page);
-  await openItem(page, testInfo.project.name === "phone", RECALL_ID);
+  await openItem(page, RECALL_ID);
   const drawer = page.getByTestId("item-detail");
-  await drawer.getByText("Technical details").click();
+  await openDetails(page);
   await expect(drawer.getByText(RECALL_SHA, { exact: true })).toBeVisible();
   await drawer.getByTestId("reject-open").click();
-  await expect(drawer.getByTestId("confirm-action")).toBeVisible();
+  await expect(page.getByTestId("confirm-action")).toBeVisible();
   releaseDetail();
   await expect(drawer.getByText(detailHash, { exact: true })).toBeVisible();
-  await expect(drawer.getByTestId("confirm-action")).toHaveCount(0);
+  await expect(page.getByTestId("confirm-action")).toHaveCount(0);
   expect(await mockActions(page)).toEqual([]);
 
   const postpone = page.waitForRequest(`**/admin/quarantine/items/${RECALL_ID}/postpone`);
@@ -193,16 +214,17 @@ test("review actions stay bound to the evidence shown in the detail", async ({ p
   await expect(drawer.getByTestId("reject-open")).toBeEnabled();
   await drawer.getByTestId("reject-open").click();
   const reject = page.waitForRequest(`**/admin/quarantine/items/${RECALL_ID}/reject`);
-  await drawer.getByTestId("confirm-action").click();
+  await page.getByTestId("confirm-action").click();
   expect((await reject).postDataJSON()).toEqual({ expected_sha256: latestHash });
   await expect(page.getByText(`rejected ${RECALL_ID}`)).toBeVisible();
 });
 
-test("reconcile returns a stuck side-effect item to postponed", async ({ page }, testInfo) => {
+test("reconcile returns a stuck side-effect item to postponed", async ({ page }) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-stuck`);
   await connect(page);
-  await expect(page.getByTestId("stats")).toContainText("Stuck");
-  await openItem(page, testInfo.project.name === "phone", RETAIN_ID);
+  // Items that wait for a reconcile have their own status in the list.
+  await expect(page.getByTestId("status-action")).toHaveText("Needs action1");
+  await openItem(page, RETAIN_ID, "action");
   await expect(page.getByTestId("approve-open")).toHaveCount(0);
   await page.getByTestId("reconcile-not-applied-open").click();
   await page.getByTestId("confirm-action").click();
@@ -210,7 +232,7 @@ test("reconcile returns a stuck side-effect item to postponed", async ({ page },
   const actions = await mockActions(page);
   const reconcile = actions.find((a) => a["action"] === "reconcile");
   expect(reconcile?.["reconcile"]).toBe("confirmed_not_applied");
-  await openItem(page, testInfo.project.name === "phone", RETAIN_ID);
+  await openItem(page, RETAIN_ID, "postponed");
   await expect(page.getByTestId("postpone")).toBeVisible();
 });
 
@@ -251,34 +273,37 @@ test("mock reconcile guards snapshot, state, and review scope", async ({ page },
   expect(readOnly.status()).toBe(401);
 });
 
-test("approve stays disabled until the item is decrypted", async ({ page }, testInfo) => {
+test("approve stays disabled until the item is decrypted", async ({ page }) => {
   await connect(page);
-  await openItem(page, testInfo.project.name === "phone", RETAIN_ID);
+  await openItem(page, RETAIN_ID);
   await expect(page.getByTestId("approve-open")).toBeDisabled();
 });
 
-test("garbage decryption key shows an import error", async ({ page }, testInfo) => {
+test("garbage decryption key shows an import error", async ({ page }) => {
   await connect(page);
-  await openItem(page, testInfo.project.name === "phone", QUERY_ID);
+  await openItem(page, QUERY_ID, "postponed");
   await page.getByTestId("key-input").fill("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----");
   await page.getByTestId("import-key").click();
   await expect(page.getByRole("alert")).toContainText(/not a valid RSA decryption key|PKCS8/);
 });
 
-test("cleanup preview then execute", async ({ page }) => {
+test("cleanup preview then execute", async ({ page }, testInfo) => {
   await connect(page);
-  await page.getByRole("button", { name: "Cleanup", exact: true }).click();
+  await openCleanup(page, testInfo.project.name === "phone");
+  await expect(page.getByTestId("cleanup-stats")).toContainText("Held3");
   await page.getByTestId("cleanup-preview-run").click();
   await expect(page.getByTestId("cleanup-preview")).toContainText("3 items");
   await page.getByTestId("cleanup-execute").click();
   await expect(page.getByText(/cleanup removed 3 items/)).toBeVisible();
-  await expect(page.getByText("No blocked writes to review.")).toBeVisible();
   await expect(page.getByTestId("cleanup-execute")).toBeDisabled();
+  await expect(page.getByTestId("cleanup-stats")).toContainText("Held0");
+  await page.getByTestId("tab-write").click();
+  await expect(page.getByText("No blocked writes to review.")).toBeVisible();
 });
 
-test("cleanup selection conflict clears the stale preview", async ({ page }) => {
+test("cleanup selection conflict clears the stale preview", async ({ page }, testInfo) => {
   await connect(page);
-  await page.getByRole("button", { name: "Cleanup", exact: true }).click();
+  await openCleanup(page, testInfo.project.name === "phone");
   await page.getByTestId("cleanup-preview-run").click();
   await expect(page.getByTestId("cleanup-preview")).toContainText("3 items");
 
@@ -332,9 +357,9 @@ test("mock enforces postpone limit and review response contracts", async ({ page
   });
 });
 
-test("cleanup execute is blocked without a preview", async ({ page }) => {
+test("cleanup execute is blocked without a preview", async ({ page }, testInfo) => {
   await connect(page);
-  await page.getByRole("button", { name: "Cleanup", exact: true }).click();
+  await openCleanup(page, testInfo.project.name === "phone");
   await expect(page.getByTestId("cleanup-execute")).toBeDisabled();
 });
 
@@ -347,11 +372,10 @@ test("tokens persist across reload within the tab but never hit localStorage", a
 });
 
 
-test("completed checkpoints offer only original finalization after a fresh connection", async ({ page }, testInfo) => {
+test("completed checkpoints offer only original finalization after a fresh connection", async ({ page }) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-completed`);
   await connect(page);
-  const prefix = testInfo.project.name === "phone" ? "card" : "row";
-  await openItem(page, prefix === "card", RETAIN_ID);
+  await openItem(page, RETAIN_ID, "action");
   await expect(page.getByRole("button", { name: "Finalize approval" })).toBeDisabled();
   await expect(page.getByTestId("reject-open")).toHaveCount(0);
   await expect(page.getByTestId("postpone")).toHaveCount(0);
@@ -362,7 +386,7 @@ test("completed checkpoints offer only original finalization after a fresh conne
   await page.getByRole("button", { name: "Finalize approval" }).click();
   await page.getByTestId("confirm-action").click();
   await expect(page.getByText(`approved ${RETAIN_ID}`)).toBeVisible();
-  await openItem(page, prefix === "card", RECALL_ID);
+  await openItem(page, RECALL_ID, "action");
   await expect(page.getByTestId("approve-open")).toHaveCount(0);
   await expect(page.getByTestId("postpone")).toHaveCount(0);
   await page.getByRole("button", { name: "Finalize rejection" }).click();
@@ -372,10 +396,9 @@ test("completed checkpoints offer only original finalization after a fresh conne
 });
 
 for (const outcome of ["success", "error"] as const) {
-  test(`late decrypt ${outcome} cannot overwrite the newly selected item`, async ({ page }, testInfo) => {
+  test(`late decrypt ${outcome} cannot overwrite the newly selected item`, async ({ page }) => {
     await connect(page);
-    const prefix = testInfo.project.name === "phone" ? "card" : "row";
-    await openItem(page, prefix === "card", RETAIN_ID);
+    await openItem(page, RETAIN_ID);
     await page.getByTestId("key-input").fill(PRIVATE_PEM);
     await page.getByTestId("import-key").click();
     await expect(page.getByTestId("decrypt")).toBeVisible();
@@ -400,7 +423,7 @@ for (const outcome of ["success", "error"] as const) {
     });
     await page.getByTestId("decrypt").click();
     await page.waitForFunction(() => "finishOldDecrypt" in window);
-    await openItem(page, prefix === "card", RECALL_ID);
+    await openItem(page, RECALL_ID);
     // Switching items retains the imported key, but requires a fresh decryption.
     await expect(page.getByTestId("key-input")).toHaveCount(0);
     await page.getByTestId("decrypt").click();
@@ -432,7 +455,7 @@ for (const outcome of ["success", "error"] as const) {
 }
 
 for (const mode of ["provider", "hardware"] as const) {
-  test(`${mode} agent review routes the envelope and approves the exact verified object`, async ({ page }, testInfo) => {
+  test(`${mode} agent review routes the envelope and approves the exact verified object`, async ({ page }) => {
     const original = JSON.parse(readFileSync(path.join(FIXTURES, `${RETAIN_ID}.envelope.json`), "utf8"));
     const encrypted = mode === "provider" ? {
       ...original,
@@ -451,8 +474,7 @@ for (const mode of ["provider", "hardware"] as const) {
       await route.fulfill({ json: { decrypted }, headers: { "Access-Control-Allow-Origin": "*" } });
     });
     await connect(page);
-    const prefix = testInfo.project.name === "phone" ? "card" : "row";
-    await openItem(page, prefix === "card", RETAIN_ID);
+    await openItem(page, RETAIN_ID);
     await expect(page.getByTestId("use-agent")).toHaveCount(0);
     await expect(page.getByTestId("key-input")).toHaveCount(mode === "hardware" ? 1 : 0);
     await expect(page.getByTestId("approve-open")).toBeDisabled();
@@ -471,7 +493,7 @@ for (const mode of ["provider", "hardware"] as const) {
 
 for (const decision of ["exception", "classification-only", "rejection"] as const) {
   const classification = decision === "rejection" ? "true" : "false";
-  test(`reviews blocked content with ${decision} without a memory action`, async ({ page }, testInfo) => {
+  test(`reviews blocked content with ${decision} without a memory action`, async ({ page }) => {
     const id = "q_blocked_0123456789abcdef";
     await page.request.post(`${MOCK_ORIGIN}/__seed-blocked`);
     if (decision === "classification-only") {
@@ -485,7 +507,7 @@ for (const decision of ["exception", "classification-only", "rejection"] as cons
     }
     await connect(page);
     await page.getByTestId("tab-read").click();
-    await page.getByTestId(`${testInfo.project.name === "phone" ? "card" : "row"}-${id}`).click();
+    await openRow(page, id);
     await expect(page.getByTestId("approve-open")).toBeDisabled();
     await page.getByTestId("key-input").fill(PRIVATE_PEM);
     await page.getByTestId("import-key").click();
@@ -509,36 +531,35 @@ for (const decision of ["exception", "classification-only", "rejection"] as cons
   });
 }
 
-test("the list shows a summary line and the group header holds the shared columns", async ({ page }, testInfo) => {
+test("the group header holds the shared facts and bulk takes one group", async ({ page }, testInfo) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-conversation`);
   await connect(page);
-  const reviewed = page.getByTestId("reviewed");
-  await expect(reviewed).toContainText("Reviewed:");
-  await expect(reviewed).toContainText("kept");
-  await expect(reviewed).toContainText("dropped");
-  await expect(page.getByTestId("stats")).not.toContainText("Allowed");
-  if (testInfo.project.name === "phone") {
-    await expect(page.getByTestId(`card-${CONVERSATION_ID}`)).toContainText("claude-code write · cloud · held");
-    return;
-  }
   const row = page.getByTestId(`row-${CONVERSATION_ID}`);
-  // The group header already names the kind, the reason, and the writer.
-  await expect(row.getByTestId("queue-summary")).toHaveText(/^cloud · held /);
+  // The group header names the reason, the writer, and the bank; an encrypted row shows its kind.
+  const header = page.getByTestId("queue-group").filter({ hasText: "claude-code" });
+  await expect(header).toContainText("Suspicious content");
+  await expect(header).toContainText("cloud");
+  await expect(row.getByTestId("queue-summary")).toHaveText("Encrypted · retain");
   await expect(row).not.toContainText("c0ffee");
-  await expect(page.getByRole("columnheader")).toHaveText(["select", "Item", "Age", "Size"]);
 
   await page.getByLabel(`select ${CONVERSATION_ID} for bulk review`).check();
-  await expect(page.getByTestId("bulk-scope-note")).toContainText("one kind, reason, and writer at a time");
+  await expect(page.getByTestId("bulk-scope-note")).toContainText("one kind, reason, and writer");
   await expect(page.getByLabel(`select ${RETAIN_ID} for bulk review`)).toBeDisabled();
+  await page.getByRole("button", { name: "Clear selection" }).click();
+
+  // Review outcomes are on the Cleanup page, named apart from the lists.
+  await openCleanup(page, testInfo.project.name === "phone");
+  await expect(page.getByTestId("reviewed")).toHaveText(/^kept \d+ \/ dropped \d+$/);
 });
 
 test("a held conversation reads as a chat with the reason first", async ({ page }, testInfo) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-conversation`);
   await connect(page);
-  await openItem(page, testInfo.project.name === "phone", CONVERSATION_ID);
+  await openItem(page, CONVERSATION_ID);
   const drawer = page.getByTestId("item-detail");
-  await expect(drawer.getByTestId("item-summary")).toHaveText(/^claude-code write · cloud · held /);
-  await expect(drawer.getByTestId("status-line")).toHaveText(/Held write·suspicious content·pending/);
+  await expect(drawer.getByTestId("item-summary")).toHaveText("Held write from claude-code");
+  await expect(drawer.getByTestId("item-meta")).toHaveText(/^claude-code · bank cloud · held /);
+  await expect(drawer.getByTestId("status-line")).toHaveText(/^Suspicious contentPending/);
   await expect(drawer.getByTestId("why-held")).toContainText("The security scan flagged the content of this write.");
   await expect(drawer.getByTestId("why-held")).toContainText("Decrypt the item to see what the scan found.");
 
@@ -546,7 +567,11 @@ test("a held conversation reads as a chat with the reason first", async ({ page 
   await page.getByTestId("import-key").click();
   await page.getByTestId("decrypt").click();
 
-  await expect(drawer.getByTestId("item-summary")).toHaveText(/^claude-code session · cloud · 10 messages · \d\d:\d\d–\d\d:\d\d$/);
+  await expect(drawer.getByTestId("item-summary")).toHaveText(/^Session · 10 messages · .*\d\d:\d\d–\d\d:\d\d$/);
+  // The list beside the item takes the decrypted title (a phone shows the item as a full page).
+  if (testInfo.project.name === "laptop") {
+    await expect(page.getByTestId(`row-${CONVERSATION_ID}`).getByTestId("queue-summary")).toHaveText(/^Session · 10 messages/);
+  }
   const finding = drawer.getByTestId("findings").getByText("Encoded-text check ran out of budget");
   await expect(finding).toHaveAttribute("title", "span_limit encoded_payload /body/items/0/content");
   await expect(drawer.getByTestId("why-held")).not.toContainText("span_limit");
@@ -558,7 +583,7 @@ test("a held conversation reads as a chat with the reason first", async ({ page 
   await expect(transcript.locator("li[data-role=user]").first()).toBeVisible();
   await expect(drawer.getByTestId("content-card")).not.toContainText("conversation between the user and you");
   const runs = transcript.getByTestId("tool-run");
-  await expect(runs.getByRole("button")).toHaveText(["▸ 3 tool calls", "▸ 2 tool calls"]);
+  await expect(runs.getByRole("button")).toHaveText(["3 tool calls", "2 tool calls"]);
   await expect(transcript.locator("li[data-role=action]")).toHaveCount(0);
   await runs.first().getByRole("button").click();
   await expect(transcript.locator("li[data-role=action]")).toHaveCount(3);
@@ -569,8 +594,11 @@ test("a held conversation reads as a chat with the reason first", async ({ page 
   await expect(drawer.getByTestId("search-count")).toHaveText(/^[1-9]\d* found$/);
   await expect(transcript.locator("mark[data-kind=search]").first()).toBeVisible();
 
-  // The order of the panel: summary, status, reason, content, details, technical details.
-  const sections = ["item-summary", "status-line", "why-held", "transcript", "item-details", "technical-details"];
+  // The order of the panel: title, status, actions, reason, content, details. A phone keeps the actions in a bar at the bottom.
+  const body = ["why-held", "transcript", "technical-details", "item-details"];
+  const sections = testInfo.project.name === "laptop"
+    ? ["item-summary", "status-line", "approve-open", ...body]
+    : ["item-summary", "status-line", ...body, "approve-open"];
   const order = await drawer.evaluate(
     (root, ids) => [...root.querySelectorAll("[data-testid]")]
       .map((node) => node.getAttribute("data-testid") ?? "")
@@ -578,9 +606,10 @@ test("a held conversation reads as a chat with the reason first", async ({ page 
     sections,
   );
   expect(order).toEqual(sections);
+  await expect(drawer.getByTestId("technical-details")).not.toHaveAttribute("open", "");
+  await openDetails(page);
   await expect(drawer.getByTestId("detail-id")).toContainText(CONVERSATION_ID);
   await expect(drawer.getByRole("button", { name: `copy ID ${CONVERSATION_ID}` })).toBeVisible();
-  await expect(drawer.getByTestId("technical-details")).not.toHaveAttribute("open", "");
 
   // Approve still sends the exact decrypted object.
   await page.getByTestId("approve-open").click();
@@ -592,8 +621,7 @@ test("a held conversation reads as a chat with the reason first", async ({ page 
   );
 });
 
-test("bulk postpone sends the selected items as one request", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "phone", "bulk selection lives in the desktop table");
+test("bulk postpone sends the selected items as one request", async ({ page }) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
   await connect(page);
   const ids = ["q_seed_0000000000000000", "q_seed_0000000000000001"];
@@ -606,8 +634,27 @@ test("bulk postpone sends the selected items as one request", async ({ page }, t
   await expect(page.getByTestId("bulk-bar")).toHaveCount(0);
 });
 
-test("bulk reject sends the selected items as one request", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "phone", "bulk selection lives in the desktop table");
+test("focus stays in a confirmation dialog, and the page behind it does not act", async ({ page }, testInfo) => {
+  await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
+  await connect(page);
+  // On a laptop the open item and its actions are beside the list.
+  if (testInfo.project.name === "laptop") await openRow(page, RETAIN_ID);
+  await page.getByLabel("select q_seed_0000000000000000 for bulk review").check();
+  await page.getByTestId("bulk-postpone").click();
+  const dialog = page.getByTestId("bulk-confirm-dialog");
+  await expect(dialog).toBeVisible();
+  for (let index = 0; index < 12; index += 1) {
+    await page.keyboard.press(index % 2 === 0 ? "Tab" : "Shift+Tab");
+    await page.keyboard.press("Tab");
+    expect(await dialog.evaluate((node) => node.contains(document.activeElement) || document.activeElement === document.body)).toBe(true);
+  }
+  await page.keyboard.press("p");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(await mockActions(page)).toEqual([]);
+});
+
+test("bulk reject sends the selected items as one request", async ({ page }) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
   await connect(page);
   const ids = ["q_seed_0000000000000000", "q_seed_0000000000000001"];
@@ -624,23 +671,50 @@ test("bulk reject sends the selected items as one request", async ({ page }, tes
   await expect(page.getByTestId("bulk-bar")).toHaveCount(0);
 });
 
-test("the bulk actions refuse more than 50 items", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "phone", "bulk selection lives in the desktop table");
+test("select group takes the 50 oldest items of a larger group and says so", async ({ page }) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
   await connect(page);
-  await page.getByRole("button", { name: "select group" }).first().click();
-  await expect(page.getByTestId("bulk-bar")).toContainText("100 selected");
-  await expect(page.getByTestId("bulk-reject")).toBeDisabled();
-  await expect(page.getByTestId("bulk-approve")).toBeDisabled();
-  await expect(page.getByTestId("bulk-postpone")).toBeDisabled();
-  await expect(page.getByTestId("bulk-hint")).toContainText("One request takes at most 50 items.");
+  await page.getByTestId("select-group").first().check();
+  await expect(page.getByTestId("bulk-bar")).toContainText("50 selected");
+  await expect(page.getByTestId("bulk-group-note")).toHaveText(/^Selected the 50 oldest of \d+ in this group\. The other \d+ stay in the list\.$/);
+  await expect(page.getByTestId("bulk-reject")).toBeEnabled();
+  await expect(page.getByTestId("bulk-postpone")).toBeEnabled();
+  await page.getByTestId("bulk-postpone").click();
+  await expect(page.getByTestId("bulk-list").getByRole("listitem")).toHaveCount(50);
+  await page.getByTestId("bulk-confirm").click();
+  await expect(page.getByText("postpone: 50 of 50 items")).toBeVisible();
+  expect(await mockActions(page)).toHaveLength(50);
 });
 
-test("a scan with the current rules shows the result and releases nothing", async ({ page }, testInfo) => {
+test("a bulk result lists each failed item and selects them again", async ({ page }) => {
+  await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
+  const failed = "q_seed_0000000000000001";
+  await page.route("**/admin/quarantine/bulk/postpone", async (route) => {
+    // The router does not receive the failed item, so it stays held.
+    const sent = route.request().postDataJSON() as { items: Array<{ quarantine_id: string }> };
+    const response = await route.fetch({ postData: { ...sent, items: sent.items.filter((item) => item.quarantine_id !== failed) } });
+    const body = await response.json() as { results: Array<Record<string, unknown>>; succeeded: number; failed: number };
+    const failure = { quarantine_id: failed, ok: false, status: 409, error: "quarantine_review_changed", message: "changed" };
+    await route.fulfill({ response, json: { ...body, results: [...body.results, failure], failed: body.failed + 1 } });
+  });
+  await connect(page);
+  for (const id of ["q_seed_0000000000000000", failed]) await page.getByLabel(`select ${id} for bulk review`).check();
+  await page.getByTestId("bulk-postpone").click();
+  await page.getByTestId("bulk-confirm").click();
+  const result = page.getByTestId("bulk-result");
+  await expect(result).toContainText("postpone: 1 of 2 items");
+  await expect(result.getByRole("listitem")).toHaveCount(1);
+  await expect(result.getByRole("listitem")).toContainText("This item changed since you opened it");
+  await page.getByTestId("bulk-select-again").click();
+  await expect(result).toHaveCount(0);
+  await expect(page.getByTestId("bulk-bar")).toContainText("1 selected");
+  await expect(page.getByLabel(`select ${failed} for bulk review`)).toBeChecked();
+});
+
+test("a scan with the current rules shows the result and releases nothing", async ({ page }) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-conversation`);
   await connect(page);
-  const phone = testInfo.project.name === "phone";
-  await openItem(page, phone, CONVERSATION_ID);
+  await openItem(page, CONVERSATION_ID);
   const drawer = page.getByTestId("item-detail");
   await expect(drawer.getByTestId("reevaluate")).toHaveCount(0);
   await page.getByTestId("key-input").fill(PRIVATE_PEM);
@@ -656,38 +730,40 @@ test("a scan with the current rules shows the result and releases nothing", asyn
   await expect(page.getByTestId("approve-open")).toBeEnabled();
   expect(await mockActions(page)).toEqual([{ action: "reevaluate", quarantine_id: CONVERSATION_ID }]);
 
-  await openItem(page, phone, RETAIN_ID);
+  await openItem(page, RETAIN_ID);
   await page.getByTestId("decrypt").click();
   await drawer.getByTestId("reevaluate").click();
   await expect(drawer.getByTestId("reevaluation-result")).toContainText("The current rules still hold this item.");
   await expect(drawer.getByTestId("reevaluation-findings")).toContainText("Looks like a secret or a credential");
 
   // The stored result shows again before decryption.
-  await openItem(page, phone, CONVERSATION_ID);
+  await openItem(page, CONVERSATION_ID);
   await expect(drawer.getByTestId("reevaluation-result")).toContainText("This item passes the current rules.");
-  await expect(page.getByTestId(`${phone ? "card" : "row"}-${RETAIN_ID}`)).toBeVisible();
+  await backToList(page);
+  await expect(page.getByTestId(`row-${RETAIN_ID}`)).toBeVisible();
+  await expect(page.getByTestId(`row-${CONVERSATION_ID}`).getByTestId("flag-passes")).toBeVisible();
 });
 
-test("bulk approve decrypts the selection, shows the list, and sends one request", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "phone", "bulk selection lives in the desktop table");
+test("bulk approve decrypts the selection, shows the list, and sends one request", async ({ page }) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-conversation`);
   await connect(page);
   await page.getByLabel(`select ${CONVERSATION_ID} for bulk review`).check();
   await expect(page.getByTestId("bulk-approve")).toBeDisabled();
   await expect(page.getByTestId("bulk-hint")).toContainText("import the decryption key in an item or give the review agent credential");
 
-  await openItem(page, false, CONVERSATION_ID);
+  await openItem(page, CONVERSATION_ID);
   await page.getByTestId("key-input").fill(PRIVATE_PEM);
   await page.getByTestId("import-key").click();
   await page.getByTestId("decrypt").click();
   await page.getByTestId("reevaluate").click();
   await expect(page.getByTestId("reevaluation-result")).toBeVisible();
 
+  await backToList(page);
   await page.getByTestId("bulk-approve").click();
   const list = page.getByTestId("bulk-approve-list").getByRole("listitem");
-  await expect(list).toHaveText([/^claude-code session · cloud · 10 messages · .* - passes the current rules$/]);
+  await expect(list).toHaveText([/^Session · 10 messages · .*passes the current rules$/]);
   expect((await mockActions(page)).map((a) => a["action"])).toEqual(["reevaluate"]);
-  await expect(page.getByTestId("bulk-bar")).toContainText("Approve into memory 1 item?");
+  await expect(page.getByRole("dialog", { name: "Approve into memory 1 item?" })).toBeVisible();
   await page.getByTestId("bulk-confirm").click();
   await expect(page.getByText("approve into memory: 1 of 1 items")).toBeVisible();
   expect((await mockActions(page)).at(-1)).toEqual({ action: "approve", quarantine_id: CONVERSATION_ID, bulk: true });
@@ -702,17 +778,18 @@ test("the console warns before a pending limit or an expiry causes a loss", asyn
   await page.getByTestId("refresh").click();
   const warnings = page.getByTestId("queue-warnings");
   await expect(warnings).toContainText(
-    "claude-code: 46 of 50 pending held writes. At the limit, the router rejects each new write that needs a review and does not keep it.",
+    "claude-code is near the limit: 46 of 50 pending. At 50, the router rejects new writes that need a review.",
   );
-  await expect(warnings).toContainText("2 held items expire in the next 7 days. The first expires in 3d.");
+  await expect(warnings).toContainText("2 items expire within 7 days. The router deletes an expired item without a review.");
+  await expect(page.getByTestId("tab-write").getByTestId("warn-dot")).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
-test("review token can be added when an action needs it", async ({ page }, testInfo) => {
+test("review token can be added when an action needs it", async ({ page }) => {
   await page.goto("/");
   await page.getByPlaceholder("MEMORY_ROUTER_ADMIN_READ_TOKEN").fill(READ);
   await page.getByRole("button", { name: "Connect" }).click();
-  await openItem(page, testInfo.project.name === "phone", RECALL_ID);
+  await openItem(page, RECALL_ID);
   await expect(page.getByTestId("postpone")).toBeDisabled();
   await expect(page.getByTestId("action-hint")).toContainText("review token");
   const prompt = page.getByTestId("token-prompt-review");

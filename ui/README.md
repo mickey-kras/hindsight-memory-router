@@ -3,7 +3,11 @@
 [Documentation](../docs/README.md) | [Repository](../README.md)
 
 This is the quarantine review console for hindsight-memory-router.
-It is a static export with no backend and supports only a dark theme.
+It is a static export with no backend.
+
+The console has a dark theme and a light theme. Dark is the default.
+The theme switch is in the sidebar, in the More menu on a phone, and on the sign-in screen.
+The console keeps the choice in localStorage (`mr-theme`). The choice holds no secret.
 
 - Same-origin with the router: nginx serves the static files and proxies `/admin`, `/health`, `/version` to the router. No CORS, no router changes.
 - Admin tokens live in sessionStorage only. Decryption is local (WebCrypto, RSA-OAEP-SHA-256 + AES-256-GCM, RFC 8785 canonical JSON).
@@ -77,9 +81,9 @@ Without that hash, CSP blocks an inline `<script>`.
   router does not change.
 - `theme`: hex-color overrides mapped to CSS variables (`accent` to
   `--mr-accent`, `background` to `--mr-bg`, `foreground` to `--mr-fg`).
-- `chrome`: `header: false` hides the whole header bar.
+- `chrome`: `header: false` hides the product name and the Refresh control.
   The host renders its own chrome and must connect queue actions.
-  `branding: false` hides only the product name and status dot.
+  `branding: false` hides only the product name.
 
 Unknown keys and malformed values fail closed at startup. In the default
 `auth: "token"` mode, admin tokens live in sessionStorage only.
@@ -138,8 +142,9 @@ When the session ends, the console asks for the security key again and keeps the
 Host mode does not support hardware-key mode, because the router refuses injected admin tokens in this mode.
 The proxy must forward `/auth/console/` to the router.
 
-`chrome.embed: true` removes the full-viewport shell and product header.
-It keeps Refresh, Cleanup and review actions.
+`chrome.embed: true` removes the sidebar, the phone tab bar and the product name.
+It shows one navigation row with the review lists, Cleanup and Security keys.
+It keeps Refresh and review actions.
 Token mode also keeps Disconnect.
 This setting works independently of `auth` and overrides `chrome.header: false` for the action toolbar.
 Without embed, the header and branding behavior does not change.
@@ -186,6 +191,7 @@ npm run dev                          # vite proxies /admin to the mock
 npm run test        # unit + crypto conformance against router-generated fixtures
 npm run build
 npm run test:e2e    # playwright, laptop + phone viewports, real envelopes via mock
+npm run screenshots # fixture data, laptop + phone, dark + light, into screenshots/
 ```
 
 Tests generate disposable fixtures in `tests/fixtures/` with the router's own

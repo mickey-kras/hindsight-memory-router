@@ -1,12 +1,19 @@
 import { useEffect, useState } from "react";
 import { fetchLiveness, type AdminTokens } from "../lib/api";
+import { DEFAULT_PRODUCT_NAME } from "../lib/config";
+import type { Theme } from "../lib/theme";
+import { AuthFrame } from "./Shell";
+import { Button } from "./ui";
 
 interface Props {
   readonly embed?: boolean;
+  readonly productName?: string;
+  readonly theme?: Theme;
+  readonly onTheme?: (theme: Theme) => void;
   readonly onConnect: (tokens: AdminTokens) => void;
 }
 
-export function ConnectScreen({ onConnect, embed = false }: Props) {
+export function ConnectScreen({ onConnect, embed = false, productName = DEFAULT_PRODUCT_NAME, theme = "dark", onTheme = () => undefined }: Props) {
   const [read, setRead] = useState("");
   const [review, setReview] = useState("");
   const [cleanup, setCleanup] = useState("");
@@ -25,80 +32,73 @@ export function ConnectScreen({ onConnect, embed = false }: Props) {
     onConnect({ read: read.trim(), review: review.trim(), cleanup: cleanup.trim() });
   };
 
+  const field = "rounded-lg border border-line bg-page px-3 py-2.5 text-sm outline-none focus:border-brand";
   return (
-    <div className={embed ? "flex max-w-md flex-col" : "mx-auto flex min-h-dvh max-w-md flex-col justify-center px-4 py-10"}>
-      <div className="rounded-2xl border border-zinc-800 bg-zinc-900/60 p-6 shadow-xl">
-        {!embed && <div className="mb-1 flex items-center gap-2">
-          <span className="inline-block h-2.5 w-2.5 rounded-full bg-emerald-400" />
-          <h1 className="text-lg font-semibold tracking-tight">Memory Router</h1>
-        </div>}
-        <p className="mb-5 text-sm text-zinc-400">
-          Quarantine review console. Tokens stay in this tab (sessionStorage), never in
-          localStorage or cookies.
-        </p>
-
-        <div className="mb-5 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs">
-          {reachable && <span className="text-emerald-300">router reachable</span>}
-          {probeFailed && <span className="text-amber-300">router not reachable on this origin</span>}
-          {!reachable && !probeFailed && <span className="text-zinc-500">probing router...</span>}
-        </div>
-
-        <form onSubmit={submit} className="flex flex-col gap-3">
-          <label className="flex flex-col gap-1 text-sm">
-            <span className="text-zinc-300">
-              Read token <span className="text-red-400">*</span>
-            </span>
-            <input
-              type="password"
-              required
-              autoComplete="off"
-              value={read}
-              onChange={(e) => setRead(e.target.value)}
-              className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm outline-none focus:border-sky-500"
-              placeholder="MEMORY_ROUTER_ADMIN_READ_TOKEN"
-            />
-          </label>
-          <details className="rounded-lg border border-zinc-800 px-3 py-2 text-sm" data-testid="optional-tokens">
-            <summary className="cursor-pointer text-zinc-400">
-              Review and cleanup tokens (optional, can be added later)
-            </summary>
-            <div className="mt-3 flex flex-col gap-3">
-              <label className="flex flex-col gap-1 text-sm">
-                <span className="text-zinc-300">Review token (approve, reject, postpone)</span>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  value={review}
-                  onChange={(e) => setReview(e.target.value)}
-                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm outline-none focus:border-sky-500"
-                  placeholder="MEMORY_ROUTER_ADMIN_REVIEW_TOKEN"
-                />
-              </label>
-              <label className="flex flex-col gap-1 text-sm">
-                <span className="text-zinc-300">Cleanup token</span>
-                <input
-                  type="password"
-                  autoComplete="off"
-                  value={cleanup}
-                  onChange={(e) => setCleanup(e.target.value)}
-                  className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm outline-none focus:border-sky-500"
-                  placeholder="MEMORY_ROUTER_ADMIN_CLEANUP_TOKEN"
-                />
-              </label>
-            </div>
-          </details>
-          <button
-            type="submit"
-            className="mt-2 rounded-lg bg-sky-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-sky-500 active:bg-sky-700"
-          >
-            Connect
-          </button>
-        </form>
-        <p className="mt-4 text-xs text-zinc-500">
-          The quarantine decryption key is requested later, only when you open an item. It is
-          imported as a non-extractable CryptoKey and never leaves the browser.
+    <AuthFrame embed={embed} productName={productName} theme={theme} onTheme={onTheme}>
+      <div>
+        <h2 className="text-lg font-semibold">Connect</h2>
+        <p className="mt-1 text-sm text-muted">
+          Quarantine review console. Tokens stay in this tab (sessionStorage), never in localStorage or cookies.
         </p>
       </div>
-    </div>
+
+      <p className="flex items-center gap-2 text-xs">
+        <span className={`size-2 rounded-full ${reachable ? "bg-ok" : probeFailed ? "bg-warn" : "bg-muted"}`} />
+        {reachable && <span className="text-ok-fg">Router reachable</span>}
+        {probeFailed && <span className="text-warn-fg">Router not reachable on this origin</span>}
+        {!reachable && !probeFailed && <span className="text-muted">Probing router...</span>}
+      </p>
+
+      <form onSubmit={submit} className="flex flex-col gap-3">
+        <label className="flex flex-col gap-1 text-sm">
+          <span>
+            Read token <span className="text-danger-fg">*</span>
+          </span>
+          <input
+            type="password"
+            required
+            autoComplete="off"
+            value={read}
+            onChange={(e) => setRead(e.target.value)}
+            className={field}
+            placeholder="MEMORY_ROUTER_ADMIN_READ_TOKEN"
+          />
+        </label>
+        <details className="rounded-lg border border-line px-3 py-2 text-sm" data-testid="optional-tokens">
+          <summary className="cursor-pointer text-muted">Review and cleanup tokens (optional, can be added later)</summary>
+          <div className="mt-3 flex flex-col gap-3">
+            <label className="flex flex-col gap-1 text-sm">
+              <span>Review token (approve, reject, postpone)</span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={review}
+                onChange={(e) => setReview(e.target.value)}
+                className={field}
+                placeholder="MEMORY_ROUTER_ADMIN_REVIEW_TOKEN"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-sm">
+              <span>Cleanup token</span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={cleanup}
+                onChange={(e) => setCleanup(e.target.value)}
+                className={field}
+                placeholder="MEMORY_ROUTER_ADMIN_CLEANUP_TOKEN"
+              />
+            </label>
+          </div>
+        </details>
+        <Button type="submit" tone="primary" className="mt-2 py-2.5">
+          Connect
+        </Button>
+      </form>
+      <p className="text-xs text-muted">
+        The quarantine decryption key is requested later, only when you open an item. It is imported as a
+        non-extractable CryptoKey and never leaves the browser.
+      </p>
+    </AuthFrame>
   );
 }

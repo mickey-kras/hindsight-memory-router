@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { ChevronRight, CircleCheck, MessageSquare, Search, Wrench } from "lucide-react";
 import type { DecryptedQuarantineObject, QuarantineItemSummary, QuarantineScanFinding } from "../lib/types";
 import { clockTime } from "../lib/format";
 import {
+  cardAnchor,
   contentCards,
   findingNeedles,
   groupTranscript,
@@ -15,14 +17,15 @@ import {
 } from "../lib/payloadView";
 import { extractOrderedPayload } from "./itemDetailLogic";
 import { Banner } from "./Banner";
+import { Chip, Section } from "./ui";
 
 // Long content starts collapsed. Search and "Show all" open it.
 const COLLAPSE_CHARS = 2000;
 const COLLAPSE_LINES = 30;
 
 const MARK_CLASS = {
-  finding: "rounded-sm bg-red-500/30 text-red-100",
-  search: "rounded-sm bg-amber-400/40 text-amber-50",
+  finding: "rounded-sm bg-warn/30 px-0.5 font-mono text-fg",
+  search: "rounded-sm bg-brand/30 text-fg",
 } as const;
 
 const marked = (value: string, needles: readonly Needle[]): boolean =>
@@ -48,11 +51,11 @@ function Highlighted({ value, needles }: Readonly<{ value: string; needles: read
 function FieldList({ fields }: Readonly<{ fields: readonly Field[] }>) {
   if (fields.length === 0) return null;
   return (
-    <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-xs">
+    <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
       {fields.map((entry) => (
         <div key={entry.label} className="contents">
-          <dt className="text-zinc-500">{entry.label}</dt>
-          <dd className="mono break-words text-zinc-200">{entry.value}</dd>
+          <dt className="text-muted">{entry.label}</dt>
+          <dd className="break-words">{entry.value}</dd>
         </div>
       ))}
     </dl>
@@ -60,9 +63,9 @@ function FieldList({ fields }: Readonly<{ fields: readonly Field[] }>) {
 }
 
 const BUBBLE_CLASS = {
-  user: "self-end bg-sky-500/15 text-sky-50",
-  other: "self-start bg-zinc-800/80 text-zinc-200",
-  tool: "self-start border border-zinc-800 bg-zinc-950 text-zinc-400",
+  user: "self-end border border-brand/40 bg-brand/12",
+  other: "self-start border border-line bg-raised",
+  tool: "self-start border border-line bg-page text-muted",
 } as const;
 
 function bubbleSide(role: string): keyof typeof BUBBLE_CLASS {
@@ -75,15 +78,15 @@ function Turn({ line, needles }: Readonly<{ line: TranscriptLine; needles: reado
   const side = bubbleSide(line.role);
   return (
     <li data-role={line.role} className="flex flex-col gap-0.5">
-      <div className={`flex items-center gap-2 text-[11px] ${side === "user" ? "self-end" : "self-start"}`}>
-        <span className="font-medium text-zinc-300">{line.role}</span>
+      <div className={`flex items-center gap-1.5 text-xs ${side === "user" ? "self-end" : "self-start"}`}>
+        <span className="font-medium">{line.role}</span>
         {line.timestamp && (
-          <time dateTime={line.timestamp} title={line.timestamp} className="mono text-zinc-500">
+          <time dateTime={line.timestamp} title={line.timestamp} className="text-muted">
             {clockTime(line.timestamp)}
           </time>
         )}
       </div>
-      <p className={`max-w-[92%] whitespace-pre-wrap break-words rounded-lg px-2.5 py-1.5 text-xs ${BUBBLE_CLASS[side]}`}>
+      <p className={`max-w-[92%] whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-sm ${BUBBLE_CLASS[side]}`}>
         <Highlighted value={line.text} needles={needles} />
       </p>
     </li>
@@ -103,9 +106,11 @@ function ToolRun({ lines, needles }: Readonly<{ lines: readonly TranscriptLine[]
         aria-expanded={open}
         disabled={flagged}
         onClick={() => setExpanded(!expanded)}
-        className="self-start rounded-md border border-zinc-800 px-2 py-0.5 text-[11px] text-zinc-400 hover:bg-zinc-800 disabled:hover:bg-transparent"
+        className="inline-flex items-center gap-1 self-start rounded-full border border-line px-2.5 py-0.5 text-xs text-muted hover:bg-raised disabled:hover:bg-transparent"
       >
-        {open ? "▾" : "▸"} {label}
+        <Wrench aria-hidden="true" className="size-3" />
+        {label}
+        <ChevronRight aria-hidden="true" className={`size-3 transition ${open ? "rotate-90" : ""}`} />
       </button>
       {open && (
         <ol className="flex flex-col gap-2">
@@ -144,36 +149,35 @@ function ContentCardView({ entry, findings }: Readonly<{ entry: ContentCard; fin
   const open = !long || expanded || search.length > 0;
 
   return (
-    <article data-testid="content-card" className="flex flex-col gap-2 rounded-lg border border-zinc-800 bg-zinc-900/60 p-3">
+    <article id={cardAnchor(entry.path)} data-testid="content-card" className="flex scroll-mt-4 flex-col gap-3">
       <header className="flex flex-wrap items-center gap-2">
-        <h4 className="text-xs font-medium text-zinc-200">{entry.title}</h4>
-        {entry.transcript && (
-          <span className="rounded border border-zinc-700 px-1.5 text-[10px] text-zinc-400">
-            conversation, {entry.transcript.length} messages
-          </span>
-        )}
-        <input
-          type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          aria-label={`search in ${entry.title}`}
-          placeholder="Search"
-          className="ml-auto w-36 rounded border border-zinc-700 bg-zinc-950 px-2 py-0.5 text-xs outline-none focus:border-sky-500"
-        />
-        {search.length > 0 && <span className="text-[11px] text-zinc-400" data-testid="search-count">{matches} found</span>}
+        <h4 className="text-sm font-medium">{entry.title}</h4>
+        {entry.transcript && <Chip>conversation, {entry.transcript.length} messages</Chip>}
+        <label className="ml-auto flex items-center gap-1.5 rounded-lg border border-line bg-page px-2 py-1 text-sm focus-within:border-brand">
+          <Search aria-hidden="true" className="size-3.5 text-muted" />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            aria-label={`search in ${entry.title}`}
+            placeholder="Find in content"
+            className="w-36 bg-transparent text-sm outline-none"
+          />
+        </label>
+        {search.length > 0 && <span className="text-xs text-muted" data-testid="search-count">{matches} found</span>}
       </header>
       <FieldList fields={entry.fields} />
       <div className={open ? "" : "max-h-64 overflow-hidden"}>
         {entry.transcript ? (
           <Transcript lines={entry.transcript} needles={needles} />
         ) : (
-          <p data-testid="content-text" className="whitespace-pre-wrap break-words text-xs text-zinc-200">
+          <p data-testid="content-text" className="whitespace-pre-wrap break-words text-sm">
             <Highlighted value={entry.text} needles={needles} />
           </p>
         )}
       </div>
       {long && search.length === 0 && (
-        <button type="button" onClick={() => setExpanded(!expanded)} className="self-start text-xs text-sky-300 hover:text-sky-200">
+        <button type="button" onClick={() => setExpanded(!expanded)} className="self-start text-sm font-medium text-brand-fg hover:underline">
           {expanded ? "Show less" : `Show all (${entry.text.split("\n").length} lines)`}
         </button>
       )}
@@ -195,10 +199,16 @@ export function DecryptedView({ decryptedWith = null, record, decrypted }: Props
   const findings = decrypted.scan_findings ?? [];
   const mismatchText = mismatches.map((entry) => `${entry.label}: ${entry.value}`).join("; ");
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-emerald-500/30 bg-zinc-950 p-3">
-      <div className="text-xs font-medium text-emerald-300" data-testid="decrypted-with">
-        {decryptedWith ? `Decrypted with ${decryptedWith}` : "Decrypted locally"} - digest verified against the stored envelope
-      </div>
+    <Section
+      title="Content"
+      icon={MessageSquare}
+      testId="content"
+      aside={
+        <Chip tone="ok" icon={CircleCheck} testId="decrypted-with">
+          {decryptedWith ? `Decrypted with ${decryptedWith}` : "Decrypted locally"} · digest verified
+        </Chip>
+      }
+    >
       {onlyCreatedAtDiffers(mismatches) ? (
         <Banner
           kind="info"
@@ -211,8 +221,8 @@ export function DecryptedView({ decryptedWith = null, record, decrypted }: Props
       )}
       {orderedPayload !== null && (
         <div>
-          <h3 className="mb-1 text-xs font-medium text-emerald-300">Original field order under review</h3>
-          <pre data-testid="ordered-payload" className="mono max-h-80 overflow-auto whitespace-pre-wrap break-words text-xs text-zinc-200">
+          <h4 className="mb-1 text-sm font-medium">Original field order under review</h4>
+          <pre data-testid="ordered-payload" className="mono max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-page p-3 text-xs">
             {orderedPayload}
           </pre>
         </div>
@@ -220,6 +230,9 @@ export function DecryptedView({ decryptedWith = null, record, decrypted }: Props
       {cards.map((entry) => (
         <ContentCardView key={entry.path} entry={entry} findings={findings} />
       ))}
-    </div>
+      {cards.length === 0 && orderedPayload === null && (
+        <p className="text-muted">This item has no text content. Details has the decrypted fields.</p>
+      )}
+    </Section>
   );
 }

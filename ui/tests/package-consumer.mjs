@@ -49,6 +49,7 @@ try {
     path.join("package", "dist", "index.html"),
     path.join("package", "README.md"),
     path.join("package", "LICENSE"),
+    path.join("package", "dist", "THIRD_PARTY_LICENSES.md"),
   ]) {
     assert.ok(files.includes(required), `tarball is missing ${required}`);
   }

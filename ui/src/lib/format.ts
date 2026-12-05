@@ -6,6 +6,9 @@ import type {
   ReviewReason,
 } from "./types";
 
+// Colour tone of a chip or a status (see components/ui.tsx).
+export type Tone = "neutral" | "brand" | "ok" | "danger" | "warn";
+
 export function formatBytes(value: number | undefined): string {
   if (value === undefined) return "-";
   if (value < 1024) return `${value} B`;
@@ -50,31 +53,32 @@ export function formatCountdown(milliseconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-export const REASON_STYLE: Record<ReviewReason, string> = {
-  unknown_writer: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  suspicious_content: "bg-red-500/15 text-red-300 border-red-500/30",
-  scan_incomplete: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  suspicious_query: "bg-red-500/15 text-red-300 border-red-500/30",
-  recalled_suspicious_memory: "bg-red-500/15 text-red-300 border-red-500/30",
-  recalled_suspicious_supplemental: "bg-red-500/15 text-red-300 border-red-500/30",
-  recalled_suspicious_aggregate: "bg-red-500/15 text-red-300 border-red-500/30",
-  denied_endpoint: "bg-violet-500/15 text-violet-300 border-violet-500/30",
-  auth_failed: "bg-zinc-500/15 text-zinc-300 border-zinc-500/30",
-  suspicious_request: "bg-red-500/15 text-red-300 border-red-500/30",
-  unknown_api_writer: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  suspicious_provider_response: "bg-red-500/15 text-red-300 border-red-500/30",
-  openclaw_suspicious_request: "bg-red-500/15 text-red-300 border-red-500/30",
-  openclaw_unknown_writer: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  openclaw_suspicious_provider_response: "bg-red-500/15 text-red-300 border-red-500/30",
+// Colour tone of each reason and status chip (see components/ui.tsx).
+export const REASON_TONE: Record<ReviewReason, Tone> = {
+  unknown_writer: "warn",
+  suspicious_content: "danger",
+  scan_incomplete: "warn",
+  suspicious_query: "danger",
+  recalled_suspicious_memory: "danger",
+  recalled_suspicious_supplemental: "danger",
+  recalled_suspicious_aggregate: "danger",
+  denied_endpoint: "brand",
+  auth_failed: "neutral",
+  suspicious_request: "danger",
+  unknown_api_writer: "warn",
+  suspicious_provider_response: "danger",
+  openclaw_suspicious_request: "danger",
+  openclaw_unknown_writer: "warn",
+  openclaw_suspicious_provider_response: "danger",
 };
 
-export const STATUS_STYLE: Record<QuarantineStatus, string> = {
-  pending: "bg-sky-500/15 text-sky-300 border-sky-500/30",
-  postponed: "bg-zinc-500/15 text-zinc-400 border-zinc-500/30",
-  review_side_effect_completed: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  review_side_effect_started: "bg-amber-500/15 text-amber-300 border-amber-500/30",
-  reviewed_allowed: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
-  reviewed_blocked: "bg-red-500/15 text-red-300 border-red-500/30",
+export const STATUS_TONE: Record<QuarantineStatus, Tone> = {
+  pending: "brand",
+  postponed: "neutral",
+  review_side_effect_completed: "warn",
+  review_side_effect_started: "warn",
+  reviewed_allowed: "ok",
+  reviewed_blocked: "danger",
 };
 
 export const KIND_LABEL: Record<QuarantineKind, string> = {
@@ -98,10 +102,10 @@ export const REASON_LABEL: Record<ReviewReason, string> = {
   suspicious_request: "suspicious request",
   unknown_api_writer: "unknown API writer",
   suspicious_provider_response: "suspicious provider response",
-  // Each label is unique: the cleanup filter lists every reason.
-  openclaw_suspicious_request: "suspicious request (earlier code)",
-  openclaw_unknown_writer: "unknown API writer (earlier code)",
-  openclaw_suspicious_provider_response: "suspicious provider response (earlier code)",
+  // Earlier codes have the name of their current code; only Details shows the code.
+  openclaw_suspicious_request: "suspicious request",
+  openclaw_unknown_writer: "unknown API writer",
+  openclaw_suspicious_provider_response: "suspicious provider response",
 };
 
 export const STATUS_LABEL: Record<QuarantineStatus, string> = {
@@ -118,6 +122,13 @@ export const BUCKETS: readonly CapacityBucket[] = ["write", "read", "security"];
 export const BUCKET_LABEL: Record<CapacityBucket, string> = {
   write: "Blocked writes",
   read: "Blocked reads",
+  security: "Security events",
+};
+
+// Short names for the navigation.
+export const BUCKET_NAV: Record<CapacityBucket, string> = {
+  write: "Writes",
+  read: "Reads",
   security: "Security events",
 };
 
@@ -147,5 +158,10 @@ export function shortId(id: string): string {
 // without a writer (recalled memory) simply have none.
 export function writerLabel(item: Pick<QuarantineItemSummary, "kind" | "writer_id">): string {
   if (item.writer_id) return item.writer_id;
-  return item.kind === "security_event" ? "none (unauthenticated)" : "none";
+  return item.kind === "security_event" ? "Not signed in" : "No writer";
+}
+
+// "suspicious content" -> "Suspicious content", for chips and headings.
+export function sentence(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }

@@ -1,23 +1,88 @@
 @import "tailwindcss";
 
+/* Dark is the default theme; [data-theme="light"] on <html> selects the light one.
+   A host can override --mr-bg, --mr-fg and --mr-accent (see lib/config.ts). */
 :root {
   color-scheme: dark;
-  /* Host-overridable theme hooks (see lib/config.ts). Defaults match zinc/emerald. */
-  --mr-bg: #09090b;
-  --mr-fg: #f4f4f5;
-  --mr-accent: #34d399;
+  --mr-bg: #080c17;
+  --mr-card: #0e1526;
+  --mr-raised: #121b30;
+  --mr-line: #1e2a42;
+  --mr-fg: #dce8ff;
+  --mr-muted: #8d9ab3;
+  --mr-tag: #16213a;
+  --mr-tag-line: #24324f;
+  --mr-accent: #0074d9;
+  --mr-accent2: #009296;
+  --mr-ok: #00875a;
+  --mr-danger: #d4183d;
+  --mr-warn: #f59e0b;
+  /* Text tones with 4.5:1 or more on the card colour. */
+  --mr-accent-fg: #6cb8ff;
+  --mr-ok-fg: #3ccf95;
+  --mr-danger-fg: #ff8396;
+  --mr-warn-fg: #fbbf24;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --mr-bg: #f3f5f9;
+  --mr-card: #ffffff;
+  --mr-raised: #f7f9fc;
+  --mr-line: #e3e8ef;
+  --mr-fg: #0f1a2b;
+  --mr-muted: #5d6677;
+  --mr-tag: #e7edf5;
+  --mr-tag-line: #d3dfec;
+  --mr-accent-fg: #005fb3;
+  --mr-ok-fg: #006b47;
+  --mr-danger-fg: #b3122f;
+  --mr-warn-fg: #92400e;
+}
+
+@theme inline {
+  --color-page: var(--mr-bg);
+  --color-card: var(--mr-card);
+  --color-raised: var(--mr-raised);
+  --color-line: var(--mr-line);
+  --color-fg: var(--mr-fg);
+  --color-muted: var(--mr-muted);
+  --color-tag: var(--mr-tag);
+  --color-tag-line: var(--mr-tag-line);
+  --color-brand: var(--mr-accent);
+  --color-brand2: var(--mr-accent2);
+  --color-ok: var(--mr-ok);
+  --color-danger: var(--mr-danger);
+  --color-warn: var(--mr-warn);
+  --color-brand-fg: var(--mr-accent-fg);
+  --color-ok-fg: var(--mr-ok-fg);
+  --color-danger-fg: var(--mr-danger-fg);
+  --color-warn-fg: var(--mr-warn-fg);
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --radius-lg: 0.5rem;
+}
+
+@utility bg-brand-gradient {
+  background-image: linear-gradient(135deg, var(--mr-accent), var(--mr-accent2));
 }
 
 body {
-  @apply antialiased;
-  background-color: var(--mr-bg);
-  color: var(--mr-fg);
-  font-family:
-    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  @apply bg-page font-sans text-fg antialiased;
 }
 
 code,
 pre,
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  @apply font-mono;
+}
+
+:focus-visible {
+  outline: 2px solid var(--mr-accent);
+  outline-offset: 2px;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--mr-accent);
 }

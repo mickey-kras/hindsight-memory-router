@@ -33,7 +33,7 @@ const { decryptWithReviewAgentKeyId: decryptWithReviewAgent } = await import("..
 const crypto = await import("../../src/lib/quarantineCrypto");
 const prfDecrypt = await import("../../src/lib/prfDecrypt");
 const { HardwareKeyError } = await import("../../src/lib/hardwareKey");
-const { ItemDetail } = await import("../../src/components/ItemDetail");
+const { ActionBar, ConfirmBar, ItemDetail } = await import("../../src/components/ItemDetail");
 
 const KEY = {} as CryptoKey;
 const KEY_ID = "a".repeat(64);
@@ -475,5 +475,43 @@ describe("ItemDetail scan with the current rules", () => {
     expect(onUnauthorized).toHaveBeenCalledOnce();
     expect(screen.getByTestId<HTMLButtonElement>("reevaluate").disabled).toBe(false);
     expect(screen.queryByTestId("reevaluation-result")).toBeNull();
+  });
+});
+
+describe("confirmation dialog", () => {
+  const noop = () => {};
+  const buttons = {
+    canReview: true, canApprove: false, canReject: false, canReconcile: false, canFinalize: false,
+    kind: "retain_request" as const, supportsApproval: true, hasDecrypted: true, authorized: true, busy: false,
+    onOpenAction: noop, onRunAction: noop,
+  };
+
+  it("opens a modal dialog over the buttons and closes on Escape", () => {
+    const onCancel = vi.fn();
+    render(createElement(ActionBar, { ...buttons, visible: true, pendingAction: "reject", onCancel }));
+    const dialog = screen.getByRole("dialog", { name: "Confirm" });
+    expect(dialog.dataset["testid"]).toBe("confirm-bar");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(dialog.textContent).toContain("Reject this write?");
+    // A portal keeps the dialog above the sticky and fixed bars of the page.
+    expect(dialog.closest("[data-testid=actions]")).toBeNull();
+    expect(document.activeElement?.textContent).toBe("Cancel");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
+  it("makes the page behind it inert until it closes", () => {
+    const { container, rerender } = render(createElement(ActionBar, { ...buttons, visible: true, pendingAction: "reject", onCancel: noop }));
+    // The page (the render container) cannot take focus or clicks; the dialog can.
+    expect(container.hasAttribute("inert")).toBe(true);
+    expect(screen.getByRole("dialog").closest("[inert]")).toBeNull();
+    rerender(createElement(ActionBar, { ...buttons, visible: true, pendingAction: null, onCancel: noop }));
+    expect(container.hasAttribute("inert")).toBe(false);
+  });
+
+  it("disables confirmation while busy", () => {
+    render(createElement(ConfirmBar, { pendingAction: "approve", kind: "retain_request", busy: true, onConfirm: noop, onCancel: noop }));
+    expect(screen.getByTestId("confirm-action").textContent).toBe("working...");
+    expect(screen.getByTestId<HTMLButtonElement>("confirm-action").disabled).toBe(true);
   });
 });
