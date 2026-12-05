@@ -138,7 +138,7 @@ describe("conversation view", () => {
 
   it("collapses runs of tool calls and opens them on request", () => {
     view(conversation());
-    expect(runs().map((run) => run.querySelector("button")?.textContent)).toEqual(["▸ 3 tool calls", "▸ 1 tool call"]);
+    expect(runs().map((run) => run.querySelector("button")?.textContent)).toEqual(["3 tool calls", "1 tool call"]);
     expect(screen.getByTestId("transcript").textContent).not.toContain("Grep");
     const toggle = within(runs()[0] as HTMLElement).getByRole("button");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");

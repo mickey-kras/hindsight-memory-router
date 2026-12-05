@@ -9,9 +9,9 @@ import {
   findingCode,
   findingText,
   reasonText,
-  warningTexts,
+  warningLines,
 } from "../../src/lib/reviewText";
-import { REASONS } from "../../src/lib/types";
+import { REASONS, type QuarantineWarnings } from "../../src/lib/types";
 
 describe("error text", () => {
   it("replaces a known review code with a plain message and keeps the code", () => {
@@ -83,7 +83,7 @@ describe("bulkFailureText", () => {
   });
 });
 
-describe("warningTexts", () => {
+describe("warningLines", () => {
   const quiet = {
     pending_cap_warning_percent: 80,
     principals_near_cap: [],
@@ -92,31 +92,39 @@ describe("warningTexts", () => {
     expiring_by_bucket: { write: 0, read: 0, security: 0 },
   };
 
-  it("has no text when the router reports no condition", () => {
-    expect(warningTexts(quiet)).toEqual([]);
+  it("has no line when the router reports no condition", () => {
+    expect(warningLines(quiet, "write")).toEqual([]);
   });
 
-  it("says what happens at the pending limit and at expiry", () => {
-    const effect = "the router rejects each new write that needs a review and does not keep it";
-    const texts = warningTexts({
+  it("says what happens at the pending limit and at expiry, for one list only", () => {
+    const warnings: QuarantineWarnings = {
       ...quiet,
       principals_near_cap: [
         { bucket: "write", principal_id: "claude-code", pending_items: 46, limit: 50, at_cap: false },
         { bucket: "write", unknown_writer: true, pending_items: 10, limit: 10, at_cap: true },
         { bucket: "read", principal_id: "reader", pending_items: 9, limit: 10, at_cap: false },
       ],
-      expiring_items: 2,
-      next_expiry_at: new Date(Date.now() + 3 * 86_400_000 + 60_000).toISOString(),
-    });
-    expect(texts).toEqual([
-      `claude-code: 46 of 50 pending held writes. At the limit, ${effect}.`,
-      `Unknown writers reached the limit of 10 pending held writes. Now ${effect}. Review items to make room.`,
-      "reader: 9 of 10 pending held reads. At the limit, the router rejects each new read that needs a review and does not keep it.",
-      "2 held items expire in the next 7 days. The first expires in 3d. The router deletes an expired item without a review.",
+      expiring_items: 3,
+      expiring_by_bucket: { write: 2, read: 1, security: 0 },
+    };
+    expect(warningLines(warnings, "write")).toEqual([
+      {
+        kind: "limit",
+        lead: "claude-code is near the limit: 46 of 50 pending.",
+        text: "At 50, the router rejects new writes that need a review.",
+      },
+      {
+        kind: "limit",
+        lead: "Unknown writers reached the limit: 10 of 10 pending.",
+        text: "The router now rejects new writes that need a review. Review items to make room.",
+      },
+      { kind: "expiry", lead: "2 items expire within 7 days.", text: "The router deletes an expired item without a review." },
     ]);
-    expect(warningTexts({ ...quiet, expiring_items: 1 })).toEqual([
-      "1 held item expires in the next 7 days. The router deletes an expired item without a review.",
+    expect(warningLines(warnings, "read").map((line) => line.lead)).toEqual([
+      "reader is near the limit: 9 of 10 pending.",
+      "1 item expires within 7 days.",
     ]);
+    expect(warningLines(warnings, "security")).toEqual([]);
   });
 });
 
@@ -131,7 +139,9 @@ describe("reason and action text", () => {
   it("shows a product-neutral label for a reason code used as an action", () => {
     expect(actionLabel("suspicious_provider_response")).toBe("suspicious provider response");
     for (const reason of REASONS) expect(actionLabel(reason)).not.toMatch(/openclaw/i);
-    expect(new Set(REASONS.map((reason) => actionLabel(reason))).size).toBe(REASONS.length);
+    // An earlier code has the label of its current code.
+    expect(actionLabel("openclaw_suspicious_request")).toBe(actionLabel("suspicious_request"));
+    expect(new Set(REASONS.map((reason) => actionLabel(reason))).size).toBe(REASONS.length - 3);
     expect(actionLabel("retain")).toBe("retain");
   });
 });

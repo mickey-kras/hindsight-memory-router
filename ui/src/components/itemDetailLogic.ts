@@ -191,14 +191,6 @@ export function confirmLabel(busy: boolean, pendingAction: OpenAction): string {
   return "Confirm reconcile";
 }
 
-export function confirmButtonClass(pendingAction: OpenAction): string {
-  if (pendingAction === "approve" || pendingAction === "confirmed_applied") {
-    return "bg-emerald-600 hover:bg-emerald-500";
-  }
-  if (pendingAction === "reject") return "bg-red-600 hover:bg-red-500";
-  return "bg-zinc-600 hover:bg-zinc-500";
-}
-
 export function needsReviewAgent(detail: QuarantineItemResponse, useAgent: boolean): boolean {
   return detail.encrypted.encryption.provider !== undefined || useAgent;
 }

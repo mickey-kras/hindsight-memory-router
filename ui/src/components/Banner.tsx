@@ -1,3 +1,5 @@
+import { CircleCheck, Info, TriangleAlert, X } from "lucide-react";
+
 interface Props {
   readonly kind: "error" | "ok" | "info" | "warn";
   readonly text: string;
@@ -7,24 +9,30 @@ interface Props {
 }
 
 const STYLE = {
-  error: "border-red-500/40 bg-red-500/10 text-red-200",
-  ok: "border-emerald-500/40 bg-emerald-500/10 text-emerald-200",
-  info: "border-sky-500/40 bg-sky-500/10 text-sky-200",
-  warn: "border-amber-500/40 bg-amber-500/10 text-amber-200",
+  error: "border-danger/40 bg-danger/10",
+  ok: "border-ok/40 bg-ok/10",
+  info: "border-brand/40 bg-brand/10",
+  warn: "border-warn/40 bg-warn/10",
 } as const;
 
+const ICON = { error: TriangleAlert, ok: CircleCheck, info: Info, warn: TriangleAlert } as const;
+const ICON_TONE = { error: "text-danger-fg", ok: "text-ok-fg", info: "text-brand-fg", warn: "text-warn-fg" } as const;
+
 export function Banner({ kind, text, title, onDismiss }: Props) {
-  const className = `flex items-start justify-between gap-3 rounded-lg border px-3 py-2 text-sm ${STYLE[kind]}`;
+  const className = `flex items-start gap-2 rounded-lg border px-3 py-2 text-sm text-fg ${STYLE[kind]}`;
+  const Icon = ICON[kind];
   const content = (
     <>
-      <span className="break-words" title={title}>{text}</span>
+      <Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${ICON_TONE[kind]}`} />
+      <span className="min-w-0 flex-1 break-words" title={title}>{text}</span>
       {onDismiss && (
         <button
+          type="button"
           onClick={onDismiss}
           aria-label="dismiss"
-          className="shrink-0 rounded px-1.5 text-current opacity-70 hover:opacity-100"
+          className="shrink-0 rounded p-0.5 text-muted hover:text-fg"
         >
-          x
+          <X aria-hidden="true" className="size-4" />
         </button>
       )}
     </>

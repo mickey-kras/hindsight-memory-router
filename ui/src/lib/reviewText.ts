@@ -1,8 +1,8 @@
 import { HardwareKeyError } from "./hardwareKey";
 import { ApiError } from "./http";
-import { REASON_LABEL, shortId, timeAgo } from "./format";
+import { REASON_LABEL, shortId } from "./format";
 import { REASONS } from "./types";
-import type { QuarantineScanFinding, QuarantineWarnings, ReviewReason } from "./types";
+import type { CapacityBucket, QuarantineScanFinding, QuarantineWarnings, ReviewReason } from "./types";
 
 // Plain-language text for codes the router returns. The code itself stays
 // available as a tooltip; nothing here changes what the router stores.
@@ -69,24 +69,42 @@ export function bulkFailureText(failures: readonly BulkFailure[]): string {
   return `${failures.length} ${failures.length === 1 ? "item" : "items"} not changed. ${reasons.join(" ")}`;
 }
 
-// One sentence group per condition that the router reports before it rejects or expires items.
-export function warningTexts(warnings: QuarantineWarnings): string[] {
-  const texts = warnings.principals_near_cap.map((entry) => {
-    const who = entry.unknown_writer ? "Unknown writers" : (entry.principal_id ?? "A principal");
-    const what = entry.bucket === "write" ? "write" : "read";
-    const effect = `the router rejects each new ${what} that needs a review and does not keep it`;
-    return entry.at_cap
-      ? `${who} reached the limit of ${entry.limit} pending held ${what}s. Now ${effect}. Review items to make room.`
-      : `${who}: ${entry.pending_items} of ${entry.limit} pending held ${what}s. At the limit, ${effect}.`;
-  });
-  if (warnings.expiring_items > 0) {
-    const count = `${warnings.expiring_items} held ${warnings.expiring_items === 1 ? "item expires" : "items expire"}`;
-    const first = warnings.next_expiry_at ? ` The first expires ${timeAgo(warnings.next_expiry_at)}.` : "";
-    texts.push(
-      `${count} in the next ${warnings.expiry_warning_days} days.${first} The router deletes an expired item without a review.`,
-    );
+export interface WarningLine {
+  // The condition, in a few words.
+  readonly lead: string;
+  // What happens next.
+  readonly text: string;
+  readonly kind: "limit" | "expiry";
+}
+
+// The conditions in one review list that need attention before the router rejects or expires items.
+export function warningLines(warnings: QuarantineWarnings, bucket: CapacityBucket): WarningLine[] {
+  const lines: WarningLine[] = warnings.principals_near_cap
+    .filter((entry) => entry.bucket === bucket)
+    .map((entry) => {
+      const who = entry.unknown_writer ? "Unknown writers" : (entry.principal_id ?? "A principal");
+      const what = entry.bucket === "write" ? "writes" : "reads";
+      return entry.at_cap
+        ? {
+            kind: "limit",
+            lead: `${who} reached the limit: ${entry.pending_items} of ${entry.limit} pending.`,
+            text: `The router now rejects new ${what} that need a review. Review items to make room.`,
+          }
+        : {
+            kind: "limit",
+            lead: `${who} is near the limit: ${entry.pending_items} of ${entry.limit} pending.`,
+            text: `At ${entry.limit}, the router rejects new ${what} that need a review.`,
+          };
+    });
+  const expiring = warnings.expiring_by_bucket[bucket];
+  if (expiring > 0) {
+    lines.push({
+      kind: "expiry",
+      lead: `${expiring} ${expiring === 1 ? "item expires" : "items expire"} within ${warnings.expiry_warning_days} days.`,
+      text: "The router deletes an expired item without a review.",
+    });
   }
-  return texts;
+  return lines;
 }
 
 // Why the router held an item, from its reason code alone (known before decryption).

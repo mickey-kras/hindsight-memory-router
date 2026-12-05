@@ -6,6 +6,8 @@ import { defineConfig } from "vite";
 // router admin API, so no CORS and no router changes are required.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  // The bundle carries third-party code (React, lucide-react): ship their license texts with it.
+  build: { license: { fileName: "THIRD_PARTY_LICENSES.md" } },
   server: {
     proxy: {
       "/admin": "http://127.0.0.1:8899",
