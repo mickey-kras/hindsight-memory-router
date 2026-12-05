@@ -48,6 +48,8 @@ from .security_base64 import MAX_SPLIT_BASE64_WORK_BYTES as MAX_SPLIT_BASE64_WOR
 from .security_models import SafetyFinding as SafetyFinding
 from .security_models import SafetyResult as SafetyResult
 from .security_models import (
+    _DirectScan,
+    _DirectScanMemo,
     _DirectScanOptions,
     _EncodedState,
     _QueryWindowContext,
@@ -245,9 +247,13 @@ def _scan_batched_fields(  # NOSONAR
     deadline_seconds: float | None = None,
     time_limit_match: str | None = None,
     carry_window_bytes: int = 0,
+    memoize_direct_scans: bool = True,
 ) -> SafetyResult:
     combined = SafetyResult()
     fields = iter(source)
+    # One memo per scan: equal values reuse their direct findings across batches
+    # and carry. The split, rolling, and Base64 windows still see every occurrence.
+    direct_memo: _DirectScanMemo | None = {} if memoize_direct_scans else None
     carry: list[tuple[str, str, bool]] = []
     split_fields: list[tuple[str, str, bool]] = []
     scanned_fields = 0
@@ -297,6 +303,7 @@ def _scan_batched_fields(  # NOSONAR
             time_limit_match=time_limit_match,
             canonical_prefix_fields=len(carry),
             canonical_output=canonicalized,
+            direct_memo=direct_memo,
         )
         split_fields.extend(canonicalized[len(carry) :])
         combined.extend(batch_result)
@@ -571,6 +578,7 @@ def _scan_fields(
     canonical_prefix_fields: int = 0,
     canonical_output: list[tuple[str, str, bool]] | None = None,
     reviewed_fields: frozenset[str] = frozenset(),
+    direct_memo: _DirectScanMemo | None = None,
 ) -> SafetyResult:
     (
         result,
@@ -588,6 +596,7 @@ def _scan_fields(
             canonical_prefix_fields=canonical_prefix_fields,
             canonical_output=canonical_output,
             reviewed_fields=reviewed_fields,
+            direct_memo=direct_memo,
         ),
     )
     context = _WindowScanContext(
@@ -692,34 +701,64 @@ def _scan_direct_fields(  # NOSONAR
             if signature in scanned_values:
                 continue
             scanned_values.add(signature)
-            for finding in security_rules._rule_scan(
+            strip_inword_digits = "keycap" in transformations
+            memo_key = (
                 canonical,
-                deadline=options.deadline,
-                strip_inword_digits="keycap" in transformations,
-            ):
+                strip_inword_digits,
+                security_rules._detector_key_sensitive(key),
+            )
+            memo = options.direct_memo
+            cached = None if memo is None else memo.get(memo_key)
+            rule_findings = (
+                security_rules._rule_scan(
+                    canonical,
+                    deadline=options.deadline,
+                    strip_inword_digits=strip_inword_digits,
+                )
+                if cached is None
+                else cached.rule_findings
+            )
+            for finding in rule_findings:
                 result.add(finding)
                 direct_rule_matches.add(finding.matched)
-            for finding in security_rules._amg_scan(
-                key,
-                canonical,
-                operation=options.operation,
-                deadline=options.deadline,
-            ):
+            detector_findings = (
+                security_rules._amg_scan(
+                    key,
+                    canonical,
+                    operation=options.operation,
+                    deadline=options.deadline,
+                )
+                if cached is None
+                else cached.detector_findings
+            )
+            for finding in detector_findings:
                 result.add(finding)
                 direct_detector_matches.add(finding.detector or finding.matched)
-            state = (
-                _EncodedState()
-                if options.isolated_encoded_fields or isolated
-                else direct_encoded_state
-            )
-            security_base64._scan_encoded(
-                result,
-                key,
-                canonical,
-                options.operation,
-                state,
-                deadline=options.deadline,
-            )
+            if cached is None:
+                state = (
+                    _EncodedState()
+                    if options.isolated_encoded_fields or isolated
+                    else direct_encoded_state
+                )
+                encoded = SafetyResult()
+                try:
+                    security_base64._scan_encoded(
+                        encoded,
+                        key,
+                        canonical,
+                        options.operation,
+                        state,
+                        deadline=options.deadline,
+                    )
+                finally:
+                    result.extend(encoded)
+                # A deadline can cut a scan short, so only a complete scan is reused.
+                if memo is not None and (
+                    options.deadline is None or time.monotonic() < options.deadline
+                ):
+                    memo[memo_key] = _DirectScan(rule_findings, detector_findings, encoded)
+            else:
+                result.extend(cached.encoded)
             if not is_key:
                 # Only this value produced these findings, so its field key is their origin.
                 # Scan limits count work across fields and keep no origin.

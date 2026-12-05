@@ -86,6 +86,19 @@ class _WindowScanContext:
 
 
 @dataclass(frozen=True, slots=True)
+class _DirectScan:
+    """Findings of the direct scan of one canonical value, without its origin."""
+
+    rule_findings: list[SafetyFinding]
+    detector_findings: list[SafetyFinding]
+    encoded: SafetyResult
+
+
+# Canonical value, keycap transformation, detector key sensitivity.
+_DirectScanMemo = dict[tuple[str, bool, bool], _DirectScan]
+
+
+@dataclass(frozen=True, slots=True)
 class _DirectScanOptions:
     operation: str
     isolated_encoded_fields: bool
@@ -94,3 +107,5 @@ class _DirectScanOptions:
     canonical_prefix_fields: int
     canonical_output: list[tuple[str, str, bool]] | None
     reviewed_fields: frozenset[str]
+    # Only for isolated encoded state: a shared state makes the result order-dependent.
+    direct_memo: _DirectScanMemo | None = None
