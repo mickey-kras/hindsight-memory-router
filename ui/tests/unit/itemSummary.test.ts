@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clockTime, formatCountdown, formatTime } from "../../src/lib/format";
-import { statusParts, summarize, summaryLine } from "../../src/lib/itemSummary";
+import { expiresInDays, itemTitle, metaLine, repeatText, rowText } from "../../src/lib/itemSummary";
 import type { DecryptedQuarantineObject, QuarantineItemSummary } from "../../src/lib/types";
 
 const DAY = 86_400_000;
@@ -40,66 +40,55 @@ const turns = (count: number, stamped = true): string =>
     }),
   ).join("\n");
 
-describe("summarize", () => {
-  it("describes a held item from the stored record", () => {
-    const summary = summarize(record());
-    expect(summary.subject).toBe("claude-code write");
-    expect(summary.details).toEqual(["cloud", `held ${formatTime("2026-12-03T05:54:20Z")}`]);
-    expect(summaryLine(summary)).toBe(`claude-code write · cloud · held ${formatTime("2026-12-03T05:54:20Z")}`);
-    // A grouped list already shows the kind and the writer in the group header.
-    expect(summaryLine(summary, false)).toBe(`cloud · held ${formatTime("2026-12-03T05:54:20Z")}`);
+describe("itemTitle", () => {
+  it("names a held item from the stored record", () => {
+    expect(itemTitle(record())).toBe("Held write from claude-code");
+    expect(itemTitle(record({ writer_id: undefined }))).toBe("Held write");
+    expect(itemTitle(record({ kind: "recall_request", writer_id: "openclaw" }))).toBe("Blocked read from openclaw");
+    expect(itemTitle(record({ kind: "security_event", audit_summary: "Denied: POST /unmatched" }))).toBe("Denied: POST /unmatched");
   });
 
-  it("adds the message count and the time span of a decrypted conversation", () => {
-    const line = summaryLine(summarize(record(), decrypted(turns(8))));
-    expect(line).toBe(
-      `claude-code session · cloud · 8 messages · ${clockTime("2026-12-03T05:50:00Z")}–${clockTime("2026-12-03T05:54:00Z")}`,
+  it("adds the message count, the day and the time span of a decrypted conversation", () => {
+    const day = new Date("2026-12-03T05:50:00Z").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    expect(itemTitle(record(), decrypted(turns(8)))).toBe(
+      `Session · 8 messages · ${day}, ${clockTime("2026-12-03T05:50:00Z")}–${clockTime("2026-12-03T05:54:00Z")}`,
     );
   });
 
-  it("keeps the held time when a conversation has no timestamps or the content is plain text", () => {
-    expect(summaryLine(summarize(record(), decrypted(turns(1, false))))).toBe(
-      `claude-code session · cloud · 1 message · held ${formatTime("2026-12-03T05:54:20Z")}`,
-    );
-    expect(summaryLine(summarize(record(), decrypted("plain text")))).toBe(
-      `claude-code write · cloud · held ${formatTime("2026-12-03T05:54:20Z")}`,
-    );
-  });
-
-  it.each([
-    ["recall_request", "openclaw", "openclaw read"],
-    ["recalled_memory", undefined, "Recalled memory"],
-    ["blocked_content", undefined, "Blocked content"],
-    ["security_event", undefined, "Security event"],
-  ] as const)("names a %s", (kind, writer_id, subject) => {
-    expect(summarize(record({ kind, writer_id })).subject).toBe(subject);
-  });
-
-  it("uses the audit summary and the source bank when present", () => {
-    const summary = summarize(
-      record({ kind: "security_event", writer_id: undefined, bank_id: undefined, source_bank: "b1", audit_summary: "Denied: POST /unmatched" }),
-    );
-    expect(summary.details.slice(0, 2)).toEqual(["Denied: POST /unmatched", "b1"]);
-    expect(summarize(record({ bank_id: undefined })).details).toHaveLength(1);
+  it("keeps the count when a conversation has no timestamps, and the record title for plain text", () => {
+    expect(itemTitle(record(), decrypted(turns(1, false)))).toBe("Session · 1 message");
+    expect(itemTitle(record(), decrypted("plain text"))).toBe("Held write from claude-code");
   });
 });
 
-describe("statusParts", () => {
-  it("joins kind, reason, status, and expiry into one line", () => {
-    const parts = statusParts(record({ expires_at: new Date(Date.now() + 29 * DAY + 60_000).toISOString() }));
-    expect(parts.map((part) => part.text).join(" · ")).toBe("Held write · suspicious content · pending · expires in 29d");
-    expect(parts.map((part) => part.code).slice(0, 3)).toEqual(["retain_request", "suspicious_content", "pending"]);
-    expect(parts.map((part) => part.tone)).toEqual([undefined, "reason", "status", undefined]);
+describe("row and meta lines", () => {
+  it("shows the decrypted title, else the audit summary, else the kind", () => {
+    expect(rowText(record(), "Session · 2 messages")).toBe("Session · 2 messages");
+    expect(rowText(record({ audit_summary: "Denied: GET /x" }), undefined)).toBe("Denied: GET /x");
+    expect(rowText(record(), undefined)).toBe("Encrypted · retain");
   });
 
-  it("states a passed expiry and leaves out a missing one", () => {
-    const past = statusParts(record({ kind: "recalled_memory", status: "postponed", expires_at: new Date(Date.now() - 2 * DAY - 60_000).toISOString() }));
-    expect(past.map((part) => part.text)).toEqual(["Held recalled memory", "suspicious content", "postponed", "expired 2d ago"]);
-    expect(statusParts(record({ kind: "security_event", reason: "auth_failed" })).map((part) => part.text)).toEqual([
-      "Security event",
-      "authentication failed",
-      "pending",
-    ]);
+  it("joins writer, bank, held time and size", () => {
+    expect(metaLine(record({ encrypted_bytes: 2048 }))).toBe(`claude-code · bank cloud · held ${formatTime("2026-12-03T05:54:20Z")} · 2.0 KiB`);
+    expect(metaLine(record({ kind: "security_event", writer_id: undefined, bank_id: undefined, source_bank: "b1" }))).toBe(
+      `Not signed in · source bank b1 · held ${formatTime("2026-12-03T05:54:20Z")}`,
+    );
+  });
+
+  it("counts repeats as held again, or as seen for a security event", () => {
+    expect(repeatText(record())).toBeNull();
+    expect(repeatText(record({ requarantine_count: 2 }))).toBe("Held again ×2");
+    expect(repeatText(record({ kind: "security_event", requarantine_count: 2 }))).toBe("Seen ×3");
+  });
+});
+
+describe("expiresInDays", () => {
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  it("gives the days left inside the warning window only", () => {
+    expect(expiresInDays(record(), 7, now)).toBeNull();
+    expect(expiresInDays(record({ expires_at: new Date(now + 3 * DAY - 60_000).toISOString() }), 7, now)).toBe(3);
+    expect(expiresInDays(record({ expires_at: new Date(now + 8 * DAY).toISOString() }), 7, now)).toBeNull();
+    expect(expiresInDays(record({ expires_at: new Date(now - DAY).toISOString() }), 7, now)).toBe(0);
   });
 });
 

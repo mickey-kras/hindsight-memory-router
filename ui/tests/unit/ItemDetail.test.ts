@@ -9,6 +9,7 @@ import {
   ItemDetail,
 } from "../../src/components/ItemDetail";
 import { DecryptedView } from "../../src/components/DecryptedView";
+import { kindExplanation } from "../../src/components/itemDetailLogic";
 import type {
   DecryptedQuarantineObject,
   QuarantineItemResponse,
@@ -57,7 +58,9 @@ describe("completed checkpoint controls", () => {
     const html = render("blocked_content", { status: "pending" });
     expect(html).toContain("Report false positive");
     expect(html).toContain("Confirm block");
-    expect(html).toContain("this exact content on later calls");
+    // The explanation opens from the help button of "Why it was held".
+    expect(html).toContain('aria-label="what this item is"');
+    expect(kindExplanation("blocked_content")).toContain("this exact content on later calls");
     expect(html).toMatch(/disabled=""[^>]*data-testid="approve-open"/);
     expect(html).not.toContain("Approve into memory");
   });
@@ -66,24 +69,25 @@ describe("completed checkpoint controls", () => {
     const html = render("security_event", {
       status: "pending", reason: "denied_endpoint", audit_summary: "POST /v1/default/banks/{bank}/unknown",
     });
-    expect(html).toMatch(/data-testid="item-summary"[^>]*>Security event · POST \/v1\/default\/banks\/\{bank\}\/unknown · held /);
+    expect(html).toMatch(/data-testid="item-summary"[^>]*>POST \/v1\/default\/banks\/\{bank\}\/unknown</);
+    expect(html).toMatch(/data-testid="item-meta"[^>]*>Not signed in · held /);
     expect(html).not.toContain('data-testid="approve-open"');
     expect(html).not.toContain("Decrypt the item to see what the scan found.");
   });
 
-  it("orders the panel: summary, status line, why it was held, details, technical details", () => {
+  it("orders the panel: title, meta, status chips, actions, why it was held, details", () => {
     const html = render("retain_request", { status: "pending", writer_id: "claude-code", bank_id: "cloud", expires_at: "2999-01-01T00:00:00Z" });
-    const order = ["item-summary", "status-line", "why-held", "item-details", "technical-details", "kind-explanation", "approve-open"]
+    const order = ["item-summary", "item-meta", "status-line", "approve-open", "why-held", "technical-details", "item-details"]
       .map((id) => html.indexOf(`data-testid="${id}"`));
     expect(order.every((position) => position >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(html).toMatch(/data-testid="item-summary"[^>]*>claude-code write · cloud · held /);
-    // One status line in place of three badges; the raw codes stay in tooltips.
-    expect(html).toMatch(/title="retain_request"[^>]*>Held write</);
-    expect(html).toMatch(/title="suspicious_content"[^>]*>suspicious content</);
-    expect(html).toMatch(/title="pending"[^>]*>pending</);
-    expect(html).toContain(">expires in ");
-    expect(html).not.toContain("Blocked writes");
+    expect(html).toMatch(/data-testid="item-summary"[^>]*>Held write from claude-code</);
+    expect(html).toMatch(/data-testid="item-meta"[^>]*>claude-code · bank cloud · held /);
+    // Plain chips; the raw codes stay in tooltips and under Details.
+    expect(html).toMatch(/title="suspicious_content"[^>]*>.*Suspicious content</);
+    expect(html).toMatch(/title="pending"[^>]*>.*Pending</);
+    expect(html).not.toContain("Expires in");
+    expect(html).not.toContain('data-testid="kind-explanation"');
     expect(html).toContain("The security scan flagged the content of this write.");
     expect(html).toContain("Decrypt the item to see what the scan found.");
   });
@@ -105,9 +109,9 @@ describe("ItemDetail subcomponents", () => {
 
   it("shows the confirmation instead of buttons while an action is pending", () => {
     const out = html(ActionBar, { ...buttons, visible: true, canReview: true, pendingAction: "reject", onCancel: noop });
-    expect(out).toContain('data-testid="confirm-bar"');
+    // A modal dialog over the buttons.
+    expect(out).toMatch(/role="dialog"[^>]*aria-modal="true"[^>]*data-testid="confirm-bar"|data-testid="confirm-bar"[^>]*role="dialog"/);
     expect(out).toContain("Reject this write?");
-    expect(out).not.toContain('data-testid="postpone"');
   });
 
   it("offers review actions for pending items", () => {
@@ -176,7 +180,7 @@ describe("ItemDetail subcomponents", () => {
     expect(out).toMatch(/disabled=""[^>]*data-testid="import-key"/);
     expect(out).toContain('data-testid="agent-credential"');
     expect(out).not.toContain('data-testid="use-agent"');
-    expect(out).toContain("paste the quarantine decryption key");
+    expect(out).toContain("Paste the quarantine decryption key");
   });
 
   it("decrypts locally once the key is imported", () => {
@@ -184,7 +188,7 @@ describe("ItemDetail subcomponents", () => {
     expect(out).toContain('data-testid="decrypt"');
     expect(out).not.toContain('data-testid="key-input"');
     expect(out).not.toContain('data-testid="agent-credential"');
-    expect(out).toContain("Decryption key imported");
+    expect(out).toContain("The decryption key is imported in this tab");
   });
 
   it("hides the pasted key and the agent choice in hardware-key mode", () => {
@@ -194,7 +198,7 @@ describe("ItemDetail subcomponents", () => {
     expect(out).not.toContain('data-testid="use-agent"');
     expect(out).not.toContain('data-testid="key-input"');
     expect(out).not.toContain('data-testid="import-key"');
-    expect(out).not.toContain("paste the quarantine decryption key");
+    expect(out).not.toContain("Paste the quarantine decryption key");
   });
 
   it("uses only the review agent for provider-backed envelopes", () => {

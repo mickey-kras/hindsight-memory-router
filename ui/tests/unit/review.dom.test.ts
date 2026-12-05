@@ -28,7 +28,8 @@ const agent = await import("../../src/lib/reviewAgent");
 const { HardwareKeyError } = await import("../../src/lib/hardwareKey");
 const { BulkBar } = await import("../../src/components/BulkBar");
 const { QueueView } = await import("../../src/components/QueueView");
-const { StatsBar } = await import("../../src/components/StatsBar");
+const { Sidebar, WarningStrip } = await import("../../src/components/Shell");
+const { CleanupPanel } = await import("../../src/components/CleanupPanel");
 const { TokenPrompt } = await import("../../src/components/TokenPrompt");
 const { bucketOf, shortId, timeAgo, writerLabel } = await import("../../src/lib/format");
 
@@ -91,8 +92,8 @@ describe("format helpers", () => {
   it("shortens long IDs and names missing writers", () => {
     expect(shortId("q_security_0123456789abcdef0123456789")).toBe("security…23456789");
     expect(shortId("q_x_1")).toBe("q_x_1");
-    expect(writerLabel({ kind: "security_event" })).toBe("none (unauthenticated)");
-    expect(writerLabel({ kind: "recalled_memory" })).toBe("none");
+    expect(writerLabel({ kind: "security_event" })).toBe("Not signed in");
+    expect(writerLabel({ kind: "recalled_memory" })).toBe("No writer");
     expect(writerLabel({ kind: "retain_request", writer_id: "w" })).toBe("w");
   });
 
@@ -113,94 +114,160 @@ describe("format helpers", () => {
   });
 });
 
-describe("StatsBar", () => {
-  it("switches lists and shows per-principal usage against caps", () => {
-    const onSelectBucket = vi.fn();
-    render(createElement(StatsBar, { stats: STATS, counts: { write: 3 }, active: "write", onSelectBucket }));
-    expect(screen.getByTestId("pending").textContent).toBe("5");
-    expect(screen.getByTestId("tab-write").textContent).toContain("3");
-    expect(screen.getByTestId("tab-read").textContent).toContain("…");
-    const usage = screen.getByTestId("usage");
-    expect(usage.textContent).toContain("alice 45/45");
-    expect(usage.textContent).toContain("unknown writers 8/10");
-    expect(usage.textContent).not.toContain("carol");
-    expect(screen.getByText("alice 45/45").className).toContain("red");
-    expect(screen.getByText("unknown writers 8/10").className).toContain("amber");
+describe("Sidebar", () => {
+  const nav = { view: "write" as const, counts: { write: 3 }, warned: new Set<"write" | "read" | "security">(["write"]), showKeys: false };
+  const shell = { productName: "Memory Router", theme: "dark" as const, onTheme: vi.fn(), session: null };
+
+  it("switches lists and shows the open count and a warning dot", () => {
+    const onView = vi.fn();
+    render(createElement(Sidebar, { ...nav, ...shell, onView }));
+    expect(screen.getByRole("heading", { name: "Memory Router" })).toBeTruthy();
+    expect(screen.getByTestId("tab-write").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("tab-write").textContent).toBe("Writes3");
+    expect(screen.getByTestId("tab-read").textContent).toBe("Reads…");
+    expect(screen.getByTestId("tab-write").querySelector('[data-testid="warn-dot"]')).toBeTruthy();
+    expect(screen.getByTestId("tab-read").querySelector('[data-testid="warn-dot"]')).toBeNull();
+    expect(screen.queryByTestId("security-keys-toggle")).toBeNull();
     fireEvent.click(screen.getByTestId("tab-security"));
-    expect(onSelectBucket).toHaveBeenCalledWith("security");
+    expect(onView).toHaveBeenCalledWith("security");
+    fireEvent.click(screen.getByTestId("nav-cleanup"));
+    expect(onView).toHaveBeenCalledWith("cleanup");
   });
 
+  it("leaves the brand out when the host hides it, and offers the keys page", () => {
+    render(createElement(Sidebar, { ...nav, ...shell, productName: null, showKeys: true, onView: vi.fn() }));
+    expect(screen.queryByRole("heading")).toBeNull();
+    expect(screen.getByTestId("security-keys-toggle")).toBeTruthy();
+  });
+});
+
+describe("WarningStrip", () => {
+  it("shows each line in one strip, and nothing without a line", () => {
+    const { rerender } = render(createElement(WarningStrip, {
+      lines: [
+        { kind: "limit", lead: "alice is near the limit: 45 of 50 pending.", text: "At 50, the router rejects new writes that need a review." },
+        { kind: "expiry", lead: "2 items expire within 7 days.", text: "The router deletes an expired item without a review." },
+      ],
+    }));
+    expect(screen.getByTestId("queue-warnings").textContent).toBe(
+      "alice is near the limit: 45 of 50 pending. At 50, the router rejects new writes that need a review." +
+        "2 items expire within 7 days. The router deletes an expired item without a review.",
+    );
+    rerender(createElement(WarningStrip, { lines: [] }));
+    expect(screen.queryByTestId("queue-warnings")).toBeNull();
+  });
+});
+
+describe("Cleanup statistics", () => {
   it("names review outcomes differently from the blocked lists", () => {
-    render(createElement(StatsBar, { stats: { ...STATS, reviewed_allowed_items: 4, reviewed_blocked_items: 7 } }));
-    expect(screen.getByTestId("reviewed").textContent).toBe("Reviewed:kept 4 / dropped 7");
-    expect(screen.getByText("kept 4").getAttribute("title")).toContain("reviewed_allowed");
-    expect(screen.getByText("dropped 7").getAttribute("title")).toContain("reviewed_blocked");
-    const labels = [...screen.getByTestId("stats").querySelectorAll("dt")].map((label) => label.textContent);
-    expect(labels).not.toContain("Blocked");
-    expect(labels).not.toContain("Allowed");
-  });
-
-  it("shows identity usage for security events and nothing without capacity", () => {
-    render(createElement(StatsBar, { stats: STATS, active: "security", onSelectBucket: vi.fn() }));
-    expect(screen.getByTestId("usage").textContent).toBe("identities 60/64");
-    cleanup();
-    render(createElement(StatsBar, { stats: { ...STATS, capacity: undefined }, active: "write" }));
-    expect(screen.queryByTestId("usage")).toBeNull();
-    expect(screen.queryByRole("tablist")).toBeNull();
+    render(createElement(CleanupPanel, {
+      tokens: "host", stats: { ...STATS, postponed_items: 2, reviewed_allowed_items: 4, reviewed_blocked_items: 7, encrypted_bytes: 4096, event_count: 9 },
+      onUnauthorized: vi.fn(), onDone: vi.fn(),
+    }));
+    const stats = screen.getByTestId("cleanup-stats");
+    expect([...stats.querySelectorAll("dt")].map((label) => label.textContent)).toEqual([
+      "Held", "Encrypted size", "Need reconcile", "Reviewed", "Audit events",
+    ]);
+    expect(screen.getByTestId("reviewed").textContent).toBe("kept 4 / dropped 7");
+    expect(stats.firstElementChild?.textContent).toBe("Held72 postponed");
+    expect(stats.textContent).toContain("4.0 KiB");
   });
 });
 
 describe("QueueView", () => {
-  const base = { total: 3, selectedId: null, loadingMore: false, onSelect: vi.fn(), onLoadMore: vi.fn() };
+  const base = {
+    total: 3, selectedId: null, loadingMore: false, onSelect: vi.fn(), onLoadMore: vi.fn(),
+    status: "pending" as const, statusCounts: { pending: 3, postponed: 0 }, onStatus: vi.fn(),
+    wouldPass: false, onWouldPass: vi.fn(), compact: false, decryptedTitles: new Map<string, string>(), expiryWindowDays: 7,
+  };
   const items = [
     item("q_a", { created_at: "2026-01-03T00:00:00Z" }),
     item("q_b", { writer_id: "bob", created_at: "2026-01-01T00:00:00Z" }),
     item("q_c", { created_at: "2026-01-02T00:00:00Z", reason: "unknown_writer" }),
   ];
   const rows = () => screen.getAllByTestId(/^row-/).map((row) => row.dataset["testid"]);
-
-  const headers = () => screen.getAllByRole("columnheader").map((header) => header.textContent);
   const summaries = () => screen.getAllByTestId("queue-summary").map((summary) => summary.textContent);
 
-  it("drops the group header columns and shows a summary in place of the ID", () => {
+  it("puts reason, writer, bank and count in the group header, and what differs in the row", () => {
     const listed = [
-      item("q_retain_0123456789abcdef", { bank_id: "cloud" }),
+      item("q_retain_0123456789abcdef", { bank_id: "cloud", requarantine_count: 2 }),
       item("q_security_0123456789abcdef", {
         kind: "security_event", reason: "denied_endpoint", writer_id: undefined, audit_summary: "Denied: POST /unmatched",
       }),
     ];
-    render(createElement(QueueView, { ...base, items: listed }));
-    expect(headers()).toEqual(["Item", "Age", "Size"]);
-    expect(screen.getAllByTestId("queue-group")[0]?.textContent).toContain("retain · suspicious content · alice");
-    // The header has the kind and the writer; the row keeps what differs.
-    expect(summaries()[0]).toMatch(/^cloud · held /);
-    expect(summaries()[1]).toMatch(/^Denied: POST \/unmatched · held /);
-    expect(screen.getByTestId("queue").textContent).not.toContain("retain…89abcdef");
-    expect(screen.getByTestId("row-q_retain_0123456789abcdef").querySelector("td[title]")?.getAttribute("title")).toBe(
+    const decryptedTitles = new Map([["q_retain_0123456789abcdef", "Session · 4 messages"]]);
+    render(createElement(QueueView, { ...base, items: listed, decryptedTitles }));
+    const headers = screen.getAllByTestId("queue-group").map((header) => header.textContent);
+    expect(headers[0]).toBe("Suspicious contentalicecloud1 item");
+    expect(headers[1]).toBe("Denied endpointNot signed in1 itemsecurity event");
+    expect(summaries()).toEqual(["Session · 4 messages", "Denied: POST /unmatched"]);
+    expect(screen.getByTestId("row-q_retain_0123456789abcdef").textContent).toContain("Held again ×2");
+    expect(screen.getByTestId("row-q_retain_0123456789abcdef").querySelector("button[title]")?.getAttribute("title")).toBe(
       "q_retain_0123456789abcdef",
     );
-    fireEvent.click(screen.getByLabelText(/Group by/));
-    expect(headers()).toEqual(["Item", "Reason", "Age", "Size"]);
-    expect(summaries()[0]).toMatch(/^alice write · cloud · held /);
-    expect(summaries()[1]).toMatch(/^Security event · Denied: POST \/unmatched · held /);
-    expect(screen.getByTestId("card-q_retain_0123456789abcdef").textContent).toContain("alice write · cloud");
+    // Without groups, each row names its reason and its writer.
+    fireEvent.change(screen.getByLabelText("group by"), { target: { value: "none" } });
+    expect(screen.queryAllByTestId("queue-group")).toHaveLength(0);
+    expect(screen.getByTestId("row-q_retain_0123456789abcdef").textContent).toContain("Suspicious content");
+    expect(screen.getByTestId("row-q_security_0123456789abcdef").textContent).toContain("Not signed in");
   });
 
-  it("groups, filters, and sorts by age", () => {
+  it("shows an encrypted row by its kind until the item is decrypted", () => {
+    render(createElement(QueueView, { ...base, items: [item("q_a")] }));
+    expect(summaries()).toEqual(["Encrypted · retain"]);
+  });
+
+  it("groups, filters as chips, and sorts by age", () => {
     render(createElement(QueueView, { ...base, items }));
     expect(screen.getAllByTestId("queue-group")).toHaveLength(3);
-    fireEvent.click(screen.getByLabelText(/Group by/));
-    expect(screen.queryAllByTestId("queue-group")).toHaveLength(0);
+    fireEvent.change(screen.getByLabelText("group by"), { target: { value: "none" } });
     expect(rows()).toEqual(["row-q_b", "row-q_c", "row-q_a"]);
-    fireEvent.change(screen.getByLabelText("sort by age"), { target: { value: "newest" } });
+    fireEvent.change(screen.getByLabelText("sort by"), { target: { value: "newest" } });
     expect(rows()).toEqual(["row-q_a", "row-q_c", "row-q_b"]);
+    fireEvent.click(screen.getByTestId("filter-open"));
     fireEvent.change(screen.getByLabelText("filter by writer"), { target: { value: "alice" } });
     expect(rows()).toEqual(["row-q_a", "row-q_c"]);
     expect(screen.getByText(/2 of 3 shown/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("filter by reason"), { target: { value: "unknown_writer" } });
+    fireEvent.change(screen.getByLabelText("filter by reason"), { target: { value: "unknown writer" } });
     expect(rows()).toEqual(["row-q_c"]);
     fireEvent.change(screen.getByLabelText("filter by kind"), { target: { value: "retain_request" } });
     expect(rows()).toEqual(["row-q_c"]);
+    expect(screen.getByTestId("filter-open").textContent).toBe("Filter3");
+    fireEvent.click(screen.getByLabelText("remove filter Reason: unknown writer"));
+    expect(rows()).toEqual(["row-q_a", "row-q_c"]);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("filter-menu")).toBeNull();
+  });
+
+  it("asks the console for the items that pass the current rules", () => {
+    const onWouldPass = vi.fn();
+    const view = render(createElement(QueueView, { ...base, items, onWouldPass }));
+    fireEvent.click(screen.getByTestId("filter-open"));
+    fireEvent.click(screen.getByTestId("clean-only"));
+    expect(onWouldPass).toHaveBeenCalledWith(true);
+    view.rerender(createElement(QueueView, { ...base, items, onWouldPass, wouldPass: true }));
+    fireEvent.click(screen.getByLabelText("remove filter Passes current rules"));
+    expect(onWouldPass).toHaveBeenLastCalledWith(false);
+  });
+
+  it("switches status, and shows Needs action only when items need it", () => {
+    const onStatus = vi.fn();
+    const view = render(createElement(QueueView, { ...base, items, onStatus }));
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Pending3", "Postponed0"]);
+    fireEvent.click(screen.getByTestId("status-postponed"));
+    expect(onStatus).toHaveBeenCalledWith("postponed");
+    view.rerender(createElement(QueueView, { ...base, items, onStatus, statusCounts: { pending: 3, postponed: 0, action: 2 } }));
+    expect(screen.getByTestId("status-action").textContent).toBe("Needs action2");
+  });
+
+  it("collapses a group and shows long groups ten rows at a time", () => {
+    const many = Array.from({ length: 12 }, (_unused, index) => item(`q_m${String(index).padStart(2, "0")}`));
+    render(createElement(QueueView, { ...base, items: many, total: 12 }));
+    expect(rows()).toHaveLength(10);
+    fireEvent.click(screen.getByText(/Show 2 more/));
+    expect(rows()).toHaveLength(12);
+    fireEvent.click(screen.getByLabelText("collapse group"));
+    expect(screen.queryAllByTestId(/^row-/)).toHaveLength(0);
   });
 
   it("moves the selection with the keyboard", () => {
@@ -220,24 +287,32 @@ describe("QueueView", () => {
     expect(onNavigate).toHaveBeenCalledTimes(3);
   });
 
-  it("limits bulk selection to one group", () => {
+  it("limits bulk selection to one group and says why on the page", () => {
     const onChange = vi.fn();
     const { rerender } = render(
       createElement(QueueView, { ...base, items, bulk: { selected: new Set<string>(), onChange } }),
     );
     expect(screen.queryByTestId("bulk-scope-note")).toBeNull();
-    fireEvent.click(screen.getAllByText("select group")[0] as HTMLElement);
+    fireEvent.click(screen.getAllByTestId("select-group")[0] as HTMLElement);
     expect([...(onChange.mock.lastCall?.[0] as Set<string>)]).toEqual(["q_b"]);
     rerender(createElement(QueueView, { ...base, items, bulk: { selected: new Set(["q_b"]), onChange } }));
     expect(screen.getByLabelText<HTMLInputElement>("select q_a for bulk review").disabled).toBe(true);
-    // The reason is on the page, not only in a tooltip.
-    expect(screen.getByTestId("bulk-scope-note").textContent).toContain("one kind, reason, and writer at a time");
-    expect(screen.getByTestId("bulk-scope-note").textContent).toContain("select group");
-    fireEvent.click(screen.getByLabelText(/Group by/));
-    expect(screen.getByTestId("bulk-scope-note").textContent).not.toContain("select group");
-    fireEvent.click(screen.getByLabelText(/Group by/));
+    expect(screen.getAllByTestId<HTMLInputElement>("select-group")[1]?.disabled).toBe(true);
+    expect(screen.getByTestId("bulk-scope-note").textContent).toContain("one kind, reason, and writer");
     fireEvent.click(screen.getByLabelText("select q_b for bulk review"));
     expect([...(onChange.mock.lastCall?.[0] as Set<string>)]).toEqual([]);
+  });
+
+  it("selects the 50 oldest items of a larger group", () => {
+    const onChange = vi.fn();
+    const many = Array.from({ length: 66 }, (_unused, index) =>
+      item(`q_m${String(index).padStart(2, "0")}`, { created_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() }),
+    );
+    render(createElement(QueueView, { ...base, items: [...many].reverse(), total: 66, bulk: { selected: new Set<string>(), onChange } }));
+    fireEvent.click(screen.getByTestId("select-group"));
+    const selected = [...(onChange.mock.lastCall?.[0] as Set<string>)];
+    expect(selected).toHaveLength(50);
+    expect(selected).toEqual(many.slice(0, 50).map((entry) => entry.quarantine_id));
   });
 
   it("uses the list-specific empty text", () => {
@@ -357,7 +432,7 @@ describe("BulkBar", () => {
     const rows = (await screen.findByTestId("bulk-approve-list")).querySelectorAll("li");
     expect(api.bulkReview).not.toHaveBeenCalled();
     expect(rows).toHaveLength(2);
-    expect(rows[0]?.textContent).toContain("alice write");
+    expect(rows[0]?.textContent).toContain("Held write from alice");
     expect(rows[0]?.textContent).toContain("not scanned again");
     expect(rows[1]?.textContent).toContain("passes the current rules");
     expect(screen.getByText("Approve into memory 2 items?")).toBeTruthy();
@@ -449,7 +524,7 @@ describe("BulkBar", () => {
     await waitFor(() => expect(onDone).toHaveBeenCalled());
     expect(api.bulkReview).toHaveBeenCalledExactlyOnceWith(TOKENS, "postpone", snapshots(events));
     expect(onDone.mock.calls[0]?.[0]).toBe("postpone: 1 of 2 items");
-    fireEvent.click(screen.getByText("Clear selection"));
+    fireEvent.click(screen.getByRole("button", { name: "Clear selection" }));
     expect(onClear).toHaveBeenCalled();
   });
 

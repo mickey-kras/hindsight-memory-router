@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CurrentRules, ItemDetails, StatusLine, TechnicalDetails, WhyHeld } from "../../src/components/ItemFacts";
+import { Details, StatusChips, WhyHeld } from "../../src/components/ItemFacts";
 import type { DecryptedQuarantineObject, QuarantineItemSummary } from "../../src/lib/types";
 
 afterEach(cleanup);
@@ -46,21 +46,29 @@ function decrypted(extra: Partial<DecryptedQuarantineObject> = {}): DecryptedQua
 
 const labels = (root: HTMLElement): Array<string | null> => [...root.querySelectorAll("dt")].map((label) => label.textContent);
 
-describe("StatusLine", () => {
-  it("shows one line with the raw codes as tooltips", () => {
-    render(createElement(StatusLine, { record: record({ expires_at: "2999-01-01T00:00:00Z" }) }));
+type WhyProps = Parameters<typeof WhyHeld>[0];
+const why = (props: Partial<WhyProps> & Pick<WhyProps, "record" | "decrypted">) =>
+  createElement(WhyHeld, { rescanFindings: null, scanning: false, help: "A held write.", ...props });
+
+describe("StatusChips", () => {
+  it("shows reason, status, repeats and a near expiry, with the raw codes as tooltips", () => {
+    const soon = new Date(Date.now() + 3 * 86_400_000 - 60_000).toISOString();
+    render(createElement(StatusChips, { record: record({ expires_at: soon }), expiryWindowDays: 7 }));
     const line = screen.getByTestId("status-line");
-    expect(line.textContent).toMatch(/^Held write·suspicious content·pending·expires in \d+d$/);
-    expect(within(line).getByText("Held write").getAttribute("title")).toBe("retain_request");
-    expect(within(line).getByText("suspicious content").getAttribute("title")).toBe("suspicious_content");
-    expect(within(line).getByText("suspicious content").className).toContain("red");
-    expect(within(line).getByText("pending").getAttribute("title")).toBe("pending");
+    expect([...line.children].map((chip) => chip.textContent)).toEqual(["Suspicious content", "Pending", "Held again ×2", "Expires in 3d"]);
+    expect(within(line).getByText("Suspicious content").closest("[title]")?.getAttribute("title")).toBe("suspicious_content");
+    expect(within(line).getByText("Pending").closest("[title]")?.getAttribute("title")).toBe("pending");
+  });
+
+  it("leaves out a far expiry and a first hold", () => {
+    render(createElement(StatusChips, { record: record({ requarantine_count: 0, expires_at: "2999-01-01T00:00:00Z" }), expiryWindowDays: 7 }));
+    expect([...screen.getByTestId("status-line").children].map((chip) => chip.textContent)).toEqual(["Suspicious content", "Pending"]);
   });
 });
 
 describe("WhyHeld", () => {
   it("explains the reason in plain language before decryption", () => {
-    render(createElement(WhyHeld, { record: record(), decrypted: null }));
+    render(why({ record: record(), decrypted: null }));
     const reason = screen.getByText("The security scan flagged the content of this write.");
     expect(reason.getAttribute("title")).toBe("suspicious_content");
     expect(screen.getByText("Decrypt the item to see what the scan found.")).toBeTruthy();
@@ -76,7 +84,7 @@ describe("WhyHeld", () => {
         { rule: "field_limit", category: "span_limit", excerpts: [] },
       ],
     });
-    render(createElement(WhyHeld, { record: record(), decrypted: value }));
+    render(why({ record: record(), decrypted: value }));
     const findings = within(screen.getByTestId("findings")).getAllByRole("listitem");
     expect(findings.map((finding) => finding.textContent)).toEqual([
       "Encoded-text check ran out of budget in Item 1",
@@ -91,21 +99,30 @@ describe("WhyHeld", () => {
   });
 
   it("says when an item has no stored findings, and shows nothing for an empty list", () => {
-    const view = render(createElement(WhyHeld, { record: record(), decrypted: decrypted() }));
+    const view = render(why({ record: record(), decrypted: decrypted() }));
     expect(screen.getByTestId("no-findings")).toBeTruthy();
-    view.rerender(createElement(WhyHeld, { record: record(), decrypted: decrypted({ scan_findings: [] }) }));
+    view.rerender(why({ record: record(), decrypted: decrypted({ scan_findings: [] }) }));
     expect(screen.queryByTestId("no-findings")).toBeNull();
     expect(screen.queryByTestId("findings")).toBeNull();
   });
 
   it("does not ask to decrypt an audit-only security event", () => {
-    render(createElement(WhyHeld, { record: record({ kind: "security_event", reason: "auth_failed" }), decrypted: null }));
+    render(why({ record: record({ kind: "security_event", reason: "auth_failed" }), decrypted: null }));
     expect(screen.getByText("The caller did not authenticate.")).toBeTruthy();
     expect(screen.queryByText("Decrypt the item to see what the scan found.")).toBeNull();
   });
 });
 
-describe("CurrentRules", () => {
+describe("WhyHeld help", () => {
+  it("explains the kind of item on request", () => {
+    render(why({ record: record(), decrypted: null }));
+    expect(screen.queryByTestId("kind-explanation")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "what this item is" }));
+    expect(screen.getByTestId("kind-explanation").textContent).toBe("A held write.");
+  });
+});
+
+describe("WhyHeld with the current rules", () => {
   const scan = (would_pass: boolean) => ({
     would_pass,
     evaluated_at: new Date(Date.now() - 120_000).toISOString(),
@@ -115,12 +132,12 @@ describe("CurrentRules", () => {
   });
 
   it("shows nothing for an item with no scan result and no scan control", () => {
-    const { container } = render(createElement(CurrentRules, { record: record(), decrypted: null, findings: null, busy: false }));
-    expect(container.innerHTML).toBe("");
+    render(why({ record: record(), decrypted: null }));
+    expect(screen.queryByTestId("current-rules")).toBeNull();
   });
 
   it("says that an item passes and stays held, before decryption", () => {
-    render(createElement(CurrentRules, { record: record({ reevaluation: scan(true) }), decrypted: null, findings: null, busy: false }));
+    render(why({ record: record({ reevaluation: scan(true) }), decrypted: null }));
     expect(screen.getByTestId("reevaluation-result").textContent).toBe(
       "This item passes the current rules. It stays held until you approve it. Scanned 2m ago.",
     );
@@ -129,7 +146,7 @@ describe("CurrentRules", () => {
   });
 
   it("names the stored rules of an item that is still held", () => {
-    render(createElement(CurrentRules, { record: record({ reevaluation: scan(false) }), decrypted: null, findings: null, busy: false }));
+    render(why({ record: record({ reevaluation: scan(false) }), decrypted: null }));
     expect(screen.getByTestId("reevaluation-result").textContent).toContain("The current rules still hold this item.");
     expect(screen.getByTestId("reevaluation-findings").textContent).toBe('Prompt-injection phrase: "ignore previous instructions"');
   });
@@ -139,81 +156,69 @@ describe("CurrentRules", () => {
     const findings = [
       { rule: "ignore previous instructions", category: "prompt_injection", path: "/body/items/1/content", excerpts: ["Ignore all previous instructions"] },
     ];
-    const props = { record: record({ reevaluation: scan(false) }), decrypted: decrypted(), findings, onScan };
-    const view = render(createElement(CurrentRules, { ...props, busy: false }));
+    const props = { record: record({ reevaluation: scan(false) }), decrypted: decrypted(), rescanFindings: findings, onScan };
+    const view = render(why({ ...props, scanning: false }));
     expect(screen.getByTestId("reevaluation-findings").textContent).toContain(" in Item 2");
     fireEvent.click(screen.getByTestId("reevaluate"));
     expect(onScan).toHaveBeenCalledOnce();
-    view.rerender(createElement(CurrentRules, { ...props, busy: true }));
+    view.rerender(why({ ...props, scanning: true }));
     expect(screen.getByTestId<HTMLButtonElement>("reevaluate").disabled).toBe(true);
-    expect(screen.getByTestId("reevaluate").textContent).toBe("scanning...");
+    expect(screen.getByTestId("reevaluate").textContent).toBe("Scanning...");
   });
 });
 
-describe("ItemDetails", () => {
-  it("shows the stored record with the full ID and a copy button", async () => {
+describe("Details", () => {
+  it("is collapsed and shows the stored record with the full ID and a copy button", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.assign(navigator, { clipboard: { writeText } });
-    render(createElement(ItemDetails, { record: record(), decrypted: null }));
+    render(createElement(Details, { record: record(), decrypted: null }));
+    expect(screen.getByTestId<HTMLDetailsElement>("technical-details").open).toBe(false);
     const details = screen.getByTestId("item-details");
-    expect(labels(details)).toEqual(["ID", "Writer", "Held"]);
+    expect(labels(details)).toEqual(["ID", "Writer", "Reason code", "Kind", "Held", "Postponed", "Held again", "SHA-256"]);
     expect(screen.getByTestId("detail-id").textContent).toContain(ID);
     fireEvent.click(screen.getByRole("button", { name: `copy ID ${ID}` }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(ID));
-    expect(details.textContent).toContain("Writernone");
+    expect(details.textContent).toContain("WriterNo writer");
+    expect(details.textContent).toContain("Reason codesuspicious_content");
+    expect(details.textContent).toContain("Held again2");
   });
 
   it("lists optional record fields only when present", () => {
     const full = record({
       writer_id: "w1", bank_id: "cloud", source: "retain", source_bank: "b1", source_memory_id: "m1",
-      updated_at: "2026-01-02T00:00:00Z",
+      updated_at: "2026-01-02T00:00:00Z", expires_at: "2026-02-01T00:00:00Z", encrypted_bytes: 2048,
     });
-    render(createElement(ItemDetails, { record: full, decrypted: null }));
+    render(createElement(Details, { record: full, decrypted: null }));
     expect(labels(screen.getByTestId("item-details"))).toEqual([
-      "ID", "Writer", "Bank", "Source", "Source bank", "Source memory", "Held", "Updated",
+      "ID", "Writer", "Reason code", "Kind", "Bank", "Source", "Source bank", "Held", "Updated", "Expires",
+      "Postponed", "Held again", "Encrypted size", "SHA-256", "Source memory",
     ]);
     expect(screen.getByTestId("item-details").querySelector("time")?.getAttribute("dateTime")).toBe("2026-01-01T00:00:00Z");
+    expect(screen.getByTestId("item-details").textContent).toContain("2.0 KiB");
   });
 
   it("adds decrypted request fields one time and leaves out what the record already shows", () => {
-    render(createElement(ItemDetails, { record: record({ writer_id: "main", bank_id: "cloud" }), decrypted: decrypted() }));
+    render(createElement(Details, { record: record({ writer_id: "main", bank_id: "cloud" }), decrypted: decrypted() }));
     const details = screen.getByTestId("item-details");
-    // Target bank repeats the bank of the record; Action repeats the kind.
-    expect(labels(details)).toEqual([
-      "ID", "Writer", "Bank", "Held", "Identity mode", "Document ID", "Items", "Total size",
-    ]);
+    expect(labels(details).filter((label) => label === "Bank" || label === "Target bank")).toEqual(["Bank"]);
     expect(details.textContent).toContain("Document IDdoc-1");
-    expect(details.textContent).not.toContain("Metadata keys");
-  });
-});
-
-describe("TechnicalDetails", () => {
-  it("keeps digests, counters, sizes, and metadata keys collapsed", () => {
-    render(createElement(TechnicalDetails, {
-      record: record({ encrypted_bytes: 2048, expires_at: "2026-02-01T00:00:00Z" }), decrypted: decrypted(),
-    }));
-    const section = screen.getByTestId<HTMLDetailsElement>("technical-details");
-    expect(section.open).toBe(false);
-    expect(labels(section)).toEqual(["SHA-256", "Postponed", "Requarantined", "Encrypted size", "Expires", "Metadata keys"]);
-    expect(section.textContent).toContain("SHA-256sha-value");
-    expect(section.textContent).toContain("Postponed1");
-    expect(section.textContent).toContain("Requarantined2");
-    expect(section.textContent).toContain("2.0 KiB");
-    expect(section.textContent).toContain("Metadata keyssession_id");
+    expect(details.textContent).toContain("Metadata keyssession_id");
   });
 
-  it("has no raw JSON before decryption", () => {
-    render(createElement(TechnicalDetails, { record: record(), decrypted: null }));
-    expect(labels(screen.getByTestId("technical-details"))).toEqual(["SHA-256", "Postponed", "Requarantined"]);
+  it("shows the record as raw JSON before decryption", () => {
+    render(createElement(Details, { record: record(), decrypted: null }));
     expect(screen.queryByTestId("payload")).toBeNull();
+    expect(screen.getByTestId("record-json").textContent).toContain('"sha256": "sha-value"');
   });
 
-  it("holds the raw JSON with a copy button", async () => {
+  it("holds the decrypted JSON without the content, with a copy button", async () => {
     const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("denied"));
     Object.assign(navigator, { clipboard: { writeText } });
-    render(createElement(TechnicalDetails, { record: record(), decrypted: decrypted() }));
-    expect(screen.getByTestId("payload").closest("details")?.open).toBe(false);
-    expect(screen.getByTestId("payload").textContent).toContain('"action": "retain"');
+    render(createElement(Details, { record: record(), decrypted: decrypted() }));
+    const payload = screen.getByTestId("payload").textContent;
+    expect(payload).toContain('"action": "retain"');
+    expect(payload).toContain("[shown under Content]");
+    expect(payload).not.toContain("Ignore all previous instructions");
     fireEvent.click(screen.getByRole("button", { name: "Copy JSON" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "copied" })).toBeDefined());
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining(`"quarantine_id": "${ID}"`));

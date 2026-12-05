@@ -245,14 +245,13 @@ describe("labels and prompts", () => {
   });
 
   it.each([
-    ["approve", "Confirm", "bg-emerald-600"],
-    ["reject", "Confirm", "bg-red-600"],
-    ["confirmed_applied", "Confirm reconcile", "bg-emerald-600"],
-    ["confirmed_not_applied", "Confirm reconcile", "bg-zinc-600"],
-  ] as const)("styles the %s confirmation", (action, label, style) => {
+    ["approve", "Confirm"],
+    ["reject", "Confirm"],
+    ["confirmed_applied", "Confirm reconcile"],
+    ["confirmed_not_applied", "Confirm reconcile"],
+  ] as const)("labels the %s confirmation", (action, label) => {
     expect(logic.confirmLabel(false, action)).toBe(label);
     expect(logic.confirmLabel(true, action)).toBe("working...");
-    expect(logic.confirmButtonClass(action)).toContain(style);
   });
 });
 

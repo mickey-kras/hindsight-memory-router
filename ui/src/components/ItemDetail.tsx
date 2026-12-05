@@ -12,25 +12,27 @@ import type {
   QuarantineKind,
   QuarantineScanFinding,
 } from "../lib/types";
+import { ArrowLeft, Check, ChevronDown, ChevronUp, Clock, KeyRound, Lock, LockOpen, MessageSquare, X } from "lucide-react";
 import { formatBytes } from "../lib/format";
-import { HardwareKeyError } from "../lib/hardwareKey";
+import { HardwareKeyError, isHardwareSession } from "../lib/hardwareKey";
 import { unlockDecryptKey, type DecryptKeys } from "../lib/prfDecrypt";
-import { summarize, summaryLine } from "../lib/itemSummary";
+import { itemTitle, metaLine } from "../lib/itemSummary";
 import { describeError, type ErrorText } from "../lib/reviewText";
 import { Banner } from "./Banner";
 import { TokenPrompt } from "./TokenPrompt";
 import { DecryptedView } from "./DecryptedView";
 import { blockedContentId } from "../lib/payloadView";
-import { CurrentRules, ItemDetails, StatusLine, TechnicalDetails, WhyHeld } from "./ItemFacts";
+import { Details, StatusChips, WhyHeld } from "./ItemFacts";
+import { isEditable } from "./QueueView";
+import { Button, Dialog, Section, type ButtonTone } from "./ui";
 import {
-  actionHint,
   approveLabel,
   approveTitle,
   kindExplanation,
-  confirmButtonClass,
   confirmLabel,
   confirmPrompt,
   decryptItemWithKeyId,
+  actionHint,
   decryptMethod,
   executeAction,
   needsReviewAgent,
@@ -61,10 +63,16 @@ interface Props {
   readonly onAddReviewToken?: (token: string) => void;
   // A scan with the current rules stored a new result on the item.
   readonly onReevaluated?: (record: QuarantineItemSummary) => void;
-  // Other loaded items with the same kind, reason, and writer, and a way to select them all.
-  readonly sameGroup?: { readonly others: number; readonly onSelect: () => void };
   // Opens another item by ID: the blocked content that a security event reports.
   readonly onOpenItem?: (quarantineId: string) => void;
+  // The item was decrypted in this tab; the list shows its title from now on.
+  readonly onDecrypted?: (record: QuarantineItemSummary, decrypted: DecryptedQuarantineObject) => void;
+  // Where the item is in the list, with the previous and the next item.
+  readonly position?: { readonly text: string; readonly onPrevious?: () => void; readonly onNext?: () => void };
+  // Narrow screens: a full page with the actions pinned at the bottom.
+  readonly narrow?: boolean;
+  // The expiry chip shows inside this many days.
+  readonly expiryWindowDays?: number;
 }
 
 type DecryptPath = "local key" | "review agent" | "security key";
@@ -87,8 +95,11 @@ export function ItemDetail({
   securityKeys = null,
   onAddReviewToken,
   onReevaluated,
-  sameGroup,
   onOpenItem,
+  onDecrypted,
+  position,
+  narrow = false,
+  expiryWindowDays = 7,
 }: Props) {
   const [detail, setDetail] = useState<QuarantineItemResponse | null>(null);
   const [loadError, setLoadError] = useState<ErrorText | null>(null);
@@ -105,6 +116,7 @@ export function ItemDetail({
   // Findings of the last scan with the current rules in this view; they carry matched text.
   const [rescanFindings, setRescanFindings] = useState<QuarantineScanFinding[] | null>(null);
   const [scanning, setScanning] = useState(false);
+  const [decrypting, setDecrypting] = useState(false);
   const [confirmation, setConfirmation] = useState<{
     action: OpenAction;
     record: QuarantineItemSummary;
@@ -157,6 +169,7 @@ export function ItemDetail({
     setLoadError(null);
     setAgentCredential("");
     setBusy(false);
+    setDecrypting(false);
     loadDetail(generation).catch(() => undefined);
     return () => {
       selectionGeneration.current += 1;
@@ -223,13 +236,14 @@ export function ItemDetail({
         setDecrypted(opened.decrypted);
         const keyPath = hardwareKeyMode ? "security key" : "local key";
         setDecryptedWith(needsReviewAgent(detail, agentPath) ? "review agent" : keyPath);
+        onDecrypted?.(detail.record, opened.decrypted);
       }
     } catch (error) {
       if (generation !== selectionGeneration.current) return;
       setDecrypted(null);
       setDecryptError({ text: error instanceof DecryptError ? error.message : "decryption failed" });
     }
-  }, [detail, decryptContext, hardwareKeyMode, agentCredential, tokens]);
+  }, [detail, decryptContext, hardwareKeyMode, agentCredential, tokens, onDecrypted]);
 
   // One touch opens the decrypt key of the security key, then the item.
   const decryptWithSecurityKey = useCallback(async () => {
@@ -316,8 +330,26 @@ export function ItemDetail({
   }, [importKey]);
 
   const handleDecrypt = useCallback(() => {
-    decrypt().catch(() => undefined);
+    setDecrypting(true);
+    decrypt()
+      .catch(() => undefined)
+      .finally(() => {
+        if (mounted.current) setDecrypting(false);
+      });
   }, [decrypt]);
+
+  const handleSecurityKey = useCallback(() => {
+    setBusy(true);
+    setDecrypting(true);
+    decryptWithSecurityKey()
+      .catch(() => undefined)
+      .finally(() => {
+        if (mounted.current) {
+          setBusy(false);
+          setDecrypting(false);
+        }
+      });
+  }, [decryptWithSecurityKey]);
 
   const handleRunAction = useCallback(
     (action: RunnableAction) => {
@@ -338,144 +370,154 @@ export function ItemDetail({
   const canReject = canFinalize && record.kind === "recalled_memory";
   const canReview = record.status === "pending" || record.status === "postponed";
   const supportsApproval = ["retain_request", "recalled_memory", "blocked_content"].includes(record.kind);
-  const explanation = kindExplanation(record.kind);
   const canReconcile = record.status === "review_side_effect_started";
   const authorized = hasScope(tokens, "review");
+  const showApprove = (canReview && supportsApproval) || canApprove;
+  const method = detail ? decryptMethod(detail, { ...decryptContext(), keyLoaded }) : null;
+
+  // d decrypts; a, r and p open approve, reject and postpone. Each action still asks for a confirmation.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (isEditable(event.target) || event.altKey || event.ctrlKey || event.metaKey || busy || pendingAction !== null) return;
+      if (event.key === "d" && detail && !decrypted && !decrypting) {
+        event.preventDefault();
+        if (method === "key") handleSecurityKey();
+        else if (method === "local") handleDecrypt();
+        else document.querySelector<HTMLElement>('[data-testid="agent-credential"], [data-testid="key-input"]')?.focus();
+        return;
+      }
+      if (!authorized) return;
+      if (event.key === "a" && showApprove && decrypted) setConfirmation({ action: "approve", record });
+      else if (event.key === "r" && (canReview || canReject)) setConfirmation({ action: "reject", record });
+      else if (event.key === "p" && canReview) handleRunAction("postpone");
+      else return;
+      event.preventDefault();
+    };
+    globalThis.addEventListener("keydown", onKey);
+    return () => globalThis.removeEventListener("keydown", onKey);
+  }, [authorized, busy, canReject, canReview, decrypted, decrypting, detail, handleDecrypt, handleRunAction, handleSecurityKey, method, pendingAction, record, showApprove]);
+
+  const actions = (
+    <ActionBar
+      visible={canReview || canReconcile || canFinalize}
+      canReview={canReview}
+      canApprove={canApprove}
+      canReject={canReject}
+      canReconcile={canReconcile}
+      canFinalize={canFinalize}
+      kind={record.kind}
+      supportsApproval={supportsApproval}
+      hasDecrypted={decrypted !== null}
+      authorized={authorized}
+      busy={busy}
+      compact={narrow}
+      touch={isHardwareSession(tokens)}
+      pendingAction={pendingAction}
+      onOpenAction={(action) => setConfirmation({ action, record })}
+      onCancel={() => setConfirmation(null)}
+      onRunAction={handleRunAction}
+    />
+  );
 
   return (
-    <section
-      data-testid="item-detail"
-      className="flex flex-col gap-4 rounded-xl border border-zinc-800 bg-zinc-900/60 p-4"
-    >
-      <div className="flex items-start justify-between gap-2">
-        <h2 data-testid="item-summary" className="min-w-0 break-words text-sm font-medium text-zinc-100">
-          {summaryLine(summarize(record, decrypted))}
-        </h2>
-        <button
-          onClick={onClose}
-          aria-label="close detail"
-          className="shrink-0 rounded-lg border border-zinc-700 px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800"
-        >
-          close
-        </button>
+    <section data-testid="item-detail" className={`flex min-w-0 flex-col ${narrow ? "pb-24" : ""}`}>
+      <header className="flex flex-col gap-3 border-b border-line pb-4">
+        <div className="flex items-center gap-1 text-sm text-muted">
+          {narrow && (
+            <Button tone="ghost" size="sm" icon={ArrowLeft} onClick={onClose} aria-label="close detail" className="-ml-2" />
+          )}
+          {position?.onPrevious !== undefined && (
+            <Button tone="ghost" size="sm" icon={ChevronUp} aria-label="previous item" onClick={position.onPrevious} />
+          )}
+          {position?.onNext !== undefined && (
+            <Button tone="ghost" size="sm" icon={ChevronDown} aria-label="next item" onClick={position.onNext} />
+          )}
+          {position && <span className="ml-1">{position.text}</span>}
+          {!narrow && (
+            <Button tone="ghost" size="sm" icon={X} onClick={onClose} aria-label="close detail" className="ml-auto" />
+          )}
+        </div>
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+          <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-1.5">
+            <h2 data-testid="item-summary" className="break-words text-lg font-semibold leading-snug">
+              {itemTitle(record, decrypted)}
+            </h2>
+            <p data-testid="item-meta" className="text-sm text-muted">{metaLine(record)}</p>
+            <StatusChips record={record} expiryWindowDays={expiryWindowDays} />
+          </div>
+          {!narrow && actions}
+        </div>
+      </header>
+
+      <div className="flex flex-col gap-4 pt-4">
+        {!authorized && onAddReviewToken && <TokenPrompt scope="review" onSubmit={onAddReviewToken} />}
+        {loadError && <Banner kind="error" text={loadError.text} title={loadError.code} />}
+        {decryptError && (
+          <Banner kind="error" text={decryptError.text} title={decryptError.code} onDismiss={() => setDecryptError(null)} />
+        )}
+        {canReconcile && (
+          <Banner
+            kind="info"
+            text="The review side effect may or may not have reached Hindsight. Reconcile explicitly; nothing is replayed automatically."
+          />
+        )}
+        {canFinalize && (
+          <Banner
+            kind="info"
+            text="Hindsight completed the original action. Finalize the same decision without calling Hindsight again. Retain approval still requires the exact decrypted object."
+          />
+        )}
+
+        <WhyHeld
+          record={record}
+          decrypted={decrypted}
+          rescanFindings={rescanFindings}
+          scanning={scanning || busy}
+          help={kindExplanation(record.kind)}
+          onScan={
+            decrypted && canReview && authorized && record.kind !== "security_event"
+              ? () => {
+                  rescan().catch(() => undefined);
+                }
+              : undefined
+          }
+          onOpenBlocked={onOpenItem && linkedId ? () => onOpenItem(linkedId) : undefined}
+        />
+
+        {decrypted ? (
+          <DecryptedView decryptedWith={decryptedWith} record={record} decrypted={decrypted} />
+        ) : (
+          detail &&
+          method !== null && (
+            <DecryptControls
+              detail={detail}
+              method={method}
+              securityKeyHint={securityKeyHint(detail, { ...decryptContext(), keyLoaded })}
+              onSecurityKey={handleSecurityKey}
+              hardwareKeyMode={hardwareKeyMode}
+              agentCredential={agentCredential}
+              setAgentCredential={setAgentCredential}
+              keyPem={keyPem}
+              setKeyPem={setKeyPem}
+              keyLoaded={keyLoaded}
+              busy={busy}
+              decrypting={decrypting}
+              authorized={authorized}
+              onImport={handleImport}
+              onDecrypt={handleDecrypt}
+              onReplaceKey={replaceKey}
+            />
+          )
+        )}
+
+        <Details record={record} decrypted={decrypted} />
       </div>
-      <StatusLine record={record} />
-      <WhyHeld record={record} decrypted={decrypted} />
-      {sameGroup && sameGroup.others > 0 && (
-        <p data-testid="same-group" className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-          {sameGroup.others} other loaded {sameGroup.others === 1 ? "item has" : "items have"} the same kind, reason, and writer.
-          <button
-            onClick={sameGroup.onSelect}
-            data-testid="same-group-select"
-            className="rounded-md border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
-          >
-            Select all {sameGroup.others + 1} for bulk review
-          </button>
-        </p>
+
+      {narrow && (canReview || canReconcile || canFinalize) && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-card px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+          {actions}
+        </div>
       )}
-      {onOpenItem && linkedId && (
-        <p data-testid="blocked-content-link" className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-          <span>A separate item holds the content that the router blocked.</span>
-          <button
-            onClick={() => onOpenItem(linkedId)}
-            data-testid="blocked-content-open"
-            className="rounded-md border border-zinc-700 px-2 py-0.5 text-zinc-300 hover:bg-zinc-800"
-          >
-            Open the blocked content
-          </button>
-        </p>
-      )}
-
-      {!authorized && onAddReviewToken && (
-        <TokenPrompt scope="review" onSubmit={onAddReviewToken} />
-      )}
-
-      {loadError && <Banner kind="error" text={loadError.text} title={loadError.code} />}
-      {detail && !decrypted && (
-        <DecryptControls
-          detail={detail}
-          method={decryptMethod(detail, { ...decryptContext(), keyLoaded })}
-          securityKeyHint={securityKeyHint(detail, { ...decryptContext(), keyLoaded })}
-          onSecurityKey={() => {
-            setBusy(true);
-            decryptWithSecurityKey()
-              .catch(() => undefined)
-              .finally(() => {
-                if (mounted.current) setBusy(false);
-              });
-          }}
-          hardwareKeyMode={hardwareKeyMode}
-          agentCredential={agentCredential}
-          setAgentCredential={setAgentCredential}
-          keyPem={keyPem}
-          setKeyPem={setKeyPem}
-          keyLoaded={keyLoaded}
-          busy={busy}
-          authorized={authorized}
-          onImport={handleImport}
-          onDecrypt={handleDecrypt}
-          onReplaceKey={replaceKey}
-        />
-      )}
-
-      {decryptError && (
-        <Banner kind="error" text={decryptError.text} title={decryptError.code} onDismiss={() => setDecryptError(null)} />
-      )}
-
-      <CurrentRules
-        record={record}
-        decrypted={decrypted}
-        findings={rescanFindings}
-        busy={scanning || busy}
-        onScan={
-          decrypted && canReview && authorized && record.kind !== "security_event"
-            ? () => {
-                rescan().catch(() => undefined);
-              }
-            : undefined
-        }
-      />
-
-      {decrypted && (
-        <DecryptedView decryptedWith={decryptedWith} record={record} decrypted={decrypted} />
-      )}
-
-      <ItemDetails record={record} decrypted={decrypted} />
-      <TechnicalDetails record={record} decrypted={decrypted} />
-
-      <p data-testid="kind-explanation" className="text-xs text-zinc-400">{explanation}</p>
-
-      {canReconcile && (
-        <Banner
-          kind="info"
-          text="The review side effect may or may not have reached Hindsight. Reconcile explicitly; nothing is replayed automatically."
-        />
-      )}
-
-      {canFinalize && (
-        <Banner
-          kind="info"
-          text="Hindsight completed the original action. Finalize the same decision without calling Hindsight again. Retain approval still requires the exact decrypted object."
-        />
-      )}
-
-      <ActionBar
-        visible={canReview || canReconcile || canFinalize}
-        canReview={canReview}
-        canApprove={canApprove}
-        canReject={canReject}
-        canReconcile={canReconcile}
-        canFinalize={canFinalize}
-        kind={record.kind}
-        supportsApproval={supportsApproval}
-        hasDecrypted={decrypted !== null}
-        authorized={authorized}
-        busy={busy}
-        pendingAction={pendingAction}
-        onOpenAction={(action) => setConfirmation({ action, record })}
-        onCancel={() => setConfirmation(null)}
-        onRunAction={handleRunAction}
-      />
     </section>
   );
 }
@@ -484,38 +526,27 @@ interface ActionBarProps extends ActionButtonsProps {
   readonly visible: boolean;
   readonly pendingAction: PendingAction;
   readonly onCancel: () => void;
+  // A hardware-key session confirms the action with a touch.
+  readonly touch?: boolean;
 }
 
 export function ActionBar(props: ActionBarProps) {
   if (!props.visible) return null;
-  const { pendingAction, onCancel, onOpenAction, onRunAction } = props;
+  const { pendingAction, onCancel, onRunAction } = props;
   return (
-    <div className="sticky bottom-0 -mx-4 -mb-4 border-t border-zinc-800 bg-zinc-900/95 px-4 py-3 backdrop-blur">
-      {pendingAction === null ? (
-        <ActionButtons
-          canReview={props.canReview}
-          canApprove={props.canApprove}
-          canReject={props.canReject}
-          canReconcile={props.canReconcile}
-          canFinalize={props.canFinalize}
-          kind={props.kind}
-          supportsApproval={props.supportsApproval}
-          hasDecrypted={props.hasDecrypted}
-          authorized={props.authorized}
-          busy={props.busy}
-          onOpenAction={onOpenAction}
-          onRunAction={onRunAction}
-        />
-      ) : (
+    <>
+      <ActionButtons {...props} />
+      {pendingAction !== null && (
         <ConfirmBar
           pendingAction={pendingAction}
           kind={props.kind}
           busy={props.busy}
+          touch={props.touch ?? false}
           onConfirm={() => onRunAction(pendingAction)}
           onCancel={onCancel}
         />
       )}
-    </div>
+    </>
   );
 }
 
@@ -530,10 +561,13 @@ export interface ActionButtonsProps {
   readonly hasDecrypted: boolean;
   readonly authorized: boolean;
   readonly busy: boolean;
+  // Narrow screens: Postpone shows its icon only, and the buttons fill the bar.
+  readonly compact?: boolean;
   readonly onOpenAction: (action: OpenAction) => void;
   readonly onRunAction: (action: RunnableAction) => void;
 }
 
+// Postpone, Reject, Approve: always in the same place, Approve on the right.
 export function ActionButtons({
   canReview,
   canApprove,
@@ -545,74 +579,82 @@ export function ActionButtons({
   hasDecrypted,
   authorized,
   busy,
+  compact = false,
   onOpenAction,
   onRunAction,
 }: ActionButtonsProps) {
   const showApprove = (canReview && supportsApproval) || canApprove;
+  const grow = compact ? "flex-1" : "";
   const hint = actionHint(showApprove, hasDecrypted, authorized);
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {(canReview || canApprove || canReject) && (
-        <>
-          {showApprove && (
-            <button
-              onClick={() => onOpenAction("approve")}
-              disabled={!hasDecrypted || busy || !authorized}
-              data-testid="approve-open"
-              title={approveTitle(hasDecrypted, authorized)}
-              className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
-            >
-              {approveLabel(canFinalize, kind)}
-            </button>
-          )}
-          {(canReview || canReject) && (
-            <button
-              onClick={() => onOpenAction("reject")}
-              disabled={busy || !authorized}
-              data-testid="reject-open"
-              className="rounded-lg bg-red-600/80 px-4 py-2 text-sm font-medium text-white hover:bg-red-500 disabled:opacity-40"
-            >
-              {rejectLabel(canFinalize, kind)}
-            </button>
-          )}
-          {canReview && (
-            <button
-              onClick={() => onRunAction("postpone")}
-              disabled={busy || !authorized}
-              data-testid="postpone"
-              className="rounded-lg border border-zinc-600 px-4 py-2 text-sm font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
-            >
-              Postpone
-            </button>
-          )}
-        </>
+    <div data-testid="actions" className={`flex flex-wrap items-center gap-2 ${compact ? "w-full" : "ml-auto justify-end"}`}>
+      {canReview && (
+        <Button
+          tone="secondary"
+          icon={Clock}
+          onClick={() => onRunAction("postpone")}
+          disabled={busy || !authorized}
+          data-testid="postpone"
+          aria-label="Postpone"
+          title={reviewTokenTitle(authorized)}
+        >
+          {!compact && "Postpone"}
+        </Button>
+      )}
+      {(canReview || canReject) && (
+        <Button
+          tone="danger"
+          icon={X}
+          onClick={() => onOpenAction("reject")}
+          disabled={busy || !authorized}
+          data-testid="reject-open"
+          title={reviewTokenTitle(authorized)}
+          className={grow}
+        >
+          {rejectLabel(canFinalize, kind)}
+        </Button>
+      )}
+      {showApprove && (
+        <Button
+          tone="approve"
+          icon={hasDecrypted ? Check : Lock}
+          onClick={() => onOpenAction("approve")}
+          disabled={!hasDecrypted || busy || !authorized}
+          data-testid="approve-open"
+          title={approveTitle(hasDecrypted, authorized)}
+          className={grow}
+        >
+          {approveLabel(canFinalize, kind)}
+        </Button>
       )}
       {canReconcile && (
         <>
-          <button
-            onClick={() => onOpenAction("confirmed_applied")}
-            disabled={busy || !authorized}
-            data-testid="reconcile-applied-open"
-            title={reviewTokenTitle(authorized)}
-            className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
-          >
-            Confirm applied
-          </button>
-          <button
+          <Button
+            tone="secondary"
             onClick={() => onOpenAction("confirmed_not_applied")}
             disabled={busy || !authorized}
             data-testid="reconcile-not-applied-open"
             title={reviewTokenTitle(authorized)}
-            className="rounded-lg border border-zinc-600 px-4 py-2 text-sm font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+            className={grow}
           >
             Confirm not applied
-          </button>
+          </Button>
+          <Button
+            tone="approve"
+            onClick={() => onOpenAction("confirmed_applied")}
+            disabled={busy || !authorized}
+            data-testid="reconcile-applied-open"
+            title={reviewTokenTitle(authorized)}
+            className={grow}
+          >
+            Confirm applied
+          </Button>
         </>
       )}
       {hint && (
-        <span data-testid="action-hint" className="text-xs text-amber-300">
+        <p data-testid="action-hint" className={`basis-full text-xs text-muted ${compact ? "text-center" : "text-right"}`}>
           {hint}
-        </span>
+        </p>
       )}
     </div>
   );
@@ -622,32 +664,48 @@ interface ConfirmBarProps {
   readonly pendingAction: OpenAction;
   readonly kind: QuarantineKind;
   readonly busy: boolean;
+  readonly touch?: boolean;
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
 }
 
-export function ConfirmBar({ pendingAction, kind, busy, onConfirm, onCancel }: ConfirmBarProps) {
+const CONFIRM_TONE: Record<OpenAction, ButtonTone> = {
+  approve: "approve",
+  reject: "solidDanger",
+  confirmed_applied: "approve",
+  confirmed_not_applied: "primary",
+};
+
+const CONFIRM_TITLE: Record<OpenAction, string> = {
+  approve: "Confirm approval",
+  reject: "Confirm",
+  confirmed_applied: "Reconcile",
+  confirmed_not_applied: "Reconcile",
+};
+
+// The confirmation of one action, in a dialog.
+export function ConfirmBar({ pendingAction, kind, busy, touch = false, onConfirm, onCancel }: ConfirmBarProps) {
   return (
-    <div className="flex flex-wrap items-center gap-2" data-testid="confirm-bar">
-      <span className="text-sm text-zinc-300">
-        {confirmPrompt(pendingAction, kind)}
-      </span>
-      <button
-        onClick={onConfirm}
-        disabled={busy}
-        data-testid="confirm-action"
-        className={`rounded-lg px-4 py-2 text-sm font-medium text-white ${confirmButtonClass(pendingAction)} disabled:opacity-40`}
-      >
-        {confirmLabel(busy, pendingAction)}
-      </button>
-      <button
-        onClick={onCancel}
-        disabled={busy}
-        className="rounded-lg border border-zinc-600 px-3 py-2 text-sm text-zinc-300 hover:bg-zinc-800"
-      >
-        Cancel
-      </button>
-    </div>
+    <Dialog
+      title={CONFIRM_TITLE[pendingAction]}
+      testId="confirm-bar"
+      onClose={() => {
+        if (!busy) onCancel();
+      }}
+      footer={
+        <>
+          <Button tone="secondary" onClick={onCancel} disabled={busy}>
+            Cancel
+          </Button>
+          <Button tone={CONFIRM_TONE[pendingAction]} icon={touch ? KeyRound : undefined} onClick={onConfirm} disabled={busy} data-testid="confirm-action">
+            {confirmLabel(busy, pendingAction)}
+          </Button>
+        </>
+      }
+    >
+      <p>{confirmPrompt(pendingAction, kind)}</p>
+      {touch && <p className="text-muted">Your security key asks for a touch to confirm.</p>}
+    </Dialog>
   );
 }
 
@@ -662,6 +720,7 @@ interface DecryptControlsProps {
   readonly setKeyPem: (value: string) => void;
   readonly keyLoaded: boolean;
   readonly busy: boolean;
+  readonly decrypting?: boolean;
   readonly authorized: boolean;
   readonly onImport: () => void;
   readonly onDecrypt: () => void;
@@ -673,109 +732,117 @@ interface DecryptControlsProps {
 
 function envelopeHint(method: DecryptMethod, keyLoaded: boolean, hardwareKeyMode: boolean): string {
   if (method === "local") {
-    return hardwareKeyMode ? " Security key unlocked for this tab." : " Decryption key imported (non-extractable).";
+    return hardwareKeyMode ? "The security key is unlocked for this tab." : "The decryption key is imported in this tab (non-extractable).";
   }
-  if (method === "key") return " Touch an enrolled security key to decrypt, or use the trusted local review agent.";
+  if (method === "key") return "Touch an enrolled security key to decrypt it.";
   if (method === "either") {
-    return " Use the trusted local review agent for a hardware-backed key, or paste the quarantine decryption key. A pasted key never leaves this browser tab.";
+    return "Paste the quarantine decryption key, or use the trusted local review agent for a hardware-backed key. A pasted key never leaves this browser tab.";
   }
-  if (keyLoaded) return " The imported key is not a recipient of this item. Use the trusted local review agent or replace the key.";
-  return " Use the trusted local review agent; no token private key enters the browser.";
+  if (keyLoaded) return "The imported key is not a recipient of this item. Use the trusted local review agent, or replace the key.";
+  return "It opens with the trusted local review agent. No private key enters the browser.";
 }
 
+const FIELD_CLASS = "w-full rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-brand";
+
+// The decrypt card: locked, decrypting, then the content replaces it. The
+// console selects the method; only the review agent asks for a credential.
 export function DecryptControls({
   detail, method, hardwareKeyMode = false, agentCredential, setAgentCredential,
-  keyPem, setKeyPem, keyLoaded, busy, authorized, onImport, onDecrypt, onReplaceKey,
+  keyPem, setKeyPem, keyLoaded, busy, decrypting = false, authorized, onImport, onDecrypt, onReplaceKey,
   securityKeyHint = null, onSecurityKey,
 }: DecryptControlsProps) {
+  const agent = method === "agent" || method === "either";
+  const canReplace = keyLoaded && !hardwareKeyMode && detail.encrypted.encryption.provider === undefined;
   return (
-    <div className="flex flex-col gap-2 rounded-lg border border-zinc-800 bg-zinc-950 p-3">
-      <div className="text-xs text-zinc-400">
-        Encrypted envelope loaded ({formatBytes(JSON.stringify(detail.encrypted).length)}).
-        {securityKeyHint === null ? envelopeHint(method, keyLoaded, hardwareKeyMode) : ""}
-        {securityKeyHint !== null && (
-          <span data-testid="security-key-hint" className="text-amber-300"> {securityKeyHint}</span>
-        )}
+    <Section title="Content" icon={MessageSquare} testId="decrypt-card" aside={<span className="text-xs text-muted">{formatBytes(JSON.stringify(detail.encrypted).length)} encrypted</span>}>
+      <div className="flex flex-col items-center gap-2 py-2 text-center">
+        <span className="flex size-10 items-center justify-center rounded-full bg-brand/12 text-brand-fg">
+          {decrypting ? <LockOpen aria-hidden="true" className="size-5 animate-pulse" /> : <Lock aria-hidden="true" className="size-5" />}
+        </span>
+        <p className="font-medium">{decrypting ? "Decrypting..." : "Content is encrypted"}</p>
+        <p className="max-w-md text-muted">
+          {securityKeyHint === null ? envelopeHint(method, keyLoaded, hardwareKeyMode) : (
+            <span data-testid="security-key-hint">{securityKeyHint}</span>
+          )}
+        </p>
       </div>
       {method === "key" && (
-        <button
-          onClick={onSecurityKey}
-          disabled={busy}
-          data-testid="decrypt-security-key"
-          className="self-start rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-        >
+        <Button tone="primary" icon={KeyRound} onClick={onSecurityKey} disabled={busy} data-testid="decrypt-security-key" className="self-center">
           Decrypt with security key
-        </button>
-      )}
-      {method !== "local" && (
-        <>
-          <input
-            type="password"
-            value={agentCredential}
-            onChange={(e) => setAgentCredential(e.target.value)}
-            autoComplete="off"
-            data-testid="agent-credential"
-            placeholder="Local review agent credential"
-            className="mono rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-xs outline-none focus:border-sky-500"
-          />
-          <button
-            onClick={onDecrypt}
-            disabled={agentCredential.length < 32 || busy || !authorized}
-            data-testid="decrypt-agent"
-            className="self-start rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-          >
-            Decrypt with local agent
-          </button>
-          {keyLoaded && !hardwareKeyMode && detail.encrypted.encryption.provider === undefined && (
-            <button
-              onClick={onReplaceKey}
-              data-testid="replace-key"
-              className="self-start rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
-            >
-              Replace key
-            </button>
-          )}
-        </>
-      )}
-      {method === "either" && (
-        <>
-          <textarea
-            value={keyPem}
-            onChange={(e) => setKeyPem(e.target.value)}
-            rows={4}
-            spellCheck={false}
-            data-testid="key-input"
-            placeholder="Paste PKCS8 PEM here"
-            className="mono rounded-lg border border-zinc-700 bg-zinc-900 p-2 text-xs outline-none focus:border-sky-500"
-          />
-          <button
-            onClick={onImport}
-            disabled={!keyPem.trim()}
-            data-testid="import-key"
-            className="self-start rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
-          >
-            Import key
-          </button>
-        </>
+        </Button>
       )}
       {method === "local" && (
-        <div className="flex gap-2">
-          <button
-            onClick={onDecrypt}
-            data-testid="decrypt"
-            className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
-          >
-            Decrypt item
-          </button>
-          <button
-            onClick={onReplaceKey}
-            data-testid="replace-key"
-            className="rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
-          >
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button tone="primary" icon={LockOpen} onClick={onDecrypt} disabled={decrypting} data-testid="decrypt">
+            Decrypt
+          </Button>
+          <Button tone="ghost" onClick={onReplaceKey} data-testid="replace-key">
             Replace key
-          </button>
+          </Button>
         </div>
       )}
-    </div>
+      {method === "either" && (
+        <div className="flex flex-col gap-2">
+          <label className="flex flex-col gap-1 text-xs text-muted">
+            Quarantine decryption key (PKCS8 PEM)
+            <textarea
+              value={keyPem}
+              onChange={(e) => setKeyPem(e.target.value)}
+              rows={4}
+              spellCheck={false}
+              data-testid="key-input"
+              placeholder="-----BEGIN PRIVATE KEY-----"
+              className={`${FIELD_CLASS} mono text-xs`}
+            />
+          </label>
+          <Button tone="primary" icon={KeyRound} onClick={onImport} disabled={!keyPem.trim()} data-testid="import-key" className="self-start">
+            Import key
+          </Button>
+          <p className="flex items-center gap-2 pt-1 text-xs text-muted">
+            <span className="h-px flex-1 bg-line" />
+            or
+            <span className="h-px flex-1 bg-line" />
+          </p>
+        </div>
+      )}
+      {agent && (
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            onDecrypt();
+          }}
+        >
+          <label className="flex flex-col gap-1 text-xs text-muted">
+            Review agent credential
+            <input
+              type="password"
+              value={agentCredential}
+              onChange={(e) => setAgentCredential(e.target.value)}
+              autoComplete="off"
+              data-testid="agent-credential"
+              placeholder="Local review agent credential"
+              className={`${FIELD_CLASS} mono`}
+            />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="submit"
+              tone={method === "agent" ? "primary" : "secondary"}
+              icon={LockOpen}
+              disabled={agentCredential.length < 32 || busy || decrypting || !authorized}
+              data-testid="decrypt-agent"
+            >
+              Decrypt with review agent
+            </Button>
+            {canReplace && (
+              <Button tone="ghost" onClick={onReplaceKey} data-testid="replace-key">
+                Replace key
+              </Button>
+            )}
+          </div>
+        </form>
+      )}
+    </Section>
   );
 }

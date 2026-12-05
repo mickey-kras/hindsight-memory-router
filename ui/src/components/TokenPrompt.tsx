@@ -21,7 +21,7 @@ export function TokenPrompt({ scope, onSubmit }: Props) {
     <form
       onSubmit={submit}
       data-testid={`token-prompt-${scope}`}
-      className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-400"
+      className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-card px-3 py-2 text-xs text-muted"
     >
       <span className="basis-full">{PURPOSE[scope]}</span>
       <input
@@ -31,12 +31,12 @@ export function TokenPrompt({ scope, onSubmit }: Props) {
         onChange={(event) => setValue(event.target.value)}
         aria-label={`${scope} token`}
         placeholder={`MEMORY_ROUTER_ADMIN_${scope.toUpperCase()}_TOKEN`}
-        className="min-w-0 flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs outline-none focus:border-sky-500"
+        className="min-w-0 flex-1 rounded-lg border border-line bg-page px-2.5 py-1.5 text-xs text-fg outline-none focus:border-brand"
       />
       <button
         type="submit"
         disabled={!value.trim()}
-        className="rounded-lg border border-zinc-600 px-3 py-1.5 font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+        className="rounded-lg border border-line px-3 py-1.5 font-medium text-fg hover:bg-raised disabled:opacity-45"
       >
         Use {scope} token
       </button>

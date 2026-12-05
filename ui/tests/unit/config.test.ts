@@ -135,9 +135,11 @@ describe("api client base URL", () => {
     const { listQueue } = await import("../../src/lib/api");
     await listQueue(tokens);
     await listQueue(tokens, 10, 0, "read", true);
+    await listQueue(tokens, 1, 0, "write", false, "postponed");
     expect(calls).toEqual([
       "/admin/quarantine/queue?limit=100&offset=0",
       "/admin/quarantine/queue?limit=10&offset=0&bucket=read&would_pass=true",
+      "/admin/quarantine/queue?limit=1&offset=0&bucket=write&status=postponed",
     ]);
   });
 });

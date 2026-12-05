@@ -275,6 +275,7 @@ export function startMockRouter(port = 8899) {
       const list = reviewable()
         .filter((i) => bucket === null || bucketOf(i.record) === bucket)
         .filter((i) => url.searchParams.get("would_pass") !== "true" || i.record.reevaluation?.would_pass === true)
+        .filter((i) => url.searchParams.get("status") === null || i.record.status === url.searchParams.get("status"))
         .sort((a, b) => a.record.created_at.localeCompare(b.record.created_at))
         .map((i) => i.record);
       return finish(200, { items: list.slice(offset, offset + limit), total: list.length });

@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Check, Clock, Info, KeyRound, LockOpen, ScanSearch, X } from "lucide-react";
+import { Button, Dialog } from "./ui";
 import {
   bulkReview,
   fetchItem,
@@ -8,7 +10,7 @@ import {
   type AdminSession,
 } from "../lib/api";
 import { isHardwareSession } from "../lib/hardwareKey";
-import { summarize, summaryLine } from "../lib/itemSummary";
+import { itemTitle } from "../lib/itemSummary";
 import { DecryptError } from "../lib/quarantineCrypto";
 import { bulkFailureText, describeError, errorText, type BulkFailure } from "../lib/reviewText";
 import type { BulkApproveItem, BulkItemSnapshot, DecryptedQuarantineObject, QuarantineItemSummary } from "../lib/types";
@@ -72,26 +74,8 @@ interface Props {
   readonly onDone: (message: string, failed: readonly BulkFailure[]) => void;
   readonly onClear: () => void;
   readonly onUnauthorized: () => void;
-}
-
-interface HintProps {
-  readonly overLimit: boolean;
-  readonly scannable: boolean;
-  readonly approvable: boolean;
-  readonly keyLoaded: boolean;
-  readonly canOpen: boolean;
-  readonly hardware: boolean;
-}
-
-function BulkHint({ overLimit, scannable, approvable, keyLoaded, canOpen, hardware }: HintProps) {
-  return (
-    <span data-testid="bulk-hint" className="text-xs text-zinc-400">
-      {overLimit && `One request takes at most ${MAX_BULK_ITEMS} items. `}
-      {scannable && !keyLoaded && (approvable ? "To approve or scan a set," : "To scan a set,") + (hardware ? " give the review agent credential. " : " import the decryption key in an item or give the review agent credential. ")}
-      {approvable && canOpen && "Approval decrypts each item and shows the list before it sends anything. "}
-      {hardware && "One security key touch confirms the full set."}
-    </span>
-  );
+  // Items in the group of the selection; more than the limit means only the oldest are selected.
+  readonly groupTotal?: number;
 }
 
 // Approves, rejects, or postpones one group of items. Each action goes to the
@@ -99,7 +83,7 @@ function BulkHint({ overLimit, scannable, approvable, keyLoaded, canOpen, hardwa
 // touch. Approval first decrypts and digest-checks each item, then shows the
 // list for the reviewer to confirm. The decryption uses the imported key in the
 // browser, or the review agent when no key is imported or the item needs it.
-export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUnauthorized, onReevaluated }: Props) {
+export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUnauthorized, onReevaluated, groupTotal = 0 }: Props) {
   const [pending, setPending] = useState<BulkAction | null>(null);
   const [busy, setBusy] = useState(false);
   const [agentCredential, setAgentCredential] = useState("");
@@ -240,133 +224,129 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
   // The review agent decrypts when no key is imported; it needs its credential.
   const canOpen = localKey !== null || agentCredential.length >= MIN_AGENT_CREDENTIAL;
   const scanned = scanState?.selection === selection ? scanState : null;
+  const groupNote =
+    groupTotal > items.length && items.length === MAX_BULK_ITEMS
+      ? `Selected the ${MAX_BULK_ITEMS} oldest of ${groupTotal} in this group. The other ${groupTotal - MAX_BULK_ITEMS} stay in the list.`
+      : null;
+  const hintParts: string[] = [];
+  if (overLimit) hintParts.push(`One request takes at most ${MAX_BULK_ITEMS} items.`);
+  if (scannable && !localKey) {
+    hintParts.push(
+      `${approvable ? "To approve or scan a set," : "To scan a set,"} ${hardware ? "give the review agent credential." : "import the decryption key in an item or give the review agent credential."}`,
+    );
+  }
+  if (approvable && canOpen) hintParts.push("Approval decrypts each item and shows the list before it sends anything.");
+  if (hardware) hintParts.push("One security key touch confirms the full set.");
+  const hint = hintParts.length > 0 ? hintParts.join(" ") : null;
+
+  const approveList = pending === "approve" && current;
+  const listed = approveList ? current.opened.map(({ record, decrypted }) => ({ record, decrypted })) : reviewable.map((record) => ({ record, decrypted: null }));
 
   return (
     <div
       data-testid="bulk-bar"
-      className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3 py-2 text-sm"
+      className="sticky bottom-0 z-20 -mx-1 flex flex-col gap-2 rounded-lg border border-brand/40 bg-card px-3 py-2.5 shadow-[0_-8px_24px_rgba(0,0,0,0.25)]"
     >
-      <span className="text-sky-200">{items.length} selected</span>
-      {pending === null || (pending === "approve" && !current) ? (
-        <>
-          {approvable && (
-            <button
-              type="button"
-              disabled={busy || overLimit || !canOpen}
-              data-testid="bulk-approve"
-              onClick={() => {
-                prepareApproval().catch(() => undefined);
-              }}
-              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
-            >
-              {busy ? "decrypting..." : approveText}
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={busy || overLimit}
-            data-testid="bulk-reject"
-            onClick={() => setPending("reject")}
-            className="rounded-lg bg-red-600/80 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-40"
-          >
-            {rejectText}
-          </button>
-          <button
-            type="button"
-            disabled={busy || overLimit}
-            data-testid="bulk-postpone"
-            onClick={() => setPending("postpone")}
-            className="rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
-          >
-            Postpone
-          </button>
+      {groupNote && <p data-testid="bulk-group-note" className="flex items-center gap-1.5 text-xs text-muted"><Info aria-hidden="true" className="size-3.5 text-brand-fg" />{groupNote}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button tone="ghost" size="sm" icon={X} aria-label="Clear selection" disabled={busy} onClick={onClear} />
+        <span className="text-sm font-medium">{items.length} selected</span>
+        <span className={`text-xs ${overLimit ? "text-danger-fg" : "text-muted"}`}>max {MAX_BULK_ITEMS}</span>
+        {scannable && (
+          <input
+            type="password"
+            value={agentCredential}
+            onChange={(event) => setAgentCredential(event.target.value)}
+            placeholder={localKey ? "Review agent credential (provider-wrapped items)" : "Review agent credential"}
+            aria-label="review agent credential"
+            autoComplete="off"
+            data-testid="bulk-agent-credential"
+            className="min-w-0 flex-1 basis-56 rounded-lg border border-line bg-page px-2.5 py-1.5 text-xs outline-none focus:border-brand"
+          />
+        )}
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           {scannable && (
-            <button
-              type="button"
+            <Button
+              tone="secondary"
+              size="sm"
+              icon={ScanSearch}
               disabled={busy || !canOpen}
               data-testid="bulk-scan"
               onClick={() => {
                 scanAgain().catch(() => undefined);
               }}
-              className="rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
             >
               Scan again
-            </button>
+            </Button>
           )}
-          {scannable && (
-            <input
-              type="password"
-              value={agentCredential}
-              onChange={(event) => setAgentCredential(event.target.value)}
-              placeholder={localKey ? "review agent credential (provider-wrapped items)" : "review agent credential"}
-              aria-label="review agent credential"
-              autoComplete="off"
-              data-testid="bulk-agent-credential"
-              className="w-72 rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200"
-            />
+          <Button tone="secondary" size="sm" icon={Clock} disabled={busy || overLimit} data-testid="bulk-postpone" onClick={() => setPending("postpone")}>
+            Postpone
+          </Button>
+          <Button tone="danger" size="sm" icon={X} disabled={busy || overLimit} data-testid="bulk-reject" onClick={() => setPending("reject")}>
+            {rejectText}
+          </Button>
+          {approvable && (
+            <Button
+              tone="approve"
+              size="sm"
+              icon={busy ? LockOpen : Check}
+              disabled={busy || overLimit || !canOpen}
+              data-testid="bulk-approve"
+              onClick={() => {
+                prepareApproval().catch(() => undefined);
+              }}
+            >
+              {busy && pending === null ? "Decrypting..." : approveText}
+            </Button>
           )}
-          <BulkHint overLimit={overLimit} scannable={scannable} approvable={approvable} keyLoaded={localKey !== null} canOpen={canOpen} hardware={hardware} />
-        </>
-      ) : (
-        <>
-          <span className="text-xs text-zinc-200">
-            {actionText[pending]} {counts[pending]} {counts[pending] === 1 ? "item" : "items"}?
-          </span>
-          <button
-            type="button"
-            disabled={busy}
-            data-testid="bulk-confirm"
-            onClick={() => confirm(pending)}
-            className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-          >
-            {busy ? "working..." : "Confirm"}
-          </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={reset}
-            className="rounded-lg border border-zinc-600 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
-          >
-            Cancel
-          </button>
-        </>
-      )}
-      <button
-        type="button"
-        disabled={busy}
-        onClick={onClear}
-        className="ml-auto text-xs text-zinc-400 hover:text-zinc-200"
-      >
-        Clear selection
-      </button>
+        </div>
+      </div>
+      {hint && <p data-testid="bulk-hint" className="text-xs text-muted">{hint}</p>}
       {scanned && pending === null && (
-        <p data-testid="bulk-scan-result" className="w-full text-xs text-zinc-200">
+        <p data-testid="bulk-scan-result" className="text-xs">
           {scanned.text}
-          {scanned.failed.length > 0 && <span className="text-amber-300"> {bulkFailureText(scanned.failed)}</span>}
+          {scanned.failed.length > 0 && <span className="text-warn-fg"> {bulkFailureText(scanned.failed)}</span>}
         </p>
       )}
-      {pending === "approve" && current && (
-        <div className="flex w-full flex-col gap-1 text-xs">
-          <p className="text-zinc-400">
-            These items are decrypted and each digest is correct. Examine the list, then confirm.
-          </p>
-          <ul data-testid="bulk-approve-list" className="flex max-h-60 list-disc flex-col gap-1 overflow-y-auto pl-4">
-            {current.opened.map(({ record, decrypted }) => (
-              <li key={record.quarantine_id} title={record.quarantine_id} className="break-words text-zinc-200">
-                {summaryLine(summarize(record, decrypted))}
-                <span className={record.reevaluation?.would_pass ? "text-emerald-300" : "text-amber-300"}>
-                  {" - "}
-                  {rescanNote(record)}
-                </span>
+      {pending !== null && (pending !== "approve" || current) && (
+        <Dialog
+          title={`${actionText[pending]} ${counts[pending]} ${counts[pending] === 1 ? "item" : "items"}?`}
+          testId="bulk-confirm-dialog"
+          onClose={() => {
+            if (!busy) reset();
+          }}
+          footer={
+            <>
+              <Button tone="secondary" disabled={busy} onClick={reset}>
+                Cancel
+              </Button>
+              <Button tone={pending === "approve" ? "approve" : pending === "reject" ? "solidDanger" : "primary"} icon={hardware ? KeyRound : undefined} disabled={busy} data-testid="bulk-confirm" onClick={() => confirm(pending)}>
+                {busy ? "Working..." : "Confirm"}
+              </Button>
+            </>
+          }
+        >
+          {approveList && <p className="text-muted">These items are decrypted and each digest is correct. Examine the list, then confirm.</p>}
+          <ul data-testid={approveList ? "bulk-approve-list" : "bulk-list"} className="flex max-h-72 flex-col divide-y divide-line overflow-y-auto rounded-lg border border-line">
+            {listed.map(({ record, decrypted }) => (
+              <li key={record.quarantine_id} title={record.quarantine_id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+                <span className="min-w-0 flex-1 break-words">{itemTitle(record, decrypted)}</span>
+                {approveList && (
+                  <span className={record.reevaluation?.would_pass ? "text-xs text-ok-fg" : "text-xs text-warn-fg"}>{rescanNote(record)}</span>
+                )}
               </li>
             ))}
           </ul>
-          {current.failed.length > 0 && (
-            <p data-testid="bulk-approve-skipped" className="text-amber-300">
+          {approveList && current.failed.length > 0 && (
+            <p data-testid="bulk-approve-skipped" className="text-warn-fg">
               {current.failed.length} of {items.length} selected items are not in the list. The result shows the cause.
             </p>
           )}
-        </div>
+          {!approveList && notReviewable.length > 0 && (
+            <p className="text-warn-fg">{notReviewable.length} selected items wait for a reconcile or a finalize step and stay unchanged.</p>
+          )}
+          {hardware && <p className="text-muted">One security key touch confirms the full set.</p>}
+        </Dialog>
       )}
     </div>
   );
