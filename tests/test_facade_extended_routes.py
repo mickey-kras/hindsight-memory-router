@@ -231,6 +231,11 @@ def _policy(response: object = None) -> SimpleNamespace:
         ),
         (
             "GET",
+            "/v1/default/banks/openclaw/graph?limit=" + "9" * 5000,
+            "/v1/default/banks/resolved-main/graph?limit=50",
+        ),
+        (
+            "GET",
             "/v1/default/banks/openclaw/operations",
             "/v1/default/banks/resolved-main/operations",
         ),

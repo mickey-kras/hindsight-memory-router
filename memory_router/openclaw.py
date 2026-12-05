@@ -374,13 +374,23 @@ def _clamp_limit(query: list[tuple[str, str]], maximum: int) -> list[tuple[str, 
     """Cap every `limit` value, and add one when absent: the upstream default is larger."""
     clamped = [
         (key, str(maximum))
-        if key == "limit" and not (value.isascii() and value.isdigit() and int(value) <= maximum)
+        if key == "limit" and not _within_limit(value, maximum)
         else (key, value)
         for key, value in query
     ]
     if all(key != "limit" for key, _ in clamped):
         clamped.append(("limit", str(maximum)))
     return clamped
+
+
+def _within_limit(value: str, maximum: int) -> bool:
+    # Bound the length first: int() rejects digit strings above the interpreter limit.
+    return (
+        value.isascii()
+        and value.isdigit()
+        and len(value) <= len(str(maximum))
+        and int(value) <= maximum
+    )
 
 
 def _read_too_large(route: FacadeRoute, upstream_status: int | None) -> HindsightGatewayError:
