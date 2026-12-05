@@ -44,15 +44,7 @@ class OpenClawFacade:
         if route.max_limit is not None:
             forwarded_query = _clamp_limit(forwarded_query, route.max_limit)
         _validate_required_query(route, forwarded_query)
-        request_evidence: dict[str, Any] = {
-            "bank_id": writer_id,
-            "resource": route.resource,
-            "query": [{"key": key, "value": value} for key, value in forwarded_query],
-        }
-        for name in route.params:
-            request_evidence[name] = params[name]
-        if body is not None:
-            request_evidence["body"] = body
+        request_evidence = _request_evidence(route, writer_id, params, body, forwarded_query)
 
         self._validate_request_bounds(route, body)
 
@@ -83,25 +75,9 @@ class OpenClawFacade:
                 raise _read_too_large(route, exc.upstream_status) from exc
             raise
         if value is not None:
-            try:
-                await self.validate_safe_response(
-                    route.resource,
-                    writer_id,
-                    source,
-                    value,
-                    target_bank,
-                    route=route,
-                    request_context=request_evidence,
-                )
-            except HttpError as exc:
-                if route.read or exc.code != "facade_scan_unavailable":
-                    raise
-                raise HindsightGatewayError(
-                    "response-scan-unavailable",
-                    operation=f"openclaw_{route.operation}",
-                    method=route.method,
-                    write_uncertain=True,
-                ) from exc
+            await self._scan_upstream_response(
+                route, writer_id, source, value, target_bank, request_evidence
+            )
         try:
             if route.strict_contract:
                 validate_openclaw_response(
@@ -116,6 +92,35 @@ class OpenClawFacade:
                 "invalid-response", operation=f"openclaw_{route.operation}", method=route.method
             ) from exc
         return value
+
+    async def _scan_upstream_response(
+        self,
+        route: FacadeRoute,
+        writer_id: str,
+        source: str,
+        value: Any,
+        target_bank: str,
+        request_evidence: dict[str, Any],
+    ) -> None:
+        try:
+            await self.validate_safe_response(
+                route.resource,
+                writer_id,
+                source,
+                value,
+                target_bank,
+                route=route,
+                request_context=request_evidence,
+            )
+        except HttpError as exc:
+            if route.read or exc.code != "facade_scan_unavailable":
+                raise
+            raise HindsightGatewayError(
+                "response-scan-unavailable",
+                operation=f"openclaw_{route.operation}",
+                method=route.method,
+                write_uncertain=True,
+            ) from exc
 
     async def _validate_safe_request(
         self,
@@ -426,6 +431,25 @@ def _reject_cross_bank_config(body: dict[str, Any]) -> None:
             raise HttpError(
                 403, "cross_bank_config_denied", "bank config must not reference other banks"
             )
+
+
+def _request_evidence(
+    route: FacadeRoute,
+    writer_id: str,
+    params: dict[str, str],
+    body: dict[str, Any] | None,
+    query: list[tuple[str, str]],
+) -> dict[str, Any]:
+    evidence: dict[str, Any] = {
+        "bank_id": writer_id,
+        "resource": route.resource,
+        "query": [{"key": key, "value": value} for key, value in query],
+    }
+    for name in route.params:
+        evidence[name] = params[name]
+    if body is not None:
+        evidence["body"] = body
+    return evidence
 
 
 def _validate_required_query(route: FacadeRoute, query: list[tuple[str, str]]) -> None:
