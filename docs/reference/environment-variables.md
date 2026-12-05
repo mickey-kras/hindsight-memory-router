@@ -39,7 +39,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `HINDSIGHT_API_KEY`                        |                          none | Optional Hindsight API key                                      |
 | `HINDSIGHT_REQUIRE_SECURE_TRANSPORT`       |                       `false` | Make HTTPS mandatory for all Hindsight upstreams and private hosts |
 | `HINDSIGHT_TIMEOUT_MS`                     |                       `10000` | Hindsight request timeout                                       |
-| `HINDSIGHT_MAX_RESPONSE_BYTES`             |                     `4194304` | Maximum upstream response bytes. Facade responses and native retain acknowledgments also have a 256 KiB scan limit |
+| `HINDSIGHT_MAX_RESPONSE_BYTES`             |                     `4194304` | Maximum upstream response bytes. Facade responses also have a 256 KiB limit (1 MiB for graph and memory lists). Native retain acknowledgments have a 256 KiB scan limit |
 | `HINDSIGHT_RETAIN_RATE_LIMIT_WRITER_MAX`   |                          `30` | Retain requests for each writer in each window                  |
 | `HINDSIGHT_RETAIN_RATE_LIMIT_GLOBAL_MAX`   |                         `300` | Global retain requests in each window                           |
 | `HINDSIGHT_RECALL_RATE_LIMIT_WRITER_MAX`   |                         `120` | Recall requests for each writer in each window                  |

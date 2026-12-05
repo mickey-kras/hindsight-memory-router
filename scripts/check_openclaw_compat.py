@@ -204,6 +204,20 @@ def _supports_status(statuses: set[str], status: int) -> bool:
     return "DEFAULT" in statuses or str(status) in statuses or f"{status // 100}XX" in statuses
 
 
+def _unreviewed_bank_reads(
+    operations: dict[tuple[str, str], dict[str, Any]], denied: set[str]
+) -> list[str]:
+    """Upstream bank GET routes that are neither forwarded nor reviewed as denied."""
+    forwarded = {route.template for route in FACADE_ROUTES if route.method == "GET"}
+    prefix = "/v1/default/banks/{bank_id}"
+    templates = (
+        path.removeprefix(prefix).removeprefix("/")
+        for method, path in operations
+        if method == "GET" and (path == prefix or path.startswith(prefix + "/"))
+    )
+    return sorted(set(templates) - forwarded - denied)
+
+
 def _missing_coverage_markers(source: str) -> list[str]:
     return sorted(marker for marker in REQUIRED_COVERAGE_MARKERS if marker not in source)
 
@@ -287,6 +301,16 @@ def main() -> int:
     if deprecated_facade:
         raise SystemExit(
             f"CompatibilityError: deprecated upstream routes are exposed by facade: {deprecated_facade}"
+        )
+
+    unreviewed_reads = _unreviewed_bank_reads(
+        facade_operations, set(inventory["denied_facade_reads"])
+    )
+    if unreviewed_reads:
+        raise SystemExit(
+            "CompatibilityError: upstream bank read routes are neither forwarded nor reviewed; "
+            "add a facade route or list them in denied_facade_reads: "
+            f"{unreviewed_reads}"
         )
 
     expected_plugin = set(inventory["plugin_client_methods"])

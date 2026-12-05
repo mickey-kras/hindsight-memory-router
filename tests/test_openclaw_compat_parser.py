@@ -298,3 +298,27 @@ def test_upstream_openapi_parser_reports_excessive_nesting() -> None:
 
     with pytest.raises(ValueError, match="nesting is too deep"):
         _upstream_operations(source)
+
+
+def test_unreviewed_upstream_bank_reads_are_reported() -> None:
+    bank = "/v1/default/banks/{bank_id}"
+    operations: dict[tuple[str, str], dict[str, object]] = {
+        ("GET", f"{bank}/stats/summary"): {},
+        ("GET", f"{bank}/webhooks"): {},
+        ("GET", f"{bank}/new-read"): {},
+        ("GET", bank): {},
+        ("POST", f"{bank}/new-write"): {},
+        ("GET", "/v1/default/banks/{bank_id}-other/read"): {},
+        ("GET", "/v1/default/knowledge-banks/{bank_id}/search"): {},
+    }
+
+    assert compat._unreviewed_bank_reads(operations, {"webhooks"}) == ["", "new-read"]
+
+
+def test_denied_reads_inventory_does_not_shadow_forwarded_routes() -> None:
+    inventory = json.loads((Path(__file__).parents[1] / "compat/openclaw.json").read_text())
+    denied = inventory["denied_facade_reads"]
+    forwarded = {route.template for route in compat.FACADE_ROUTES if route.method == "GET"}
+
+    assert denied == sorted(set(denied))
+    assert not forwarded & set(denied)

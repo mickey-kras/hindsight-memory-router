@@ -31,7 +31,7 @@ Scopes:
 
 Authorization is default-deny per principal, bank, and scope. `GET /v1/default/banks` keeps the upstream response shape and removes ungranted banks.
 
-Facade reads of memory graphs, audit-log entries, LLM request traces, and operation payloads must have `memory.recall`.
+Facade reads of memory graphs, stats summaries, audit-log entries, LLM request traces, and operation payloads must have `memory.recall`.
 Operation status without payloads and aggregate audit and LLM statistics must have `bank.config.read`.
 For operation detail, each true `include_payload` value must have `memory.recall`. This includes repeated query parameters.
 Invalid boolean values return `400` in principal mode.

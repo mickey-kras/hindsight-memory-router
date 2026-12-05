@@ -11,7 +11,8 @@ Mental-model reads also accept `detail=basic`.
 
 The router forwards the new `operation_id` and `otel_trace_id` filters on `GET /llm-requests`.
 
-Hindsight 1.3.1 adds `GET /stats/summary`. The router does not forward this endpoint.
+The router forwards `GET /stats/summary` with the required `start_date` and `end_date` parameters.
+The response quotes memory text, so principals must have `memory.recall` for this read.
 
 ## Hindsight 1.3.0 compatibility
 

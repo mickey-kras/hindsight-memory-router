@@ -29,6 +29,23 @@
     "searchKnowledgeBase",
     "updateKnowledgeNode"
   ],
+  "denied_facade_reads": [
+    "aliases",
+    "attachments/{attachment_id}",
+    "audit-logs/{log_id}",
+    "document-transfer",
+    "documents/{document_id}/history",
+    "export",
+    "knowledge-base/export",
+    "knowledge-base/pages/{page_id}",
+    "knowledge-base/search",
+    "knowledge-base/tree",
+    "observations/tree",
+    "pages/export",
+    "profile",
+    "webhooks",
+    "webhooks/{webhook_id}/deliveries"
+  ],
   "upstream_version": "1.3.1",
   "upstream_commit": "931ace5ed911be6e988ed388f115823eb25109f6"
 }
