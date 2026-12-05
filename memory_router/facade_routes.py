@@ -16,6 +16,13 @@ LIST_FACADE_RESPONSE_BYTES = 1024 * 1024
 # A larger memory graph exceeds the facade scan budgets on a typical bank.
 MAX_GRAPH_LIMIT = 50
 
+# Response bounds per profile: (response byte limit, cap on the forwarded `limit` query value).
+_DEFAULT_BOUNDS: tuple[int, int | None] = (MAX_FACADE_RESPONSE_BYTES, None)
+_PROFILE_BOUNDS: dict[FacadeResponseProfile | None, tuple[int, int | None]] = {
+    "graph": (LIST_FACADE_RESPONSE_BYTES, MAX_GRAPH_LIMIT),
+    "memory_list": (LIST_FACADE_RESPONSE_BYTES, None),
+}
+
 _MENTAL_MODEL_PATH = "mental-models/{mental_model_id}"
 _DOCUMENT_PATH = "documents/{document_id}"
 _DIRECTIVE_PATH = "directives/{directive_id}"
@@ -59,8 +66,6 @@ def _route(
     response: ResponseMode = "object",
     response_profile: FacadeResponseProfile | None = None,
     allow_empty_response: bool = False,
-    response_limit_bytes: int = MAX_FACADE_RESPONSE_BYTES,
-    max_limit: int | None = None,
 ) -> FacadeRoute:
     if not set(required_query) <= set(query):
         raise ValueError("required query parameters must be forwardable")
@@ -77,6 +82,7 @@ def _route(
         suffix = "/" + suffix
     pattern = re.compile(rf"/v1/default/banks/(?P<bank>[^/]+){suffix}")
     label = body_label if body_label is not None else (resource.replace("/", " ") or "bank")
+    response_limit_bytes, max_limit = _PROFILE_BOUNDS.get(response_profile, _DEFAULT_BOUNDS)
     return FacadeRoute(
         method=method,
         template=template,
@@ -174,8 +180,6 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         read=True,
         body="none",
         response_profile="graph",
-        response_limit_bytes=LIST_FACADE_RESPONSE_BYTES,
-        max_limit=MAX_GRAPH_LIMIT,
         query=("type", "limit", "q", "tags", "tags_match", "document_id", "chunk_id"),
     ),
     _route("POST", "consolidate", read=False, body="optional"),
@@ -187,7 +191,6 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         read=True,
         body="none",
         response_profile="memory_list",
-        response_limit_bytes=LIST_FACADE_RESPONSE_BYTES,
         query=(
             "type",
             "q",
