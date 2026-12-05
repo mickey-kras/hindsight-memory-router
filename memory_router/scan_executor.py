@@ -13,8 +13,8 @@ from typing import Any, Literal, cast
 from pebble import ProcessExpired, ProcessPool
 
 from .errors import HttpError
-from .facade_routes import FacadeResponseProfile
-from .hindsight import MAX_FACADE_RESPONSE_BYTES, _HindsightRecallResult
+from .facade_routes import MAX_FACADE_RESPONSE_BYTES, FacadeResponseProfile
+from .hindsight import _HindsightRecallResult
 from .logging import log_event
 from .observability import current_request_id
 from .recall_structure import response_scan_view, result_scan_view
@@ -244,6 +244,7 @@ async def _scan_in_worker(  # NOSONAR
     separate_page_ids: bool = False,
     include_numbers: bool = False,
     profile: FacadeResponseProfile | None = None,
+    max_response_bytes: int = MAX_FACADE_RESPONSE_BYTES,
 ) -> SafetyResult:
     try:
         if WAIT_FOR_SCAN_CAPACITY.get():
@@ -264,7 +265,7 @@ async def _scan_in_worker(  # NOSONAR
         payload = json.dumps(
             value, ensure_ascii=False, separators=(",", ":"), allow_nan=False
         ).encode("utf-8")
-        if kind in {"response", "retain_response"} and len(payload) > MAX_FACADE_RESPONSE_BYTES:
+        if kind in {"response", "retain_response"} and len(payload) > max_response_bytes:
             raise scan_unavailable(
                 "response exceeded safety scan limits",
                 error_kind="response-too-large",
@@ -388,6 +389,7 @@ async def scan_facade_response(
     include_numbers: bool = False,
     native_retain: bool = False,
     profile: FacadeResponseProfile | None = None,
+    max_response_bytes: int = MAX_FACADE_RESPONSE_BYTES,
 ) -> SafetyResult:
     return await _scan_in_worker(
         value,
@@ -398,6 +400,7 @@ async def scan_facade_response(
         separate_page_ids=separate_page_ids,
         include_numbers=include_numbers,
         profile=profile,
+        max_response_bytes=max_response_bytes,
     )
 
 

@@ -151,6 +151,9 @@ python scripts/scanner-benchmark.py --concurrency 1
 python scripts/scanner-benchmark.py --concurrency 4
 ```
 
+To measure the memory graph scan at the router limit of 50 memories, add `--payload graph --scans 8`.
+The output then also has `graph_nodes`, `graph_edges`, and `response_kib`.
+
 Run the commands on Linux from a checkout of this repository, with the router installed (`pip install -e .`) and no other load.
 Each command starts the scanner with that value and runs 200 retain scans at full capacity.
 It prints one JSON line with these fields:

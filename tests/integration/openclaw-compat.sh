@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sourced by smoke.sh after the router and fake Hindsight are ready.
-# integration-behavior-sha256: fb3bbcf44731963be4c315c08025eba8e9328c645c65574b895d04d431e9c865
+# integration-behavior-sha256: ed38ab5322c713e1efa8be166cafc95a6c476c798535b56da68dd351be5074ba
 
 openclaw_request() {
   local method="$1"
@@ -139,6 +139,8 @@ pass_check
 begin_check "Extended Hindsight facade endpoints resolve through writer bank"
 facade_events_start="$(wc -l < "$state_file")"
 openclaw_request GET "/v1/default/banks/main/stats" >/dev/null
+openclaw_request GET "/v1/default/banks/main/stats/summary?start_date=2026-01-01T00%3A00%3A00Z&end_date=2027-01-01T00%3A00%3A00Z" >/dev/null
+openclaw_request GET "/v1/default/banks/main/graph?limit=200" >/dev/null
 openclaw_request GET "/v1/default/banks/main/tags?q=hello%2Fworld" >/dev/null
 openclaw_request GET "/v1/default/banks/main/memories/list?limit=10&time_field=created_at&start_date=2026-09-01T00%3A00%3A00Z&end_date=2026-09-22T00%3A00%3A00Z" >/dev/null
 memory_history="$(openclaw_request GET "/v1/default/banks/main/memories/mem-1/history")"
@@ -176,6 +178,8 @@ assert all(event.get("bank_id") == "physical-main" for event in facade)
 by_route = {(event["method"], event["path"]): event for event in facade}
 expected = {
     ("GET", "stats"): ("", None),
+    ("GET", "stats/summary"): ("?start_date=2026-01-01T00%3A00%3A00Z&end_date=2027-01-01T00%3A00%3A00Z", None),
+    ("GET", "graph"): ("?limit=50", None),
     ("GET", "tags"): ("?q=hello%2Fworld", None),
     ("GET", "memories/list"): ("?limit=10&time_field=created_at&start_date=2026-09-01T00%3A00%3A00Z&end_date=2026-09-22T00%3A00%3A00Z", None),
     ("GET", "memories/mem-1/history"): ("", None),

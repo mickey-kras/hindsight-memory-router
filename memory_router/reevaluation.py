@@ -13,7 +13,7 @@ from typing import Any, TypedDict
 from .blocked_exceptions import scanner_policy_digest
 from .envelope import SUSPICIOUS_PROVIDER_RESPONSE_REASONS, SUSPICIOUS_REQUEST_REASONS
 from .errors import HttpError
-from .facade_routes import FacadeRoute, facade_route
+from .facade_routes import MAX_FACADE_RESPONSE_BYTES, FacadeRoute, facade_route
 from .quarantine_findings import ScanLocation
 from .scan_executor import scan_facade_response, scan_recalled, scan_request
 from .security_models import SafetyResult
@@ -112,6 +112,9 @@ async def _scan_response_capture(
             route is not None and route.method == "POST" and route.template == "pages"
         ),
         profile=route.response_profile if route is not None else None,
+        max_response_bytes=(
+            route.response_limit_bytes if route is not None else MAX_FACADE_RESPONSE_BYTES
+        ),
     )
     return scan, ScanLocation("facade_response", "/response", value)
 

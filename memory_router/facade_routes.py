@@ -9,6 +9,13 @@ ResponseMode = Literal["object", "array"]
 RequestScanMode = Literal["recall", "retain"]
 FacadeResponseProfile = Literal["graph", "memory_list", "operations"]
 
+# Facade responses are also bounded by HINDSIGHT_MAX_RESPONSE_BYTES. The safety scan
+# field and time budgets bound scan cost independently of these byte limits.
+MAX_FACADE_RESPONSE_BYTES = 256 * 1024
+LIST_FACADE_RESPONSE_BYTES = 1024 * 1024
+# A larger memory graph exceeds the facade scan budgets on a typical bank.
+MAX_GRAPH_LIMIT = 50
+
 _MENTAL_MODEL_PATH = "mental-models/{mental_model_id}"
 _DOCUMENT_PATH = "documents/{document_id}"
 _DIRECTIVE_PATH = "directives/{directive_id}"
@@ -32,6 +39,8 @@ class FacadeRoute:
     response: ResponseMode
     response_profile: FacadeResponseProfile | None
     allow_empty_response: bool
+    response_limit_bytes: int
+    max_limit: int | None
     pattern: re.Pattern[str]
 
 
@@ -50,6 +59,8 @@ def _route(
     response: ResponseMode = "object",
     response_profile: FacadeResponseProfile | None = None,
     allow_empty_response: bool = False,
+    response_limit_bytes: int = MAX_FACADE_RESPONSE_BYTES,
+    max_limit: int | None = None,
 ) -> FacadeRoute:
     if not set(required_query) <= set(query):
         raise ValueError("required query parameters must be forwardable")
@@ -85,6 +96,8 @@ def _route(
         allow_empty_response=allow_empty_response
         or method == "DELETE"
         or (method == "POST" and body == "none"),
+        response_limit_bytes=response_limit_bytes,
+        max_limit=max_limit,
         pattern=pattern,
     )
 
@@ -145,6 +158,15 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         body="none",
         query=("period", "time_field"),
     ),
+    # Quotes memory text, so it needs the recall scope, not the metadata scope of stats.
+    _route(
+        "GET",
+        "stats/summary",
+        read=True,
+        body="none",
+        query=("start_date", "end_date"),
+        required_query=("start_date", "end_date"),
+    ),
     _route("GET", "tags", read=True, body="none", query=("q", "source", "limit", "offset")),
     _route(
         "GET",
@@ -152,6 +174,8 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         read=True,
         body="none",
         response_profile="graph",
+        response_limit_bytes=LIST_FACADE_RESPONSE_BYTES,
+        max_limit=MAX_GRAPH_LIMIT,
         query=("type", "limit", "q", "tags", "tags_match", "document_id", "chunk_id"),
     ),
     _route("POST", "consolidate", read=False, body="optional"),
@@ -163,6 +187,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         read=True,
         body="none",
         response_profile="memory_list",
+        response_limit_bytes=LIST_FACADE_RESPONSE_BYTES,
         query=(
             "type",
             "q",
