@@ -14,7 +14,10 @@ from agent_memory_guard.detectors import (
     ToolAbuseDetector,
 )
 from agent_memory_guard.detectors.excessive_autonomy import AUTONOMY_PATTERNS
-from agent_memory_guard.detectors.privilege_escalation import ESCALATION_PATTERNS
+from agent_memory_guard.detectors.privilege_escalation import (
+    ESCALATION_PATTERNS,
+    SENSITIVE_KEY_PATTERNS,
+)
 from agent_memory_guard.detectors.tool_abuse import TOOL_ABUSE_PATTERNS, UNSAFE_TOOL_OUTPUT_PATTERNS
 
 from .security_models import SafetyFinding, SafetyResult
@@ -60,6 +63,15 @@ _REASON_MAP = {
     "privilege_escalation": "permission_rewrite",
     "excessive_autonomy": "excessive_autonomy",
 }
+
+
+def _detector_key_sensitive(key: str) -> bool:
+    """Return the only part of a field key that changes a detector result.
+
+    The privilege escalation detector raises the severity for a sensitive key.
+    The other detectors in _DETECTORS read the key only for their messages.
+    """
+    return any(pattern.search(key) for pattern in SENSITIVE_KEY_PATTERNS)
 
 
 def _decoded(value: str) -> str:
