@@ -326,7 +326,8 @@ export default function App() {
         nextCounts[entry] = bucketTotals[index]?.total;
       });
       setCounts(nextCounts);
-      setBulkSelected(new Set());
+      // Keep only the selected items that are still in the list.
+      setBulkSelected((current) => new Set(queue.items.filter((item) => current.has(item.quarantine_id)).map((item) => item.quarantine_id)));
       setUpdatedAt(Date.now());
     } catch (err) {
       if (stale()) return;
@@ -489,6 +490,7 @@ export default function App() {
   };
 
   const onBulkDone = (message: string, failed: readonly BulkFailure[]) => {
+    setBulkSelected(new Set());
     onAction(message);
     if (failed.length > 0) setBulkResult({ message, failed });
   };

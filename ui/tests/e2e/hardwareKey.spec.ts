@@ -85,12 +85,27 @@ async function signIn(page: Page) {
   await expect(page.getByTestId("hardware-login")).toBeVisible();
   await expect(page.getByPlaceholder("MEMORY_ROUTER_ADMIN_READ_TOKEN")).toHaveCount(0);
   await page.getByTestId("hardware-sign-in").click();
-  await expect(page.getByTestId("stats")).toBeVisible();
+  // The counts show once the first list request completes.
+  await expect(page.getByTestId("tab-write")).not.toContainText("…");
 }
 
-async function openItem(page: Page, phone: boolean, id: string) {
+// On a phone an open item is a full page without the tab bar: go back to the list first.
+async function backToList(page: Page) {
+  const close = page.getByLabel("close detail");
+  if (await close.isVisible()) await close.click();
+}
+
+async function openItem(page: Page, id: string) {
+  await backToList(page);
   await page.getByTestId(`tab-${id === RECALL_ID ? "read" : "write"}`).click();
-  await page.getByTestId(`${phone ? "card" : "row"}-${id}`).click();
+  // A row holds a bulk checkbox and one button that opens the item.
+  await page.getByTestId(`row-${id}`).getByRole("button").click();
+}
+
+// Cleanup and Security keys are in the sidebar, or under More on a phone.
+async function openPage(page: Page, phone: boolean, testId: "nav-cleanup" | "security-keys-toggle") {
+  if (phone) await page.getByTestId("tab-more").click();
+  await page.getByTestId(testId).click();
 }
 
 // Hardware-key mode shows no pasted key: the local review agent decrypts the open item.
@@ -120,12 +135,12 @@ test("signs in with a security key and confirms each review action", async ({ pa
   await signIn(page);
   const phone = testInfo.project.name === "phone";
 
-  await openItem(page, phone, RECALL_ID);
+  await openItem(page, RECALL_ID);
   await page.getByTestId("reject-open").click();
   await page.getByTestId("confirm-action").click();
   await expect(page.getByText(`rejected ${RECALL_ID}`)).toBeVisible();
 
-  await openItem(page, phone, RETAIN_ID);
+  await openItem(page, RETAIN_ID);
   await decryptWithAgent(page, RETAIN_ID);
   await expect(page.getByTestId("decrypted-with")).toBeVisible();
   await page.getByTestId("approve-open").click();
@@ -145,14 +160,13 @@ test("signs in with a security key and confirms each review action", async ({ pa
 test("postpone asks for a touch only when the router requires it", async ({ page }, testInfo) => {
   await hardwareMode(page, { postpone: true });
   await signIn(page);
-  await openItem(page, testInfo.project.name === "phone", RECALL_ID);
+  await openItem(page, RECALL_ID);
   await page.getByTestId("postpone").click();
   await expect(page.getByText(`postponed ${RECALL_ID}`)).toBeVisible();
   expect((await confirmations(page)).map(({ action }) => action)).toEqual(["postpone"]);
 });
 
-test("one touch confirms a bulk reject and a bulk approve; a scan needs none", async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name === "phone", "bulk selection lives in the desktop table");
+test("one touch confirms a bulk reject and a bulk approve; a scan needs none", async ({ page }) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
   await hardwareMode(page);
   await signIn(page);
@@ -164,12 +178,13 @@ test("one touch confirms a bulk reject and a bulk approve; a scan needs none", a
   await expect(page.getByText("reject: 2 of 2 items")).toBeVisible();
   expect(await confirmations(page)).toMatchObject([{ action: "bulk_reject", quarantine_id: null, detail: { count: 2 } }]);
 
-  await openItem(page, false, RETAIN_ID);
+  await openItem(page, RETAIN_ID);
   await decryptWithAgent(page, RETAIN_ID);
   await page.getByTestId("reevaluate").click();
   await expect(page.getByTestId("reevaluation-result")).toContainText("The current rules still hold this item.");
   expect(await confirmations(page)).toHaveLength(1);
 
+  await backToList(page);
   await page.getByLabel(`select ${RETAIN_ID} for bulk review`).check();
   await expect(page.getByTestId("bulk-hint")).not.toContainText("import the decryption key");
   await page.getByTestId("bulk-agent-credential").fill(AGENT_CREDENTIAL);
@@ -184,10 +199,10 @@ test("one touch confirms a bulk reject and a bulk approve; a scan needs none", a
   ]);
 });
 
-test("a cleanup execution needs a touch bound to the preview", async ({ page }) => {
+test("a cleanup execution needs a touch bound to the preview", async ({ page }, testInfo) => {
   await hardwareMode(page);
   await signIn(page);
-  await page.getByRole("button", { name: "Cleanup", exact: true }).click();
+  await openPage(page, testInfo.project.name === "phone", "nav-cleanup");
   await page.getByTestId("cleanup-preview-run").click();
   await expect(page.getByTestId("cleanup-preview")).toContainText("3 items");
   expect(await confirmations(page)).toEqual([]);
@@ -209,7 +224,7 @@ test("a restored session keeps key import hidden before the mode request complet
   });
   await page.reload();
   await expect(page.getByTestId("stats")).toBeVisible();
-  await openItem(page, testInfo.project.name === "phone", RETAIN_ID);
+  await openItem(page, RETAIN_ID);
   await expect(page.getByTestId("agent-credential")).toBeVisible();
   await expect(page.getByTestId("key-input")).toHaveCount(0);
   await expect(page.getByTestId("import-key")).toHaveCount(0);
@@ -219,9 +234,11 @@ test("a restored session keeps key import hidden before the mode request complet
 test("an ended session asks for the security key again and keeps the page", async ({ page }, testInfo) => {
   await hardwareMode(page);
   await signIn(page);
-  await expect(page.getByTestId("session-countdown")).toHaveText(/Session ends in 1[34]:\d\d/);
   const phone = testInfo.project.name === "phone";
-  await openItem(page, phone, RETAIN_ID);
+  // The countdown is in the sidebar, or under More on a phone (and on each page when little time is left).
+  if (phone) await page.getByTestId("tab-more").click();
+  await expect(page.getByTestId("session-countdown")).toHaveText(/Session ends in 1[34]:\d\d/);
+  await openItem(page, RETAIN_ID);
   await decryptWithAgent(page, RETAIN_ID);
   await expect(page.getByTestId("content-text")).toHaveText(/correct-horse-battery-staple/);
 
@@ -239,7 +256,7 @@ test("an ended session asks for the security key again and keeps the page", asyn
 
   await page.getByTestId("session-sign-in").click();
   await expect(ended).toHaveCount(0);
-  await expect(page.getByTestId("session-countdown")).toBeVisible();
+  if (!phone) await expect(page.getByTestId("session-countdown")).toBeVisible();
   // No new decryption after the sign-in.
   await expect(page.getByTestId("agent-credential")).toHaveCount(0);
   await expect(page.getByTestId("content-text")).toHaveText(/correct-horse-battery-staple/);
@@ -251,24 +268,24 @@ test("an ended session asks for the security key again and keeps the page", asyn
   ]);
 });
 
-test("an ended session found by a refresh keeps the list and signs in again in place", async ({ page }, testInfo) => {
+test("an ended session found by a refresh keeps the list and signs in again in place", async ({ page }) => {
   await hardwareMode(page);
   await signIn(page);
   await page.request.post(`${MOCK_ORIGIN}/__hardware/expire`);
   await page.getByTestId("refresh").click();
   await expect(page.getByTestId("session-ended")).toBeVisible();
-  await expect(page.getByTestId(`${testInfo.project.name === "phone" ? "card" : "row"}-${RETAIN_ID}`)).toBeVisible();
+  await expect(page.getByTestId(`row-${RETAIN_ID}`)).toBeVisible();
   await page.getByTestId("session-sign-in").click();
   await expect(page.getByTestId("session-ended")).toHaveCount(0);
   await page.getByTestId("refresh").click();
-  await expect(page.getByTestId("stats")).toBeVisible();
+  await expect(page.getByTestId(`row-${RETAIN_ID}`)).toBeVisible();
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
-test("enrolls and removes a key with a confirmation and keeps two", async ({ page }) => {
+test("enrolls and removes a key with a confirmation and keeps two", async ({ page }, testInfo) => {
   await hardwareMode(page);
   await signIn(page);
-  await page.getByTestId("security-keys-toggle").click();
+  await openPage(page, testInfo.project.name === "phone", "security-keys-toggle");
   const panel = page.getByTestId("security-keys");
   await expect(panel.getByRole("button", { name: "Remove" })).toHaveCount(2);
   for (const button of await panel.getByRole("button", { name: "Remove" }).all()) await expect(button).toBeDisabled();
@@ -296,22 +313,21 @@ test("a security key decrypts an item quarantined after decryption was enabled",
   const reference = createHash("sha256").update(key.id).digest("hex");
   await signIn(page);
 
-  await page.getByTestId("security-keys-toggle").click();
+  await openPage(page, phone, "security-keys-toggle");
   await expect(page.getByTestId("decrypt-keys-note")).toContainText("only the items quarantined after");
   await page.getByTestId(`enable-decrypt-${reference}`).click();
   await expect(page.getByTestId(`decrypts-${reference}`)).toBeVisible();
   expect((await confirmations(page)).map(({ action }) => action)).toEqual(["enable_decrypt"]);
-  await page.getByTestId("security-keys-toggle").click();
 
   // The mock encrypted this item again for the new recipient, as the router does for new items.
-  await openItem(page, phone, RETAIN_ID);
+  await openItem(page, RETAIN_ID);
   await expect(page.getByTestId("security-key-hint")).toHaveCount(0);
   await page.getByTestId("decrypt-security-key").click();
   await expect(page.getByTestId("decrypted-with")).toContainText("security key");
   await expect(page.getByTestId("item-detail")).toContainText("correct-horse-battery-staple");
 
   // An item from before has no wrapped key for the security key.
-  await openItem(page, phone, RECALL_ID);
+  await openItem(page, RECALL_ID);
   await expect(page.getByTestId("security-key-hint")).toHaveText(
     "Quarantined before security-key decryption was enabled. Use the review agent.",
   );

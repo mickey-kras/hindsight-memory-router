@@ -22,30 +22,46 @@ async function host(page: Page, session = "operator") {
   await page.goto("/");
 }
 
-async function openItem(page: Page, phone: boolean, item = ITEM) {
+async function showList(page: Page, item: string) {
   await page.getByTestId(`tab-${item.startsWith("q_retain_") ? "write" : "read"}`).click();
-  await page.getByTestId(`${phone ? "card" : "row"}-${item}`).click();
+  await expect(page.getByTestId(`row-${item}`)).toBeVisible();
+}
+
+// A row holds a bulk checkbox and one button that opens the item.
+async function openRow(page: Page, item: string) {
+  await page.getByTestId(`row-${item}`).getByRole("button").click();
   await expect(page.getByTestId("postpone")).toBeVisible();
+}
+
+async function openItem(page: Page, item = ITEM) {
+  await showList(page, item);
+  await openRow(page, item);
+}
+
+// The navigation stays; the counts and the rows of the expired session are gone.
+async function expectCleared(page: Page) {
+  await expect(page.getByTestId("tab-write")).toContainText("…");
+  await expect(page.locator("[data-row-id]")).toHaveCount(0);
 }
 
 test.beforeEach(async ({ request }) => { expect((await request.post(`${MOCK}/__reset`)).ok()).toBe(true); });
 
-test("host proxy injects scoped credentials for read, review and cleanup without browser tokens", async ({ page }, info) => {
+test("host proxy injects scoped credentials for read, review and cleanup without browser tokens", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const auth: Array<string | undefined> = [];
   page.on("request", (request) => { if (request.url().includes("/host/admin/")) auth.push(request.headers()["authorization"]); });
   await host(page);
   await expect(page.getByTestId("stats")).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Memory Router - Quarantine" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Memory Router" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Connect", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Disconnect" })).toHaveCount(0);
   await expect(page.getByTestId("console")).not.toHaveClass(/min-h-dvh/);
   await page.getByTestId("refresh").click();
-  await openItem(page, info.project.name === "phone");
+  await openItem(page);
   await page.getByTestId("postpone").click();
   await expect(page.getByText(`postponed ${ITEM}`)).toBeVisible();
-  await page.getByRole("button", { name: "Cleanup", exact: true }).click();
+  await page.getByTestId("nav-cleanup").click();
   await page.getByTestId("cleanup-preview-run").click();
   await expect(page.getByTestId("cleanup-preview")).toContainText("3 items");
   await page.getByTestId("cleanup-execute").click();
@@ -61,18 +77,18 @@ for (const session of ["", "expired"]) {
   test(`absent or expired session (${session}) stays in host mode without token fallback`, async ({ page }) => {
     await host(page, session);
     await expect(page.getByRole("alert")).toContainText("sign in through the host");
-    await expect(page.getByTestId("stats")).toHaveCount(0);
+    await expectCleared(page);
     await expect(page.getByRole("button", { name: "Connect", exact: true })).toHaveCount(0);
   });
 }
 
-test("read-only host operator cannot review or clean up", async ({ page }, info) => {
+test("read-only host operator cannot review or clean up", async ({ page }) => {
   await host(page, "reader");
   await expect(page.getByTestId("stats")).toBeVisible();
-  await openItem(page, info.project.name === "phone");
+  await openItem(page);
   await page.getByTestId("postpone").click();
   await expect(page.getByRole("alert")).toContainText("host_permission_denied");
-  await page.getByRole("button", { name: "Cleanup", exact: true }).click();
+  await page.getByTestId("nav-cleanup").click();
   await page.getByTestId("cleanup-preview-run").click();
   await expect(page.getByTestId("cleanup").getByRole("alert")).toContainText("host_permission_denied");
   expect(await (await page.request.get(`${MOCK}/__actions`)).json()).toEqual([]);
@@ -82,16 +98,20 @@ for (const operation of ["refresh", "review", "cleanup"]) {
   test(`session expiration during ${operation} clears sensitive and actionable stale state`, async ({ page }, info) => {
     await host(page);
     await expect(page.getByTestId("stats")).toBeVisible();
-    await openItem(page, info.project.name === "phone");
-    await page.getByRole("button", { name: "Cleanup", exact: true }).click();
-    await page.getByTestId("cleanup-preview-run").click();
-    await expect(page.getByTestId("cleanup-preview")).toBeVisible();
+    await openItem(page);
+    // On a phone the item is a full page; Refresh is on the list.
+    if (operation === "refresh" && info.project.name === "phone") await page.getByLabel("close detail").click();
+    if (operation === "cleanup") {
+      await page.getByTestId("nav-cleanup").click();
+      await page.getByTestId("cleanup-preview-run").click();
+      await expect(page.getByTestId("cleanup-preview")).toBeVisible();
+    }
     await page.context().clearCookies();
     await page.getByTestId(operation === "review" ? "postpone" : operation === "cleanup" ? "cleanup-execute" : "refresh").click();
     await expect(page.getByRole("alert")).toContainText("sign in through the host");
     await expect(page.getByTestId("item-detail")).toHaveCount(0);
     await expect(page.getByTestId("cleanup")).toHaveCount(0);
-    await expect(page.getByTestId("stats")).toHaveCount(0);
+    await expectCleared(page);
   });
 }
 
@@ -122,16 +142,16 @@ test("token embed preserves session restoration and Disconnect", async ({ page }
 test("expiration during pagination clears the queue", async ({ page }) => {
   await page.request.post(`${MOCK}/__seed-more`);
   await host(page);
-  await expect(page.getByText("100 shown / 103 in this list")).toBeVisible();
+  await expect(page.getByTestId("load-more")).toHaveText("Load more (3 remaining)");
   await page.context().clearCookies();
   await page.getByTestId("load-more").click();
   await expect(page.getByRole("alert")).toContainText("sign in through the host");
-  await expect(page.getByTestId("stats")).toHaveCount(0);
+  await expectCleared(page);
   await expect(page.getByTestId("load-more")).toHaveCount(0);
 });
 
 for (const chrome of [{ header: false }, { branding: false }, {}]) {
-  test(`standalone chrome contract remains unchanged: ${JSON.stringify(chrome)}`, async ({ page }) => {
+  test(`standalone chrome contract remains unchanged: ${JSON.stringify(chrome)}`, async ({ page }, info) => {
     await page.addInitScript((flags) => {
       window.__MEMORY_ROUTER_UI_CONFIG__ = { chrome: flags };
       sessionStorage.setItem("mr-admin-tokens", JSON.stringify({ read: "e2e-read-token", review: "", cleanup: "" }));
@@ -140,17 +160,19 @@ for (const chrome of [{ header: false }, { branding: false }, {}]) {
     await expect(page.getByTestId("stats")).toBeVisible();
     await expect(page.getByTestId("console")).toHaveClass(/min-h-dvh/);
     await expect(page.getByTestId("refresh")).toHaveCount(chrome.header === false ? 0 : 1);
-    await expect(page.getByRole("heading", { name: "Memory Router - Quarantine" })).toHaveCount(chrome.header === false || chrome.branding === false ? 0 : 1);
+    // The brand is in the sidebar of a wide screen; a phone shows the page title only.
+    const branded = info.project.name === "laptop" && chrome.header !== false && chrome.branding !== false;
+    await expect(page.getByRole("heading", { name: "Memory Router" })).toHaveCount(branded ? 1 : 0);
   });
 }
 
 for (const pending of ["refresh", "load-more"]) {
-  test(`late ${pending} success cannot restore data after a concurrent 401`, async ({ page }, info) => {
+  test(`late ${pending} success cannot restore data after a concurrent 401`, async ({ page }) => {
     if (pending === "load-more") await page.request.post(`${MOCK}/__seed-more`);
     await host(page);
     await expect(page.getByTestId("stats")).toBeVisible();
     const selectedId = pending === "load-more" ? "q_retain_0123456789abcdef" : ITEM;
-    await openItem(page, info.project.name === "phone", selectedId);
+    await showList(page, selectedId);
     let releaseResponse: (() => void) | undefined;
     let markCaptured: (() => void) | undefined;
     const captured = new Promise<void>((resolve) => { markCaptured = resolve; });
@@ -163,6 +185,8 @@ for (const pending of ["refresh", "load-more"]) {
     });
     await page.getByTestId(pending).click();
     await captured;
+    // The item opens while the list request waits: on a phone the item is a full page.
+    await openRow(page, selectedId);
     await page.context().clearCookies();
     await page.getByTestId("postpone").click();
     await expect(page.getByRole("alert")).toContainText("sign in through the host");
@@ -171,8 +195,7 @@ for (const pending of ["refresh", "load-more"]) {
     await (await delivered).finished();
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     await expect(page.getByTestId("refresh")).toBeEnabled();
-    await expect(page.getByTestId("stats")).toHaveCount(0);
+    await expectCleared(page);
     await expect(page.getByTestId(`row-${selectedId}`)).toHaveCount(0);
-    await expect(page.getByTestId(`card-${selectedId}`)).toHaveCount(0);
   });
 }

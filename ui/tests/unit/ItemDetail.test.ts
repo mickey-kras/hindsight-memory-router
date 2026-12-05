@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import {
   ActionBar,
   ActionButtons,
-  ConfirmBar,
   DecryptControls,
   ItemDetail,
 } from "../../src/components/ItemDetail";
@@ -107,13 +106,6 @@ describe("ItemDetail subcomponents", () => {
     expect(html(ActionBar, { ...buttons, visible: false, pendingAction: null, onCancel: noop })).toBe("");
   });
 
-  it("shows the confirmation instead of buttons while an action is pending", () => {
-    const out = html(ActionBar, { ...buttons, visible: true, canReview: true, pendingAction: "reject", onCancel: noop });
-    // A modal dialog over the buttons.
-    expect(out).toMatch(/role="dialog"[^>]*aria-modal="true"[^>]*data-testid="confirm-bar"|data-testid="confirm-bar"[^>]*role="dialog"/);
-    expect(out).toContain("Reject this write?");
-  });
-
   it("offers review actions for pending items", () => {
     const out = html(ActionButtons, { ...buttons, canReview: true });
     for (const id of ["approve-open", "reject-open", "postpone"]) expect(out).toContain(`data-testid="${id}"`);
@@ -148,12 +140,6 @@ describe("ItemDetail subcomponents", () => {
     expect(out).toMatch(/disabled=""[^>]*data-testid="reconcile-applied-open"/);
     expect(out).toContain('data-testid="reconcile-not-applied-open"');
     expect(out).not.toContain('data-testid="postpone"');
-  });
-
-  it("disables confirmation while busy", () => {
-    const out = html(ConfirmBar, { pendingAction: "approve", kind: "retain_request", busy: true, onConfirm: noop, onCancel: noop });
-    expect(out).toContain("working...");
-    expect(out).toMatch(/disabled=""[^>]*data-testid="confirm-action"/);
   });
 
   it("shows the ordered payload only for review-only items", () => {

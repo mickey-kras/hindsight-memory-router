@@ -28,3 +28,13 @@ Source: https://www.unicode.org/Public/17.0.0/security/confusables.txt
 
 Unicode data is licensed under the Unicode License V3. The license text is included at `licenses/UNICODE-3.0.txt`.
 
+
+## Lucide icons (console UI)
+
+The review console (`ui/`) bundles icons from `lucide-react`.
+
+`lucide-react` is licensed under the ISC License. Some of its icons come from the Feather project, licensed under the MIT License.
+
+The UI build writes the license texts of all bundled dependencies, Lucide included, to `dist/THIRD_PARTY_LICENSES.md`. The npm package `@mickey-kras/memory-router-ui` contains this file.
+
+Source: https://github.com/lucide-icons/lucide

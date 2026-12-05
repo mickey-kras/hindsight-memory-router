@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Moon, Sun, type LucideIcon } from "lucide-react";
 import type { Theme } from "../lib/theme";
 import type { Tone } from "../lib/format";
@@ -108,18 +109,23 @@ interface DialogProps {
   readonly footer: ReactNode;
 }
 
-// A modal dialog. Escape and the backdrop close it; the first control gets the focus.
+// A modal dialog. Escape and the backdrop close it; the first control gets the
+// focus when it opens. A portal keeps it above sticky and fixed bars.
 export function Dialog({ title, testId, onClose, children, footer }: DialogProps) {
   const panel = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  useLayoutEffect(() => {
+    close.current = onClose;
+  });
   useEffect(() => {
+    panel.current?.querySelector<HTMLElement>("button:not([disabled]), input, textarea")?.focus();
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") close.current();
     };
     globalThis.addEventListener("keydown", onKey);
-    panel.current?.querySelector<HTMLElement>("button:not([disabled]), input, textarea")?.focus();
     return () => globalThis.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  return (
+  }, []);
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4">
       <button type="button" aria-label="close dialog" tabIndex={-1} onClick={onClose} className="absolute inset-0 cursor-default" />
       <div
@@ -134,7 +140,8 @@ export function Dialog({ title, testId, onClose, children, footer }: DialogProps
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4 text-sm">{children}</div>
         <div className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
