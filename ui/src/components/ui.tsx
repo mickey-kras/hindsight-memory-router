@@ -110,23 +110,30 @@ interface DialogProps {
 }
 
 // A modal dialog. Escape and the backdrop close it; the first control gets the
-// focus when it opens. A portal keeps it above sticky and fixed bars.
+// focus when it opens. A portal keeps it above sticky and fixed bars, and the rest
+// of the page is inert while it is open, so focus cannot leave it.
 export function Dialog({ title, testId, onClose, children, footer }: DialogProps) {
+  const root = useRef<HTMLDivElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   useLayoutEffect(() => {
     close.current = onClose;
   });
   useEffect(() => {
+    const background = [...document.body.children].filter((node) => node !== root.current && !node.hasAttribute("inert"));
+    for (const node of background) node.setAttribute("inert", "");
     panel.current?.querySelector<HTMLElement>("button:not([disabled]), input, textarea")?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") close.current();
     };
     globalThis.addEventListener("keydown", onKey);
-    return () => globalThis.removeEventListener("keydown", onKey);
+    return () => {
+      globalThis.removeEventListener("keydown", onKey);
+      for (const node of background) node.removeAttribute("inert");
+    };
   }, []);
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4">
+    <div ref={root} className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4">
       <button type="button" aria-label="close dialog" tabIndex={-1} onClick={onClose} className="absolute inset-0 cursor-default" />
       <div
         ref={panel}

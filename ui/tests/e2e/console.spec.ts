@@ -634,6 +634,26 @@ test("bulk postpone sends the selected items as one request", async ({ page }) =
   await expect(page.getByTestId("bulk-bar")).toHaveCount(0);
 });
 
+test("focus stays in a confirmation dialog, and the page behind it does not act", async ({ page }, testInfo) => {
+  await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
+  await connect(page);
+  // On a laptop the open item and its actions are beside the list.
+  if (testInfo.project.name === "laptop") await openRow(page, RETAIN_ID);
+  await page.getByLabel("select q_seed_0000000000000000 for bulk review").check();
+  await page.getByTestId("bulk-postpone").click();
+  const dialog = page.getByTestId("bulk-confirm-dialog");
+  await expect(dialog).toBeVisible();
+  for (let index = 0; index < 12; index += 1) {
+    await page.keyboard.press(index % 2 === 0 ? "Tab" : "Shift+Tab");
+    await page.keyboard.press("Tab");
+    expect(await dialog.evaluate((node) => node.contains(document.activeElement) || document.activeElement === document.body)).toBe(true);
+  }
+  await page.keyboard.press("p");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(await mockActions(page)).toEqual([]);
+});
+
 test("bulk reject sends the selected items as one request", async ({ page }) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
   await connect(page);

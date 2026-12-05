@@ -500,6 +500,15 @@ describe("confirmation dialog", () => {
     expect(onCancel).toHaveBeenCalledOnce();
   });
 
+  it("makes the page behind it inert until it closes", () => {
+    const { container, rerender } = render(createElement(ActionBar, { ...buttons, visible: true, pendingAction: "reject", onCancel: noop }));
+    // The page (the render container) cannot take focus or clicks; the dialog can.
+    expect(container.hasAttribute("inert")).toBe(true);
+    expect(screen.getByRole("dialog").closest("[inert]")).toBeNull();
+    rerender(createElement(ActionBar, { ...buttons, visible: true, pendingAction: null, onCancel: noop }));
+    expect(container.hasAttribute("inert")).toBe(false);
+  });
+
   it("disables confirmation while busy", () => {
     render(createElement(ConfirmBar, { pendingAction: "approve", kind: "retain_request", busy: true, onConfirm: noop, onCancel: noop }));
     expect(screen.getByTestId("confirm-action").textContent).toBe("working...");
