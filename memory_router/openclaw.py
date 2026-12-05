@@ -7,7 +7,7 @@ from urllib.parse import quote, urlencode
 from .blocked_content_review import blocked_content_link
 from .canonical import canonical_json, sha256_hex
 from .errors import HttpError
-from .facade_routes import FacadeRoute
+from .facade_routes import MAX_FACADE_RESPONSE_BYTES, FacadeRoute
 from .hindsight import HindsightGatewayError
 from .logging import log_event
 from .logging_contract import DETECTORS
@@ -41,6 +41,8 @@ class OpenClawFacade:
         forwarded_query = [
             (key, value) for key, value in (query or []) if key in route.query_params
         ]
+        if route.max_limit is not None:
+            forwarded_query = _clamp_limit(forwarded_query, route.max_limit)
         _validate_required_query(route, forwarded_query)
         request_evidence: dict[str, Any] = {
             "bank_id": writer_id,
@@ -66,14 +68,20 @@ class OpenClawFacade:
         )
         path = _facade_path(route, target_bank, params, forwarded_query)
 
-        value = await self.policy.hindsight.openclaw_request(
-            f"openclaw_{route.operation}",
-            route.method,
-            path,
-            body,
-            expected_status=route.success_status,
-            allow_empty_response=route.allow_empty_response,
-        )
+        try:
+            value = await self.policy.hindsight.openclaw_request(
+                f"openclaw_{route.operation}",
+                route.method,
+                path,
+                body,
+                expected_status=route.success_status,
+                allow_empty_response=route.allow_empty_response,
+                response_limit=route.response_limit_bytes,
+            )
+        except HindsightGatewayError as exc:
+            if route.read and exc.kind == "response-too-large":
+                raise _read_too_large(route, exc.upstream_status) from exc
+            raise
         if value is not None:
             try:
                 await self.validate_safe_response(
@@ -200,7 +208,17 @@ class OpenClawFacade:
                 route is not None and route.method == "POST" and route.template == "pages"
             ),
             profile=route.response_profile if route is not None else None,
+            max_response_bytes=(
+                route.response_limit_bytes if route is not None else MAX_FACADE_RESPONSE_BYTES
+            ),
         )
+        if (
+            route is not None
+            and route.read
+            and response_scan.findings
+            and all(finding.matched == "facade_field_limit" for finding in response_scan.findings)
+        ):
+            raise _read_too_large(route, None)
         if _only_scan_limit_findings(response_scan):
             error_kind = (
                 "timeout"
@@ -350,6 +368,41 @@ def _operation_context(route: FacadeRoute) -> dict[str, str]:
         "template": route.template,
         "operation": route.operation,
     }
+
+
+def _clamp_limit(query: list[tuple[str, str]], maximum: int) -> list[tuple[str, str]]:
+    """Cap every `limit` value, and add one when absent: the upstream default is larger."""
+    clamped = [
+        (key, str(maximum))
+        if key == "limit" and not _within_limit(value, maximum)
+        else (key, value)
+        for key, value in query
+    ]
+    if all(key != "limit" for key, _ in clamped):
+        clamped.append(("limit", str(maximum)))
+    return clamped
+
+
+def _within_limit(value: str, maximum: int) -> bool:
+    # Bound the length first: int() rejects digit strings above the interpreter limit.
+    return (
+        value.isascii()
+        and value.isdigit()
+        and len(value) <= len(str(maximum))
+        and int(value) <= maximum
+    )
+
+
+def _read_too_large(route: FacadeRoute, upstream_status: int | None) -> HindsightGatewayError:
+    # Retrying the same read cannot succeed, so this is a client error with a remedy.
+    return HindsightGatewayError(
+        "response-too-large",
+        upstream_status=upstream_status,
+        operation=f"openclaw_{route.operation}",
+        method=route.method,
+        client_status=422,
+        detail="request fewer items, for example with a lower limit query parameter",
+    )
 
 
 def _only_scan_limit_findings(scan: SafetyResult) -> bool:

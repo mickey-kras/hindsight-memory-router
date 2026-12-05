@@ -16,7 +16,14 @@ from memory_router import openclaw as openclaw_module
 from memory_router import scan_executor as scan_executor_module
 from memory_router import security as security_module
 from memory_router.errors import HttpError
-from memory_router.facade_routes import FACADE_ROUTES, facade_route, match_facade_route
+from memory_router.facade_routes import (
+    FACADE_ROUTES,
+    LIST_FACADE_RESPONSE_BYTES,
+    MAX_FACADE_RESPONSE_BYTES,
+    facade_route,
+    match_facade_route,
+)
+from memory_router.hindsight import HindsightGatewayError
 from memory_router.limits import HindsightLimitConfig, HindsightLimits
 from memory_router.logging_contract import OPERATIONS
 from memory_router.openclaw import OpenClawFacade
@@ -76,6 +83,11 @@ def _policy(response: object = None) -> SimpleNamespace:
             "GET",
             "/v1/default/banks/openclaw/stats/memories-timeseries?period=day",
             "/v1/default/banks/resolved-main/stats/memories-timeseries?period=day",
+        ),
+        (
+            "GET",
+            "/v1/default/banks/openclaw/stats/summary?start_date=2026-01-01T00:00:00Z&end_date=2027-01-01T00:00:00Z",
+            "/v1/default/banks/resolved-main/stats/summary?start_date=2026-01-01T00%3A00%3A00Z&end_date=2027-01-01T00%3A00%3A00Z",
         ),
         (
             "GET",
@@ -200,7 +212,27 @@ def _policy(response: object = None) -> SimpleNamespace:
         (
             "GET",
             "/v1/default/banks/openclaw/graph",
-            "/v1/default/banks/resolved-main/graph",
+            "/v1/default/banks/resolved-main/graph?limit=50",
+        ),
+        (
+            "GET",
+            "/v1/default/banks/openclaw/graph?limit=200&type=world",
+            "/v1/default/banks/resolved-main/graph?limit=50&type=world",
+        ),
+        (
+            "GET",
+            "/v1/default/banks/openclaw/graph?limit=20",
+            "/v1/default/banks/resolved-main/graph?limit=20",
+        ),
+        (
+            "GET",
+            "/v1/default/banks/openclaw/graph?limit=%EF%BC%95&limit=7",
+            "/v1/default/banks/resolved-main/graph?limit=50&limit=7",
+        ),
+        (
+            "GET",
+            "/v1/default/banks/openclaw/graph?limit=" + "9" * 5000,
+            "/v1/default/banks/resolved-main/graph?limit=50",
         ),
         (
             "GET",
@@ -850,6 +882,23 @@ async def test_facade_response_is_size_capped_before_pool_submission(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_facade_response_size_cap_follows_the_route_limit(monkeypatch) -> None:
+    capacity = SimpleNamespace(acquire=Mock(return_value=True), release=Mock())
+    executor = SimpleNamespace(active=True, schedule=Mock())
+    monkeypatch.setattr(scan_executor_module, "_SCAN_CAPACITY", capacity)
+    monkeypatch.setattr(scan_executor_module, "_SCAN_EXECUTOR", executor)
+
+    with pytest.raises(HttpError) as unavailable:
+        await scan_executor_module.scan_facade_response(  # noqa: SLF001
+            "x" * 1024, max_response_bytes=1024
+        )
+
+    assert unavailable.value.status == 503
+    executor.schedule.assert_not_called()
+    capacity.release.assert_called_once_with()
+
+
+@pytest.mark.asyncio
 async def test_facade_response_scan_recovers_after_worker_crash(monkeypatch) -> None:
     crashed: Future[SafetyResult] = Future()
     crashed.set_exception(ProcessExpired("worker exited", 9))
@@ -1124,10 +1173,22 @@ async def test_scan_async_shutdown_offloads_sync_cleanup(monkeypatch) -> None:
     to_thread.assert_awaited_once_with(cleanup)
 
 
-@pytest.mark.parametrize("matched", ["facade_field_limit", "facade_time_limit"])
+@pytest.mark.parametrize(
+    ("matched", "method", "template", "status", "code"),
+    [
+        ("facade_time_limit", "GET", "stats", 503, "facade_scan_unavailable"),
+        (
+            "facade_field_limit",
+            "POST",
+            "consolidation/recover",
+            502,
+            "hindsight_response_scan_unavailable",
+        ),
+    ],
+)
 @pytest.mark.asyncio
 async def test_scan_limits_are_operational_failures_without_quarantine(
-    monkeypatch, matched: str
+    monkeypatch, matched: str, method: str, template: str, status: int, code: str
 ) -> None:
     policy = _policy({"safe": True})
     monkeypatch.setattr(
@@ -1138,14 +1199,63 @@ async def test_scan_limits_are_operational_failures_without_quarantine(
 
     with pytest.raises(HttpError) as blocked:
         await OpenClawFacade(policy).forward(
-            route=facade_route("GET", "stats"), writer_id="openclaw", params={}
+            route=facade_route(method, template), writer_id="openclaw", params={}
         )
 
-    assert blocked.value.status == 503
-    assert blocked.value.code == "facade_scan_unavailable"
-    assert blocked.value.headers == {"Retry-After": "1"}
-    policy.limits.consume_recall.assert_awaited_once_with("openclaw")
+    assert (blocked.value.status, blocked.value.code) == (status, code)
     policy.quarantine_security_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_read_over_the_scan_field_budget_is_a_client_error(monkeypatch) -> None:
+    policy = _policy({"nodes": []})
+    monkeypatch.setattr(
+        openclaw_module,
+        "scan_facade_response",
+        AsyncMock(
+            return_value=SafetyResult(findings=[SafetyFinding("facade_field_limit", "span_limit")])
+        ),
+    )
+
+    with pytest.raises(HttpError) as blocked:
+        await OpenClawFacade(policy).forward(
+            route=facade_route("GET", "graph"), writer_id="openclaw", params={}
+        )
+
+    assert blocked.value.status == 422
+    assert blocked.value.code == "hindsight_response_too_large"
+    assert "request fewer items" in blocked.value.message
+    policy.quarantine_security_event.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("method", "template", "status"),
+    [("GET", "graph", 422), ("GET", "stats", 422), ("POST", "consolidate", 502)],
+)
+@pytest.mark.asyncio
+async def test_upstream_response_over_the_route_limit(
+    method: str, template: str, status: int
+) -> None:
+    policy = _policy()
+    policy.hindsight.openclaw_request.side_effect = HindsightGatewayError(
+        "response-too-large", upstream_status=200
+    )
+    route = facade_route(method, template)
+
+    with pytest.raises(HindsightGatewayError) as blocked:
+        await OpenClawFacade(policy).forward(route=route, writer_id="openclaw", params={})
+
+    assert blocked.value.status == status
+    assert blocked.value.code == "hindsight_response_too_large"
+    assert policy.hindsight.openclaw_request.await_args.kwargs["response_limit"] == (
+        route.response_limit_bytes
+    )
+
+
+def test_list_profiles_have_larger_response_limits() -> None:
+    assert facade_route("GET", "graph").response_limit_bytes == LIST_FACADE_RESPONSE_BYTES
+    assert facade_route("GET", "memories/list").response_limit_bytes == LIST_FACADE_RESPONSE_BYTES
+    assert facade_route("GET", "stats").response_limit_bytes == MAX_FACADE_RESPONSE_BYTES
 
 
 @pytest.mark.asyncio

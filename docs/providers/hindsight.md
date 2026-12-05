@@ -44,7 +44,7 @@ Set `HINDSIGHT_REQUIRE_SECURE_TRANSPORT=true` to make HTTPS mandatory for every 
   | Native recall result | 128 fields, 5 seconds |
   | Combined native recall response | 8,192 content fields, 30 seconds |
   | Query | 256 pairs, 10 seconds |
-  | Response | 256 KiB, 8,192 fields, 30 seconds |
+  | Response | 256 KiB (1 MiB for `graph` and `memories/list`), 8,192 fields, 30 seconds |
 
   A worker stops one second after its budget ends. A caller waits a maximum of one more second.
 
@@ -53,7 +53,8 @@ Set `HINDSIGHT_REQUIRE_SECURE_TRANSPORT=true` to make HTTPS mandatory for every 
   If the combined response exceeds a budget, the router blocks it with a `span-limit` finding.
   Each batch of the combined response starts with up to 512 bytes of each field group of the previous batch. Thus, the scan finds text that crosses a batch boundary.
   The facade response scan uses the same carry between its batches.
-- A request worker, capacity, hard timeout, or shutdown failure returns `503 request_scan_unavailable`. A read-response worker, capacity, or scan-limit failure returns `503 facade_scan_unavailable`. Both include `Retry-After: 1`. After a successful upstream facade write, a response-scan failure returns `502 hindsight_response_scan_unavailable` without `Retry-After`. Operational scanner failures do not quarantine content. Request scanner findings keep their existing behavior: block or quarantine.
+- The router sets the `limit` of `GET /graph` to a maximum of 50. If the request has no `limit`, the router adds `limit=50`. A larger memory graph exceeds the response scan budgets on a typical bank. Use `scripts/scanner-benchmark.py --payload graph` to measure the scan on your host.
+- A request worker, capacity, hard timeout, or shutdown failure returns `503 request_scan_unavailable`. If a read-response worker or capacity fails, or the scan stops at its time limit, the router sends `503 facade_scan_unavailable`. Both include `Retry-After: 1`. If a read response is larger than its byte limit or the field limit of the scan, the router sends `422 hindsight_response_too_large` without `Retry-After`. To prevent this error, request fewer items. After a successful upstream facade write, a response-scan failure returns `502 hindsight_response_scan_unavailable` without `Retry-After`. Operational scanner failures do not quarantine content. Request scanner findings keep their existing behavior: block or quarantine.
 - Native retain acknowledgments must be JSON objects and pass the same bounded full-response scan, including numeric leaf spellings. The router keeps safe synchronous and asynchronous acknowledgments, operation IDs, usage, and additive fields.
 - The router removes unknown query parameters before scanning.
 - Recall scans do not use the digits after the decimal point of a number as a card number. Hindsight scores and trace values are fractions. The scan examines the integer part of each number.
@@ -70,14 +71,15 @@ The router denies and quarantines these routes: webhooks, file transfer, import,
 | --- | --- |
 | Timeout | `504 hindsight_timeout` |
 | Facade 4xx except 401/403 | Same status, sanitized `hindsight_http_error` |
-| Facade response over 256 KiB | `502 hindsight_response_too_large` |
+| Facade read response over its byte limit or the scan field limit | `422 hindsight_response_too_large` |
+| Facade write response over 256 KiB | `502 hindsight_response_too_large` |
 | Native retain acknowledgment that is not a JSON object | `502 hindsight_invalid_response` |
 | Native retain acknowledgment or post-write facade response scanner unavailable or more than the scan limit | `502 hindsight_response_scan_unavailable` |
 | Unsafe native retain acknowledgment or facade response | `502 hindsight_unsafe_response` |
 | Unexpected 2xx status or disallowed empty success body | `502 hindsight_invalid_response` |
 | Failure of a request scanner worker, busy capacity, hard timeout, or shutdown | `503 request_scan_unavailable` |
 | Native recall-result or supplemental scanner worker failure, busy capacity, hard timeout, or shutdown | `503 recall_scan_unavailable` |
-| Failure of a read-response facade scanner worker, busy capacity, or a field or time limit | `503 facade_scan_unavailable` |
+| Failure of a read-response facade scanner worker, busy capacity, or the time limit | `503 facade_scan_unavailable` |
 | Redirect, 401/403, 5xx, network, or malformed response | Typed 502 |
 
 The router never returns upstream error response bodies.

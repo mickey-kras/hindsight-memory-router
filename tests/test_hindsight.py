@@ -61,6 +61,23 @@ async def test_openclaw_facade_uses_the_smaller_response_limit() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("gateway_limit", "expected"), [(4 << 20, 1 << 20), (512 << 10, 512 << 10)]
+)
+async def test_openclaw_route_limit_is_bounded_by_the_gateway_limit(
+    gateway_limit: int, expected: int
+) -> None:
+    gateway = HindsightGateway("http://hindsight", None, max_response_bytes=gateway_limit)
+    gateway._request = AsyncMock(return_value={})  # type: ignore[method-assign]
+    try:
+        await gateway.openclaw_request("openclaw_graph", "GET", "/graph", response_limit=1 << 20)
+    finally:
+        await gateway.close()
+
+    assert gateway._request.await_args.kwargs["response_limit"] == expected
+
+
+@pytest.mark.asyncio
 async def test_openclaw_facade_rejects_oversized_response_before_scanning() -> None:
     raw = b'{"value":"' + (b"x" * MAX_FACADE_RESPONSE_BYTES) + b'"}'
 

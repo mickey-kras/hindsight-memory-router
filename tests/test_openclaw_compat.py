@@ -405,6 +405,7 @@ async def test_current_openclaw_tool_shapes_resolve_to_write_bank(
         body,
         expected_status=route.success_status,
         allow_empty_response=route.allow_empty_response,
+        response_limit=route.response_limit_bytes,
     )
     if read_operation:
         policy.limits.consume_recall.assert_awaited_once_with("openclaw")
