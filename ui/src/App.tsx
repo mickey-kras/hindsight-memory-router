@@ -100,8 +100,7 @@ const PAGE_TITLE: Record<View, string> = { ...BUCKET_LABEL, cleanup: "Cleanup", 
 const ACTION_STATUSES = ["review_side_effect_started", "review_side_effect_completed"] as const;
 const ACTION_PAGE_SIZE = 500;
 
-// One page of a list. "action" merges the two statuses that wait for a reconcile or a finalize step:
-// it loads all their pages, so the merged list is complete and sorted.
+// One page of a list. "action" loads all pages of both ACTION_STATUSES and merges them.
 async function loadList(
   tokens: AdminSession,
   bucket: CapacityBucket,
