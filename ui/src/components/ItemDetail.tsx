@@ -734,7 +734,7 @@ function envelopeHint(method: DecryptMethod, keyLoaded: boolean, hardwareKeyMode
   if (method === "local") {
     return hardwareKeyMode ? "The security key is unlocked for this tab." : "The decryption key is imported in this tab (non-extractable).";
   }
-  if (method === "key") return "Touch an enrolled security key to decrypt it.";
+  if (method === "key") return "Touch an enrolled security key to decrypt it, or use the trusted local review agent.";
   if (method === "either") {
     return "Paste the quarantine decryption key, or use the trusted local review agent for a hardware-backed key. A pasted key never leaves this browser tab.";
   }
@@ -751,7 +751,8 @@ export function DecryptControls({
   keyPem, setKeyPem, keyLoaded, busy, decrypting = false, authorized, onImport, onDecrypt, onReplaceKey,
   securityKeyHint = null, onSecurityKey,
 }: DecryptControlsProps) {
-  const agent = method === "agent" || method === "either";
+  // Every method except an imported key keeps the review agent as an alternative.
+  const agent = method !== "local";
   const canReplace = keyLoaded && !hardwareKeyMode && detail.encrypted.encryption.provider === undefined;
   return (
     <Section title="Content" icon={MessageSquare} testId="decrypt-card" aside={<span className="text-xs text-muted">{formatBytes(JSON.stringify(detail.encrypted).length)} encrypted</span>}>

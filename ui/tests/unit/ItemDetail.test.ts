@@ -187,6 +187,15 @@ describe("ItemDetail subcomponents", () => {
     expect(out).not.toContain("Paste the quarantine decryption key");
   });
 
+  it("keeps the review agent beside the security key", () => {
+    const out = html(DecryptControls, { ...controls, detail: localDetail, method: "key", hardwareKeyMode: true });
+    expect(out).toContain('data-testid="decrypt-security-key"');
+    expect(out).toContain('data-testid="agent-credential"');
+    expect(out).toContain('data-testid="decrypt-agent"');
+    expect(out).toContain("or use the trusted local review agent");
+    expect(out).not.toContain('data-testid="key-input"');
+  });
+
   it("uses only the review agent for provider-backed envelopes", () => {
     const out = html(DecryptControls, {
       ...controls, detail: { encrypted: { encryption: { provider: "pkcs11" } } } as unknown as QuarantineItemResponse,

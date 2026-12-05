@@ -322,6 +322,8 @@ test("a security key decrypts an item quarantined after decryption was enabled",
   // The mock encrypted this item again for the new recipient, as the router does for new items.
   await openItem(page, RETAIN_ID);
   await expect(page.getByTestId("security-key-hint")).toHaveCount(0);
+  // The review agent stays available if the key gives no PRF output.
+  await expect(page.getByTestId("agent-credential")).toBeVisible();
   await page.getByTestId("decrypt-security-key").click();
   await expect(page.getByTestId("decrypted-with")).toContainText("security key");
   await expect(page.getByTestId("item-detail")).toContainText("correct-horse-battery-staple");
