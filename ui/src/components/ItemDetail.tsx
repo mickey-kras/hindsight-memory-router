@@ -791,7 +791,7 @@ export function DecryptControls({
               rows={4}
               spellCheck={false}
               data-testid="key-input"
-              placeholder="-----BEGIN PRIVATE KEY-----"
+              placeholder="Paste the PEM key here"
               className={`${FIELD_CLASS} mono text-xs`}
             />
           </label>
