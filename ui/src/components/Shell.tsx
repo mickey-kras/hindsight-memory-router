@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useReducer, useState, type ReactNode } from "react";
 import {
   BookOpen,
   ChevronRight,
@@ -50,7 +50,6 @@ export interface NavState {
   readonly counts: Partial<Record<CapacityBucket, number>>;
   // Lists with a warning get an amber dot.
   readonly warned: ReadonlySet<CapacityBucket>;
-  readonly showKeys: boolean;
 }
 
 function CountBadge({ value, active }: Readonly<{ value: number | undefined; active: boolean }>) {
@@ -109,6 +108,7 @@ export function Brand({ productName }: Readonly<{ productName: string }>) {
 }
 
 interface SidebarProps extends NavState {
+  readonly showKeys: boolean;
   readonly productName: string | null;
   readonly theme: Theme;
   readonly onTheme: (theme: Theme) => void;
@@ -123,28 +123,32 @@ export function Sidebar({ productName, view, onView, counts, warned, showKeys, t
           <Brand productName={productName} />
         </div>
       )}
-      <nav aria-label="Review" role="tablist" aria-orientation="vertical" data-testid="stats" className="flex flex-col gap-1">
+      <nav aria-label="Review" data-testid="stats" className="flex flex-col gap-1">
         <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Review</p>
-        {BUCKETS.map((bucket) => (
-          <NavButton
-            key={bucket}
-            active={view === bucket}
-            icon={BUCKET_ICON[bucket]}
-            label={BUCKET_NAV[bucket]}
-            testId={`tab-${bucket}`}
-            onClick={() => onView(bucket)}
-          >
-            <CountBadge value={counts[bucket]} active={view === bucket} />
-            <WarnDot on={warned.has(bucket)} />
-          </NavButton>
-        ))}
+        <div role="tablist" aria-label="Review" aria-orientation="vertical" className="flex flex-col gap-1">
+          {BUCKETS.map((bucket) => (
+            <NavButton
+              key={bucket}
+              active={view === bucket}
+              icon={BUCKET_ICON[bucket]}
+              label={BUCKET_NAV[bucket]}
+              testId={`tab-${bucket}`}
+              onClick={() => onView(bucket)}
+            >
+              <CountBadge value={counts[bucket]} active={view === bucket} />
+              <WarnDot on={warned.has(bucket)} />
+            </NavButton>
+          ))}
+        </div>
       </nav>
-      <nav aria-label="Manage" role="tablist" aria-orientation="vertical" className="flex flex-col gap-1">
+      <nav aria-label="Manage" className="flex flex-col gap-1">
         <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Manage</p>
-        <NavButton active={view === "cleanup"} icon={Trash2} label="Cleanup" testId="nav-cleanup" onClick={() => onView("cleanup")} />
-        {showKeys && (
-          <NavButton active={view === "keys"} icon={KeyRound} label="Security keys" testId="security-keys-toggle" onClick={() => onView("keys")} />
-        )}
+        <div role="tablist" aria-label="Manage" aria-orientation="vertical" className="flex flex-col gap-1">
+          <NavButton active={view === "cleanup"} icon={Trash2} label="Cleanup" testId="nav-cleanup" onClick={() => onView("cleanup")} />
+          {showKeys && (
+            <NavButton active={view === "keys"} icon={KeyRound} label="Security keys" testId="security-keys-toggle" onClick={() => onView("keys")} />
+          )}
+        </div>
       </nav>
       <div className="mt-auto flex flex-col gap-3">
         <ThemeSwitch theme={theme} onChange={onTheme} />
@@ -166,39 +170,36 @@ export function BottomTabs({ view, onView, counts, warned, moreOpen, onMore }: B
   const tab = (active: boolean) =>
     `relative flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] ${active ? "font-medium text-brand-fg" : "text-muted"}`;
   return (
-    <nav
-      aria-label="Review"
-      role="tablist"
-      data-testid="stats"
-      className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-card pb-[env(safe-area-inset-bottom)]"
-    >
-      {BUCKETS.map((bucket) => {
-        const Icon = BUCKET_ICON[bucket];
-        const active = view === bucket && !moreOpen;
-        return (
-          <button key={bucket} type="button" role="tab" aria-selected={active} data-testid={`tab-${bucket}`} onClick={() => onView(bucket)} className={tab(active)}>
-            <span className="relative">
-              <Icon aria-hidden="true" className="size-5" />
-              <span className="absolute -right-3 -top-1.5 rounded-full bg-brand px-1 text-[10px] font-semibold leading-4 text-white">
-                {counts[bucket] ?? "…"}
+    <nav aria-label="Review" data-testid="stats" className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-card pb-[env(safe-area-inset-bottom)]">
+      <div role="tablist" aria-label="Review" className="flex">
+        {BUCKETS.map((bucket) => {
+          const Icon = BUCKET_ICON[bucket];
+          const active = view === bucket && !moreOpen;
+          return (
+            <button key={bucket} type="button" role="tab" aria-selected={active} data-testid={`tab-${bucket}`} onClick={() => onView(bucket)} className={tab(active)}>
+              <span className="relative">
+                <Icon aria-hidden="true" className="size-5" />
+                <span className="absolute -right-3 -top-1.5 rounded-full bg-brand px-1 text-[10px] font-semibold leading-4 text-white">
+                  {counts[bucket] ?? "…"}
+                </span>
+                {warned.has(bucket) && <span data-testid="warn-dot" className="absolute -left-1.5 -top-1 size-2 rounded-full bg-warn" />}
               </span>
-              {warned.has(bucket) && <span data-testid="warn-dot" className="absolute -left-1.5 -top-1 size-2 rounded-full bg-warn" />}
-            </span>
-            {TAB_LABEL[bucket]}
-          </button>
-        );
-      })}
-      <button
-        type="button"
-        role="tab"
-        aria-selected={moreOpen || view === "cleanup" || view === "keys"}
-        data-testid="tab-more"
-        onClick={onMore}
-        className={tab(moreOpen || view === "cleanup" || view === "keys")}
-      >
-        <Ellipsis aria-hidden="true" className="size-5" />
-        More
-      </button>
+              {TAB_LABEL[bucket]}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={moreOpen || view === "cleanup" || view === "keys"}
+          data-testid="tab-more"
+          onClick={onMore}
+          className={tab(moreOpen || view === "cleanup" || view === "keys")}
+        >
+          <Ellipsis aria-hidden="true" className="size-5" />
+          More
+        </button>
+      </div>
     </nav>
   );
 }
@@ -256,9 +257,10 @@ interface PageHeaderProps {
 }
 
 export function PageHeader({ title, count, subtitle, refresh }: PageHeaderProps) {
-  const [, tick] = useState(0);
+  // Re-renders the "Updated" time.
+  const [, rerender] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
-    const timer = setInterval(() => tick((value) => value + 1), 15_000);
+    const timer = setInterval(() => rerender(), 15_000);
     return () => clearInterval(timer);
   }, []);
   return (

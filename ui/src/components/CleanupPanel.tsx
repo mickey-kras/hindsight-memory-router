@@ -126,7 +126,7 @@ export function CleanupPanel({ tokens, stats = null, onDone, onUnauthorized, onA
       <Section title="Delete held items" icon={Trash2}>
         <div className="flex flex-wrap items-end gap-4">
           <label className="flex flex-col gap-1 text-xs text-muted">
-            Items
+            <span>Items</span>
             <select
               disabled={busy}
               value={scope}
@@ -142,7 +142,7 @@ export function CleanupPanel({ tokens, stats = null, onDone, onUnauthorized, onA
             </select>
           </label>
           <label className="flex flex-col gap-1 text-xs text-muted">
-            Held before
+            <span>Held before</span>
             <input
               disabled={busy}
               type="datetime-local"

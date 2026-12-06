@@ -192,7 +192,7 @@ function FilterMenu({ items, filters, onFilters, wouldPass, onWouldPass }: Filte
         <div className={`${CARD} absolute left-0 top-full z-20 mt-1 flex w-64 flex-col gap-3 p-3 shadow-xl`} data-testid="filter-menu">
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={wouldPass} onChange={() => onWouldPass(!wouldPass)} data-testid="clean-only" />
-            Passes the current rules
+            <span>Passes the current rules</span>
           </label>
           {select("Kind", "kind", unique(items.map((item) => item.kind)).map((value) => [value, sentence(KIND_LABEL[value as QuarantineKind])]))}
           {select("Reason", "reason", unique(reasons.map((reason) => REASON_LABEL[reason])).map((label) => [label, sentence(label)]))}

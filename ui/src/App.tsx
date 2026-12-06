@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   ApiError,
   fetchItem,
@@ -32,7 +32,7 @@ import { itemTitle } from "./lib/itemSummary";
 import { loadTheme, saveTheme, type Theme } from "./lib/theme";
 import { ConnectScreen } from "./components/ConnectScreen";
 import { groupKey, QueueView, type QueueStatus } from "./components/QueueView";
-import { ItemDetail, type ImportedKey } from "./components/ItemDetail";
+import { ItemDetail, type ImportedKey, type ItemPosition } from "./components/ItemDetail";
 import { CleanupPanel } from "./components/CleanupPanel";
 import { Banner } from "./components/Banner";
 import { BulkBar } from "./components/BulkBar";
@@ -122,6 +122,204 @@ async function loadList(
   return { items, total: items.length };
 }
 
+function sessionTitle(session: AdminSession): string {
+  if (isHardwareSession(session)) return "Security key";
+  return session === "host" ? "Host session" : "Admin tokens";
+}
+
+interface SessionCardProps {
+  readonly tokens: AdminSession;
+  // The hardware-key session with its latest end time.
+  readonly live: HardwareSession | null;
+  readonly ended: boolean;
+  readonly onEnded: () => void;
+  readonly onSignedIn: (session: HardwareSession) => void;
+  readonly onDisconnect: () => void;
+}
+
+function SessionCard({ tokens, live, ended, onEnded, onSignedIn, onDisconnect }: SessionCardProps) {
+  return (
+    <div className={`${CARD} flex flex-col gap-2.5 p-3`} data-testid="session-card">
+      <div className="flex items-center gap-2 text-sm font-medium">
+        <KeyRound aria-hidden="true" className="size-4 text-muted" />
+        {sessionTitle(tokens)}
+      </div>
+      {isHardwareSession(tokens) && !ended && <SessionBar session={live ?? tokens} ended={false} onEnded={onEnded} onSignedIn={onSignedIn} />}
+      <p className="text-xs text-muted">{sessionText(tokens)}</p>
+      {tokens !== "host" && (
+        <Button tone="secondary" size="sm" icon={LogOut} onClick={onDisconnect}>
+          {isHardwareSession(tokens) ? "Sign out" : "Disconnect"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function navTestId(view: View): string {
+  if (view === "keys") return "security-keys-toggle";
+  if (view === "cleanup") return "nav-cleanup";
+  return `tab-${view}`;
+}
+
+interface EmbedNavProps {
+  readonly view: View;
+  readonly counts: Partial<Record<CapacityBucket, number>>;
+  readonly showKeys: boolean;
+  readonly onView: (view: View) => void;
+  readonly tokens: AdminSession;
+  readonly onDisconnect: () => void;
+}
+
+// The navigation of an embedded console, in place of the sidebar and the tab bar.
+function EmbedNav({ view, counts, showKeys, onView, tokens, onDisconnect }: EmbedNavProps) {
+  const entries: View[] = [...BUCKETS, "cleanup", ...(showKeys ? ["keys" as const] : [])];
+  return (
+    <nav aria-label="Review" data-testid="stats" className="flex flex-wrap gap-1">
+      <div role="tablist" aria-label="Review" className="flex flex-wrap gap-1">
+        {entries.map((entry) => (
+          <button
+            key={entry}
+            type="button"
+            role="tab"
+            aria-selected={view === entry}
+            data-testid={navTestId(entry)}
+            onClick={() => onView(entry)}
+            className={`rounded-lg px-3 py-1.5 text-sm ${view === entry ? "bg-brand/12 font-medium text-brand-fg" : "text-muted hover:bg-raised"}`}
+          >
+            {PAGE_TITLE[entry]}
+            {entry !== "cleanup" && entry !== "keys" && <span className="ml-1.5 text-xs">{counts[entry] ?? "…"}</span>}
+          </button>
+        ))}
+      </div>
+      {tokens !== "host" && (
+        <Button tone="ghost" size="sm" icon={LogOut} onClick={onDisconnect} className="ml-auto">
+          {isHardwareSession(tokens) ? "Sign out" : "Disconnect"}
+        </Button>
+      )}
+    </nav>
+  );
+}
+
+interface BulkResult {
+  readonly message: string;
+  readonly failed: readonly BulkFailure[];
+}
+
+interface BulkResultDialogProps {
+  readonly result: BulkResult;
+  readonly items: readonly QuarantineItemSummary[];
+  readonly onClose: () => void;
+  // Receives the failed items that are still in the list.
+  readonly onSelectAgain: (ids: ReadonlySet<string>) => void;
+}
+
+function BulkResultDialog({ result, items, onClose, onSelectAgain }: BulkResultDialogProps) {
+  return (
+    <Dialog
+      title={result.message}
+      testId="bulk-result"
+      onClose={onClose}
+      footer={
+        <>
+          <Button tone="secondary" onClick={onClose}>
+            Close
+          </Button>
+          <Button
+            tone="primary"
+            data-testid="bulk-select-again"
+            onClick={() => onSelectAgain(new Set(result.failed.map((entry) => entry.id).filter((id) => items.some((item) => item.quarantine_id === id))))}
+          >
+            Select these again
+          </Button>
+        </>
+      }
+    >
+      <p className="text-muted">{bulkFailureText(result.failed)}</p>
+      <ul className="flex max-h-72 flex-col divide-y divide-line overflow-y-auto rounded-lg border border-line">
+        {result.failed.map((entry) => {
+          const record = items.find((item) => item.quarantine_id === entry.id);
+          return (
+            <li key={entry.id} className="flex flex-col gap-0.5 px-3 py-2">
+              <span className="font-medium" title={entry.id}>
+                {record ? itemTitle(record) : shortId(entry.id)}
+              </span>
+              <span className="text-xs text-danger-fg">{entry.reason}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </Dialog>
+  );
+}
+
+// Where the open item is in its group, oldest first, with the previous and the next item.
+function groupPosition(
+  items: readonly QuarantineItemSummary[],
+  selected: QuarantineItemSummary,
+  onSelect: (item: QuarantineItemSummary) => void,
+): ItemPosition | undefined {
+  const group = items.filter((item) => groupKey(item) === groupKey(selected)).sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const index = group.findIndex((item) => item.quarantine_id === selected.quarantine_id);
+  if (index < 0) return undefined;
+  const writer = selected.writer_id ? ` in ${writerLabel(selected)}` : "";
+  const step = (target: QuarantineItemSummary | undefined) => (target ? () => onSelect(target) : undefined);
+  return { text: `${index + 1} of ${group.length}${writer}`, onPrevious: step(group[index - 1]), onNext: step(group[index + 1]) };
+}
+
+function emptyListText(status: QueueStatus, bucket: CapacityBucket): string {
+  return status === "pending" ? `No ${PAGE_TITLE[bucket].toLowerCase()} to review.` : "No items in this status.";
+}
+
+interface ReviewLayoutProps {
+  readonly wide: boolean;
+  readonly list: ReactNode;
+  readonly bulkBar: ReactNode;
+  // The open item; a wide screen shows it beside the list.
+  readonly detail: ReactNode;
+}
+
+function ReviewLayout({ wide, list, bulkBar, detail }: ReviewLayoutProps) {
+  const split = wide && Boolean(detail);
+  return (
+    <div className={`grid min-h-0 flex-1 grid-cols-1 gap-6 ${split ? "xl:grid-cols-[minmax(22rem,2fr)_minmax(0,3fr)] lg:grid-cols-[minmax(20rem,1fr)_minmax(0,1.4fr)]" : ""}`}>
+      <div className="flex min-w-0 flex-col gap-3">
+        {list}
+        {bulkBar}
+        {wide && (
+          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted" data-testid="shortcuts">
+            <Kbd>j</Kbd>
+            <Kbd>k</Kbd> move <Kbd>x</Kbd> select <Kbd>d</Kbd> decrypt <Kbd>a</Kbd>
+            <Kbd>r</Kbd>
+            <Kbd>p</Kbd> approve · reject · postpone (asks to confirm)
+          </p>
+        )}
+      </div>
+      {split && <div className="min-w-0 border-line xl:border-l xl:pl-6">{detail}</div>}
+    </div>
+  );
+}
+
+interface Layout {
+  readonly reviewView: boolean;
+  // A narrow screen shows the open item as its own page.
+  readonly detailOnly: boolean;
+  readonly sheetOpen: boolean;
+  // The page header and the warnings; the detail page and the More sheet have none.
+  readonly pageChrome: boolean;
+}
+
+function layoutOf(view: View, wide: boolean, itemOpen: boolean, moreOpen: boolean): Layout {
+  const reviewView = view !== "cleanup" && view !== "keys";
+  const detailOnly = !wide && itemOpen && reviewView;
+  const sheetOpen = moreOpen && !wide;
+  return { reviewView, detailOnly, sheetOpen, pageChrome: !detailOnly && !sheetOpen };
+}
+
+function mainPadding(embed: boolean, wide: boolean): string {
+  if (embed) return "";
+  return wide ? "px-4 py-5 sm:px-6 lg:px-8" : "px-4 py-5 sm:px-6 lg:px-8 pb-24";
+}
+
 // The hardware-key session with the end time that the router last gave for its token.
 function renewedSession(tokens: AdminSession | null, expiry: { token: string; expiresAt: string } | null): HardwareSession | null {
   if (tokens === null || !isHardwareSession(tokens) || expiry?.token !== tokens.token) return null;
@@ -153,7 +351,7 @@ export default function App() {
   const [counts, setCounts] = useState<Partial<Record<CapacityBucket, number>>>({});
   const [statusCounts, setStatusCounts] = useState<Partial<Record<QueueStatus, number>>>({});
   const [bulkSelected, setBulkSelected] = useState<ReadonlySet<string>>(new Set());
-  const [bulkResult, setBulkResult] = useState<{ message: string; failed: readonly BulkFailure[] } | null>(null);
+  const [bulkResult, setBulkResult] = useState<BulkResult | null>(null);
   // Titles of the items decrypted in this tab. Titles only: the content stays in the detail.
   const [decryptedTitles, setDecryptedTitles] = useState<ReadonlyMap<string, string>>(new Map());
   // The imported decryption key is reused across items; it is non-extractable.
@@ -533,35 +731,11 @@ export default function App() {
   const warned = new Set(BUCKETS.filter((entry) => warnings !== undefined && warningLines(warnings, entry).length > 0));
   const expiryWindowDays = warnings?.expiry_warning_days ?? 7;
   const showKeys = consoleMode !== null && tokens !== "host";
-  const reviewView = view !== "cleanup" && view !== "keys";
-  // The open item's group, oldest first, for its position and the previous and next item.
-  const group = selected
-    ? items.filter((item) => groupKey(item) === groupKey(selected)).sort((a, b) => a.created_at.localeCompare(b.created_at))
-    : [];
-  const groupIndex = selected ? group.findIndex((item) => item.quarantine_id === selected.quarantine_id) : -1;
-  const neighbour = (step: number) => {
-    const next = group[groupIndex + step];
-    return next ? () => setSelected(next) : undefined;
-  };
-  const detailOnly = !wide && selected !== null && reviewView;
-  const nav = { view, onView: showView, counts, warned, showKeys };
+  const { reviewView, detailOnly, sheetOpen, pageChrome } = layoutOf(view, wide, selected !== null, moreOpen);
+  const nav = { view, onView: showView, counts, warned };
 
   const sessionCard = (
-    <div className={`${CARD} flex flex-col gap-2.5 p-3`} data-testid="session-card">
-      <div className="flex items-center gap-2 text-sm font-medium">
-        <KeyRound aria-hidden="true" className="size-4 text-muted" />
-        {isHardwareSession(tokens) ? "Security key" : tokens === "host" ? "Host session" : "Admin tokens"}
-      </div>
-      {isHardwareSession(tokens) && !sessionEnded && (
-        <SessionBar session={liveSession ?? tokens} ended={false} onEnded={sessionLapsed} onSignedIn={signedIn} />
-      )}
-      <p className="text-xs text-muted">{sessionText(tokens)}</p>
-      {tokens !== "host" && (
-        <Button tone="secondary" size="sm" icon={LogOut} onClick={disconnect}>
-          {isHardwareSession(tokens) ? "Sign out" : "Disconnect"}
-        </Button>
-      )}
-    </div>
+    <SessionCard tokens={tokens} live={liveSession} ended={sessionEnded} onEnded={sessionLapsed} onSignedIn={signedIn} onDisconnect={disconnect} />
   );
 
   const listPanel = (
@@ -571,7 +745,7 @@ export default function App() {
       total={total}
       selectedId={selected?.quarantine_id ?? null}
       loadingMore={loadingMore}
-      emptyText={status === "pending" ? `No ${PAGE_TITLE[bucket].toLowerCase()} to review.` : "No items in this status."}
+      emptyText={emptyListText(status, bucket)}
       status={status}
       statusCounts={statusCounts}
       onStatus={selectStatus}
@@ -608,70 +782,49 @@ export default function App() {
       onDecrypted={onDecrypted}
       narrow={!wide}
       expiryWindowDays={expiryWindowDays}
-      position={
-        groupIndex >= 0
-          ? {
-              text: `${groupIndex + 1} of ${group.length}${selected.writer_id ? ` in ${writerLabel(selected)}` : ""}`,
-              onPrevious: neighbour(-1),
-              onNext: neighbour(1),
-            }
-          : undefined
-      }
+      position={groupPosition(items, selected, setSelected)}
     />
   );
 
-  let page;
-  if (moreOpen && !wide) {
-    page = <MoreSheet onView={showView} showKeys={showKeys} theme={theme} onTheme={changeTheme} session={sessionCard} onClose={() => setMoreOpen(false)} />;
-  } else if (view === "cleanup") {
-    page = <CleanupPanel tokens={tokens} stats={stats} onDone={onAction} onUnauthorized={expireHostSession} onAddToken={(value) => addToken("cleanup", value)} />;
-  } else if (view === "keys" && consoleMode) {
-    page = (
-      <SecurityKeysPanel
-        session={tokens}
-        hardwareKeyMode={consoleMode.hardwareKeyMode}
-        onUnauthorized={expireHostSession}
-        onChanged={() => {
-          syncSessionExpiry();
-          setDecryptKeysVersion((version) => version + 1);
-        }}
-        decryptKeys={decryptKeys}
-      />
-    );
-  } else if (detailOnly) {
-    page = detailPanel;
-  } else {
-    page = (
-      <div className={`grid min-h-0 flex-1 grid-cols-1 gap-6 ${selected && wide ? "xl:grid-cols-[minmax(22rem,2fr)_minmax(0,3fr)] lg:grid-cols-[minmax(20rem,1fr)_minmax(0,1.4fr)]" : ""}`}>
-        <div className="flex min-w-0 flex-col gap-3">
-          {listPanel}
-          {bulkItems.length > 0 && firstBulk && (
-            <BulkBar
-              items={bulkItems}
-              tokens={tokens}
-              localKey={localKey}
-              onDone={onBulkDone}
-              onReevaluated={onReevaluated}
-              onClear={() => setBulkSelected(new Set())}
-              onUnauthorized={expireHostSession}
-              groupTotal={items.filter((item) => groupKey(item) === groupKey(firstBulk)).length}
-            />
-          )}
-          {wide && (
-            <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted" data-testid="shortcuts">
-              <Kbd>j</Kbd>
-              <Kbd>k</Kbd> move <Kbd>x</Kbd> select <Kbd>d</Kbd> decrypt <Kbd>a</Kbd>
-              <Kbd>r</Kbd>
-              <Kbd>p</Kbd> approve · reject · postpone (asks to confirm)
-            </p>
-          )}
-        </div>
-        {selected && wide && <div className="min-w-0 border-line xl:border-l xl:pl-6">{detailPanel}</div>}
-      </div>
-    );
-  }
+  const bulkBar = firstBulk && (
+    <BulkBar
+      items={bulkItems}
+      tokens={tokens}
+      localKey={localKey}
+      onDone={onBulkDone}
+      onReevaluated={onReevaluated}
+      onClear={() => setBulkSelected(new Set())}
+      onUnauthorized={expireHostSession}
+      groupTotal={items.filter((item) => groupKey(item) === groupKey(firstBulk)).length}
+    />
+  );
 
-  const header = !detailOnly && !(moreOpen && !wide) && (
+  const renderPage = (): ReactNode => {
+    if (sheetOpen) {
+      return <MoreSheet onView={showView} showKeys={showKeys} theme={theme} onTheme={changeTheme} session={sessionCard} onClose={() => setMoreOpen(false)} />;
+    }
+    if (view === "cleanup") {
+      return <CleanupPanel tokens={tokens} stats={stats} onDone={onAction} onUnauthorized={expireHostSession} onAddToken={(value) => addToken("cleanup", value)} />;
+    }
+    if (view === "keys" && consoleMode) {
+      return (
+        <SecurityKeysPanel
+          session={tokens}
+          hardwareKeyMode={consoleMode.hardwareKeyMode}
+          onUnauthorized={expireHostSession}
+          onChanged={() => {
+            syncSessionExpiry();
+            setDecryptKeysVersion((version) => version + 1);
+          }}
+          decryptKeys={decryptKeys}
+        />
+      );
+    }
+    if (detailOnly) return detailPanel;
+    return <ReviewLayout wide={wide} list={listPanel} bulkBar={bulkBar} detail={detailPanel} />;
+  };
+
+  const header = pageChrome && (
     <PageHeader
       title={PAGE_TITLE[view]}
       count={reviewView ? counts[bucket] : undefined}
@@ -680,33 +833,9 @@ export default function App() {
     />
   );
 
-  const embedNav = chrome.embed && (
-    <nav aria-label="Review" role="tablist" data-testid="stats" className="flex flex-wrap gap-1">
-      {[...BUCKETS, "cleanup" as const, ...(showKeys ? ["keys" as const] : [])].map((entry) => (
-        <button
-          key={entry}
-          type="button"
-          role="tab"
-          aria-selected={view === entry}
-          data-testid={entry === "keys" ? "security-keys-toggle" : entry === "cleanup" ? "nav-cleanup" : `tab-${entry}`}
-          onClick={() => showView(entry)}
-          className={`rounded-lg px-3 py-1.5 text-sm ${view === entry ? "bg-brand/12 font-medium text-brand-fg" : "text-muted hover:bg-raised"}`}
-        >
-          {PAGE_TITLE[entry]}
-          {entry !== "cleanup" && entry !== "keys" && <span className="ml-1.5 text-xs">{counts[entry] ?? "…"}</span>}
-        </button>
-      ))}
-      {tokens !== "host" && (
-        <Button tone="ghost" size="sm" icon={LogOut} onClick={disconnect} className="ml-auto">
-          {isHardwareSession(tokens) ? "Sign out" : "Disconnect"}
-        </Button>
-      )}
-    </nav>
-  );
-
   const main = (
-    <main className={`flex min-w-0 flex-1 flex-col gap-4 ${chrome.embed ? "" : `px-4 py-5 sm:px-6 lg:px-8 ${wide ? "" : "pb-24"}`}`}>
-      {embedNav}
+    <main className={`flex min-w-0 flex-1 flex-col gap-4 ${mainPadding(chrome.embed, wide)}`}>
+      {chrome.embed && <EmbedNav view={view} counts={counts} showKeys={showKeys} onView={showView} tokens={tokens} onDisconnect={disconnect} />}
       {isHardwareSession(tokens) && sessionEnded && (
         <SessionBar session={liveSession ?? tokens} ended onEnded={sessionLapsed} onSignedIn={signedIn} />
       )}
@@ -717,48 +846,20 @@ export default function App() {
         <SessionBar session={liveSession ?? tokens} ended={false} onEnded={sessionLapsed} onSignedIn={signedIn} />
       )}
       {header}
-      {reviewView && !detailOnly && !(moreOpen && !wide) && warnings && <WarningStrip lines={warningLines(warnings, bucket)} />}
+      {reviewView && pageChrome && warnings && <WarningStrip lines={warningLines(warnings, bucket)} />}
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}
       {notice && <Banner kind="ok" text={notice} onDismiss={() => setNotice(null)} />}
-      {page}
+      {renderPage()}
       {bulkResult && (
-        <Dialog
-          title={bulkResult.message}
-          testId="bulk-result"
+        <BulkResultDialog
+          result={bulkResult}
+          items={items}
           onClose={() => setBulkResult(null)}
-          footer={
-            <>
-              <Button tone="secondary" onClick={() => setBulkResult(null)}>
-                Close
-              </Button>
-              <Button
-                tone="primary"
-                data-testid="bulk-select-again"
-                onClick={() => {
-                  setBulkSelected(new Set(bulkResult.failed.map((entry) => entry.id).filter((id) => items.some((item) => item.quarantine_id === id))));
-                  setBulkResult(null);
-                }}
-              >
-                Select these again
-              </Button>
-            </>
-          }
-        >
-          <p className="text-muted">{bulkFailureText(bulkResult.failed)}</p>
-          <ul className="flex max-h-72 flex-col divide-y divide-line overflow-y-auto rounded-lg border border-line">
-            {bulkResult.failed.map((entry) => {
-              const record = items.find((item) => item.quarantine_id === entry.id);
-              return (
-                <li key={entry.id} className="flex flex-col gap-0.5 px-3 py-2">
-                  <span className="font-medium" title={entry.id}>
-                    {record ? itemTitle(record) : shortId(entry.id)}
-                  </span>
-                  <span className="text-xs text-danger-fg">{entry.reason}</span>
-                </li>
-              );
-            })}
-          </ul>
-        </Dialog>
+          onSelectAgain={(ids) => {
+            setBulkSelected(ids);
+            setBulkResult(null);
+          }}
+        />
       )}
     </main>
   );
@@ -776,6 +877,7 @@ export default function App() {
       {wide && (
         <Sidebar
           {...nav}
+          showKeys={showKeys}
           productName={chrome.header && chrome.branding ? host.config.productName : null}
           theme={theme}
           onTheme={changeTheme}
