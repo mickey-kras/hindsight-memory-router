@@ -127,14 +127,14 @@ export interface ReviewState {
   readonly actionable: boolean;
 }
 
-const APPROVAL_KINDS: readonly QuarantineKind[] = ["retain_request", "recalled_memory", "blocked_content"];
+const APPROVAL_KINDS: ReadonlySet<QuarantineKind> = new Set(["retain_request", "recalled_memory", "blocked_content"]);
 
 export function reviewState(record: QuarantineItemSummary): ReviewState {
   const canFinalize = record.status === "review_side_effect_completed";
   const canApprove = canFinalize && record.kind === "retain_request";
   const canReview = record.status === "pending" || record.status === "postponed";
   const canReconcile = record.status === "review_side_effect_started";
-  const supportsApproval = APPROVAL_KINDS.includes(record.kind);
+  const supportsApproval = APPROVAL_KINDS.has(record.kind);
   return {
     canReview,
     canApprove,
