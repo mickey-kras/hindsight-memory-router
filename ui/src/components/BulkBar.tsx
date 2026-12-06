@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Check, Clock, Info, KeyRound, LockOpen, ScanSearch, X } from "lucide-react";
-import { Button, Dialog } from "./ui";
+import { Button, Dialog, type ButtonTone } from "./ui";
 import {
   bulkReview,
   fetchItem,
@@ -54,6 +54,95 @@ function snapshot(record: QuarantineItemSummary): BulkItemSnapshot {
 function rescanNote(record: QuarantineItemSummary): string {
   if (!record.reevaluation) return "not scanned again";
   return record.reevaluation.would_pass ? "passes the current rules" : "still held by the current rules";
+}
+
+// The note when the selection holds only the oldest items of a larger group.
+function groupNoteText(selected: number, groupTotal: number): string | null {
+  if (groupTotal <= selected || selected !== MAX_BULK_ITEMS) return null;
+  return `Selected the ${MAX_BULK_ITEMS} oldest of ${groupTotal} in this group. The other ${groupTotal - MAX_BULK_ITEMS} stay in the list.`;
+}
+
+interface HintState {
+  readonly overLimit: boolean;
+  readonly scannable: boolean;
+  readonly approvable: boolean;
+  readonly keyImported: boolean;
+  readonly canOpen: boolean;
+  readonly hardware: boolean;
+}
+
+// What the reviewer must give, or should know, before an action on the set.
+function bulkHint({ overLimit, scannable, approvable, keyImported, canOpen, hardware }: HintState): string | null {
+  const parts: string[] = [];
+  if (overLimit) parts.push(`One request takes at most ${MAX_BULK_ITEMS} items.`);
+  if (scannable && !keyImported) {
+    const goal = approvable ? "To approve or scan a set," : "To scan a set,";
+    const need = hardware ? "give the review agent credential." : "import the decryption key in an item or give the review agent credential.";
+    parts.push(`${goal} ${need}`);
+  }
+  if (approvable && canOpen) parts.push("Approval decrypts each item and shows the list before it sends anything.");
+  if (hardware) parts.push("One security key touch confirms the full set.");
+  return parts.length > 0 ? parts.join(" ") : null;
+}
+
+const CONFIRM_TONE: Record<BulkAction, ButtonTone> = { approve: "approve", reject: "solidDanger", postpone: "primary" };
+
+interface ConfirmDialogProps {
+  readonly action: BulkAction;
+  readonly actionText: string;
+  readonly count: number;
+  readonly selected: number;
+  // The decrypted approval list; null for reject and postpone.
+  readonly approval: Prepared | null;
+  readonly listed: ReadonlyArray<{ readonly record: QuarantineItemSummary; readonly decrypted: DecryptedQuarantineObject | null }>;
+  readonly notReviewable: number;
+  readonly hardware: boolean;
+  readonly busy: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+}
+
+function ConfirmDialog({ action, actionText, count, selected, approval, listed, notReviewable, hardware, busy, onCancel, onConfirm }: ConfirmDialogProps) {
+  return (
+    <Dialog
+      title={`${actionText} ${count} ${count === 1 ? "item" : "items"}?`}
+      testId="bulk-confirm-dialog"
+      onClose={() => {
+        if (!busy) onCancel();
+      }}
+      footer={
+        <>
+          <Button tone="secondary" disabled={busy} onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button tone={CONFIRM_TONE[action]} icon={hardware ? KeyRound : undefined} disabled={busy} data-testid="bulk-confirm" onClick={onConfirm}>
+            {busy ? "Working..." : "Confirm"}
+          </Button>
+        </>
+      }
+    >
+      {approval && <p className="text-muted">These items are decrypted and each digest is correct. Examine the list, then confirm.</p>}
+      <ul data-testid={approval ? "bulk-approve-list" : "bulk-list"} className="flex max-h-72 flex-col divide-y divide-line overflow-y-auto rounded-lg border border-line">
+        {listed.map(({ record, decrypted }) => (
+          <li key={record.quarantine_id} title={record.quarantine_id} className="flex flex-wrap items-center gap-2 px-3 py-2">
+            <span className="min-w-0 flex-1 break-words">{itemTitle(record, decrypted)}</span>
+            {approval && (
+              <span className={record.reevaluation?.would_pass ? "text-xs text-ok-fg" : "text-xs text-warn-fg"}>{rescanNote(record)}</span>
+            )}
+          </li>
+        ))}
+      </ul>
+      {approval && approval.failed.length > 0 && (
+        <p data-testid="bulk-approve-skipped" className="text-warn-fg">
+          {approval.failed.length} of {selected} selected items are not in the list. The result shows the cause.
+        </p>
+      )}
+      {!approval && notReviewable > 0 && (
+        <p className="text-warn-fg">{notReviewable} selected items wait for a reconcile or a finalize step and stay unchanged.</p>
+      )}
+      {hardware && <p className="text-muted">One security key touch confirms the full set.</p>}
+    </Dialog>
+  );
 }
 
 // The result of a scan of one exact selection.
@@ -224,23 +313,11 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
   // The review agent decrypts when no key is imported; it needs its credential.
   const canOpen = localKey !== null || agentCredential.length >= MIN_AGENT_CREDENTIAL;
   const scanned = scanState?.selection === selection ? scanState : null;
-  const groupNote =
-    groupTotal > items.length && items.length === MAX_BULK_ITEMS
-      ? `Selected the ${MAX_BULK_ITEMS} oldest of ${groupTotal} in this group. The other ${groupTotal - MAX_BULK_ITEMS} stay in the list.`
-      : null;
-  const hintParts: string[] = [];
-  if (overLimit) hintParts.push(`One request takes at most ${MAX_BULK_ITEMS} items.`);
-  if (scannable && !localKey) {
-    hintParts.push(
-      `${approvable ? "To approve or scan a set," : "To scan a set,"} ${hardware ? "give the review agent credential." : "import the decryption key in an item or give the review agent credential."}`,
-    );
-  }
-  if (approvable && canOpen) hintParts.push("Approval decrypts each item and shows the list before it sends anything.");
-  if (hardware) hintParts.push("One security key touch confirms the full set.");
-  const hint = hintParts.length > 0 ? hintParts.join(" ") : null;
+  const groupNote = groupNoteText(items.length, groupTotal);
+  const hint = bulkHint({ overLimit, scannable, approvable, keyImported: localKey !== null, canOpen, hardware });
 
-  const approveList = pending === "approve" && current;
-  const listed = approveList ? current.opened.map(({ record, decrypted }) => ({ record, decrypted })) : reviewable.map((record) => ({ record, decrypted: null }));
+  const approveList = pending === "approve" ? current : null;
+  const listed = approveList ? approveList.opened.map(({ record, decrypted }) => ({ record, decrypted })) : reviewable.map((record) => ({ record, decrypted: null }));
 
   return (
     <div
@@ -309,44 +386,19 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
         </p>
       )}
       {pending !== null && (pending !== "approve" || current) && (
-        <Dialog
-          title={`${actionText[pending]} ${counts[pending]} ${counts[pending] === 1 ? "item" : "items"}?`}
-          testId="bulk-confirm-dialog"
-          onClose={() => {
-            if (!busy) reset();
-          }}
-          footer={
-            <>
-              <Button tone="secondary" disabled={busy} onClick={reset}>
-                Cancel
-              </Button>
-              <Button tone={pending === "approve" ? "approve" : pending === "reject" ? "solidDanger" : "primary"} icon={hardware ? KeyRound : undefined} disabled={busy} data-testid="bulk-confirm" onClick={() => confirm(pending)}>
-                {busy ? "Working..." : "Confirm"}
-              </Button>
-            </>
-          }
-        >
-          {approveList && <p className="text-muted">These items are decrypted and each digest is correct. Examine the list, then confirm.</p>}
-          <ul data-testid={approveList ? "bulk-approve-list" : "bulk-list"} className="flex max-h-72 flex-col divide-y divide-line overflow-y-auto rounded-lg border border-line">
-            {listed.map(({ record, decrypted }) => (
-              <li key={record.quarantine_id} title={record.quarantine_id} className="flex flex-wrap items-center gap-2 px-3 py-2">
-                <span className="min-w-0 flex-1 break-words">{itemTitle(record, decrypted)}</span>
-                {approveList && (
-                  <span className={record.reevaluation?.would_pass ? "text-xs text-ok-fg" : "text-xs text-warn-fg"}>{rescanNote(record)}</span>
-                )}
-              </li>
-            ))}
-          </ul>
-          {approveList && current.failed.length > 0 && (
-            <p data-testid="bulk-approve-skipped" className="text-warn-fg">
-              {current.failed.length} of {items.length} selected items are not in the list. The result shows the cause.
-            </p>
-          )}
-          {!approveList && notReviewable.length > 0 && (
-            <p className="text-warn-fg">{notReviewable.length} selected items wait for a reconcile or a finalize step and stay unchanged.</p>
-          )}
-          {hardware && <p className="text-muted">One security key touch confirms the full set.</p>}
-        </Dialog>
+        <ConfirmDialog
+          action={pending}
+          actionText={actionText[pending]}
+          count={counts[pending]}
+          selected={items.length}
+          approval={approveList}
+          listed={listed}
+          notReviewable={notReviewable.length}
+          hardware={hardware}
+          busy={busy}
+          onCancel={reset}
+          onConfirm={() => confirm(pending)}
+        />
       )}
     </div>
   );

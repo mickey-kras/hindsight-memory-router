@@ -32,6 +32,10 @@ export function ConnectScreen({ onConnect, embed = false, productName = DEFAULT_
     onConnect({ read: read.trim(), review: review.trim(), cleanup: cleanup.trim() });
   };
 
+  let probeDot = "bg-muted";
+  if (reachable) probeDot = "bg-ok";
+  else if (probeFailed) probeDot = "bg-warn";
+
   const field = "rounded-lg border border-line bg-page px-3 py-2.5 text-sm outline-none focus:border-brand";
   return (
     <AuthFrame embed={embed} productName={productName} theme={theme} onTheme={onTheme}>
@@ -43,7 +47,7 @@ export function ConnectScreen({ onConnect, embed = false, productName = DEFAULT_
       </div>
 
       <p className="flex items-center gap-2 text-xs">
-        <span className={`size-2 rounded-full ${reachable ? "bg-ok" : probeFailed ? "bg-warn" : "bg-muted"}`} />
+        <span className={`size-2 rounded-full ${probeDot}`} />
         {reachable && <span className="text-ok-fg">Router reachable</span>}
         {probeFailed && <span className="text-warn-fg">Router not reachable on this origin</span>}
         {!reachable && !probeFailed && <span className="text-muted">Probing router...</span>}

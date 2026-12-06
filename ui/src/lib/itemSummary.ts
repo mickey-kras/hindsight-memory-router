@@ -57,10 +57,15 @@ export function rowText(record: QuarantineItemSummary, decryptedTitle: string | 
 }
 
 // The line under the detail title: writer, bank, held time and size.
+function bankText(record: QuarantineItemSummary): string | null {
+  if (record.bank_id) return `bank ${record.bank_id}`;
+  return record.source_bank ? `source bank ${record.source_bank}` : null;
+}
+
 export function metaLine(record: QuarantineItemSummary): string {
   return [
     writerLabel(record),
-    record.bank_id ? `bank ${record.bank_id}` : record.source_bank ? `source bank ${record.source_bank}` : null,
+    bankText(record),
     `held ${formatTime(record.created_at)}`,
     record.encrypted_bytes === undefined ? null : formatBytes(record.encrypted_bytes),
   ]

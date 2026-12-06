@@ -37,9 +37,12 @@ import {
   executeAction,
   needsReviewAgent,
   itemSecurityKeys,
+  pendingFor,
   rejectLabel,
+  reviewState,
   securityKeyHint,
   reviewTokenTitle,
+  type Confirmation,
   type DecryptMethod,
   type OpenAction,
   type PendingAction,
@@ -68,11 +71,18 @@ interface Props {
   // The item was decrypted in this tab; the list shows its title from now on.
   readonly onDecrypted?: (record: QuarantineItemSummary, decrypted: DecryptedQuarantineObject) => void;
   // Where the item is in the list, with the previous and the next item.
-  readonly position?: { readonly text: string; readonly onPrevious?: () => void; readonly onNext?: () => void };
+  readonly position?: ItemPosition;
   // Narrow screens: a full page with the actions pinned at the bottom.
   readonly narrow?: boolean;
   // The expiry chip shows inside this many days.
   readonly expiryWindowDays?: number;
+}
+
+// Where the item is in its group, with the previous and the next item.
+export interface ItemPosition {
+  readonly text: string;
+  readonly onPrevious?: (() => void) | undefined;
+  readonly onNext?: (() => void) | undefined;
 }
 
 type DecryptPath = "local key" | "review agent" | "security key";
@@ -117,10 +127,7 @@ export function ItemDetail({
   const [rescanFindings, setRescanFindings] = useState<QuarantineScanFinding[] | null>(null);
   const [scanning, setScanning] = useState(false);
   const [decrypting, setDecrypting] = useState(false);
-  const [confirmation, setConfirmation] = useState<{
-    action: OpenAction;
-    record: QuarantineItemSummary;
-  } | null>(null);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [busy, setBusy] = useState(false);
   const selectionGeneration = useRef(0);
   // An import that finishes after this detail closes (disconnect, expired session) is dropped.
@@ -358,21 +365,9 @@ export function ItemDetail({
     [runAction],
   );
 
-  const pendingAction =
-    confirmation?.record.quarantine_id === record.quarantine_id &&
-    confirmation.record.sha256 === record.sha256 &&
-    confirmation.record.updated_at === record.updated_at &&
-    confirmation.record.status === record.status
-      ? confirmation.action
-      : null;
-  const canFinalize = record.status === "review_side_effect_completed";
-  const canApprove = canFinalize && record.kind === "retain_request";
-  const canReject = canFinalize && record.kind === "recalled_memory";
-  const canReview = record.status === "pending" || record.status === "postponed";
-  const supportsApproval = ["retain_request", "recalled_memory", "blocked_content"].includes(record.kind);
-  const canReconcile = record.status === "review_side_effect_started";
+  const pendingAction = pendingFor(confirmation, record);
+  const { canReview, canApprove, canReject, canReconcile, canFinalize, supportsApproval, showApprove, actionable } = reviewState(record);
   const authorized = hasScope(tokens, "review");
-  const showApprove = (canReview && supportsApproval) || canApprove;
   const method = detail ? decryptMethod(detail, { ...decryptContext(), keyLoaded }) : null;
 
   // d decrypts; a, r and p open approve, reject and postpone. Each action still asks for a confirmation.
@@ -399,7 +394,7 @@ export function ItemDetail({
 
   const actions = (
     <ActionBar
-      visible={canReview || canReconcile || canFinalize}
+      visible={actionable}
       canReview={canReview}
       canApprove={canApprove}
       canReject={canReject}
@@ -513,7 +508,7 @@ export function ItemDetail({
         <Details record={record} decrypted={decrypted} />
       </div>
 
-      {narrow && (canReview || canReconcile || canFinalize) && (
+      {narrow && actionable && (
         <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-card px-3 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
           {actions}
         </div>
@@ -785,7 +780,7 @@ export function DecryptControls({
       {method === "either" && (
         <div className="flex flex-col gap-2">
           <label className="flex flex-col gap-1 text-xs text-muted">
-            Quarantine decryption key (PKCS8 PEM)
+            <span>Quarantine decryption key (PKCS8 PEM)</span>
             <textarea
               value={keyPem}
               onChange={(e) => setKeyPem(e.target.value)}
@@ -801,7 +796,7 @@ export function DecryptControls({
           </Button>
           <p className="flex items-center gap-2 pt-1 text-xs text-muted">
             <span className="h-px flex-1 bg-line" />
-            or
+            <span>or</span>
             <span className="h-px flex-1 bg-line" />
           </p>
         </div>
@@ -815,7 +810,7 @@ export function DecryptControls({
           }}
         >
           <label className="flex flex-col gap-1 text-xs text-muted">
-            Review agent credential
+            <span>Review agent credential</span>
             <input
               type="password"
               value={agentCredential}

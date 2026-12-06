@@ -1,10 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Moon, Sun, type LucideIcon } from "lucide-react";
 import type { Theme } from "../lib/theme";
 import type { Tone } from "../lib/format";
 
-export type { Tone };
+export type { Tone } from "../lib/format";
 
 // Shared building blocks of the console, in the Hindsight control-plane style.
 
@@ -114,7 +114,7 @@ interface DialogProps {
 // of the page is inert while it is open, so focus cannot leave it.
 export function Dialog({ title, testId, onClose, children, footer }: DialogProps) {
   const root = useRef<HTMLDivElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDialogElement>(null);
   const close = useRef(onClose);
   useLayoutEffect(() => {
     close.current = onClose;
@@ -135,18 +135,18 @@ export function Dialog({ title, testId, onClose, children, footer }: DialogProps
   return createPortal(
     <div ref={root} className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4">
       <button type="button" aria-label="close dialog" tabIndex={-1} onClick={onClose} className="absolute inset-0 cursor-default" />
-      <div
+      <dialog
         ref={panel}
-        role="dialog"
+        open
         aria-modal="true"
         aria-label={title}
         data-testid={testId}
-        className={`${CARD} relative flex max-h-[90dvh] w-full flex-col shadow-2xl sm:max-w-lg`}
+        className={`${CARD} relative m-0 flex max-h-[90dvh] w-full flex-col p-0 text-fg shadow-2xl sm:max-w-lg`}
       >
         <h2 className="border-b border-line px-5 py-4 text-base font-semibold">{title}</h2>
         <div className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4 text-sm">{children}</div>
         <div className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3">{footer}</div>
-      </div>
+      </dialog>
     </div>,
     document.body,
   );
@@ -160,30 +160,37 @@ interface ThemeSwitchProps {
 
 // Dark / Light. Compact shows the icons only.
 export function ThemeSwitch({ theme, onChange, compact = false }: ThemeSwitchProps) {
+  // Each switch on the page is its own radio group.
+  const name = useId();
   const options: Array<[Theme, string, LucideIcon]> = [
     ["dark", "Dark", Moon],
     ["light", "Light", Sun],
   ];
   return (
-    <div role="radiogroup" aria-label="Theme" data-testid="theme-switch" className="flex rounded-lg border border-line bg-page p-0.5">
+    <fieldset data-testid="theme-switch" className="flex rounded-lg border border-line bg-page p-0.5">
+      <legend className="sr-only">Theme</legend>
       {options.map(([value, label, Icon]) => (
-        <button
+        <label
           key={value}
-          type="button"
-          role="radio"
-          aria-checked={theme === value}
-          aria-label={label}
           title={label}
-          onClick={() => onChange(value)}
-          className={`flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+          className={`flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-brand ${
             theme === value ? "bg-card text-fg shadow-sm" : "text-muted hover:text-fg"
           }`}
         >
+          <input
+            type="radio"
+            name={name}
+            value={value}
+            checked={theme === value}
+            onChange={() => onChange(value)}
+            aria-label={label}
+            className="sr-only"
+          />
           <Icon aria-hidden="true" className="size-3.5" />
           {!compact && label}
-        </button>
+        </label>
       ))}
-    </div>
+    </fieldset>
   );
 }
 

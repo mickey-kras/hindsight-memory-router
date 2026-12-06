@@ -333,7 +333,7 @@ export const ELIDED = "[shown under Content]";
 // A copy of the decrypted object with the texts that the content cards show replaced
 // by a marker, so the raw JSON does not repeat the content.
 export function withoutContent(decrypted: DecryptedQuarantineObject): unknown {
-  const copy = JSON.parse(JSON.stringify(decrypted)) as JsonObject;
+  const copy = structuredClone(decrypted);
   for (const entry of contentCards(decrypted.payload)) {
     const keys = entry.path.split("/").slice(1);
     const last = keys.pop();

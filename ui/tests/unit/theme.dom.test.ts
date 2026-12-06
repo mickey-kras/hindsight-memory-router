@@ -38,7 +38,7 @@ describe("theme", () => {
   it("switches with a radio group", () => {
     const onChange = vi.fn();
     render(createElement(ThemeSwitch, { theme: "dark", onChange }));
-    expect(screen.getByRole("radio", { name: "Dark" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Dark" }).checked).toBe(true);
     fireEvent.click(screen.getByRole("radio", { name: "Light" }));
     expect(onChange).toHaveBeenCalledWith("light");
   });

@@ -114,6 +114,57 @@ export function extractOrderedPayload(decrypted: DecryptedQuarantineObject | nul
     : null;
 }
 
+// The actions that the status and the kind of an item allow.
+export interface ReviewState {
+  readonly canReview: boolean;
+  readonly canApprove: boolean;
+  readonly canReject: boolean;
+  readonly canReconcile: boolean;
+  readonly canFinalize: boolean;
+  readonly supportsApproval: boolean;
+  readonly showApprove: boolean;
+  // At least one action applies; otherwise there is no action bar.
+  readonly actionable: boolean;
+}
+
+const APPROVAL_KINDS: readonly QuarantineKind[] = ["retain_request", "recalled_memory", "blocked_content"];
+
+export function reviewState(record: QuarantineItemSummary): ReviewState {
+  const canFinalize = record.status === "review_side_effect_completed";
+  const canApprove = canFinalize && record.kind === "retain_request";
+  const canReview = record.status === "pending" || record.status === "postponed";
+  const canReconcile = record.status === "review_side_effect_started";
+  const supportsApproval = APPROVAL_KINDS.includes(record.kind);
+  return {
+    canReview,
+    canApprove,
+    canReject: canFinalize && record.kind === "recalled_memory",
+    canReconcile,
+    canFinalize,
+    supportsApproval,
+    showApprove: (canReview && supportsApproval) || canApprove,
+    actionable: canReview || canReconcile || canFinalize,
+  };
+}
+
+// An action that waits for the reviewer to confirm it, for one version of an item.
+export interface Confirmation {
+  readonly action: OpenAction;
+  readonly record: QuarantineItemSummary;
+}
+
+// The action to confirm, only while the item is still the version it was opened for.
+export function pendingFor(confirmation: Confirmation | null, record: QuarantineItemSummary): OpenAction | null {
+  if (confirmation === null) return null;
+  const opened = confirmation.record;
+  const same =
+    opened.quarantine_id === record.quarantine_id &&
+    opened.sha256 === record.sha256 &&
+    opened.updated_at === record.updated_at &&
+    opened.status === record.status;
+  return same ? confirmation.action : null;
+}
+
 export function approveLabel(canFinalize: boolean, kind: QuarantineKind): string {
   if (canFinalize) return "Finalize approval";
   if (kind === "blocked_content") return "Report false positive";
