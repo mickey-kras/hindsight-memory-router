@@ -81,8 +81,8 @@ interface Props {
 // Where the item is in its group, with the previous and the next item.
 export interface ItemPosition {
   readonly text: string;
-  readonly onPrevious?: (() => void) | undefined;
-  readonly onNext?: (() => void) | undefined;
+  readonly onPrevious?: () => void;
+  readonly onNext?: () => void;
 }
 
 type DecryptPath = "local key" | "review agent" | "security key";
