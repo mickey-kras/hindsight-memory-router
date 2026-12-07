@@ -164,6 +164,29 @@ async def test_the_facade_scans_and_returns_the_bounded_graph(monkeypatch) -> No
     assert request.kwargs["response_limit"] == GRAPH_UPSTREAM_RESPONSE_BYTES
 
 
+@pytest.mark.asyncio
+async def test_a_graph_over_the_response_limit_after_the_bound_is_a_client_error(
+    monkeypatch,
+) -> None:
+    graph = dense_graph(2, 1)
+    graph["table_rows"][0]["text"] = "x" * LIST_FACADE_RESPONSE_BYTES
+    scan = AsyncMock(return_value=SafetyResult())
+    monkeypatch.setattr(openclaw_module, "scan_facade_response", scan)
+
+    with pytest.raises(HindsightGatewayError) as blocked:
+        await OpenClawFacade(_policy(graph)).forward(
+            route=facade_route("GET", "graph"), writer_id="openclaw", params={}
+        )
+
+    assert blocked.value.status == 422
+    assert "Retry-After" not in (blocked.value.headers or {})
+    assert f"limit of {LIST_FACADE_RESPONSE_BYTES} bytes" in blocked.value.message
+    assert blocked.value.limit_check == "bounded-graph"
+    assert blocked.value.response_bytes is not None
+    assert blocked.value.response_bytes > LIST_FACADE_RESPONSE_BYTES
+    scan.assert_not_awaited()
+
+
 def test_only_the_graph_reads_more_upstream_bytes_than_it_returns() -> None:
     assert facade_route("GET", "graph").response_limit_bytes == LIST_FACADE_RESPONSE_BYTES
     assert facade_route("GET", "graph").upstream_limit_bytes == GRAPH_UPSTREAM_RESPONSE_BYTES

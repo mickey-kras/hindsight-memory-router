@@ -176,7 +176,7 @@ async def _measure(
         measured = {
             "graph_nodes": len(graph["nodes"]),
             "graph_edges": len(graph["edges"]),
-            "upstream_edges": graph["total_edges"],
+            "upstream_edges": len(upstream["edges"]) if upstream is not None else 0,
             "response_kib": round(len(json.dumps(graph).encode()) / 1024),
         }
     return {

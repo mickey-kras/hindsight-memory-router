@@ -307,8 +307,9 @@ DURATION_FIELDS = frozenset({"request_duration_ms", "operation_duration_ms", "la
 BOOLEAN_FIELDS = frozenset({"partial"})
 DECISIONS = frozenset({"allow", "deny"})
 # The check that found a response too large: the Content-Length header, the bytes
-# read from the body, or the field budget of the safety scan.
-type LimitCheck = Literal["content-length", "response-body", "scan-fields"]
+# read from the body, the size of a graph after the router removed edges, or the
+# field budget of the safety scan.
+type LimitCheck = Literal["content-length", "response-body", "bounded-graph", "scan-fields"]
 LIMIT_CHECKS = frozenset(get_args(LimitCheck.__value__))
 ADMIN_ACTIONS = frozenset(
     {

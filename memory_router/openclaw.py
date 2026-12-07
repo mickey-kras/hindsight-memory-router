@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -76,6 +77,7 @@ class OpenClawFacade:
             raise
         if route.response_profile == "graph":
             value = bound_graph_edges(value, MAX_GRAPH_EDGES)
+            _assert_bounded_graph_size(route, value)
         if value is not None:
             await self._scan_upstream_response(
                 route, writer_id, source, value, target_bank, request_evidence
@@ -423,6 +425,25 @@ def _read_too_large(
         response_bytes=size,
         response_limit=limit,
     )
+
+
+def _assert_bounded_graph_size(route: FacadeRoute, value: Any) -> None:
+    """Reject a graph that is still too large after the edge bound, before the scan.
+
+    The scanner measures the same compact JSON. Its size error is a retryable 503,
+    but a retry of this read gets the same graph, so the router sends the permanent 422.
+    """
+    size = len(
+        json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+    )
+    if size > route.response_limit_bytes:
+        bounded = HindsightGatewayError(
+            "response-too-large",
+            limit_check="bounded-graph",
+            response_bytes=size,
+            response_limit=route.response_limit_bytes,
+        )
+        raise _read_too_large(route, bounded)
 
 
 def _edge_weight(edge: Any) -> float:

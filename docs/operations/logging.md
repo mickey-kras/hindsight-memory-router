@@ -20,7 +20,10 @@ Recall degradation events record the exception class name in `error_fingerprint`
 When an exception causes an `unexpected` event, `exception_type` contains the bounded class name.
 Security audit failures use a fixed category in `reason` and can include an allowlisted `detector`.
 For a quarantine write failure, `error_kind` and `http_status` come from the error code.
-For a `response-too-large` error, `limit_check` identifies the check that failed. `response_limit` is the limit. `response_bytes` is the measured size when it is known.
+
+For a `response-too-large` error, `limit_check` identifies the check that failed.
+`response_limit` is the limit.
+If the router measured the size, `response_bytes` contains it.
 
 Each rejected request from an authenticated principal emits one unthrottled `request_rejected` event.
 For a request without a principal, the router throttles `request_rejected` by route class, HTTP status, and error identifier.
@@ -55,7 +58,7 @@ The marker has a monotonic per-process count and no event fields.
 - `operation`: values in `memory_router/logging_contract.py`, plus `facade_scan` and `openclaw_<allowlist operation>`
 - `maintenance_phase`: `session-prune`, `review-recovery`, `expiry`, `event-retention`, `warning-webhook`. The logger drops other values.
 - `reason`: `admin-cleanup-token-missing`, `admin-read-token-missing`, `admin-review-token-missing`, `anonymous-mode`, `application-shutdown`, `application-startup`, `asgi-application-error`, `direct-stdlib-log`, `hardware-key-assertion-invalid`, `hardware-key-binding-mismatch`, `hardware-key-mode-off-with-credentials`, `hardware-key-registration-invalid`, `hardware-key-session-required`, `hardware-key-sign-count-conflict`, `hardware-key-unknown-credential`, `http-protocol-error`, `legacy-admin-token`, `legacy-router-token`, `suspicious-provider-response`, `suspicious-request`, `unknown-api-writer`, `reserved-field`, `router-token-missing`, `runtime-other`, `server-finished`, `server-running`, `server-started`, `server-stopping`, `unregistered-event`. Blocked recall aggregates also use the scanner finding reasons: `confusable-unicode`, `encoded-payload`, `excessive-autonomy`, `invisible-unicode`, `permission-rewrite`, `prompt-injection`, `secret-like`, `span-limit`, `split-instruction`, `tool-abuse`
-- `limit_check`: `content-length` (the `Content-Length` header of the Hindsight response), `response-body` (the bytes that the router read), `scan-fields` (the field limit of the response scan; `response_limit` is a number of fields)
+- `limit_check`: `content-length` (the `Content-Length` header of the Hindsight response), `response-body` (the bytes that the router read), `bounded-graph` (the size of a graph after the router removed edges), `scan-fields` (the field limit of the response scan, with `response_limit` in fields)
 - `detector`: the scanner detector or fixed limit label. Values are in `memory_router/logging_contract.py`. The logger drops other values, so matched content never goes into the log.
 
 The `REASONS` set in `memory_router/logging_contract.py` also lists the fixed audit and capacity categories.
