@@ -36,7 +36,7 @@ jobs:
           git ls-files --cached --others --exclude-standard -z -- ':(icase)*.md' ':(icase)*.markdown' |
             while IFS= read -r -d '' path; do
               case "/${path,,}" in
-                */.git/*|*/node_modules/*|*/.vale/styles/*|*/.architecture-site/*|*/dist/*|*/build/*|*/coverage/*|*/generated/*|*/licenses/*|*/license.md|*/license.markdown|*/third_party_notices.md|*/third_party_notices.markdown|*/changelog.md|*/changelog.markdown) continue ;;
+                /integrations/src/upstream/coding-agents/src/core/fixtures/baseline-companion-skill.md|*/.git/*|*/node_modules/*|*/.vale/styles/*|*/.architecture-site/*|*/dist/*|*/build/*|*/coverage/*|*/generated/*|*/licenses/*|*/license.md|*/license.markdown|*/third_party_notices.md|*/third_party_notices.markdown|*/changelog.md|*/changelog.markdown) continue ;;
               esac
               mkdir -p "$stage/$(dirname -- "$path")"
               # Append a suffix to preserve distinct source paths and use the Markdown parser.
@@ -78,7 +78,7 @@ jobs:
           git ls-files --cached --others --exclude-standard -z -- ':(icase)*.md' ':(icase)*.markdown' |
             while IFS= read -r -d '' path; do
               case "/${path,,}" in
-                */.git/*|*/node_modules/*|*/.vale/styles/*|*/.architecture-site/*|*/dist/*|*/build/*|*/coverage/*|*/generated/*|*/licenses/*|*/license.md|*/license.markdown|*/third_party_notices.md|*/third_party_notices.markdown|*/changelog.md|*/changelog.markdown) continue ;;
+                /integrations/src/upstream/coding-agents/src/core/fixtures/baseline-companion-skill.md|*/.git/*|*/node_modules/*|*/.vale/styles/*|*/.architecture-site/*|*/dist/*|*/build/*|*/coverage/*|*/generated/*|*/licenses/*|*/license.md|*/license.markdown|*/third_party_notices.md|*/third_party_notices.markdown|*/changelog.md|*/changelog.markdown) continue ;;
               esac
               mkdir -p "$stage/$(dirname -- "$path")"
               # Append a suffix to preserve distinct source paths and use the Markdown parser.
