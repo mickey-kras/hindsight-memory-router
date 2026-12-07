@@ -18,6 +18,7 @@ from memory_router.intake_config import (
 from memory_router.principals import PrincipalRegistry
 from memory_router.reference_scan import scan_reference, split
 from memory_router.review_capture import recalled_content_digest
+from memory_router.scan_executor import scan_unavailable
 from tests.fakes import FakeHindsight
 from tests.test_policy import policy
 
@@ -257,4 +258,16 @@ async def test_a_withheld_intake_result_logs_a_contract_event(
         ("intake-review-state", None),
     ]
     assert all(event["bank"] and event["writer_id"] for event in events)
+    assert not [record for record in caplog.records if record.msg == "logging_contract_violation"]
+
+
+def test_a_reference_scanner_failure_logs_its_own_contract_event(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    error = scan_unavailable("scanner unavailable", error_kind="timeout", kind="reference")
+    assert (error.status, error.code) == (503, "reference_scan_unavailable")
+    events = [vars(record) for record in caplog.records if record.msg == "reference_scan_failed"]
+    assert [(event["operation"], event["error_kind"]) for event in events] == [
+        ("reference_scan", "timeout")
+    ]
     assert not [record for record in caplog.records if record.msg == "logging_contract_violation"]
