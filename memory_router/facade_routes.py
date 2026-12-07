@@ -7,7 +7,7 @@ from typing import Literal
 BodyMode = Literal["none", "optional", "required"]
 ResponseMode = Literal["object", "array"]
 RequestScanMode = Literal["recall", "retain"]
-FacadeResponseProfile = Literal["graph", "memory_list", "operations"]
+FacadeResponseProfile = Literal["graph", "memory_list", "operation", "operations"]
 
 # Facade responses are also bounded by HINDSIGHT_MAX_RESPONSE_BYTES. The safety scan
 # field and time budgets bound scan cost independently of these byte limits.
@@ -327,6 +327,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "operations/{operation_id}",
         read=True,
         body="none",
+        response_profile="operation",
         query=("include_payload",),
     ),
     _route("DELETE", "operations/{operation_id}", read=False, body="none"),

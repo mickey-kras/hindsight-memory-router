@@ -3,6 +3,7 @@ from __future__ import annotations
 from itertools import combinations, pairwise
 from random import Random
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
@@ -11,6 +12,7 @@ import pytest
 from memory_router import security
 from memory_router.facade_routes import FacadeResponseProfile, facade_route
 from memory_router.openclaw import OpenClawFacade
+from memory_router.quarantine_findings import ScanLocation
 
 _TEXT = (
     "The project uses TypeScript for the client and Python for the API.",
@@ -251,3 +253,105 @@ def test_facade_fixed_structure_still_counts_toward_field_limit(
     result = security.scan_facade_result(response, profile="graph")
 
     assert [finding.matched for finding in result.findings] == ["facade_field_limit"]
+
+
+def _batch_retain_status(children: int, seed: int = 54) -> dict[str, object]:
+    """A completed Hindsight 1.3 batch_retain read: the parent with its sub-batches."""
+    generator = Random(seed)  # noqa: S311 - reproducible fixture UUIDs
+    ids = [str(UUID(int=generator.getrandbits(128), version=4)) for _ in range(children + 2)]
+    return {
+        "operation_id": ids[0],
+        "status": "completed",
+        "operation_type": "batch_retain",
+        "id": ids[0],
+        "task_type": "batch_retain",
+        "mental_model_id": None,
+        "created_at": _DATE,
+        "updated_at": _DATE,
+        "started_at": _DATE,
+        "completed_at": _DATE,
+        "error_message": None,
+        "retry_count": 0,
+        "next_retry_at": None,
+        "progress": {
+            "stage": "processing_batch",
+            "at": _DATE,
+            "processed": children,
+            "total": children,
+            "detail": {"items_in_sub_batch": 12},
+        },
+        "result_metadata": {
+            "items_count": 12 * children,
+            "total_tokens": 48211,
+            "num_sub_batches": children,
+            "is_parent": True,
+            "unit_ids_count": 212,
+            "extraction_errors_count": 0,
+            "document_id": f"claude-code:{ids[1]}",
+        },
+        "details": None,
+        "child_operations": [
+            {
+                "operation_id": ids[2 + index],
+                "status": "completed",
+                "sub_batch_index": index,
+                "items_count": 12,
+                "error_message": None,
+            }
+            for index in range(children)
+        ],
+    }
+
+
+async def test_facade_releases_a_completed_batch_retain_read() -> None:
+    response = _batch_retain_status(25)
+    # Without the structure, the joined child UUIDs and keys read as a card number.
+    unstructured = security.scan_facade_result(response)
+    assert [(f.matched, f.reason) for f in unstructured.findings] == [
+        ("sensitive_data", "split_instruction")
+    ]
+    assert unstructured.findings[0].excerpts
+    policy = SimpleNamespace(
+        registry=SimpleNamespace(writers={"openclaw": SimpleNamespace(write_bank=_BANK)}),
+        hindsight=SimpleNamespace(openclaw_request=AsyncMock(return_value=response)),
+        limits=SimpleNamespace(consume_recall=AsyncMock()),
+        quarantine_security_event=AsyncMock(),
+        blocked_content_allowed=AsyncMock(return_value=False),
+        capture_blocked_content=AsyncMock(),
+    )
+    route = facade_route("GET", "operations/{operation_id}")
+
+    released = await OpenClawFacade(policy).forward(
+        route=route, writer_id="openclaw", params={"operation_id": str(response["id"])}
+    )
+
+    assert released == response
+    policy.quarantine_security_event.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("place", "path"),
+    [
+        (("error_message",), "/response/error_message"),
+        (("child_operations", 0, "error_message"), "/response/child_operations/0/error_message"),
+        (("result_metadata", "extraction_errors_sample"), None),
+    ],
+)
+def test_facade_operation_read_keeps_scanning_free_text(
+    place: tuple[str | int, ...], path: str | None
+) -> None:
+    response = _batch_retain_status(2)
+    card = "card 4111 1111 1111 1111 expires 12/29"
+    container: Any = response
+    for segment in place[:-1]:
+        container = container[segment]
+    container[place[-1]] = [card] if path is None else card
+
+    result = security.scan_facade_result(response, profile="operation")
+
+    findings = ScanLocation("facade_response", "/response", response).findings(result)
+    assert findings
+    assert all(finding["excerpts"] for finding in findings)
+    assert all(card not in excerpt for finding in findings for excerpt in finding["excerpts"])
+    if path is not None:
+        assert {finding.get("path") for finding in findings} == {path}

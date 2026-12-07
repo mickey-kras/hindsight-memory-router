@@ -522,15 +522,8 @@ def _scan_query_window(  # NOSONAR
             if finding.hits
             else detector not in context.direct_detector_matches
         ):
-            context.result.add(
-                SafetyFinding(
-                    finding.matched,
-                    "split_instruction",
-                    finding.detector,
-                    finding.severity,
-                    finding.hits,
-                )
-            )
+            # The redacted excerpts show the reviewer the value that spans the fields.
+            context.result.add(replace(finding, reason="split_instruction"))
     return False
 
 
@@ -855,15 +848,8 @@ def _scan_window(  # NOSONAR
                 context.result.add(finding)
             continue
         if security_mentions.window_detector_is_new(context, finding, window, fragments, key):
-            context.result.add(
-                SafetyFinding(
-                    finding.matched,
-                    "split_instruction",
-                    finding.detector,
-                    finding.severity,
-                    finding.hits,
-                )
-            )
+            # The redacted excerpts show the reviewer the value that spans the fields.
+            context.result.add(replace(finding, reason="split_instruction"))
     if security_rules._deadline_reached(context.result, context.deadline, context.time_limit_match):
         context.limit_reached = True
 
