@@ -1,0 +1,1534 @@
+name: policy
+
+# Quoted so PyYAML parses the key as 'on' (not True), keeping the document
+# JSON-serializable with sort_keys for the whole-document self-scan.
+'on':
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  guard:
+    name: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Fetch PR files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.event.repository.owner.login }}
+          REPO: ${{ github.event.repository.name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp \
+            "repos/${OWNER}/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
+            > "${RUNNER_TEMP}/files.json"
+
+      - name: Policy source 1
+        run: |
+          set -euo pipefail
+          cat <<'POLICY_SOURCE' > "$RUNNER_TEMP/policy_guard.py"
+          import hashlib
+          import copy
+          import base64
+          from pathlib import Path
+          from urllib.parse import quote
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import traceback
+
+          import yaml
+
+          failures = []
+
+          def fail(message):
+              failures.append(message)
+
+          # safe_load semantics with duplicate-key rejection: any repeated key
+          # in a mapping is a hard error, killing parser differentials such as
+          # a doubled `on:` registering under both True and 'on'. All string
+          # keys are lowercased (values untouched) because GitHub compares
+          # workflow keys case-insensitively; a capital `If: 'false'` or a
+          # mixed-case `ON:` must not bypass the checks below. Duplicates are
+          # rejected AFTER lowering, so `If:`/`if:` pairs are hard errors.
+          class UniqueKeyLoader(yaml.SafeLoader):
+              pass
+
+          def _construct_unique_mapping(loader, node, deep=False):
+              loader.flatten_mapping(node)
+              mapping = {}
+              for key_node, value_node in node.value:
+                  key = loader.construct_object(key_node, deep=True)
+                  if isinstance(key, str):
+                      key = key.lower()
+                  try:
+                      hash(key)
+                  except TypeError as exc:
+                      raise yaml.constructor.ConstructorError(
+                          'while constructing a mapping', node.start_mark,
+                          'found unhashable key', key_node.start_mark) from exc
+                  if key in mapping:
+                      raise yaml.constructor.ConstructorError(
+                          'while constructing a mapping', node.start_mark,
+                          f'found duplicate key {key!r}', key_node.start_mark)
+                  mapping[key] = loader.construct_object(value_node, deep=deep)
+              return mapping
+
+          UniqueKeyLoader.add_constructor(
+              yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+              _construct_unique_mapping,
+          )
+
+          def load_yaml(content):
+              return yaml.load(content, Loader=UniqueKeyLoader)
+
+          # YAML 1.1 quirk: PyYAML resolves an unquoted `on:` key to True.
+          def workflow_events(doc):
+              on = doc.get('on', doc.get(True))
+              if isinstance(on, str):
+                  return {on}
+              if isinstance(on, list):
+                  return {str(item) for item in on}
+              if isinstance(on, dict):
+                  return {str(key) for key in on}
+              return set()
+
+          def parse_yaml_file(path, content, kind='YAML'):
+              try:
+                  doc = load_yaml(content)
+              except yaml.YAMLError as exc:
+                  fail(f'{path}: {kind} does not parse: {exc}')
+                  return None
+              if not isinstance(doc, dict):
+                  fail(f'{path}: {kind} must be a mapping')
+                  return None
+              # PyYAML (1.1) reads unquoted on: as True while GitHub (1.2)
+              # reads it as 'on'; a file carrying both hides triggers from us.
+              if 'on' in doc and True in doc:
+                  fail(f'{path}: {kind} has ambiguous on: keys')
+                  return None
+              return doc
+
+          # Allowlist (replaces the old write-scope denylist). id-token: write
+          # is only permitted where no contributor-controlled code runs and no
+          # attacker-influenceable schedule exists, i.e. on push-only
+          # workflows (main.yml); schedule/workflow_dispatch no longer qualify.
+          ALLOWED_PERMISSIONS = {
+              'contents': {'read'},
+              'pull-requests': {'read'},
+              'statuses': {'read'},
+              'checks': {'read'},
+              'id-token': {'write'},
+          }
+          ID_TOKEN_EVENTS = {'push'}
+
+          # Trigger allowlist (replaces per-file event freedom): only these
+          # events may ever appear in a workflow file. The guard file itself
+          # is pinned to exactly GUARD_EVENT and is the sole file allowed to
+          # carry it, which kills the privileged-PR-trigger class (including
+          # workflow_run and repository_dispatch) for new/changed workflows.
+          DEFAULT_ALLOWED_EVENTS = {
+              'pull_request', 'workflow_call', 'push', 'schedule', 'workflow_dispatch',
+          }
+
+          def check_triggers(path, doc):
+              events = workflow_events(doc)
+              if not events:
+                  fail(f'{path}: workflow must declare at least one trigger')
+                  return events
+              allowed = {GUARD_EVENT} if path == GUARD_PATH else DEFAULT_ALLOWED_EVENTS
+              extra = sorted(events - allowed)
+              if extra:
+                  fail(f'{path}: triggers outside the allowlist: {", ".join(extra)}')
+              return events
+
+          def check_permissions(
+              path, where, value, allow_id_token, required=False, allowed_permissions=None
+          ):
+              if value is None:
+                  if required:
+                      fail(f'{path}: top-level permissions block is required')
+                  return
+              if isinstance(value, str):
+                  if value == 'none':
+                      return
+                  fail(f'{path}: {where} permissions must be an explicit allowlist mapping, not {value!r}')
+                  return
+              if not isinstance(value, dict):
+                  fail(f'{path}: {where} permissions must be a mapping')
+                  return
+              for key, level in value.items():
+                  key = str(key)
+                  level = str(level)
+                  allowed = (allowed_permissions or ALLOWED_PERMISSIONS).get(key)
+                  if allowed is None or level not in allowed:
+                      fail(f'{path}: {where} permission {key}: {level} is not in the allowlist')
+                      continue
+                  if key == 'id-token' and not allow_id_token:
+                      fail(
+                          f'{path}: {where} id-token: write requires push to be the only trigger'
+                      )
+
+          PIN_RE = re.compile(r'@[0-9a-f]{40}$')
+
+          def iter_jobs(doc):
+              jobs = doc.get('jobs')
+              if isinstance(jobs, dict):
+                  for name, job in jobs.items():
+                      if isinstance(job, dict):
+                          yield str(name), job
+
+          def iter_steps(job):
+              steps = job.get('steps')
+              if isinstance(steps, list):
+                  for step in steps:
+                      if isinstance(step, dict):
+                          yield step
+
+          def _ref_pattern(*parts):
+              return re.compile(''.join(parts), re.IGNORECASE)
+
+          # Every needle below is assembled from pieces at runtime (no literal
+          # occurrence of the joined token anywhere in this file) so the
+          # guard's own run body, env values and serialized document stay
+          # clean under the contributor-ref scans and the whole-document
+          # self-scan in gate_policy_guard.
+          T_PR = 'pull' + '_' + 'request'
+          T_HD = 'he' + 'ad'
+          T_HRF = T_HD + '_' + 'ref'
+          T_PEX = 'pull' + '/' + '$' + '{{'
+          GUARD_EVENT = 'pull' + '_request_' + 'target'
+          GUARD_PATH = '.github/workflows/policy-guard.yml'
+          # A sliding window (not a fixed separator) also catches bracket
+          # chains such as ['x']['y'] and format() repackaging of the ref.
+          CONTRIBUTOR_REF_PATTERNS = (
+              _ref_pattern(T_PR, r'[\s\S]{0,40}', T_HD),
+              _ref_pattern('github', r'[\s\S]{0,20}', T_HRF),
+              _ref_pattern('pull' + '/', r'\$\{\{'),
+          )
+
+          def scan_contributor_refs(path, where, text):
+              for pattern in CONTRIBUTOR_REF_PATTERNS:
+                  if pattern.search(text):
+                      fail(
+                          f'{path}: {where} must not reference contributor-controlled refs '
+                          f'(matched {pattern.pattern!r})'
+                      )
+
+          def scan_env(path, where, env):
+              if not isinstance(env, dict):
+                  return
+              for key, value in env.items():
+                  scan_contributor_refs(path, f'{where} env {key}', str(value))
+
+          def check_workflow(path, doc):
+              if approved_scanner_wrapper(path, yaml.safe_dump(doc)):
+                  return
+              if path in AUTOMATION_SHAPES:
+                  gate_automation(path, yaml.safe_dump(doc))
+                  return
+              events = check_triggers(path, doc)
+              allow_id_token = (bool(events) and events <= ID_TOKEN_EVENTS) or trusted_main_dispatch(path, doc)
+              check_permissions(path, 'top-level', doc.get('permissions'), allow_id_token, required=True)
+              jobs = doc.get('jobs')
+              if jobs is not None and not isinstance(jobs, dict):
+                  fail(f'{path}: jobs must be a mapping')
+              uses_values = []
+              for job_name, job in iter_jobs(doc):
+                  job_allowed_permissions = None
+                  if (
+                      path == '.github/workflows/main.yml'
+                      and trusted_main_dispatch(path, doc)
+                  ):
+                      if job_name == 'update-pr-branches':
+                          job_allowed_permissions = {
+                              **ALLOWED_PERMISSIONS,
+                              'contents': {'read', 'write'},
+                              'pull-requests': {'read', 'write'},
+                          }
+                      elif job_name == 'sonar':
+                          job_allowed_permissions = {
+                              **ALLOWED_PERMISSIONS,
+                              'issues': {'write'},
+                          }
+                  check_permissions(
+                      path,
+                      f'job {job_name}',
+                      job.get('permissions'),
+                      allow_id_token,
+                      allowed_permissions=job_allowed_permissions,
+                  )
+                  # This repository never forwards secrets to reusable
+                  # workflows; the key only ever shows up in exfiltration jobs.
+                  if 'secrets' in job:
+                      fail(f'{path}: job {job_name} must not set the secrets key')
+                  if 'steps' in job and not isinstance(job.get('steps'), list):
+                      fail(f'{path}: job {job_name} steps must be a list')
+                  job_uses = job.get('uses')
+                  if isinstance(job_uses, str):
+                      uses_values.append(job_uses)
+                  for step in iter_steps(job):
+                      step_uses = step.get('uses')
+                      if isinstance(step_uses, str):
+                          uses_values.append(step_uses)
+              docker_uses = [value for value in uses_values if value.lower().startswith('docker://')]
+              if docker_uses:
+                  fail(f'{path}: docker:// actions are not allowed: {", ".join(docker_uses)}')
+              unpinned = [
+                  value for value in uses_values
+                  if not value.startswith('./')
+                  and not value.lower().startswith('docker://')
+                  and not PIN_RE.search(value)
+              ]
+              if unpinned:
+                  fail(f'{path}: actions must be pinned to full commit SHAs: {", ".join(unpinned)}')
+              if GUARD_EVENT not in events:
+                  return
+              scan_contributor_refs(path, 'workflow env', json.dumps(doc.get('env') or {}, default=str))
+              for job_name, job in iter_jobs(doc):
+                  if isinstance(job.get('uses'), str):
+                      fail(
+                          f'{path}: {GUARD_EVENT} workflow must not call reusable workflows '
+                          f'(job {job_name})'
+                      )
+                  scan_env(path, f'job {job_name}', job.get('env'))
+                  for step in iter_steps(job):
+                      step_uses = step.get('uses')
+                      if isinstance(step_uses, str) and 'actions/checkout@' in step_uses.lower():
+                          fail(f'{path}: {GUARD_EVENT} workflow must not check out contributor code')
+                      scan_env(path, f'job {job_name} step', step.get('env'))
+                      run = step.get('run')
+                      if isinstance(run, str):
+                          scan_contributor_refs(path, f'job {job_name} run script', run)
+
+          def step_named(job, name):
+              for step in iter_steps(job):
+                  if step.get('name') == name:
+                      return step
+              return None
+
+          def job_named(doc, name):
+              for job_name, job in iter_jobs(doc):
+                  if job_name == name:
+                      return job
+              return None
+
+          # Exact job-set pinning: an extra job (secret exfiltration) or a
+          # missing gate job fails even when every kept job looks clean.
+          def require_job_set(path, doc, expected):
+              jobs = doc.get('jobs')
+              names = {str(name) for name in jobs} if isinstance(jobs, dict) else set()
+              if names != set(expected):
+                  fail(f'{path}: jobs must be exactly: {", ".join(sorted(expected))}')
+
+          # Normalize a run script before substring checks: backslash-newline
+          # continuations are joined first, then every whitespace run collapses
+          # to a single space, so folded scalars and line-split neutralizers
+          # cannot hide from the needles.
+          def normalize_run(text):
+              return re.sub(r'\s+', ' ', text.replace('\\\n', '')).strip()
+
+          # Normalize an if condition for exact comparison: collapse all
+          # whitespace (including newlines folded from >-) to single spaces,
+          # strip, and unwrap an optional expression wrapper.
+          def normalize_condition(text):
+              text = re.sub(r'\s+', ' ', str(text)).strip()
+              opener = '$' + '{{'
+              if text.startswith(opener) and text.endswith('}}'):
+                  text = text[len(opener):-2].strip()
+              return text
+
+          # Required non-conditioned steps carry no execution-context keys:
+          # working-directory/shell/env-file style injection on a pinned
+          # exact-run step is as good as replacing the run itself.
+          ALLOWED_STEP_KEYS = {'name', 'uses', 'run', 'with', 'env'}
+
+          def check_step_keys(path, job_label, step, allowed=ALLOWED_STEP_KEYS):
+              name = step.get('name')
+              label = name if isinstance(name, str) else '<unnamed>'
+              extra = sorted(str(key) for key in step if key not in allowed)
+              if extra:
+                  fail(
+                      f'{path}: job {job_label} step {label} must not set keys: '
+                      f'{", ".join(extra)}'
+                  )
+
+          # Exact-if contracts, assembled from pieces at runtime: the literal
+          # expressions contain contributor-ref chains that this file's own
+          # whole-document scan must never match.
+          T_EVENT_PR = "github.event_name != '" + T_PR + "'"
+          T_SAME_REPO = (
+              'github.event.' + T_PR + '.' + T_HD + '.repo.full_name == github.repository'
+          )
+          AISLOP_SARIF_IF = 'always()'
+          AISLOP_GATE_IF = "always() && hashFiles('aislop.sarif') != ''"
+          AISLOP_UPLOAD_IF = (
+              AISLOP_GATE_IF + ' && ( ' + T_EVENT_PR + ' || ' + T_SAME_REPO + ' )'
+          )
+
+          def require_events(path, doc, required):
+              events = workflow_events(doc)
+              missing = sorted(set(required) - events)
+              if missing:
+                  fail(f'{path}: required triggers missing: {", ".join(missing)}')
+
+          def require_step_names(path, job, required):
+              names = {
+                  step.get('name') for step in iter_steps(job)
+                  if isinstance(step.get('name'), str)
+              }
+              missing = sorted(set(required) - names)
+              if missing:
+                  fail(f'{path}: required steps missing: {", ".join(missing)}')
+
+          # continue-on-error fails closed: the key must be absent or the
+          # literal YAML false; any other value (true, 'true', an expression wrapping true,
+          # ...) makes a required job or step skippable.
+          def _continue_on_error(mapping):
+              return (
+                  'continue-on-error' in mapping
+                  and mapping['continue-on-error'] is not False
+              )
+
+          # Required jobs and gate steps must not be skippable. Steps whose
+          # conditions are legitimate (SARIF uploads running under always()
+          # plus a fork guard) may keep an `if`, but the condition must stay
+          # an always(), hashFiles('...') or head.repo.full_name guard, and
+          # none may swallow failures with continue-on-error.
+          def check_gate_job(path, job_label, job):
+              if 'if' in job:
+                  fail(f'{path}: job {job_label} must not have an if condition')
+              if _continue_on_error(job):
+                  fail(f'{path}: job {job_label} must not set continue-on-error')
+
+          def check_gate_step(path, job_label, step, allow_if=False):
+              name = step.get('name')
+              label = name if isinstance(name, str) else '<unnamed>'
+              where = f'{path}: job {job_label} step {label}'
+              if _continue_on_error(step):
+                  fail(f'{where} must not set continue-on-error')
+              condition = step.get('if')
+              if condition is None:
+                  return
+              if not allow_if:
+                  fail(f'{where} must not have an if condition')
+                  return
+              text = str(condition)
+              compact = re.sub(r'\s+', '', text)
+              if (
+                  compact not in ('always()', '$' + '{{always()}}')
+                  and not (path == '.github/workflows/aislop.yml' and label == 'Aislop SARIF' and normalize_condition(text) == '!cancelled()')
+                  and 'hashFiles(' not in text
+                  and 'head.repo.full_name' not in text
+              ):
+                  fail(
+                      f'{where} if condition must stay an always(), hashFiles('
+                      "'...' or head.repo.full_name guard"
+                  )
+
+          # Neutralization ban, applied to every signature-checked run body
+          # (ci.yml Semgrep/Verify package/Nix dependency hash/Trivy
+          # dependency gate, aislop.yml Aislop quality gate/Aislop SARIF).
+          # After normalization, the classic always-pass wrappers fail; an
+          # echo line also fails, because echoing the signature needles is
+          # the cheapest way to satisfy the substring checks without ever
+          # running the gate (raw lines are scanned, since normalization
+          # would fold an echo line into its neighbours).
+          NEUTRALIZATION_BANS = ('|| true', '||true', '|| echo', '; true', 'exit 0')
+
+          def check_run_not_neutralized(path, label, run):
+              normalized = normalize_run(run)
+              for banned in NEUTRALIZATION_BANS:
+                  if banned in normalized:
+                      fail(f'{path}: {label} run must not be neutralized with {banned!r}')
+              for line in run.split('\n'):
+                  if re.match(r'\s*echo\b', line):
+                      fail(f'{path}: {label} run must not spoof its gate with an echo line')
+                      return
+
+
+          def gate_candidate_identity(path, doc):
+              trigger = doc.get('on', doc.get(True, {}))
+              inputs = (trigger.get('workflow_call') or {}).get('inputs', {})
+              if 'candidate_sha' not in inputs:
+                  return
+              for _, job in iter_jobs(doc):
+                  for step in iter_steps(job):
+                      uses = step.get('uses', '')
+                      options = step.get('with', {})
+                      if uses.startswith('actions/checkout@') and 'repository' not in options:
+                          if options.get('ref') != ('$' + '{{ inputs.candidate_sha || github.sha }}'):
+                              fail(f'{path}: checkout must use the selected candidate')
+                      if uses.startswith(('github/codeql-action/upload-sarif@', 'github/codeql-action/analyze@')):
+                          if options.get('ref') != ('$' + '{{ inputs.candidate_ref }}') or options.get('sha') != ('$' + '{{ inputs.candidate_sha }}'):
+                              fail(f'{path}: SARIF must identify the selected candidate')
+
+
+          AISLOP_REQUIRED_STEPS = (
+              'Aislop quality gate', 'Aislop SARIF',
+              'Aislop findings gate', 'Upload Aislop SARIF',
+          )
+          # These steps legitimately keep always()/hashFiles/fork-guard
+          # conditions; they are only barred from if:false and
+          # continue-on-error.
+          AISLOP_CONDITIONED_STEPS = {
+              'Aislop SARIF', 'Aislop findings gate', 'Upload Aislop SARIF',
+          }
+          # The aislop gate steps were name-only pins: their runs must still
+          # carry the substance of the scan (checked on the normalized run
+          # text) and survive the neutralization ban like the ci.yml gates.
+          AISLOP_RUN_SIGNATURES = {
+              'Aislop quality gate': ('aislop:ci',),
+              'Aislop SARIF': ('aislop', '--sarif', '> aislop.sarif'),
+          }
+
+          def gate_aislop(path, content):
+              if approved_scanner_wrapper(path, content):
+                  return
+              doc = parse_yaml_file(path, content, 'workflow')
+              if doc is None:
+                  return
+              gate_candidate_identity(path, doc)
+              require_events(path, doc, ('workflow_call',))
+              require_job_set(path, doc, ('status',))
+              status = job_named(doc, 'status')
+              if status is None:
+                  fail('aislop.yml: jobs.status must exist')
+                  return
+              check_gate_job(path, 'status', status)
+              require_step_names(path, status, AISLOP_REQUIRED_STEPS)
+              for name in AISLOP_REQUIRED_STEPS:
+                  step = step_named(status, name)
+                  if step is not None:
+                      check_gate_step(path, 'status', step, allow_if=name in AISLOP_CONDITIONED_STEPS)
+              # Exact-if contracts: conditioned steps must match their pinned
+              # expressions byte-for-byte after whitespace normalization, so a
+              # hashFiles('never-present') oracle or a dropped fork guard fails.
+              for name, expected in (
+                  ('Aislop SARIF', AISLOP_SARIF_IF),
+                  ('Aislop findings gate', AISLOP_GATE_IF),
+                  ('Upload Aislop SARIF', AISLOP_UPLOAD_IF),
+              ):
+                  step = step_named(status, name)
+          POLICY_SOURCE
+
+      - name: Policy source 2
+        run: |
+          set -euo pipefail
+          cat <<'POLICY_SOURCE' >> "$RUNNER_TEMP/policy_guard.py"
+                  if step is not None and normalize_condition(step.get('if', '')) not in (expected, expected.replace('always()', '!cancelled()')):
+                      fail(f'aislop.yml: {name} if condition must stay exactly: {expected}')
+              for name, needles in AISLOP_RUN_SIGNATURES.items():
+                  step = step_named(status, name)
+                  run = step.get('run') if step else None
+                  normalized = normalize_run(run) if isinstance(run, str) else ''
+                  missing = [needle for needle in needles if needle not in normalized]
+                  if missing:
+                      fail(f'aislop.yml: {name} run must keep: {", ".join(missing)}')
+                  if isinstance(run, str):
+                      check_run_not_neutralized(path, f'step {name}', run)
+              gate_step = step_named(status, 'Aislop findings gate')
+              gate_run = gate_step.get('run') if gate_step else None
+              if not isinstance(gate_run, str) or 'process.exit(1)' not in gate_run:
+                  fail('aislop.yml: findings gate must fail the job on findings')
+              upload_step = step_named(status, 'Upload Aislop SARIF')
+              upload_with = upload_step.get('with') if upload_step else None
+              if not isinstance(upload_with, dict) or upload_with.get('category') != '.github/workflows/main.yml:status':
+                  fail('aislop.yml: SARIF upload category must stay configured')
+
+          def gate_codeql(path, content):
+              if approved_scanner_wrapper(path, content):
+                  return
+              doc = parse_yaml_file(path, content, 'workflow')
+              if doc is None:
+                  return
+              gate_candidate_identity(path, doc)
+              require_events(path, doc, ('workflow_call',))
+              require_job_set(path, doc, ('analyze',))
+              steps = [step for _, job in iter_jobs(doc) for step in iter_steps(job)]
+              init_step = next(
+                  (
+                      step for step in steps
+                      if isinstance(step.get('uses'), str)
+                      and step['uses'].startswith('github/codeql-action/init@')
+                      and isinstance(step.get('with'), dict)
+                      and step['with'].get('languages') == 'javascript-typescript'
+                  ),
+                  None,
+              )
+              if init_step is None:
+                  fail('codeql.yml: CodeQL init step must stay configured')
+              analyze_step = next(
+                  (
+                      step for step in steps
+                      if isinstance(step.get('uses'), str)
+                      and step['uses'].startswith('github/codeql-action/analyze@')
+                      and isinstance(step.get('with'), dict)
+                      and step['with'].get('category') == '.github/workflows/main.yml:analyze'
+                  ),
+                  None,
+              )
+              if analyze_step is None:
+                  fail('codeql.yml: CodeQL analyze step must stay configured')
+              # init/analyze are pure action invocations: no run/env/if, no
+              # continue-on-error, nothing but name/uses/with.
+              for label, step in (('init', init_step), ('analyze', analyze_step)):
+                  if step is None:
+                      continue
+                  check_step_keys(path, 'analyze', step, allowed={'name', 'uses', 'with'})
+                  if 'if' in step:
+                      fail(f'codeql.yml: CodeQL {label} step must not have an if condition')
+                  if _continue_on_error(step):
+                      fail(f'codeql.yml: CodeQL {label} step must not set continue-on-error')
+
+          def trusted_main_dispatch(path, doc):
+              if path != '.github/workflows/main.yml':
+                  return False
+              events = workflow_events(doc)
+              if events != {'push', 'workflow_dispatch'}:
+                  return False
+              trigger = doc.get('on', doc.get(True, {}))
+              if trigger.get('push') != {'branches': ['main']}:
+                  return False
+              jobs = doc.get('jobs', {})
+              return bool(jobs) and all(
+                  normalize_condition(job.get('if', '')) == "github.ref == 'refs/heads/main'"
+                  for job in jobs.values()
+              )
+
+
+
+          GUARD_RUN_TOKENS = (
+              'safe_load', 'protected', 'GATES', 'check_workflow',
+              'ALLOWED_PERMISSIONS', 'UniqueKeyLoader', 'workflow_events',
+              'author_association', 'require_job_set', 'normalize_condition',
+              'resolve_pr_context', 'AISLOP_UPLOAD_IF',
+          )
+
+          T_SYS_EXIT1 = 'sys.exit(' + '1)'
+          BANNED_GUARD_EXITS = (
+              'sys.exit(' + '0)',
+              'os._' + 'exit',
+              'exit(' + '0)',
+          )
+
+          def normalize_harden_runner_pins(content):
+              return re.sub(
+                  r'(?m)^(\s*-\s*uses:\s*step-security/harden-runner@)[0-9a-f]{40}(?:\s+#[^\r\n]*)?(?=\r?$)',
+                  r'\1PINNED',
+                  content,
+              )
+
+          def gate_policy_guard(path, content):
+              baseline = base_file(path)
+              if (
+                  content != baseline
+                  and not review_admitted
+                  and normalize_harden_runner_pins(content) != normalize_harden_runner_pins(baseline)
+              ):
+                  fail(f'{path}: policy changes require independent exact-head owner approval')
+              doc = parse_yaml_file(path, content, 'workflow')
+              if doc is None:
+                  return
+              # Reassemble the bounded inline source steps for the same
+              # structural checks used for the original single-step guard.
+              physical = doc.get('jobs', {}).get('guard', {}).get('steps', [])
+              if len(physical) != 7:
+                  fail('policy-guard.yml: guard must have exactly 7 steps')
+                  return
+              source = []
+              for index, step in enumerate(physical[2:6]):
+                  operator = '>' if index == 0 else '>>'
+                  prefix = (
+                      "set -euo pipefail\n"
+                      f"cat <<'POLICY_SOURCE' {operator} \"$RUNNER_TEMP/policy_guard.py\"\n"
+                  )
+                  run = step.get('run', '')
+                  suffix = 'POLICY_SOURCE\n'
+                  if (
+                      set(step) != {'name', 'run'}
+                      or step.get('name') != f'Policy source {index + 1}'
+                      or not run.startswith(prefix)
+                      or not run.endswith(suffix)
+                      or len(run) > 21000
+                  ):
+                      fail('policy-guard.yml: unexpected policy source step')
+                      return
+                  chunk = run[len(prefix):-len(suffix)]
+                  if 'POLICY_SOURCE' in chunk.splitlines():
+                      fail('policy-guard.yml: nested source terminator')
+                      return
+                  source.append(chunk)
+              execute = physical[6]
+              expected_run = (
+                  'set -euo pipefail\n'
+                  'export FILES_JSON="${RUNNER_TEMP}/files.json"\n'
+                  'python3 "$RUNNER_TEMP/policy_guard.py"\n'
+              )
+              if execute.get('run') != expected_run:
+                  fail('policy-guard.yml: unexpected policy execution command')
+                  return
+              logical = dict(execute)
+              logical['run'] = (
+                  'set -euo pipefail\n'
+                  'export FILES_JSON="${RUNNER_TEMP}/files.json"\n'
+                  "python3 <<'PY'\n" + ''.join(source) + 'PY\n'
+              )
+              doc['jobs']['guard']['steps'] = physical[:2] + [logical]
+              require_events(path, doc, (GUARD_EVENT,))
+              require_job_set(path, doc, ('guard',))
+              if workflow_events(doc) != {GUARD_EVENT}:
+                  fail('policy-guard.yml: only the privileged PR trigger may be declared')
+              for job_name, job in iter_jobs(doc):
+                  if isinstance(job.get('uses'), str):
+                      fail(f'policy-guard.yml: job {job_name} must not call a reusable workflow')
+                  for step in iter_steps(job):
+                      uses = step.get('uses')
+                      if isinstance(uses, str) and 'actions/checkout@' in uses.lower():
+                          fail(f'policy-guard.yml: job {job_name} must not check out code')
+              # Whole-document self-scan: with:, matrix and outputs are
+              # expression carriers unreachable by the env/run scans, so the
+              # serialized document itself is checked for contributor refs.
+              serialized = json.dumps(doc, sort_keys=True, default=str)
+              if re.search(T_PR + r'[\s\S]{0,40}' + T_HD, serialized, re.IGNORECASE):
+                  fail('policy-guard.yml: document must not reference contributor head refs')
+              if re.search(re.escape(T_HRF), serialized, re.IGNORECASE):
+                  fail('policy-guard.yml: document must not reference contributor ref names')
+              if T_PEX in serialized:
+                  fail('policy-guard.yml: document must not reference pull expressions')
+              # The guard only ever uses github.token; a secrets context
+              # anywhere in this file means credential access was smuggled in.
+              if 'sec' + 'rets' + '.' in serialized:
+                  fail('policy-guard.yml: document must not reference secrets contexts')
+              guard_job = job_named(doc, 'guard')
+              if guard_job is None:
+                  fail('policy-guard.yml: jobs.guard must exist')
+                  return
+              check_gate_job(path, 'guard', guard_job)
+              # Exact step contract: [harden-runner uses step (unnamed),
+              # 'Fetch PR files', 'policy guard'] — nothing appended, nothing
+              # reordered, nothing renamed.
+              guard_steps = list(iter_steps(guard_job))
+              if len(guard_steps) != 3:
+                  fail('policy-guard.yml: guard job must have exactly 3 steps')
+              else:
+                  harden_uses = guard_steps[0].get('uses')
+                  if (
+                      guard_steps[0].get('name') is not None
+                      or not isinstance(harden_uses, str)
+                      or not harden_uses.startswith('step-security/harden-runner@')
+                  ):
+                      fail('policy-guard.yml: first guard step must be the unnamed harden-runner step')
+                  if guard_steps[1].get('name') != 'Fetch PR files':
+                      fail("policy-guard.yml: second guard step must be 'Fetch PR files'")
+                  if guard_steps[2].get('name') != 'policy guard':
+                      fail("policy-guard.yml: third guard step must be 'policy guard'")
+              fetch_step = step_named(guard_job, 'Fetch PR files')
+              if fetch_step is None:
+                  fail('policy-guard.yml: Fetch PR files step must exist')
+              else:
+                  check_gate_step(path, 'guard', fetch_step)
+              guard_step = step_named(guard_job, 'policy guard')
+              if guard_step is None:
+                  fail('policy-guard.yml: policy guard step must exist')
+                  return
+              check_gate_step(path, 'guard', guard_step)
+              run = guard_step.get('run')
+              if not isinstance(run, str) or len(run) <= 4000 or not all(
+                  token in run for token in GUARD_RUN_TOKENS
+              ):
+                  fail('policy-guard.yml: structural policy guard step must stay active')
+              if isinstance(run, str):
+                  if run.count(T_SYS_EXIT1) < 2:
+                      fail(
+                          'policy-guard.yml: policy guard run must keep both failure '
+                          'exits (failures branch and main() catch-all)'
+                      )
+                  if any(banned in run for banned in BANNED_GUARD_EXITS):
+                      fail(
+                          'policy-guard.yml: policy guard run must not contain '
+                          'a silent-success exit'
+                      )
+
+
+          # Keys are lowercased by the loader, so the camelCase failBelow
+          # arrives as 'failbelow'; values (including exclude entries) are
+          # untouched.
+          AISLOP_REQUIRED_EXCLUDE = {
+              'coverage', 'dist', 'node_modules',
+              'npm-shrinkwrap.json', 'packages', 'src/upstream',
+          }
+
+          def gate_aislop_config(path, content):
+              doc = parse_yaml_file(path, content)
+              if doc is None:
+                  return
+              ci = doc.get('ci')
+              fail_below = ci.get('failbelow') if isinstance(ci, dict) else None
+              if not isinstance(fail_below, (int, float)) or fail_below < 100:
+                  fail('.aislop/config.yml: ci.failBelow must remain at least 100')
+              exclude = doc.get('exclude')
+              if not isinstance(exclude, list) or {str(item) for item in exclude} != AISLOP_REQUIRED_EXCLUDE:
+                  fail(
+                      '.aislop/config.yml: exclude must be exactly: '
+                      + ', '.join(sorted(AISLOP_REQUIRED_EXCLUDE))
+                  )
+              rules = doc.get('rules')
+              if not isinstance(rules, dict) or rules.get('security/vulnerable-dependency') != 'off':
+                  fail('.aislop/config.yml: dependency findings must remain owned by the checked npm audit')
+
+          def gate_npm_audit_script(path, content):
+              expected = 'f28a085b4a5b4b391dcc1e0e266cb756e107cf2e40f7f8af33c66ab22f6b6d4c'
+              actual = hashlib.sha256(content.encode()).hexdigest()
+              if actual != expected:
+                  fail(f'{path}: checked audit policy must match the reviewed implementation')
+
+          def gate_semgrep(path, content):
+              doc = parse_yaml_file(path, content)
+              if doc is None:
+                  return
+              # A top-level paths block would silently exclude files from
+              # every rule; this repository has none and must never gain one.
+              if 'paths' in doc:
+                  fail('.semgrep.yml: top-level paths exclusions are not allowed')
+              rules = doc.get('rules')
+              ids = {
+                  rule.get('id') for rule in rules
+                  if isinstance(rule, dict) and isinstance(rule.get('id'), str)
+              } if isinstance(rules, list) else set()
+              required = {
+                  'typescript.dynamic-code-execution',
+                  'typescript.child-process-shell',
+                  'github-actions.shell-injection',
+                  'github-actions.shell-injection-block-scalar',
+              }
+              missing = sorted(required - ids)
+              if missing:
+                  fail(f'.semgrep.yml: required rules missing: {", ".join(missing)}')
+          def gate_dependabot(path, content):
+              doc = parse_yaml_file(path, content)
+              if doc is None:
+                  return
+              updates = doc.get('updates')
+              ecosystems = {
+                  entry.get('package-ecosystem') for entry in updates
+                  if isinstance(entry, dict)
+              } if isinstance(updates, list) else set()
+              missing = sorted({'npm', 'github-actions'} - ecosystems)
+              if missing:
+                  fail(f'.github/dependabot.yml: required ecosystems missing: {", ".join(missing)}')
+          def gate_package_json(path, content):
+              try:
+                  doc = json.loads(content)
+              except json.JSONDecodeError as exc:
+                  fail(f'package.json: does not parse: {exc}')
+                  return
+              scripts = doc.get('scripts') if isinstance(doc, dict) else None
+              scripts = scripts if isinstance(scripts, dict) else {}
+              if scripts.get('aislop:ci') != 'aislop ci':
+                  fail('package.json: full-repository Aislop scan must stay configured')
+              if scripts.get('test:coverage') != 'vitest run --coverage':
+                  fail('package.json: coverage test command must stay configured')
+          def gate_vitest(path, content):
+              stripped = re.sub(r'/\*.*?\*/', '', content, flags=re.DOTALL)
+              stripped = '\n'.join(
+                  line.split('//', 1)[0] for line in stripped.split('\n')
+              )
+              if not re.search(r'thresholds:\s*\{[^}]*?lines:\s*90\b', stripped, re.S):
+                  fail('vitest.config.ts: 90% line threshold must stay configured')
+          def gate_sonar(path, content):
+              properties = {}
+              for line in content.split('\n'):
+                  line = line.strip()
+                  if not line or line.startswith('#') or '=' not in line:
+                      continue
+                  key, _, value = line.partition('=')
+                  properties[key.strip()] = value.strip()
+              if properties.get('sonar.javascript.lcov.reportPaths') != 'coverage/lcov.info':
+                  fail('sonar-project.properties: coverage import must stay configured')
+          def gate_sonar_reporter(path, content):
+              required = (
+                  'ISSUE_MARKER_PREFIX = "sonar-finding"',
+                  '"--state",\n            "all"',
+                  'self._run("gh", "issue", "reopen"',
+                  'sinceLeakPeriod=True',
+              )
+              missing = [contract for contract in required if contract not in content]
+              if missing:
+                  fail('sync-sonar-findings.py: required issue synchronization contract missing')
+          def gate_checksum_file(path, content):
+              lines = [line for line in content.splitlines() if line.strip()]
+              if not lines:
+                  fail(f'{path}: checksum file must not be empty')
+          # Source contracts supplement trusted execution, review and behavioral tests.
+          DEPENDABOT_SOURCE_CONTRACTS = {
+              '.github/scripts/docker-provenance.cjs': (
+                  'function dockerProvenance(',
+                  'if (provenance[ENTRY] !== hash(before))',
+                  'return { ...provenance, [ENTRY]: hash(after) };',
+                  'return paths.length === 1 && paths[0] === DOCKERFILE;',
+              ),
+              '.github/scripts/dependabot-auto-merge.cjs': (
+                  'const MINIMUM_SCORE = 75;',
+                  'const UPDATE_TYPES = new Set(["version-update:semver-patch", "version-update:semver-minor"]);',
+                  'function verifiedCommits(commits) { return commits.length > 0 && commits.every((c) => isDependabot(c.author) && c.commit.verification?.verified);',
+                  'merge(repository, pull.number, ["--auto", "--squash", "--match-head-commit", pull.head.sha]);',
+              ),
+              '.github/scripts/dependency-files.cjs': (
+                  'function generatedPaths(',
+                  'function validateChecksums(',
+                  'function validateManifest(',
+                  'function updateProvenance(',
+              ),
+              '.github/scripts/dependabot-preparation.cjs': (
+                  'function signedDependabot(',
+                  'commit.author?.login === "dependabot[bot]" && commit.author.id === 49699333 && commit.commit.verification?.verified',
+                  'await validateNpmArtifacts(github, context.repo, payload, files);',
+                  'expectedHeadOid: payload.head,',
+              ),
+              '.github/scripts/refresh-dependency-artifacts.cjs': (
+                  'function refresh(',
+                  'run("git", ["merge-base", "--is-ancestor", base, head]);',
+                  'if (modified.some((path) => !paths.includes(path)))',
+                  'if (!lstatSync(join(root, path)).isFile())',
+              ),
+              '.github/scripts/dependabot-validation.cjs': (
+                  'async function preparedValidation(',
+                  'context.sha !== current.base.sha ||',
+                  'await policy(github, context.repo, current, files);',
+                  'if (latest.state !== "open" || latest.head.sha !== current.head.sha || latest.base.sha !== current.base.sha)',
+              ),
+              '.github/scripts/verify-prepared-policy.py': (
+                  'workflow = Path(__file__).resolve().parents[1] / "workflows/policy-guard.yml"',
+                  'if not run.startswith(prefix) or not run.endswith("POLICY_SOURCE\\n"):',
+                  'raise ValueError("Unexpected trusted policy source")',
+                  'check=True,',
+              ),
+          }
+          def gate_dependency_preparation(path, content):
+              for contract in DEPENDABOT_SOURCE_CONTRACTS[path]:
+                  pattern = re.escape(contract).replace(r'\ ', r'\s+')
+                  if not re.search(r'(?m)^\s*' + pattern, content):
+                      fail(f'{path}: missing source safety contract: {contract}')
+          AUTOMATION_SHAPES = {
+              '.github/workflows/docs-ste.yml': ('28c93b5213df65323768e136417909b78626406b480bb5dfca7d0fe4a1785f00',),
+              '.github/workflows/trusted-codeql.yml': ('c7a5be798115be782ff964c3df6686fe7a0726ab08342c5bbd42bc1658424ce3',),
+              '.github/workflows/trusted-ci.yml': ('bcbd98a4a0303a8aa514fb21f7473e0c6c5cc043ea211d3f40467e8813702667',),
+              '.github/workflows/trusted-aislop.yml': ('07f0ff349256ed86607fce7bc0f59ad46faa2eccf40f57d865325f9ecd23506c',),
+              '.github/workflows/ci.yml': ('2bf0caf72e362f235237c0ae3a7eac4902d0aa663ac4abe441578ea01123f9cf',),
+              '.github/workflows/main.yml': ('701904bb94178968b8e8e6b7324a0bc4eae0a7e57d3f8bf92fcf5775a895ba23',),
+              '.github/workflows/release.yml': ('60a6c456de88aa5cf1e498440ef3af44a2f2bfa06f06404913d0451c95c8a064',),
+              '.github/workflows/dependabot-guard.yml': ('92bedd5e96b87d2e6237e31da3845013d0789fb712652a1864990684e1057618',),
+              '.github/workflows/dependabot-preparation.yml': ('e189cc59c7ea9caed559805e7eba3422a2179efd199deb3b931f4519c22265c8',),
+              '.github/workflows/dependabot-policy-tests.yml': ('ef110c6898d32976da870e69ac82de8e6b9239123395f99c41d1daa2ebd3e4c5',),
+              '.github/workflows/dependabot-auto-merge.yml': ('dab2b4a1e64af667ada0c385490b9bf26c1a2a605bb1a58f5b1eeaefed1da23f',),
+              '.github/workflows/dependabot-auto-merge-refresh.yml': ('c68ac1983c2cb01a6abd40104c4516a5311346bf7160da6caa166bee9d4dfae9',),
+          POLICY_SOURCE
+
+      - name: Policy source 3
+        run: |
+          set -euo pipefail
+          cat <<'POLICY_SOURCE' >> "$RUNNER_TEMP/policy_guard.py"
+              '.github/workflows/pr-branch-updater.yml': ('380812ed077035df244c3250a4a0805cd3a9b53027ca5faac1e8455c97a101e1',),
+              '.github/workflows/pr-validation.yml': ('d2125e706614bfcbd1e2b806a722ab77d914940070f911cde99056efbefb5702',),
+              '.github/workflows/branch-policy.yml': ('ba7b587c030f6f6736bf9a865207f5f14868b9a7bdb1fc8ee961bef309af5257',),
+          }
+          SCANNER_WRAPPER_SHAPES = {'.github/workflows/aislop.yml': '935eb82e3eb140504389a6b30fb39c11cbf78cba72d73833f8ad356fc2a347c7', '.github/workflows/codeql.yml': 'c3b2c270a0364b1811ba9f2db47bbf4912b5d288fadf5617b63df9e0757a754d'}
+
+          def approved_scanner_wrapper(path, content):
+              if path not in SCANNER_WRAPPER_SHAPES:
+                  return False
+              doc = parse_yaml_file(path, content, 'workflow')
+              expected = SCANNER_WRAPPER_SHAPES[path]
+              if isinstance(expected, str): expected = (expected,)
+              return doc is not None and workflow_shape(doc) in expected
+
+          def check_automation_invariants(path, doc):
+              baseline = load_yaml(base_file(path))
+              if doc.get('on', doc.get(True)) != baseline.get('on', baseline.get(True)):
+                  fail(f'{path}: reviewed changes must preserve workflow triggers')
+              if doc.get('permissions') != baseline.get('permissions'):
+                  fail(f'{path}: reviewed changes must preserve top-level permissions')
+              for key in (set(doc) | set(baseline)) - {'jobs', 'name'}:
+                  if doc.get(key) != baseline.get(key):
+                      fail(f'{path}: workflow control {key} must remain unchanged')
+              previous_jobs = dict(iter_jobs(baseline))
+              current_jobs = dict(iter_jobs(doc))
+              for name, previous in previous_jobs.items():
+                  current = current_jobs.get(name)
+                  if current is None:
+                      fail(f'{path}: required job {name} was removed')
+                      continue
+                  for key in (set(previous) | set(current)) - {'steps', 'name'}:
+                      value = previous.get(key)
+                      actual = current.get(key)
+                      if key == 'uses' and isinstance(value, str) and isinstance(actual, str):
+                          value = re.sub(r'@[0-9a-f]{40}$', '@PINNED', value)
+                          actual = re.sub(r'@[0-9a-f]{40}$', '@PINNED', actual)
+                      if actual != value:
+                          fail(f'{path}: required job {name} contract {key} changed')
+                  for key in ('if', 'continue-on-error', 'strategy', 'timeout-minutes'):
+                      if current.get(key) != previous.get(key):
+                          fail(f'{path}: required job {name} control {key} changed')
+                  def step_contract(step):
+                      value = dict(step)
+                      if isinstance(value.get('uses'), str):
+                          value['uses'] = re.sub(r'@[0-9a-f]{40}$', '@PINNED', value['uses'])
+                      if trusted_tooling_ref(step):
+                          value['with'] = {**value['with'], 'ref': '@PINNED'}
+                      return value
+                  remaining = iter(step_contract(step) for step in iter_steps(current))
+                  for step in iter_steps(previous):
+                      expected = step_contract(step)
+                      if not any(candidate == expected for candidate in remaining):
+                          fail(f'{path}: required steps of {name} must retain their commands and controls')
+                          break
+              check_trusted_tooling_refs(path, baseline, doc)
+              for name, job in iter_jobs(doc):
+                  if job.get('permissions') != previous_jobs.get(name, {}).get('permissions'):
+                      fail(f'{path}: reviewed changes must preserve job permissions')
+                  if job.get('secrets') != previous_jobs.get(name, {}).get('secrets'):
+                      fail(f'{path}: reviewed changes must preserve secret forwarding')
+                  uses = [job.get('uses')] + [step.get('uses') for step in iter_steps(job)]
+                  for value in uses:
+                      if value is not None and (not isinstance(value, str) or (not value.startswith('./') and not PIN_RE.search(value))):
+                          fail(f'{path}: actions must stay pinned to full commit SHAs')
+                  if GUARD_EVENT in workflow_events(doc):
+                      if job.get('uses'):
+                          fail(f'{path}: privileged PR workflows cannot call reusable workflows')
+                      scan_env(path, name, job.get('env'))
+                      for step in iter_steps(job):
+                          if str(step.get('uses', '')).startswith('actions/checkout@'):
+                              fail(f'{path}: privileged PR workflows cannot check out code')
+                          scan_env(path, name, step.get('env'))
+                          scan_contributor_refs(path, name, str(step.get('run', '')))
+              if GUARD_EVENT in workflow_events(doc):
+                  scan_env(path, 'workflow', doc.get('env'))
+
+          def gate_automation(path, content):
+              doc = parse_yaml_file(path, content, 'workflow')
+              if doc is None:
+                  return
+              digest = workflow_shape(doc)
+              if digest not in AUTOMATION_SHAPES[path] and review_admitted:
+                  check_automation_invariants(path, doc)
+              if digest not in AUTOMATION_SHAPES[path] and not review_admitted:
+                  fail(f'{path}: automation must match its reviewed workflow shape')
+
+          def workflow_shape(doc):
+              doc = copy.deepcopy(doc)
+              if True in doc:
+                  doc['on'] = doc.pop(True)
+              for _, job in iter_jobs(doc):
+                  for step in iter_steps(job):
+                      uses = step.get('uses')
+                      if isinstance(uses, str):
+                          step['uses'] = re.sub(r'@[0-9a-f]{40}$','@PINNED', uses)
+              return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
+          LOCKFILES = {'.github/scripts/package-lock.json', '.github/trusted-ci/package-lock.json'}
+          TRUSTED_REVIEWERS_PATH = '.github/trusted-reviewers.json'
+          REPO_OWNER_LOGIN = 'mickey-kras'
+          pr_context = {}
+          review_admitted = False
+
+          def unique_json(content):
+              def pairs(items):
+                  result = {}
+                  for key, value in items:
+                      if key in result:
+                          raise ValueError(f'duplicate JSON key: {key}')
+                      result[key] = value
+                  return result
+              return json.loads(content, object_pairs_hook=pairs)
+
+          def api_json(suffix, paginate=False):
+              args = ['gh', 'api', f'repos/{os.environ["OWNER"]}/{os.environ["REPO"]}/{suffix}']
+              if paginate:
+                  args += ['--paginate', '--slurp']
+              result = subprocess.run(args, capture_output=True, text=True, check=True, timeout=60)
+              data = unique_json(result.stdout)
+              if paginate:
+                  if not isinstance(data, list) or any(not isinstance(page, list) for page in data):
+                      raise ValueError('invalid paginated API response')
+                  return [item for page in data for item in page]
+              return data
+
+          def base_file(path):
+              fixtures = os.environ.get('GUARD_FIXTURE_DIR')
+              if fixtures:
+                  return (Path(fixtures) / 'base' / path).read_text()
+              return fetch_file(path, pr_context['base']['sha'])
+
+          def review_required(rule):
+              if not isinstance(rule, dict) or not isinstance(rule.get('parameters'), dict):
+                  return False
+              settings = rule['parameters']
+              count = settings.get('required_approving_review_count')
+              required = ('require_code_owner_review', 'dismiss_stale_reviews_on_push', 'require_last_push_approval')
+              return rule.get('type') == 'pull_request' and type(count) is int and count >= 1 and all(settings.get(key) is True for key in required)
+
+          def review_source_active(rule):
+              repository = f'{os.environ["OWNER"]}/{os.environ["REPO"]}'
+              rule_id = rule.get('ruleset_id')
+              if type(rule_id) is not int or rule_id <= 0 or rule.get('ruleset_source_type') != 'Repository' or rule.get('ruleset_source') != repository:
+                  return False
+              source = api_json(f'rulesets/{rule_id}')
+              if not isinstance(source, dict) or type(source.get('id')) is not int or source['id'] != rule_id or source.get('source_type') != 'Repository' or source.get('source') != repository:
+                  return False
+              if source.get('enforcement') != 'active' or source.get('target') != 'branch' or not isinstance(source.get('rules'), list) or not any(review_required(item) for item in source['rules']):
+                  return False
+              if 'bypass_actors' in source:
+                  return type(source['bypass_actors']) is list and source['bypass_actors'] == []
+              # The read-only token hides bypasses; bind the administrator's
+              # no-bypass readback to this exact repository, source and revision.
+              try:
+                  from datetime import datetime
+                  reviewed = unique_json(os.environ.get('CI_POLICY_SETTINGS_REVIEW', ''))
+                  revision = source.get('updated_at')
+                  if not isinstance(revision, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', revision):
+                      return False
+                  datetime.strptime(revision, '%Y-%m-%dT%H:%M:%SZ')
+              except (ValueError, TypeError):
+                  return False
+              return isinstance(reviewed, dict) and reviewed.get('repository') == repository and type(reviewed.get('ruleset_id')) is int and reviewed['ruleset_id'] == rule_id and reviewed.get('updated_at') == revision and type(reviewed.get('bypass_actors')) is list and reviewed['bypass_actors'] == []
+
+          def load_trusted_reviewers():
+              data = json.loads(base_file(TRUSTED_REVIEWERS_PATH))
+              if not isinstance(data, dict) or not isinstance(data.get('reviewers'), list) or not data['reviewers']:
+                  raise ValueError('trusted-reviewers.json: reviewers must be a non-empty list')
+              trusted_ids = set()
+              trusted_logins = set()
+              for entry in data['reviewers']:
+                  if not isinstance(entry, dict):
+                      raise ValueError('trusted-reviewers.json: reviewer entry must be an object')
+                  login = entry.get('login')
+                  user_id = entry.get('id')
+                  if not isinstance(login, str) or not login:
+                      raise ValueError('trusted-reviewers.json: reviewer login must be a non-empty string')
+                  if type(user_id) is not int or user_id <= 0:
+                      raise ValueError('trusted-reviewers.json: reviewer id must be a positive integer')
+                  trusted_logins.add(login)
+                  trusted_ids.add(user_id)
+              return trusted_ids, trusted_logins
+
+          def trusted_approved(user, trusted_ids, trusted_logins):
+              if not isinstance(user, dict) or user.get('type') != 'User':
+                  return False
+              user_id = user.get('id')
+              if type(user_id) is int and user_id in trusted_ids:
+                  return True
+              return user.get('login') in trusted_logins
+
+          def admission_approved():
+              trusted_ids, trusted_logins = load_trusted_reviewers()
+              user = pr_context.get('user', {})
+              if user.get('type') != 'Bot' and not trusted_approved(user, trusted_ids, trusted_logins):
+                  return False
+              base = pr_context.get('base', {})
+              if base.get('repo', {}).get('full_name') != f'{os.environ["OWNER"]}/{os.environ["REPO"]}':
+                  return False
+              if os.environ['OWNER'] != REPO_OWNER_LOGIN:
+                  return False
+              owners = [line.strip() for line in base_file('.github/CODEOWNERS').splitlines() if line.strip() and not line.lstrip().startswith('#')]
+              github_entries = [line.split() for line in owners if line.split() and line.split()[0] == '/.github/']
+              if len(github_entries) != 1:
+                  return False
+              if not any(part.lstrip('@') in trusted_logins for part in github_entries[0][1:]):
+                  return False
+              comments = api_json(f'issues/{os.environ["PR_NUMBER"]}/comments?per_page=100', paginate=True)
+              commands = {f'/approve-ci {pr_context["head"]["sha"]}', f'/revoke-ci {pr_context["head"]["sha"]}'}
+              decisions = [comment for comment in comments
+                           if trusted_approved(comment.get('user', {}), trusted_ids, trusted_logins)
+                           and comment.get('body', '').strip() in commands]
+              if decisions:
+                  latest = max(decisions, key=lambda comment: comment['id'])
+                  return latest['body'].strip() == f'/approve-ci {pr_context["head"]["sha"]}'
+              user = pr_context.get('user', {})
+              if user.get('type') != 'Bot' or trusted_approved(user, trusted_ids, trusted_logins):
+                  return False
+              rules = api_json('rules/branches/' + quote(base['ref'], safe=''), paginate=True)
+              if not isinstance(rules, list) or not any(review_required(rule) and review_source_active(rule) for rule in rules):
+                  return False
+              reviews = api_json(f'pulls/{os.environ["PR_NUMBER"]}/reviews?per_page=100', paginate=True)
+              decisions = [review for review in reviews if trusted_approved(review.get('user', {}), trusted_ids, trusted_logins)
+                           and review.get('state') in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED')]
+              latest = max(decisions, key=lambda review: review['id'], default={})
+              return latest.get('state') == 'APPROVED' and latest.get('commit_id') == pr_context['head']['sha']
+
+          def gate_lockfile(path, content):
+              try:
+                  if len(content) > 5_000_000:
+                      raise ValueError('lockfile exceeds size limit')
+                  lock = unique_json(content)
+                  previous = unique_json(base_file(path))
+                  manifest_path = path.rsplit('/', 1)[0] + '/package.json'
+                  manifest = unique_json(fetch_file(manifest_path, pr_context['head']['sha']))
+                  gate_release_source(manifest_path, fetch_file(manifest_path, pr_context['head']['sha']))
+                  if type(lock.get('lockfileVersion')) is not int or lock['lockfileVersion'] != 3:
+                      raise ValueError('lockfileVersion must be 3')
+                  if set(lock) - {'name', 'version', 'lockfileVersion', 'requires', 'packages'}:
+                      raise ValueError('unexpected top-level lock metadata')
+                  packages = lock.get('packages')
+                  if not isinstance(packages, dict) or not packages or '' not in packages or len(packages) > 10000:
+                      raise ValueError('invalid packages map')
+                  root = packages['']
+                  if not isinstance(root, dict):
+                      raise ValueError('invalid root package')
+                  for field in ('name', 'version', 'dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'engines'):
+                      if root.get(field) != manifest.get(field):
+                          raise ValueError(f'root {field} differs from gated manifest')
+                  if any(key in root for key in ('resolved', 'integrity', 'link', 'hasInstallScript', 'inBundle')):
+                      raise ValueError('root package contains dependency execution metadata')
+                  for key, package in packages.items():
+                      if not key:
+                          continue
+                      if not re.fullmatch(r'(?:node_modules/(?:@[A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+/)*node_modules/(?:@[A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+', key) or any(part in ('.', '..') for part in key.split('/')):
+                          raise ValueError(f'invalid package path: {key}')
+                      if not isinstance(package, dict) or any(field in package for field in ('link', 'inBundle', 'hasShrinkwrap')):
+                          raise ValueError(f'{key}: links and bundled dependencies forbidden')
+                      resolved = package.get('resolved', '')
+                      if not isinstance(resolved, str) or not re.fullmatch(r'https://registry\.npmjs\.org/(?:@[a-zA-Z0-9._-]+/)?[a-zA-Z0-9._-]+/-/[a-zA-Z0-9._-]+\.tgz', resolved):
+                          raise ValueError(f'{key}: registry HTTPS tarball required')
+                      if any(part in ('.', '..') for part in resolved.split('/')):
+                          raise ValueError(f'{key}: tarball path traversal forbidden')
+                      if not isinstance(package.get('version'), str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?', package['version']):
+                          raise ValueError(f'{key}: registry version required')
+                      name = key.rsplit('node_modules/', 1)[1]
+                      effective_name = package.get('name', name)
+                      if effective_name != name and previous.get('packages', {}).get(key, {}).get('name') != effective_name:
+                          raise ValueError(f'{key}: new package alias forbidden')
+                      name = effective_name
+                      if not isinstance(name, str) or not re.fullmatch(r'(?:@[A-Za-z0-9._-]+/)?[A-Za-z0-9._-]+', name):
+                          raise ValueError(f'{key}: invalid package name')
+                      tarball = name.rsplit('/', 1)[-1]
+                      if resolved != f'https://registry.npmjs.org/{name}/-/{tarball}-{package["version"]}.tgz':
+                          raise ValueError(f'{key}: tarball identity differs from package path/version')
+                      integrity = package.get('integrity', '')
+                      if not isinstance(integrity, str) or not re.fullmatch(r'sha512-[A-Za-z0-9+/]{86}==', integrity):
+                          raise ValueError(f'{key}: sha512 integrity required')
+                      digest = base64.b64decode(integrity[7:], validate=True)
+                      if len(digest) != 64 or base64.b64encode(digest).decode() != integrity[7:]:
+                          raise ValueError(f'{key}: noncanonical integrity')
+                      script = package.get('hasInstallScript', False)
+                      if type(script) is not bool or (script and previous.get('packages', {}).get(key, {}).get('hasInstallScript') is not True):
+                          raise ValueError(f'{key}: new install script forbidden')
+              except (ValueError, KeyError, TypeError) as exc:
+                  fail(f'{path}: {exc}')
+
+
+          RELEASE_SOURCE_HASHES = {
+              '.github/scripts/docs-ste.test.py': '7cf4e434f2a3cd8f5968570e712c44ea50bf7d8300f90f7ebdc44bed9910c053',
+              '.ste.yml': '15f7ba5edd8c302b63642715020d62898623c098833d2fa4f200cbf7758f668c',
+              '.vale.ini': 'a065a9c5134a7c47c9b3a35f76a4945c7fc203358a1f4e211e530e11859703d0',
+              '.vale/styles/config/vocabularies/Project/accept.txt': '3b3aca4e207bf30940fa2e078dcacc4d8dca32ee0b31240360925653655c8768',
+              '.github/scripts/ci-admission.test.py': '8189483dddd4c86dd234da00982fdcbdc1b09371febb677cefdda5cf1b326217',
+              '.github/trusted-ci/security-permissions.test.cjs': '684264bd16888d0d9ffe7df823fe9eaf45f4165ad4bd2d7f369b71f876203768',
+              '.github/trusted-ci/gitleaks.test.cjs': '77e8bce1d7ad42dfc6ab4d3fd5791b3a04c0e6c0566cae4e3d4cb6191fa68ff2',
+              '.github/trusted-ci/policy.test.py': '977628dd9e7a5b48f94a54f3eef8583e786cbb7557f77af27f0e242bc7a72520',
+              '.github/scripts/trusted-ci-activation.json': '6dc6e29a77cf64ef75d48ddd7db483749bd71e667c121b5629de4604e94c9cbc',
+              '.github/trusted-ci/.aislop/config.yml': '798f947468c6b556b14b802f650a3c4dda6a9302ed1238e13aa078e2380472eb',
+              '.github/trusted-ci/findings.cjs': '8062166755f5eb47298efe5588ca2a91e0b8de06ef7d50fc05b311f640b11602',
+              '.github/trusted-ci/npm-audit.cjs': 'f28a085b4a5b4b391dcc1e0e266cb756e107cf2e40f7f8af33c66ab22f6b6d4c',
+              '.github/trusted-ci/gitleaksignore': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+              '.github/trusted-ci/safe-path.test.cjs': 'b612066f54b951829f3cd8e6b481a43a183c50b4879187aaa9afa8f4b0299937',
+              '.github/trusted-ci/scan-tree.test.cjs': 'f67d7760d8a65f90d8dfc1c175fead68ecb4556f8f6e17fbdd976023904dab43',
+              '.github/trusted-ci/aislop.mjs': '3c112c90bb5851c872b7e888edb784fa05fc6ac84e87ab8ab93049fa402c8450',
+              '.github/trusted-ci/trivy.yaml': 'acc59baecbc3fd1279502d77c316c072987829fb4bc55485059adbe8e2a3fa7a',
+              '.github/trusted-ci/codeql.yml': '4e07dcbba42d7a11491b926197791a96b943af70a20dbc0f2debd7fa2d3b00f0',
+              '.github/trusted-ci/.semgrep.yml': 'd762890c82bb50694f8762c5abcd374d6f8671785a137d29db501f864675ff35',
+              '.github/trusted-ci/safe-path.cjs': '8c15c73a8ab6af7d378d6f22be15b3f33e5f6dc120b81caabb61adbe4136b464',
+              '.github/trusted-ci/identity.test.cjs': 'd5b743c3fd6581ba3595d533f220ec492e909f21d8415fe7bf835c9c7b682c4f',
+              '.github/trusted-ci/package.json': 'ed691e0ba73733bbfd2f625e67bf48ab1c1b8dcc6a6b54f385abc3ea9e3e0bba',
+              '.github/trusted-ci/biome-config.json': '6f98e6f6827ef4af012c5cb5b6a4e276623d9c4183c5b614b897348aedbc8364',
+              '.github/trusted-ci/dependency-review-config.yml': 'f92f128addcb10acd3d874579771b0d44675a3db4809d5c274211c4f0bb9374f',
+              '.github/trusted-ci/workflows.test.cjs': 'b20a9cb48f3471bca59b7c869ad0da2ec93a4b74d45e83cc837922c7d6f9c87a',
+              '.github/trusted-ci/trivyignore': 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+              '.github/trusted-ci/scan-tree.cjs': '815aec01051ecee9ba0a2d7d592f8aeebf93a82ea89a986556f773dc2f8c81e3',
+              '.github/trusted-ci/aislop.test.cjs': '17bcdfe2e89570b7c8ea51b707c0400db06f3345d70101c4d7eb668774772084',
+              '.github/trusted-ci/gitleaks.toml': '27630a96d6c55755cc37620f3933d5cab94b1eb78a726a32e11212972525d76e',
+              '.github/trusted-ci/identity.cjs': 'c9b49664a9c2dfb6462f2a0907efc238b2d9fb421dd17941aaa1e15c908f87d2',
+              '.github/scripts/coverage-artifact.cjs': '9b37bf2b0e3bcd836011e4da2611b133fb750c0be43ad0d1e525bd33dc93aed0',
+              '.github/dependency-review-config.yml': 'f92f128addcb10acd3d874579771b0d44675a3db4809d5c274211c4f0bb9374f',
+              '.github/scripts/combination-identity.cjs': '28da02fbdd428f83a87973b3cccb963fb7bd2236ca7457957f792c98b31e0c12',
+          POLICY_SOURCE
+
+      - name: Policy source 4
+        run: |
+          set -euo pipefail
+          cat <<'POLICY_SOURCE' >> "$RUNNER_TEMP/policy_guard.py"
+              '.github/scripts/package.json': '9ac919d8239b12bb54f1ae89dd5fea4b2ff88894428da4b3cd18983bc7a72855',
+              '.github/scripts/combination.cjs': '7866bdaf091681673f643b9e70221ff3d828e2198dfb5a41bd5bb3da6ee94850',
+              '.github/scripts/combination-smoke.sh': '6fe4bc2445f0ae10c4443556757bdb0a83e00b0861f4ab72b4d6c484ad575cbb',
+              '.github/scripts/combination-smoke.mjs': '246a2a97f2190cf2548733c4836ec1029b0d38e0021a59c8053178fd325081c1',
+              '.github/scripts/combination-routes.cjs': 'bfdefdaeab426a0af1b8fab459014a3615dce3e81d7edb96dac23504d0197b7e',
+              '.github/scripts/combination-routes.py': 'c826410af1a338c66bcaef53dd37961fcdfd00ff7230cb1fd848bcf92b5894d0',
+              '.github/scripts/combination.test.cjs': '3d2d763b4213340109fe6c909e7e693142a1e926a839a2d3053dfa307af191d7',
+              '.github/scripts/release.cjs': '4a1c564c1b9083a196f7df3df196b627dca4f562c3f831a6df3eb06430cbdfbe',
+              '.github/scripts/release-settings.cjs': '48a9e701dba56bc8d77f4c073f8f3e457a0e077695551e3d7f6faa9d3f2dddd8',
+              '.github/scripts/release.test.cjs': 'b2254d4f10bf90cc5659798ff93304cefb48734bdea6ee58f748166baec81e0d',
+              '.github/scripts/release-policy.test.py': '6e85629a2ea76b534fdd9375ca60b5836c90185b9079aff31c01e8c1ac3410c9',
+              '.github/scripts/release-cleanup.cjs': 'bac1e783fd2ad97044ce41e8273ecd1914ef0b7da07c742722adeca10e7518d8',
+              '.github/scripts/release-cleanup.test.cjs': '1d041e8282e23d4030c0ea9713edad70bca388a6d3535326b2cdef7165149956',
+              '.github/rulesets/protect-release-branches.json': 'dff977ce6212bbe38e0b9401e9321f625b0f9009d8830320ba87c2b31eb50db1',
+              '.github/scripts/release-follow-up.cjs': '2f3c5bf87be932cc949c19ad8dc3029dcdd7aad9fdf7256f3a4c78ff63fc3f3e',
+          }
+          def gate_release_source(path, content):
+              expected = RELEASE_SOURCE_HASHES[path]
+              if isinstance(expected, str): expected = (expected,)
+              if hashlib.sha256(content.encode()).hexdigest() not in expected and not review_admitted:
+                  fail(f'{path}: release automation must match its reviewed policy')
+          def gate_review_controls(path, content):
+              if content != base_file(path) and not review_admitted:
+                  fail(f'{path}: review controls require independent exact-head owner approval')
+
+          GATES = {
+              '.github/CODEOWNERS': gate_review_controls,
+              '.github/trusted-reviewers.json': gate_review_controls,
+              '.github/rulesets/require-ci-owner-review.json': gate_review_controls,
+              '.github/workflows/aislop.yml': gate_aislop,
+              '.github/workflows/codeql.yml': gate_codeql,
+              '.github/workflows/policy-guard.yml': gate_policy_guard,
+              '.aislop/config.yml': gate_aislop_config,
+              '.github/scripts/npm-audit.cjs': gate_npm_audit_script,
+              '.github/scripts/sync-sonar-findings.py': gate_sonar_reporter,
+              '.github/scripts/publish-npm.cjs': gate_review_controls,
+              '.github/trusted-ci/publish-npm.test.cjs': gate_review_controls,
+              '.github/scripts/verify-package-inventory.cjs': gate_review_controls,
+              '.github/scripts/coding-dependency-patch.cjs': gate_review_controls,
+              '.semgrep.yml': gate_semgrep,
+              '.github/dependabot.yml': gate_dependabot,
+              'package.json': gate_package_json,
+              'vitest.config.ts': gate_vitest,
+              'sonar-project.properties': gate_sonar,
+              'PACKAGE_SHA256': gate_checksum_file,
+              'PACKAGE_NIX_HASHES': gate_checksum_file,
+          }
+          # Reviewed whole-workflow shapes replace the former detailed dispatch for
+          # automation workflows; do not shadow an independently active gate.
+          assert not (GATES.keys() & AUTOMATION_SHAPES.keys())
+          GATES.update({path: gate_automation for path in AUTOMATION_SHAPES})
+          GATES.update({path: gate_release_source for path in RELEASE_SOURCE_HASHES})
+          GATES.update({path: gate_lockfile for path in LOCKFILES})
+          GATES.update({path: gate_dependency_preparation for path in DEPENDABOT_SOURCE_CONTRACTS})
+          # The publish job loads this helper through verify-package-inventory.cjs.
+          def gate_publish_dependency(path, content):
+              gate_dependency_preparation(path, content)
+              gate_review_controls(path, content)
+          GATES['.github/scripts/dependency-files.cjs'] = gate_publish_dependency
+          protected = set(GATES)
+          def load_files():
+              with open(os.environ['FILES_JSON'], encoding='utf-8') as handle:
+                  data = json.load(handle)
+              if not isinstance(data, list):
+                  raise RuntimeError('files.json must contain a JSON array')
+              entries = []
+              for item in data:
+                  if isinstance(item, list):
+                      entries.extend(item)
+                  else:
+                      entries.append(item)
+              files = []
+              for entry in entries:
+                  if not isinstance(entry, dict) or not isinstance(entry.get('filename'), str):
+                      raise RuntimeError('files.json entries must be objects with a filename')
+                  files.append(entry)
+              return files
+          TRUSTED_ASSOCIATIONS = {'OWNER', 'MEMBER', 'COLLABORATOR'}
+          DEPENDABOT_LOGIN = 'dependabot[bot]'
+          def resolve_pr_context():
+              global pr_context
+              fixture_dir = os.environ.get('GUARD_FIXTURE_DIR')
+              if fixture_dir:
+                  values = {}
+                  for field in ('head_sha', 'author_association', 'author_login'):
+                      marker = os.path.join(fixture_dir, field)
+                      if not os.path.isfile(marker):
+                          raise RuntimeError(f'{field}: fixture file missing')
+                      with open(marker, encoding='utf-8') as handle:
+                          values[field] = handle.read().strip()
+                  sha = values['head_sha']
+                  association = values['author_association']
+                  login = values['author_login']
+                  pr_context = {'head': {'sha': sha}, 'user': {'login': login, 'type': 'User'}}
+              else:
+                  result = subprocess.run(
+                      [
+                          'gh', 'api',
+                          f'repos/{os.environ["OWNER"]}/{os.environ["REPO"]}/pulls/{os.environ["PR_NUMBER"]}',
+                      ],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if result.returncode != 0:
+                      raise RuntimeError(f'failed to resolve pull request: {result.stderr.strip()}')
+                  try:
+                      payload = json.loads(result.stdout)
+                  except json.JSONDecodeError as exc:
+                      raise RuntimeError(f'unexpected pull request response: {exc}') from exc
+                  if not isinstance(payload, dict):
+                      raise RuntimeError('unexpected pull request response')
+                  pr_context = payload
+                  head = payload.get('head')
+                  sha = head.get('sha') if isinstance(head, dict) else None
+                  association = payload.get('author_association')
+                  user = payload.get('user')
+                  login = user.get('login') if isinstance(user, dict) else None
+              if not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{40}', sha):
+                  raise RuntimeError('unexpected pull request head sha')
+              return sha, str(association or ''), str(login or '')
+          def fetch_file(path, head_sha):
+              fixture_dir = os.environ.get('GUARD_FIXTURE_DIR')
+              if fixture_dir:
+                  local = os.path.join(fixture_dir, path)
+                  if not os.path.isfile(local):
+                      raise RuntimeError(f'{path}: fixture file missing')
+                  with open(local, encoding='utf-8') as handle:
+                      content = handle.read()
+              else:
+                  result = subprocess.run(
+                      [
+                          'gh', 'api',
+                          f'repos/{os.environ["OWNER"]}/{os.environ["REPO"]}/contents/{path}?ref={head_sha}',
+                          '-H', 'Accept: application/vnd.github.raw',
+                      ],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if result.returncode != 0:
+                      raise RuntimeError(f'{path}: failed to fetch at head: {result.stderr.strip()}')
+                  content = result.stdout
+              # Only explicitly hash-pinned empty ignore lists may be empty.
+              if not content.strip() and not (content == '' and RELEASE_SOURCE_HASHES.get(path) == hashlib.sha256(b'').hexdigest()):
+                  raise RuntimeError(f'{path}: empty content at head')
+              return content
+          def trusted_tooling_ref(step):
+              # The pinned checkout of this repository's reviewed scanner tooling.
+              options = step.get('with')
+              if not str(step.get('uses', '')).startswith('actions/checkout@') or not isinstance(options, dict):
+                  return None
+              repository = f'{os.environ["OWNER"]}/{os.environ["REPO"]}'
+              if options.get('repository') != repository or options.get('path') != 'trusted':
+                  return None
+              ref = options.get('ref')
+              return ref if isinstance(ref, str) and re.fullmatch(r'[0-9a-f]{40}', ref) else None
+
+          def check_trusted_tooling_refs(path, baseline, doc):
+              # An approved head may move the scanner tooling pin only to a commit it contains.
+              previous = {trusted_tooling_ref(step) for _, job in iter_jobs(baseline) for step in iter_steps(job)}
+              head = pr_context['head']['sha']
+              for _, job in iter_jobs(doc):
+                  for step in iter_steps(job):
+                      ref = trusted_tooling_ref(step)
+                      if ref is None or ref in previous:
+                          continue
+                      try:
+                          status = api_json(f'compare/{ref}...{head}').get('status')
+                      except Exception:
+                          status = None
+                      if status not in ('ahead', 'identical'):
+                          fail(f'{path}: trusted tooling ref {ref} must be a commit of the approved head')
+
+          def main():
+              global review_admitted
+              head_sha, author_association, author_login = resolve_pr_context()
+              review_admitted = admission_approved()
+              files = load_files() if os.environ.get('GUARD_FIXTURE_DIR') else api_json(f'pulls/{os.environ["PR_NUMBER"]}/files?per_page=100', paginate=True)
+              if len(files) >= 3000:
+                  fail(
+                      f'changed-file list has {len(files)} entries; '
+                      'the file list may be truncated by the API'
+                  )
+              removed_or_renamed = set()
+              changed = set()
+              for entry in files:
+                  filename = entry['filename']
+                  changed.add(filename)
+                  previous = entry.get('previous_filename')
+                  if isinstance(previous, str):
+                      changed.add(previous)
+                  if entry.get('status') == 'removed':
+                      removed_or_renamed.add(filename)
+                  if entry.get('status') == 'renamed' and isinstance(previous, str):
+                      removed_or_renamed.add(previous)
+              forbidden_npm = {'.npmrc', '.github/.npmrc'} | {path.rsplit('/', 1)[0] + suffix for path in LOCKFILES for suffix in ('/.npmrc', '/npm-shrinkwrap.json')}
+              if changed & forbidden_npm:
+                  fail('CI npm configuration and shadow shrinkwrap files must not change')
+              protected_package_change = any(path.startswith('packages/') for path in changed)
+              if changed & protected or protected_package_change:
+                  if (
+                      author_association.upper() not in TRUSTED_ASSOCIATIONS
+                      and author_login != DEPENDABOT_LOGIN
+                      and not review_admitted
+                  ):
+                      fail(
+                          'protected gate files changed by an untrusted author '
+                          f'(author_association={author_association or "unknown"}, '
+                          f'login={author_login or "unknown"}); require OWNER, MEMBER or '
+                          'COLLABORATOR, or dependabot[bot]'
+                      )
+              if not review_admitted and changed & set(DEPENDABOT_SOURCE_CONTRACTS) and (
+                  author_association.upper() not in TRUSTED_ASSOCIATIONS or author_login.endswith('[bot]')
+              ):
+                  fail('Dependabot automation source changes require a trusted human author: OWNER, MEMBER or COLLABORATOR')
+              for path in sorted(protected & removed_or_renamed):
+                  fail(f'{path}: protected gate file must not be removed or renamed')
+              for entry in files:
+                  path = entry['filename']
+                  if entry.get('status') == 'removed':
+                      continue
+                  if not path.startswith('.github/workflows/') or not re.search(r'\.ya?ml$', path, re.I):
+                      continue
+                  doc = parse_yaml_file(path, fetch_file(path, head_sha), 'workflow')
+                  if doc is not None:
+                      check_workflow(path, doc)
+              for path in sorted(protected):
+                  if path not in changed or path in removed_or_renamed:
+                      continue
+                  GATES[path](path, fetch_file(path, head_sha))
+              if not os.environ.get('GUARD_FIXTURE_DIR'):
+                  current = api_json(f'pulls/{os.environ["PR_NUMBER"]}')
+                  if current.get('state') != 'open' or current.get('head', {}).get('sha') != head_sha or current.get('base', {}).get('sha') != pr_context.get('base', {}).get('sha'):
+                      fail('pull request changed during evaluation; rerun guard')
+              if failures:
+                  print('Policy guard failed:')
+                  for message in failures:
+                      print(f'- {message}')
+                  sys.exit(1)
+              print('Policy guard passed.')
+          if __name__ == '__main__':
+              try:
+                  main()
+              except SystemExit:
+                  raise
+              except Exception:
+                  traceback.print_exc()
+                  sys.exit(1)
+          POLICY_SOURCE
+
+      - name: policy guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.event.repository.owner.login }}
+          REPO: ${{ github.event.repository.name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          CI_POLICY_SETTINGS_REVIEW: ${{ vars.CI_POLICY_SETTINGS_REVIEW }}
+        run: |
+          set -euo pipefail
+          export FILES_JSON="${RUNNER_TEMP}/files.json"
+          python3 "$RUNNER_TEMP/policy_guard.py"
+
