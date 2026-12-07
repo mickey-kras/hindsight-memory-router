@@ -207,13 +207,16 @@ def split_mentions(
 def mention_only(value: str, finding: SafetyFinding) -> bool:
     """Return True when every occurrence of the finding's hits only mentions it."""
     check = _check_for(finding)
-    if check is None or not finding.hits:
+    if check is None or not finding.hits or len(finding.hits) > MAX_MENTION_OCCURRENCES:
         return False
     view = _Value(value)
+    # One budget for every hit bounds the work, so many spellings keep the finding.
+    budget = MAX_MENTION_OCCURRENCES
     for hit in finding.hits:
-        occurrences = _occurrences(value, hit)
-        if occurrences is None or not occurrences:
+        occurrences = _occurrences(value, hit, budget)
+        if not occurrences:
             return False
+        budget -= len(occurrences)
         if not all(check(view, start, start + len(hit)) for start in occurrences):
             return False
     return True
@@ -231,11 +234,11 @@ def _check_for(finding: SafetyFinding) -> Callable[[_Value, int, int], bool] | N
     return None
 
 
-def _occurrences(value: str, hit: str) -> list[int] | None:
+def _occurrences(value: str, hit: str, limit: int) -> list[int] | None:
     starts: list[int] = []
     start = value.find(hit)
     while start >= 0:
-        if len(starts) == MAX_MENTION_OCCURRENCES:
+        if len(starts) == limit:
             return None
         starts.append(start)
         start = value.find(hit, start + 1)
