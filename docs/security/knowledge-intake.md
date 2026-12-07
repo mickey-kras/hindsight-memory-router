@@ -229,6 +229,7 @@ If a newer version publishes first, an earlier version changes to `superseded` a
 If Hindsight does not accept a batch, the document goes back to `approved`, and the task tries again.
 The router keeps the operation ID of each accepted batch.
 Thus a remove also deletes the accepted batches of a document that did not publish completely.
+The next try keeps these IDs, and it starts only after Hindsight completes those batches.
 The task writes `intake_pipeline_failed` to the log for each failed pass.
 
 ## Console

@@ -737,3 +737,27 @@ async def test_removing_a_partly_published_document_deletes_its_batches(
     removed = await _admin(pipeline, "POST", f"/admin/intake/documents/{document_id}/remove", {})
     assert _json(removed)["status"] == "removed"
     assert bank.status_reads == ["op-1"] and len(bank.deletes) == 1
+
+
+async def test_a_retry_waits_for_and_keeps_the_batches_of_the_failed_attempt(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    text = "\n\n".join(f"Paragraph {n} " + "x" * (CHUNK_CHARS - 20) for n in range(3))
+    document_id = await _upload(database, "notes", text.encode())
+    pipeline = _pipeline(database, bank, HindsightLimitConfig(max_retain_items=1))
+    bank.retain_error, bank.fail_after = HindsightGatewayError("network"), 1
+    with pytest.raises(HindsightGatewayError):
+        await pipeline.run_once()
+    bank.retain_error = None
+    bank.operations["op-1"] = "pending"
+    await pipeline.run_once()
+    assert await _status(database, document_id) == "approved"
+    assert len(bank.retains) == 1
+    bank.operations["op-1"] = "completed"
+    await pipeline.run_once()
+    assert await _status(database, document_id) == "published"
+    async with database.transaction() as tx:
+        row = await tx.fetchone(
+            "SELECT operation_ids FROM intake_operations WHERE document_id=?", (document_id,)
+        )
+    assert row is not None and json.loads(row["operation_ids"])[0] == "op-1"

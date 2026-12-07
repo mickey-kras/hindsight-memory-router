@@ -296,10 +296,11 @@ class IntakePipeline:
                 # Another worker publishes an older version: this one publishes after it.
                 raise RetainInProgress(document.document_id)
             published = [ancestor for ancestor, status in ancestors if status == "published"]
-            for ancestor in published:
-                # A queued retain would write the old version again after its delete.
-                if await self.retains_pending(source.bank, ancestor):
-                    raise RetainInProgress(ancestor)
+            for pending in [*published, document.document_id]:
+                # A queued retain would write the old version again after its delete,
+                # or append a failed attempt's batch after this attempt replaces it.
+                if await self.retains_pending(source.bank, pending):
+                    raise RetainInProgress(pending)
             parts = (await self.text(document)).chunks
             operations = await self._retain(source.bank, document, parts)
             for ancestor in published:
@@ -391,22 +392,22 @@ class IntakePipeline:
                     "DELETE FROM intake_envelopes WHERE document_id=?", (document.document_id,)
                 )
 
-    async def retained(self, document_id: str) -> bool:
-        """True when Hindsight accepted at least one retain batch of the document."""
-        async with self.db.transaction() as tx:
-            row = await tx.fetchone(
-                "SELECT operation_ids FROM intake_operations WHERE document_id=?", (document_id,)
-            )
-        return bool(row and json.loads(row["operation_ids"]))
-
-    async def retains_pending(self, bank: str, document_id: str) -> bool:
-        """True while Hindsight has a retain of the published document that has not finished."""
+    async def _operations(self, document_id: str) -> list[str]:
+        """The retain operation IDs that Hindsight accepted for the document."""
         async with self.db.transaction() as tx:
             row = await tx.fetchone(
                 "SELECT operation_ids FROM intake_operations WHERE document_id=?", (document_id,)
             )
         operations: list[str] = json.loads(row["operation_ids"]) if row else []
-        for operation in operations:
+        return operations
+
+    async def retained(self, document_id: str) -> bool:
+        """True when Hindsight accepted at least one retain batch of the document."""
+        return bool(await self._operations(document_id))
+
+    async def retains_pending(self, bank: str, document_id: str) -> bool:
+        """True while Hindsight has a retain of the document that has not finished."""
+        for operation in await self._operations(document_id):
             path = (
                 f"/v1/default/banks/{quote(bank, safe='')}/operations/{quote(operation, safe='')}"
             )
@@ -431,7 +432,8 @@ class IntakePipeline:
             f"format:{document.format}",
             "kind:upload",
         ]
-        operations: list[str] = []
+        # Keep the IDs of an earlier attempt, so removal still waits for them.
+        operations = await self._operations(document.document_id)
         for number, batch in enumerate(self._batches(bank, document, parts, tags)):
             for item in batch:
                 item["update_mode"] = "append" if number else "replace"
