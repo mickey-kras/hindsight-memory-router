@@ -110,6 +110,15 @@ def _epub() -> bytes:
     return buffer.getvalue()
 
 
+def _encrypted_epub() -> bytes:
+    """An EPUB whose `mimetype` entry has the ZIP encryption flag in both headers."""
+    data = bytearray(_epub())
+    central = data.index(b"PK\x01\x02")
+    data[6] |= 0x1
+    data[central + 8] |= 0x1
+    return bytes(data)
+
+
 @pytest.fixture
 async def database(tmp_path: Path) -> AsyncIterator[SqliteDatabase]:
     db = SqliteDatabase(str(tmp_path / "intake.db"))
@@ -217,6 +226,7 @@ async def test_duplicates_editions_and_new_versions(database: SqliteDatabase) ->
     [
         (b"plain text", "pdf", 415),
         (b"PK\x03\x04 not a zip", "epub", 415),
+        (_encrypted_epub(), "epub", 415),
         (b"\xff\xfe binary", "txt", 415),
         (b"text with \0 NUL", "txt", 415),
         (b"# notes", "md", 415),

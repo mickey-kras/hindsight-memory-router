@@ -70,9 +70,11 @@ def file_type_matches(format_: str, file: bytes) -> bool:
         try:
             with zipfile.ZipFile(BytesIO(file)) as archive:
                 first = archive.infolist()[0]
+                # Bit 0 marks an encrypted entry, which zipfile cannot read without a password.
                 return (
                     first.filename == "mimetype"
                     and first.compress_type == zipfile.ZIP_STORED
+                    and not first.flag_bits & 0x1
                     and archive.read(first) == _EPUB_MIMETYPE
                 )
         except (zipfile.BadZipFile, IndexError, OSError, ValueError):
