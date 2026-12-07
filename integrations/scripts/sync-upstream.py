@@ -25,8 +25,8 @@ def git(repo: Path, *args: str, input_data: bytes | None = None) -> bytes:
         GIT_ATTR_NOSYSTEM="1",
         GIT_NO_REPLACE_OBJECTS="1",
     )
-    return subprocess.check_output(
-        [
+    return subprocess.check_output(  # noqa: S603
+        [  # noqa: S607
             "git",
             "--no-lazy-fetch",
             "-C",
@@ -82,10 +82,12 @@ def merge(name, base, local, incoming):
         raise ValueError(f"Upstream add/delete conflict: {name}; reconcile explicitly")
     with tempfile.TemporaryDirectory(prefix="integration-merge-") as directory:
         paths = [Path(directory) / label for label in ("local", "base", "upstream")]
-        for path, data in zip(paths, (local, base, incoming)):
+        for path, data in zip(paths, (local, base, incoming), strict=True):
             path.write_bytes(data)
-        result = subprocess.run(
-            ["git", "merge-file", "-p", *map(str, paths)], capture_output=True, check=False
+        result = subprocess.run(  # noqa: S603
+            ["git", "merge-file", "-p", *map(str, paths)],  # noqa: S607
+            capture_output=True,
+            check=False,
         )
     if result.returncode:
         raise ValueError(f"Upstream content conflict: {name}; reconcile explicitly")
@@ -174,7 +176,7 @@ def verify_provenance(
 
 def run(repo: Path, commit: str | None, patch_only: bool = False, check_only: bool = False) -> None:
     for script in ("verify-coding-upstream.mjs", "verify-openclaw-overlay.mjs"):
-        subprocess.run(["node", str(ROOT / "scripts" / script)], check=True)
+        subprocess.run(["node", str(ROOT / "scripts" / script)], check=True)  # noqa: S603, S607
     coding = json.loads((ROOT / PROVENANCE).read_text())
     base, fields, old_openclaw = verify_provenance(repo, coding)
     local = local_coding(coding)
