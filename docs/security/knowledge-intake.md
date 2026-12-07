@@ -221,7 +221,7 @@ A run fetches a page with a conditional request and reads only the changed files
 If the content has the same SHA-256, the run does nothing more.
 Thus an unchanged page causes no retain.
 
-A changed item goes back to `received` and goes through conversion and review again.
+A changed item returns to `received`, and the pipeline converts and reviews it again.
 Its first retain batch replaces the earlier version in the bank.
 The router keeps the file encrypted to the intake key until it publishes the document.
 While the pipeline converts or publishes a document, a run does not change it.
