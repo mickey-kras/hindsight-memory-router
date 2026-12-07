@@ -60,11 +60,9 @@ image digest. Router compatibility checks and smoke tests share that resolution.
 
 Source-drift failures still need review. Preparation does not accept new hashes.
 
-Release the router first. Integrations preparation pins its latest immutable release,
-including its commit and image digests, and needs the same Hindsight pin. The integrations smoke gate tests packaged OpenClaw retain and recall, a packaged Codex hook and the coding-agent package's MCP knowledge tools. It uses that router, real Hindsight and a deterministic test LLM.
+In the `container` CI job, the combination smoke test checks packaged OpenClaw retain and recall, a packaged Codex hook and the coding-agent package's MCP knowledge tools. It uses the router image built from the same commit, real Hindsight and a deterministic test LLM.
 
-On main and ordinary PRs, this gate builds router main at a resolved commit. For both built and released images, it verifies the running router's installed
-`hindsight-memory-router` distribution against that checkout's `release-version.json`. The gate separately checks the liveness response for HTTP 200 and `status: alive`.
+It verifies the running router's installed `hindsight-memory-router` distribution against the version in the checkout's `pyproject.toml`. The gate separately checks the liveness response for HTTP 200 and `status: alive`.
 
 The integrations manifest records both package versions and checksums, the tested
 router, upstream integration versions and commits, Hindsight, and the current
