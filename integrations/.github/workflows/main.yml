@@ -1,0 +1,349 @@
+name: main
+concurrency:
+  group: main-${{ github.event_name }}-${{ inputs.candidate_sha || github.sha }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  update-pr-branches:
+    name: update PR branches
+    if: github.ref == 'refs/heads/main' && inputs.candidate_sha == ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/pr-branch-updater.yml
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+  quality:
+    name: quality
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read
+      security-events: write
+    uses: ./.github/workflows/trusted-ci.yml
+    with:
+      revision_sha: ${{ inputs.candidate_sha }}
+      revision_ref: ${{ inputs.candidate_ref }}
+  aislop:
+    name: aislop
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read
+      security-events: write
+    uses: ./.github/workflows/trusted-aislop.yml
+    with:
+      revision_sha: ${{ inputs.candidate_sha }}
+      revision_ref: ${{ inputs.candidate_ref }}
+  codeql:
+    name: codeql
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pull-requests: read
+      security-events: write
+    uses: ./.github/workflows/trusted-codeql.yml
+    with:
+      revision_sha: ${{ inputs.candidate_sha }}
+      revision_ref: ${{ inputs.candidate_ref }}
+  sonar:
+    name: sonar
+    if: github.ref == 'refs/heads/main' && inputs.candidate_sha == ''
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    needs:
+      - quality
+      - aislop
+      - codeql
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.candidate_sha || github.sha }}
+          persist-credentials: false
+      - name: Mask configured SonarQube endpoint
+        env:
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: python3 .github/scripts/mask-sonar-context.py configured
+      - name: Connect to the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c
+        with:
+          oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TAILSCALE_AUDIENCE }}
+          tags: tag:github-sonar
+          use-cache: 'true'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22.23.3
+          package-manager-cache: false
+      - name: Install SonarQube analysis dependencies
+        run: |
+          npm install --global npm@11.19.1 --ignore-scripts --no-audit --no-fund
+          test "$(npm --version)" = 11.19.1
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm ci --prefix src/upstream/coding-agents --ignore-scripts --no-audit --no-fund
+      - name: Require successful coverage artifact
+        env:
+          COVERAGE_ARTIFACT_ID: ${{ needs.quality.outputs.coverage_artifact }}
+        run: test -n "$COVERAGE_ARTIFACT_ID"
+      - name: Restore verified coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.quality.outputs.coverage_artifact }}
+          path: coverage
+          merge-multiple: true
+      - name: Verify coverage provenance
+        env:
+          COVERAGE_SHA: ${{ github.sha }}
+        run: node .github/scripts/coverage-artifact.cjs verify
+      - name: Restore Biome analysis report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: biome-analysis-${{ github.sha }}-${{ github.run_id }}-${{ needs.quality.outputs.coverage_artifact }}
+          path: reports
+          digest-mismatch: error
+      - name: Verify Biome analysis report
+        env:
+          COVERAGE_ARTIFACT_ID: ${{ needs.quality.outputs.coverage_artifact }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          import { createHash } from 'node:crypto';
+          import { relative, isAbsolute } from 'node:path';
+          const data = readFileSync('reports/biome.sarif');
+          const { GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_RUN_ID, COVERAGE_ARTIFACT_ID } = process.env;
+          assert.match(COVERAGE_ARTIFACT_ID ?? '', /^[1-9]\d*$/);
+          assert.deepEqual(JSON.parse(readFileSync('reports/provenance.json', 'utf8')), {
+            repository: GITHUB_REPOSITORY, sha: GITHUB_SHA, run: GITHUB_RUN_ID,
+            coverageArtifact: COVERAGE_ARTIFACT_ID, workspace: process.cwd(),
+            digest: createHash('sha256').update(data).digest('hex'),
+          });
+          const report = JSON.parse(data.toString('utf8'));
+          assert.equal(report.version, '2.1.0');
+          assert.ok(Array.isArray(report.runs) && report.runs.length > 0);
+          for (const run of report.runs) {
+            assert.equal(run.tool?.driver?.name, 'Biome');
+            assert.ok(Array.isArray(run.results));
+            for (const result of run.results) {
+              assert.ok(typeof result.ruleId === 'string' && result.ruleId.length > 0);
+              assert.ok(typeof result.message?.text === 'string');
+              for (const location of result.locations ?? []) {
+                const uri = location.physicalLocation?.artifactLocation?.uri;
+                assert.ok(typeof uri === 'string' && uri.length > 0);
+                const path = relative(process.cwd(), uri);
+                assert.ok(path !== '..' && !path.startsWith('../') && !isAbsolute(path));
+              }
+            }
+          }
+          NODE
+      - name: Mask advertised SonarQube endpoint
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: python3 .github/scripts/mask-sonar-context.py advertised
+      - name: SonarQube analysis
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      - name: SonarQube quality gate
+        id: sonar-quality-gate
+        timeout-minutes: 6
+        uses: SonarSource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa
+        with:
+          pollingTimeoutSec: 270
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+      - name: Synchronize SonarQube findings
+        if: ${{ !cancelled() && failure() && steps.sonar-quality-gate.outcome == 'failure' && github.ref == 'refs/heads/main'
+          }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+        run: python3 .github/scripts/sync-sonar-findings.py .scannerwork/report-task.txt
+  publish:
+    name: publish packages
+    needs:
+      - quality
+      - aislop
+      - codeql
+    if: github.ref == 'refs/heads/main' && inputs.candidate_sha != ''
+    outputs:
+      released: ${{ steps.finalized.outputs.latest }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    environment: release-automation
+    concurrency:
+      group: package-release-${{ github.repository }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      actions: read
+    env:
+      RELEASE_APP_ID: ${{ vars.RELEASE_APP_ID }}
+      RELEASE_SETTINGS_REVIEW: ${{ vars.RELEASE_SETTINGS_REVIEW }}
+      CANDIDATE_REF: ${{ inputs.candidate_ref }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.candidate_sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22.23.3
+          package-manager-cache: false
+      - name: Resolve retained packages
+        id: retained
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            await require('./.github/scripts/release.cjs').retryPackages({
+              github, context, core,
+              target: { ref: process.env.CANDIDATE_REF, sha: process.env.CANDIDATE_SHA },
+            });
+      - name: Restore retained packages
+        if: steps.retained.outputs.artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ steps.retained.outputs.artifact }}
+          path: packages
+          merge-multiple: true
+      - name: Build and verify packages
+        if: steps.retained.outputs.artifact == ''
+        run: |
+          npm install --global npm@11.19.1 --ignore-scripts --no-audit --no-fund
+          test "$(npm --version)" = 11.19.1
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm ci --prefix src/upstream/coding-agents --ignore-scripts --no-audit --no-fund
+          npm run build
+          npm run build:coding-agents
+          mkdir -p packages
+          npm pack --pack-destination packages --silent
+          (cd src/upstream/coding-agents && npm pack --pack-destination "$GITHUB_WORKSPACE/packages" --silent)
+          node .github/scripts/verify-package-inventory.cjs
+          sha256sum --check PACKAGE_SHA256
+      - name: Verify retained package inventory
+        run: |
+          node .github/scripts/verify-package-inventory.cjs
+          sha256sum --check PACKAGE_SHA256
+      - name: Retain tested packages
+        if: steps.retained.outputs.artifact == ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packages-${{ inputs.candidate_sha }}
+          path: packages/*.tgz
+          if-no-files-found: error
+          retention-days: 30
+      - name: Release preflight
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            await require('./.github/scripts/release.cjs').validate({
+              github, context, core,
+              target: { ref: process.env.CANDIDATE_REF, sha: process.env.CANDIDATE_SHA },
+            });
+      - name: Install release tools
+        run: npm ci --prefix .github/scripts --ignore-scripts --no-audit --no-fund
+      - name: Candidate provenance
+        id: provenance
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            await require('./.github/scripts/release.cjs').candidateProvenance({
+              github, context, core,
+              target: { ref: process.env.CANDIDATE_REF, sha: process.env.CANDIDATE_SHA },
+            });
+      - name: Attest tested packages
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: packages/*.tgz
+          predicate-path: ${{ steps.provenance.outputs.path }}
+          predicate-type: ${{ steps.provenance.outputs.type }}
+          create-storage-record: true
+      - name: Release App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          client-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Publish immutable release
+        id: finalized
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            await require('./.github/scripts/release.cjs').finalize({
+              github, context, core,
+              target: { ref: process.env.CANDIDATE_REF, sha: process.env.CANDIDATE_SHA },
+            });
+      - name: Publish verified tarballs to public npm
+        run: |
+          npm install --global npm@11.19.1 --ignore-scripts --no-audit --no-fund
+          test "$(npm --version)" = 11.19.1
+          node .github/scripts/publish-npm.cjs
+      - name: Queue next version
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            await require('./.github/scripts/release-follow-up.cjs').bumpReleasedVersion({
+              github, context, core,
+              target: { ref: process.env.CANDIDATE_REF, sha: process.env.CANDIDATE_SHA },
+            });
+      - name: Delete published candidate
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          github-token: ${{ steps.app.outputs.token }}
+          script: |
+            await require('./.github/scripts/release-follow-up.cjs').deletePublishedBranch({
+              github, context, core,
+              target: { ref: process.env.CANDIDATE_REF, sha: process.env.CANDIDATE_SHA },
+            });
+'on':
+  workflow_call:
+    inputs:
+      candidate_ref:
+        type: string
+        default: ''
+      candidate_sha:
+        type: string
+        default: ''
+    secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        required: false
+      TAILSCALE_OAUTH_CLIENT_ID:
+        required: false
+      TAILSCALE_AUDIENCE:
+        required: false
+      SONAR_TOKEN:
+        required: false
+      SONAR_HOST_URL:
+        required: false
+  workflow_dispatch: null
+  push:
+    branches:
+      - main
