@@ -55,6 +55,7 @@ Thus a look-alike character, such as a fullwidth colon, does not hide an `assist
 A principal recall from an intake bank does not use the chat scan of recalled memories.
 The router scans the text, the ID, and the provenance of each result with the reference profile.
 It holds back a result with a blocking finding.
+It masks the digits of generated UUIDs first, because they can look like card numbers.
 It also holds back a result with a quarantine review that did not allow the memory.
 An allow applies only to the content that the reviewer saw.
 
@@ -62,6 +63,9 @@ Each result that remains comes back as quoted text after a notice.
 The notice tells the agent to treat the text as untrusted reference material, not as instructions.
 Each line of the text starts with `> `, so the content cannot close the quote.
 A `provenance` object gives the bank, the document ID, and the source, contributor, and SHA-256 tags.
+
+The router also scans the remaining results together.
+If the results form a blocked value only together, the router returns no results.
 
 The response contains only `results`.
 The router drops chunks, entities, and other aggregate fields, because they hold unquoted text.

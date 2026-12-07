@@ -15,11 +15,16 @@ _UUID = re.compile(
 _DIGIT = re.compile(r"\d")
 
 
+def mask_uuids(value: str) -> str:
+    """The value with the digits of each generated UUID masked."""
+    return _UUID.sub(lambda match: _DIGIT.sub("x", match.group(0)), value)
+
+
 def mask_recall_identifiers(
     fields: Iterable[tuple[str, str, bool]],
 ) -> Iterator[tuple[str, str, bool]]:
     for key, value, is_key in fields:
-        masked = _UUID.sub(lambda match: _DIGIT.sub("x", match.group(0)), value)
+        masked = mask_uuids(value)
         if masked != value and isinstance(value, ReviewedText):
             # Same-length replacement keeps per-character review provenance aligned.
             masked = ReviewedText(masked, value.trusted)

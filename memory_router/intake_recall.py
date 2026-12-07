@@ -12,9 +12,11 @@ from typing import TYPE_CHECKING, Any
 
 from . import reference_scan
 from .hindsight import HindsightGatewayError
+from .recall_identifiers import mask_uuids
 from .repository import REVIEWED_ALLOWED, MemoryReviewState
 from .review_capture import recalled_content_digest
 from .scan_executor import scan_reference_text, scan_request
+from .security_models import SafetyFinding
 
 if TYPE_CHECKING:
     from .policy import RouterPolicy
@@ -47,32 +49,61 @@ async def recall_intake(
     identities = [(bank, str(result["id"])) for result in found]
     states = await policy.repository.find_memory_review_states(identities) if identities else {}
     results: list[dict[str, Any]] = []
+    scanned: list[str] = []
     for result in found:
         state = states.get((bank, str(result["id"])))
         if not _review_allows(state, result):
-            policy._log_degradation(
-                "intake_result_withheld",
-                {"writer_id": principal_id, "bank_id": bank, "memory_id": result["id"]},
-            )
+            _withhold(policy, principal_id, bank, result["id"], [])
             continue
         item = wrapped(bank, result)
-        # Every returned field gets the scan, so provenance cannot carry a blocked value.
-        returned = "\n".join([str(result["text"]), str(item["id"]), *item["provenance"].values()])
-        held, _ = reference_scan.split(await scan_reference_text(returned, writer_id=principal_id))
+        returned = _scan_view(item, str(result["text"]))
+        held = await _blocking(returned, principal_id)
         if held:
-            policy._log_degradation(
-                "intake_result_withheld",
-                {
-                    "writer_id": principal_id,
-                    "bank_id": bank,
-                    "memory_id": result["id"],
-                    "findings": [finding.public() for finding in held],
-                },
-            )
+            _withhold(policy, principal_id, bank, result["id"], held)
             continue
         results.append(item)
+        scanned.append(returned)
+    # Values split across results can form a blocked value only together.
+    if len(scanned) > 1 and (held := await _blocking("\n".join(scanned), principal_id)):
+        _withhold(policy, principal_id, bank, None, held)
+        return {"results": []}
     # Chunks, entities and other aggregate fields carry unwrapped text, so they stay out.
     return {"results": results}
+
+
+def _scan_view(item: dict[str, Any], text: str) -> str:
+    """Every returned field, so provenance cannot carry a blocked value.
+
+    Generated UUIDs are masked as on the chat recall path: their digit groups can
+    look like a card number.
+    """
+    provenance = dict(item["provenance"])
+    if "document_id" in provenance:
+        provenance["document_id"] = mask_uuids(provenance["document_id"])
+    return "\n".join([text, mask_uuids(str(item["id"])), *provenance.values()])
+
+
+async def _blocking(text: str, principal_id: str) -> list[SafetyFinding]:
+    held, _ = reference_scan.split(await scan_reference_text(text, writer_id=principal_id))
+    return held
+
+
+def _withhold(
+    policy: RouterPolicy,
+    principal_id: str,
+    bank: str,
+    memory_id: object,
+    held: list[SafetyFinding],
+) -> None:
+    policy._log_degradation(
+        "intake_result_withheld",
+        {
+            "writer_id": principal_id,
+            "bank_id": bank,
+            "memory_id": memory_id,
+            "findings": [finding.public() for finding in held],
+        },
+    )
 
 
 def _review_allows(state: MemoryReviewState | None, result: dict[str, Any]) -> bool:

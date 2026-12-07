@@ -212,3 +212,28 @@ async def test_intake_recall_keeps_the_review_state_of_a_memory(
         router, "reader", "knowledge", {"query": "q"}, "agent"
     )
     assert [item["id"] for item in response["results"]] == (["m1"] if returned else [])
+
+
+async def test_intake_recall_masks_generated_uuids_before_the_scan() -> None:
+    uuid = "40000000-0001-4789-8aaa-aaaaaaaaaaaa"
+    result = {"id": uuid, "text": "Chapter 3", "document_id": uuid}
+    router, _, _, _ = policy(FakeHindsight([result]))
+    response = await intake_recall.recall_intake(
+        router, "reader", "knowledge", {"query": "q"}, "agent"
+    )
+    assert [item["id"] for item in response["results"]] == [uuid]
+
+
+async def test_intake_recall_scans_the_results_together() -> None:
+    parts = [{"id": "m1", "text": "2026123456789012"}, {"id": "m2", "text": "credit card"}]
+    for part in parts:
+        router, _, _, _ = policy(FakeHindsight([part]))
+        alone = await intake_recall.recall_intake(
+            router, "reader", "knowledge", {"query": "q"}, "agent"
+        )
+        assert len(alone["results"]) == 1
+    router, _, _, _ = policy(FakeHindsight(parts))
+    response = await intake_recall.recall_intake(
+        router, "reader", "knowledge", {"query": "q"}, "agent"
+    )
+    assert response == {"results": []}
