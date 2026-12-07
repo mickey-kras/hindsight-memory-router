@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import reference_scan
 from .hindsight import HindsightGatewayError
+from .repository import REVIEWED_ALLOWED
 from .scan_executor import scan_reference_text, scan_request
 
 if TYPE_CHECKING:
@@ -41,11 +42,22 @@ async def recall_intake(
         details = {"writer_id": principal_id, "bank_id": bank, **exc.details()}
         policy._log_degradation("bank_unavailable", details)
         return {"results": [], "partial": True, "failed_banks": 1}
+    found = [result for result in response.get("results", []) if isinstance(result, dict)]
+    identities = [(bank, str(result["id"])) for result in found]
+    states = await policy.repository.find_memory_review_states(identities) if identities else {}
     results: list[dict[str, Any]] = []
-    for result in response.get("results", []):
-        held, _ = reference_scan.split(
-            await scan_reference_text(result["text"], writer_id=principal_id)
-        )
+    for result in found:
+        state = states.get((bank, str(result["id"])))
+        if state is not None and state.status != REVIEWED_ALLOWED:
+            policy._log_degradation(
+                "intake_result_withheld",
+                {"writer_id": principal_id, "bank_id": bank, "memory_id": result["id"]},
+            )
+            continue
+        item = wrapped(bank, result)
+        # Every returned field gets the scan, so provenance cannot carry a blocked value.
+        returned = "\n".join([str(result["text"]), str(item["id"]), *item["provenance"].values()])
+        held, _ = reference_scan.split(await scan_reference_text(returned, writer_id=principal_id))
         if held:
             policy._log_degradation(
                 "intake_result_withheld",
@@ -57,7 +69,7 @@ async def recall_intake(
                 },
             )
             continue
-        results.append(wrapped(bank, result))
+        results.append(item)
     # Chunks, entities and other aggregate fields carry unwrapped text, so they stay out.
     return {"results": results}
 

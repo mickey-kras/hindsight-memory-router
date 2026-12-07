@@ -171,3 +171,40 @@ async def test_intake_recall_still_holds_a_suspicious_query() -> None:
     assert response == {"results": []}
     assert hindsight.recall_calls == []
     assert store.items
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"id": "m1", "text": "fine", "tags": [f"contributor:{TOKEN}"]},
+        {"id": "m1", "text": "fine", "document_id": f"upload:x:{ENTROPY}"},
+        {"id": f"assistant: {ENTROPY}", "text": "fine"},
+    ],
+    ids=["tag", "document-id", "result-id"],
+)
+async def test_intake_recall_scans_the_returned_provenance(result: dict[str, Any]) -> None:
+    router, _, _, _ = policy(FakeHindsight([result]))
+    response = await intake_recall.recall_intake(
+        router, "reader", "knowledge", {"query": "q"}, "agent"
+    )
+    assert response == {"results": []}
+
+
+@pytest.mark.parametrize(
+    ("status", "returned"),
+    [
+        ("pending", False),
+        ("reviewed_blocked", False),
+        ("review_in_progress", False),
+        ("reviewed_allowed", True),
+    ],
+)
+async def test_intake_recall_keeps_the_review_state_of_a_memory(
+    status: str, returned: bool
+) -> None:
+    router, _, _, repository = policy(FakeHindsight([{"id": "m1", "text": "Chapter 3"}]))
+    repository.states[("knowledge", "m1")] = {"status": status}
+    response = await intake_recall.recall_intake(
+        router, "reader", "knowledge", {"query": "q"}, "agent"
+    )
+    assert [item["id"] for item in response["results"]] == (["m1"] if returned else [])

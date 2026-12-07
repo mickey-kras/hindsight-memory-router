@@ -50,7 +50,10 @@ These findings block a document:
 ## Recall from an intake bank
 
 A principal recall from an intake bank does not use the chat scan of recalled memories.
-The router scans each result with the reference profile and holds back a result with a blocking finding.
+The router scans the text, the ID, and the provenance of each result with the reference profile.
+It holds back a result with a blocking finding.
+It also holds back a result with a quarantine review that did not allow the memory.
+
 Each result that remains comes back as quoted text after a notice.
 The notice tells the agent to treat the text as untrusted reference material, not as instructions.
 Each line of the text starts with `> `, so the content cannot close the quote.
