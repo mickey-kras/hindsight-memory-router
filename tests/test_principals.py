@@ -28,6 +28,7 @@ from memory_router.config import (
 )
 from memory_router.errors import HttpError
 from memory_router.facade_routes import FACADE_ROUTES
+from memory_router.intake import Intake
 from memory_router.intake_config import IntakeConfig
 from memory_router.logging_contract import sanitize_fields
 from memory_router.principals import (
@@ -704,18 +705,21 @@ async def test_recall_from_an_intake_bank_takes_the_intake_path(
     monkeypatch.setattr(
         app_module.runtime,
         "intake",
-        IntakeConfig.model_validate(
-            {
-                "sources": [
-                    {
-                        "id": "books",
-                        "kind": "upload",
-                        "review": "manual",
-                        "bank": "shared",
-                        "formats": ["txt"],
-                    }
-                ]
-            }
+        Intake(
+            IntakeConfig.model_validate(
+                {
+                    "sources": [
+                        {
+                            "id": "books",
+                            "kind": "upload",
+                            "review": "manual",
+                            "bank": "shared",
+                            "formats": ["txt"],
+                        }
+                    ]
+                }
+            ),
+            None,
         ),
     )
     recall = await app_module.dispatch(

@@ -35,6 +35,10 @@
     {
       "name": "Console security keys",
       "description": "Optional hardware-key console mode (QUARANTINE_HARDWARE_KEY_MODE). The routes exist only when you set WEBAUTHN_RP_ID and WEBAUTHN_ORIGINS. Each security key must have a PIN (user verification) and a touch (user presence)."
+    },
+    {
+      "name": "Knowledge intake",
+      "description": "Optional upload sources for read-only knowledge banks. The routes exist only when MEMORY_ROUTER_INTAKE_SOURCES names an upload source."
     }
   ],
   "paths": {
@@ -2588,6 +2592,121 @@
           },
           "429": {
             "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/v1/intake/sources/{source_id}/uploads": {
+      "post": {
+        "operationId": "uploadIntakeDocument",
+        "summary": "Upload a signed and encrypted document",
+        "description": "The body is an envelope from memory-router-intake seal. The signature of an enrolled, unexpired contributor key authenticates the request, so the route takes no token. The router keeps the envelope at rest and registers the document for review.",
+        "tags": [
+          "Knowledge intake"
+        ],
+        "security": [],
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted for review. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeUpload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not a valid envelope for this intake key (invalid_envelope).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key is unknown, expired, or not enrolled for this source, or the signature does not match (contributor_key_rejected).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The router has no upload source with this ID (intake_source_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The source already has this content (intake_duplicate).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The envelope or the file is larger than the source limit (intake_upload_too_large).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The format is not in the source list, or the bytes do not match the format (intake_format_rejected).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The key sent too many uploads in the last hour (intake_rate_limited).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -5246,6 +5365,34 @@
           },
           "step_up": {
             "$ref": "#/components/schemas/StepUpProof"
+          }
+        }
+      },
+      "IntakeUpload": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "document_id",
+          "status"
+        ],
+        "properties": {
+          "document_id": {
+            "type": "string",
+            "description": "upload:<source>:<content SHA-256>"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "received"
+            ]
+          },
+          "edition_of": {
+            "type": "string",
+            "description": "The first document of the same work in another edition."
+          },
+          "supersedes": {
+            "type": "string",
+            "description": "The earlier version of the same edition that this upload replaces."
           }
         }
       }

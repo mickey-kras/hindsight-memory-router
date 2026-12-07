@@ -7,11 +7,15 @@ read-only grants on it.
 
 from __future__ import annotations
 
+import base64
+import binascii
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 import yaml  # type: ignore[import-untyped]
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from .models import WriterRegistry
 from .principals import (
@@ -23,6 +27,7 @@ from .principals import (
 )
 
 LIBRARIAN = "librarian"
+MAX_UPLOAD_BYTES = 256 * 1024 * 1024
 # Scopes another principal may hold on an intake bank: none of them writes.
 READ_ONLY_SCOPES = frozenset(
     {SCOPE_BANK_LIST, SCOPE_MEMORY_RECALL, SCOPE_BANK_CONFIG_READ, SCOPE_QUARANTINE_REVIEW}
@@ -37,19 +42,68 @@ class IntakeSource(BaseModel):
     review: Literal["manual", "auto"]
     bank: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,128}$")
     formats: list[Literal["txt", "md", "epub", "pdf"]] = Field(min_length=1)
+    max_bytes: int = Field(16 * 1024 * 1024, ge=1, le=MAX_UPLOAD_BYTES)
+    uploads_per_hour: int = Field(20, ge=1, le=10_000)
+
+
+class Contributor(BaseModel):
+    """One Ed25519 signing key. Rotation drops a key and enrolls a new one."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    key_id: str = Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")
+    public_key: str = Field(description="Raw Ed25519 public key, base64")
+    sources: list[str] = Field(min_length=1)
+    expires_at: datetime | None = Field(None, strict=False)
+
+    @field_validator("public_key")
+    @classmethod
+    def ed25519_key(cls, value: str) -> str:
+        try:
+            Ed25519PublicKey.from_public_bytes(base64.b64decode(value, validate=True))
+        except (ValueError, binascii.Error) as exc:
+            raise ValueError("public_key must be a base64 raw Ed25519 key") from exc
+        return value
+
+    def verifier(self) -> Ed25519PublicKey:
+        return Ed25519PublicKey.from_public_bytes(base64.b64decode(self.public_key))
+
+    def active(self, at: datetime) -> bool:
+        expires = self.expires_at
+        if expires is not None and expires.tzinfo is None:
+            expires = expires.replace(tzinfo=UTC)
+        return expires is None or at < expires
 
 
 class IntakeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     sources: list[IntakeSource] = Field(min_length=1)
+    contributors: list[Contributor] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def unique_ids(self) -> IntakeConfig:
         ids = [source.id for source in self.sources]
-        if len(ids) != len(set(ids)):
-            raise ValueError("source ids must be unique")
+        keys = [contributor.key_id for contributor in self.contributors]
+        if len(ids) != len(set(ids)) or len(keys) != len(set(keys)):
+            raise ValueError("source ids and contributor key ids must be unique")
+        if any(set(c.sources) - set(ids) for c in self.contributors):
+            raise ValueError("a contributor names an unknown source")
         return self
+
+    def source(self, source_id: str) -> IntakeSource | None:
+        return next((source for source in self.sources if source.id == source_id), None)
+
+    def contributor(self, key_id: str, source_id: str, at: datetime) -> Contributor | None:
+        """The enrolled, unexpired key of a contributor to this source, if any."""
+        return next(
+            (
+                c
+                for c in self.contributors
+                if c.key_id == key_id and source_id in c.sources and c.active(at)
+            ),
+            None,
+        )
 
     @property
     def banks(self) -> frozenset[str]:
@@ -90,13 +144,3 @@ def assert_read_only_banks(
         for writer_id, writer in writers.writers.items():
             if writer.write_bank in config.banks:
                 raise RuntimeError(f"writer {writer_id} writes to intake bank {writer.write_bank}")
-
-
-def configured_intake(
-    path: str | None, principals: PrincipalRegistry | None, writers: WriterRegistry | None
-) -> IntakeConfig | None:
-    if not path:
-        return None
-    config = load_intake_config(path)
-    assert_read_only_banks(config, principals, writers)
-    return config

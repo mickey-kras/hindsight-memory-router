@@ -51,6 +51,7 @@ memory-router-decrypt-quarantine = "memory_router.cli.decrypt_quarantine:main"
 memory-router-migrate-legacy-quarantine = "memory_router.cli.migrate_legacy_quarantine:main"
 memory-router-human-auth = "memory_router.cli.human_auth:main"
 memory-router-review-agent = "memory_router.cli.review_agent:main"
+memory-router-intake = "memory_router.cli.intake:main"
 
 [tool.setuptools.packages.find]
 include = ["memory_router*"]

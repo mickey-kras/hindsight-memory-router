@@ -175,6 +175,9 @@ class RouterSettings(BaseSettings):
     memory_router_intake_sources: str | None = Field(
         None, validation_alias="MEMORY_ROUTER_INTAKE_SOURCES"
     )
+    memory_router_intake_key_file: str | None = Field(
+        None, validation_alias="MEMORY_ROUTER_INTAKE_KEY_FILE"
+    )
     memory_router_principals_json: SecretStr | None = Field(
         None, validation_alias="MEMORY_ROUTER_PRINCIPALS_JSON"
     )
