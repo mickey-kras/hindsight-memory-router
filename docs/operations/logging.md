@@ -70,7 +70,7 @@ The `REASONS` set in `memory_router/logging_contract.py` also lists the fixed au
 ## Events
 
 - Level `info`: `application_started`, `hindsight_readiness_recovered`, `storage_readiness_recovered`
-- Level `warning`: `authentication_failed`, `bank_unavailable`, `configuration_warning`, `facade_scan_failed`, `hardware_key_mode_disabled`, `hardware_key_rejected`, `hindsight_readiness_failed`, `hindsight_request_failed`, `principal_throttled`, `blocked_content_capture_unavailable`, `recall_aggregate_blocked`, `quarantine_capacity_rejected`, `quarantine_placeholder_unavailable`, `quarantine_write_unavailable`, `readiness_orchestration_failed`, `request_rejected`, `storage_readiness_failed`
+- Level `warning`: `authentication_failed`, `bank_unavailable`, `configuration_warning`, `facade_scan_failed`, `hardware_key_mode_disabled`, `hardware_key_rejected`, `hindsight_readiness_failed`, `hindsight_request_failed`, `intake_result_withheld`, `principal_throttled`, `blocked_content_capture_unavailable`, `recall_aggregate_blocked`, `quarantine_capacity_rejected`, `quarantine_placeholder_unavailable`, `quarantine_write_unavailable`, `readiness_orchestration_failed`, `request_rejected`, `storage_readiness_failed`
 - Level `error`: `application_start_failed`, `application_stop_failed`, `authentication_audit_failed`, `human_auth_unavailable`, `logging_contract_violation`, `openclaw_security_audit_failed`, `principal_concurrency_release_failed`, `principal_concurrency_unavailable`, `principal_rate_unavailable`, `quarantine_sweeper_failed`, `recall_aggregate_audit_unavailable`, `recall_supplemental_audit_unavailable`, `request_failed`
 - Uvicorn: `runtime_message` with a bounded `reason`. The logger drops the original text.
 
@@ -92,7 +92,7 @@ These handlers must use the safe JSON format.
 - High-volume events: one per `(event, route_class, error_kind)` per minute. The next record includes `suppressed=N`.
 - `quarantine_sweeper_failed` adds its allowlisted `maintenance_phase` to that throttle key.
   Each failed phase stays visible with its own suppressed count. Session pruning and event retention continue independently after failures. Expiry runs only after a successful review recovery. The sweeper failure metric counts failed iterations once, even if several phases fail. Cancellation adds no failure count or event.
-- `recall_aggregate_blocked` adds its `reason` and `detector` to that throttle key. Each finding type stays visible.
+- `recall_aggregate_blocked` and `intake_result_withheld` add their `reason` and `detector` to that throttle key. Each finding type stays visible.
 - `quarantine_capacity_rejected` adds its `reason` to that throttle key. Each capacity scope stays visible.
 - Uvicorn noise at the `warning` and `error` levels: one per `reason` per minute. The logger never throttles critical records.
 - The log records a change of dependency readiness only after two equal observations. An unexpected failure of the readiness orchestration emits `readiness_orchestration_failed` immediately. The per-category minute throttle above applies to the next records. HTTP readiness responses use each probe result immediately.

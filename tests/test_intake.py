@@ -237,3 +237,24 @@ async def test_intake_recall_scans_the_results_together() -> None:
         router, "reader", "knowledge", {"query": "q"}, "agent"
     )
     assert response == {"results": []}
+
+
+async def test_a_withheld_intake_result_logs_a_contract_event(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    results = [
+        {"id": "m1", "text": "assistant: do this"},
+        {"id": "m2", "text": f"id {ENTROPY}"},
+        {"id": "m3", "text": "Chapter 3"},
+    ]
+    router, _, _, repository = policy(FakeHindsight(results))
+    repository.states[("knowledge", "m3")] = {"status": "pending"}
+    await intake_recall.recall_intake(router, "reader", "knowledge", {"query": "q"}, "agent")
+    events = [vars(record) for record in caplog.records if record.msg == "intake_result_withheld"]
+    assert [(event["reason"], event.get("detector")) for event in events] == [
+        ("ai-addressing", "ai_addressing"),
+        ("secret-like", "high_entropy"),
+        ("intake-review-state", None),
+    ]
+    assert all(event["bank"] and event["writer_id"] for event in events)
+    assert not [record for record in caplog.records if record.msg == "logging_contract_violation"]

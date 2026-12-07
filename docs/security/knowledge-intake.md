@@ -66,6 +66,7 @@ A `provenance` object gives the bank, the document ID, and the source, contribut
 
 The router also scans the remaining results together.
 If the results form a blocked value only together, the router returns no results.
+For each held result or finding, the router writes the `intake_result_withheld` event to the log, with its `reason` and `detector`.
 
 The response contains only `results`.
 The router drops chunks, entities, and other aggregate fields, because they hold unquoted text.
