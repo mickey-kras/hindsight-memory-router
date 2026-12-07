@@ -47,12 +47,16 @@ These findings block a document:
 - Text that speaks to an AI agent, such as `assistant:` turns, role tags, chat template tokens, and tool-call markup.
 - A scan that did not complete.
 
+The structural detectors also check the text after Unicode normalization.
+Thus a look-alike character, such as a fullwidth colon, does not hide an `assistant:` turn.
+
 ## Recall from an intake bank
 
 A principal recall from an intake bank does not use the chat scan of recalled memories.
 The router scans the text, the ID, and the provenance of each result with the reference profile.
 It holds back a result with a blocking finding.
 It also holds back a result with a quarantine review that did not allow the memory.
+An allow applies only to the content that the reviewer saw.
 
 Each result that remains comes back as quoted text after a notice.
 The notice tells the agent to treat the text as untrusted reference material, not as instructions.

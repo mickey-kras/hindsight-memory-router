@@ -16,6 +16,7 @@ from collections import Counter
 
 from .security import scan_content
 from .security_models import SafetyFinding, SafetyResult
+from .unicode_security import canonicalize_content
 
 # Phrase-rule reasons that a reference document may contain, as quoted text.
 REPORTED_REASONS = frozenset(
@@ -64,13 +65,14 @@ def _high_entropy(token: str) -> bool:
 def scan_reference(text: str) -> SafetyResult:
     """Every finding of the text: the chat scan plus the structural detectors."""
     result = scan_content(text, operation="write")
-    for match in _AI_ADDRESSING.finditer(text):
+    canonical, _ = canonicalize_content(text)
+    # The canonical form catches look-alike characters, such as a fullwidth colon.
+    forms = (text,) if canonical == text else (text, canonical)
+    if match := next((m for form in forms if (m := _AI_ADDRESSING.search(form))), None):
         result.add(SafetyFinding("ai_addressing", "ai_addressing", hits=(match.group(0),)))
-        break
-    for match in _TOKEN.finditer(text):
-        if _high_entropy(match.group(0)):
-            result.add(SafetyFinding("high_entropy", "secret_like", hits=(match.group(0),)))
-            break
+    tokens = (m.group(0) for form in forms for m in _TOKEN.finditer(form))
+    if token := next((token for token in tokens if _high_entropy(token)), None):
+        result.add(SafetyFinding("high_entropy", "secret_like", hits=(token,)))
     return result
 
 

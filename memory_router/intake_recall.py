@@ -12,7 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from . import reference_scan
 from .hindsight import HindsightGatewayError
-from .repository import REVIEWED_ALLOWED
+from .repository import REVIEWED_ALLOWED, MemoryReviewState
+from .review_capture import recalled_content_digest
 from .scan_executor import scan_reference_text, scan_request
 
 if TYPE_CHECKING:
@@ -48,7 +49,7 @@ async def recall_intake(
     results: list[dict[str, Any]] = []
     for result in found:
         state = states.get((bank, str(result["id"])))
-        if state is not None and state.status != REVIEWED_ALLOWED:
+        if not _review_allows(state, result):
             policy._log_degradation(
                 "intake_result_withheld",
                 {"writer_id": principal_id, "bank_id": bank, "memory_id": result["id"]},
@@ -72,6 +73,16 @@ async def recall_intake(
         results.append(item)
     # Chunks, entities and other aggregate fields carry unwrapped text, so they stay out.
     return {"results": results}
+
+
+def _review_allows(state: MemoryReviewState | None, result: dict[str, Any]) -> bool:
+    """No review, or an allow that is still bound to the content it approved."""
+    if state is None:
+        return True
+    return (
+        state.status == REVIEWED_ALLOWED
+        and state.source_content_sha256 == recalled_content_digest(result)
+    )
 
 
 def wrapped(bank: str, result: dict[str, Any]) -> dict[str, Any]:
