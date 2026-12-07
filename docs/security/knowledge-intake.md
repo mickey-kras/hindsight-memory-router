@@ -122,6 +122,7 @@ The router keeps the envelope at rest, and it does not store the plaintext.
 The route takes no token, because the signature authenticates the contributor.
 Expose the route only to contributors, for example on a private network node.
 The router reads the key ID first, and it refuses an unknown key before it reads the rest of the body.
+It also refuses a key ID length of 0 or more than 64 bytes at that point (403).
 
 The router does these checks in sequence:
 
@@ -136,7 +137,8 @@ The router does these checks in sequence:
 The document ID is `upload:<source>:<SHA-256 of the file>`.
 A different ISBN or edition of the same title and author is a new edition, and `edition_of` links it.
 A new file from the same contributor with the same ISBN replaces the earlier version.
-Without an ISBN, the same edition value has the same effect.
+The `supersedes` value names that version.
+The router registers the versions of one contributor and edition one at a time, so two concurrent uploads cannot replace the same version.
 The `supersedes` value names that version.
 
 To rotate a key, remove it from the `contributors` list and enroll a new key.

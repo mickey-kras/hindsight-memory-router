@@ -6,8 +6,10 @@ import asyncio
 import base64
 import hashlib
 import io
+import struct
 import zipfile
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -19,11 +21,11 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 from memory_router import app as app_module
 from memory_router.cli import intake as intake_cli
-from memory_router.db import SqliteDatabase, initialize_schema
+from memory_router.db import SqliteDatabase, Tx, initialize_schema
 from memory_router.errors import HttpError
 from memory_router.intake import Intake
 from memory_router.intake_config import Contributor, IntakeConfig
-from memory_router.intake_envelope import UploadHeader, seal
+from memory_router.intake_envelope import MAGIC, UploadHeader, seal
 from memory_router.intake_uploads import INTAKE_AUDIT_ID, IntakeUploads, load_intake_key
 from memory_router.rate_limit import InMemoryRateLimiter
 from tests.request_helpers import request
@@ -368,12 +370,21 @@ async def test_concurrent_uploads_of_the_same_content_register_once(
     assert sorted(type(result).__name__ for result in results) == ["HttpError", "dict"]
 
 
+@pytest.mark.parametrize(
+    "first",
+    [
+        _envelope(key_id="nobody-1")[:64],
+        MAGIC + struct.pack(">H", 65) + b"a" * 56,
+        MAGIC + struct.pack(">H", 0) + b"a" * 56,
+    ],
+    ids=["unknown", "long", "empty"],
+)
 async def test_the_route_refuses_an_unknown_key_before_the_body(
-    database: SqliteDatabase, monkeypatch: pytest.MonkeyPatch
+    database: SqliteDatabase, monkeypatch: pytest.MonkeyPatch, first: bytes
 ) -> None:
     uploads = _uploads(database)
     monkeypatch.setattr(app_module.runtime, "intake", Intake(uploads.config, uploads))
-    chunks = [_envelope(key_id="nobody-1")[:64], b"x" * 1024]
+    chunks = [first, b"x" * 1024]
     sent: list[bytes] = []
 
     async def receive() -> dict[str, object]:
@@ -392,3 +403,37 @@ async def test_the_route_refuses_an_unknown_key_before_the_body(
             "x", request("POST", "/v1/intake/sources/books/uploads", body=b"GARBAGE!" * 4)
         )
     assert garbage.value.code == "invalid_envelope"
+
+
+async def test_postgres_registration_locks_the_contributor_edition(
+    database: SqliteDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    locks: list[tuple[Any, ...]] = []
+    transaction = database.transaction
+
+    class PostgresTx(Tx):
+        dialect = "postgres"
+
+        def __init__(self, tx: Tx) -> None:
+            self.tx = tx
+
+        async def execute(self, sql: str, params: Any = ()) -> None:
+            if "pg_advisory_xact_lock" in sql:
+                locks.append(tuple(params))
+                return
+            await self.tx.execute(sql, params)
+
+        async def fetchone(self, sql: str, params: Any = ()) -> dict[str, Any] | None:
+            assert locks, "the lock comes before the predecessor lookup"
+            return await self.tx.fetchone(sql, params)
+
+    @asynccontextmanager
+    async def postgres_transaction(*, capacity_lock: bool = False) -> AsyncIterator[Tx]:
+        async with transaction(capacity_lock=capacity_lock) as tx:
+            yield PostgresTx(tx)
+
+    monkeypatch.setattr(database, "transaction", postgres_transaction)
+    uploads = _uploads(database)
+    await uploads.receive("books", _envelope(metadata={"author": "Ann", "isbn": "978-1"}), NOW)
+    assert len(locks) == 1
+    assert locks[0][0].startswith("intake:books:ann-1:")

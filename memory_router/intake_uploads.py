@@ -30,7 +30,7 @@ from .intake_envelope import (
     parse,
     verify,
 )
-from .rate_limit import Bucket, RateLimiter
+from .rate_limit import ADVISORY_LOCK_SQL, Bucket, RateLimiter
 from .repository import insert_event
 from .timestamps import iso_format
 
@@ -155,6 +155,9 @@ class IntakeUploads:
         work, edition = identity_keys(header)
         document_id = f"upload:{source.id}:{header.file_sha256}"
         async with self.db.transaction() as tx:
+            if tx.dialect == "postgres":
+                # SQLite transactions are already serialized by BEGIN IMMEDIATE.
+                await tx.execute(ADVISORY_LOCK_SQL, (f"intake:{source.id}:{key_id}:{edition}",))
             supersedes = await tx.fetchone(
                 "SELECT document_id FROM intake_documents WHERE source_id=? AND edition_key=? "
                 "AND contributor=? AND status<>'removed' ORDER BY received_at DESC LIMIT 1",

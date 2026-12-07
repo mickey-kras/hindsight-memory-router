@@ -14,7 +14,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from .errors import HttpError
-from .intake_envelope import MAGIC, prefix_key_id
+from .intake_envelope import MAGIC, EnvelopeError, prefix_key_id
 from .intake_uploads import IntakeUploads, envelope_limit, rejected, too_large
 
 PREFIX = "/v1/intake/"
@@ -40,10 +40,15 @@ async def upload_response(request: Request, pathname: str, uploads: IntakeUpload
             raise too_large()
         if not key_checked and len(body) >= len(MAGIC) and not body.startswith(MAGIC):
             raise HttpError(400, "invalid_envelope", "not an intake envelope")
-        if not key_checked and (key_id := prefix_key_id(bytes(body[:1024]))) is not None:
-            # An unknown key is refused before the router buffers the rest of the body.
-            if uploads.config.contributor(key_id, source.id, datetime.now(UTC)) is None:
-                raise rejected()
-            key_checked = True
+        if not key_checked:
+            try:
+                key_id = prefix_key_id(bytes(body[:1024]))
+            except EnvelopeError as exc:
+                raise rejected() from exc
+            if key_id is not None:
+                # An unknown key is refused before the router buffers the rest of the body.
+                if uploads.config.contributor(key_id, source.id, datetime.now(UTC)) is None:
+                    raise rejected()
+                key_checked = True
     result = await uploads.receive(source.id, bytes(body))
     return JSONResponse(result, status_code=202, headers={"Cache-Control": "no-store"})

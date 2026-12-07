@@ -28,6 +28,8 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 MAGIC = b"HMRI1\n"
+# Matches the contributor key ID pattern of the intake config.
+MAX_KEY_ID_LENGTH = 64
 _DOMAIN = b"hindsight-memory-router intake v1"
 _SUITE = hpke.Suite(hpke.KEM.X25519, hpke.KDF.HKDF_SHA256, hpke.AEAD.CHACHA20_POLY1305)
 _SIGNATURE_BYTES = 64
@@ -95,6 +97,8 @@ def prefix_key_id(data: bytes) -> str | None:
     if len(data) < start:
         return None
     (key_length,) = struct.unpack_from(">H", data, len(MAGIC))
+    if not 0 < key_length <= MAX_KEY_ID_LENGTH:
+        raise EnvelopeError("the key ID length is out of range")
     if len(data) < start + key_length:
         return None
     return data[start : start + key_length].decode("ascii", errors="replace")
