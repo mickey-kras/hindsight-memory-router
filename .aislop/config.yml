@@ -9,12 +9,10 @@ exclude:
   - node_modules
   - coverage
   - package-lock.json
-  # Imported integrations (#1033). Vendored upstream code keeps its own upstream
-  # tracking; integrations/.github holds inert copies removed in #1034.
+  # Imported integrations. Vendored upstream code keeps its own upstream tracking.
   - integrations/src/upstream
   - integrations/packages
   - integrations/npm-shrinkwrap.json
-  - integrations/.github
 
 rules:
   security/hardcoded-secret: error
