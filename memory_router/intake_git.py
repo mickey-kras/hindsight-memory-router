@@ -58,6 +58,8 @@ class GitFile:
     version: str
     format: str
     data: bytes | None
+    # The file is larger than max_bytes: it stays listed and keeps its last version.
+    failed: bool = False
 
 
 async def git_files(
@@ -106,6 +108,7 @@ async def git_files(
             str(entry["version"]),
             str(entry["format"]),
             base64.b64decode(entry["data"]) if entry.get("data") is not None else None,
+            entry.get("failed") is True,
         )
         for entry in result["files"]
     ]
@@ -184,17 +187,23 @@ def _files(repo: MemoryRepo, commit: Commit, request: dict[str, Any]) -> list[di
             raise GitFetchError("the repository has more files than max_items")
         version = entry.sha.decode()
         data: str | None = None
+        failed = False
         if known.get(path) != version:
             blob = repo[entry.sha]
-            if not isinstance(blob, Blob) or len(blob.data) > request["max_bytes"]:
+            if not isinstance(blob, Blob):
                 continue
-            if len(blob.data) <= budget:
+            if len(blob.data) > request["max_bytes"]:
+                # Still in the repository: a missing path would remove its last version.
+                version, failed = known.get(path, ""), True
+            elif len(blob.data) <= budget:
                 budget -= len(blob.data)
                 data = base64.b64encode(blob.data).decode()
             else:
                 # Over this run's budget: keep the old version and read it next run.
                 version = known.get(path, "")
-        files.append({"path": path, "version": version, "format": format_, "data": data})
+        files.append(
+            {"path": path, "version": version, "format": format_, "data": data, "failed": failed}
+        )
     return files
 
 

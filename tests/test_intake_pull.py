@@ -21,7 +21,7 @@ from memory_router.errors import HttpError
 from memory_router.hindsight import HindsightGateway
 from memory_router.intake_admin import intake_admin_response
 from memory_router.intake_config import IntakeConfig, PullSource
-from memory_router.intake_git import GitFetchError, _files, _OriginGuard, git_files
+from memory_router.intake_git import GitFetchError, GitFile, _files, _OriginGuard, git_files
 from memory_router.intake_pipeline import IntakePipeline
 from memory_router.intake_scheduler import BACKOFF, PullScheduler, next_run
 from memory_router.intake_sync import SourceSync, SyncError, SyncResult, read_credential
@@ -495,13 +495,41 @@ def test_git_files_match_paths_and_formats_and_skip_known_versions() -> None:
         "known": {},
     }
     files = _files(repo, commit, request)
-    assert [(f["path"], f["format"], f["data"] is not None) for f in files] == [
-        ("guide.md", "md", True)
+    # An oversized file stays listed as failed, so its last version is not removed.
+    assert [(f["path"], f["format"], f["data"] is not None, f["failed"]) for f in files] == [
+        ("big.md", "md", False, True),
+        ("guide.md", "md", True, False),
     ]
-    request["known"] = {"guide.md": files[0]["version"]}
-    assert _files(repo, commit, request)[0]["data"] is None
+    assert files[0]["version"] == ""
+    request["known"] = {"guide.md": files[1]["version"], "big.md": "old-blob"}
+    again = _files(repo, commit, request)
+    assert again[0]["version"] == "old-blob" and again[1]["data"] is None
     with pytest.raises(GitFetchError, match="max_items"):
         _files(repo, commit, {**request, "formats": ["md", "txt"], "max_items": 1})
+
+
+async def test_an_oversized_git_file_keeps_its_published_version(
+    database: SqliteDatabase, bank: FakeBank, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _source(adapter="git", links=[f"{SITE}/repo.git"], delete_after_runs=1)
+    listings = [
+        [GitFile("a.md", "v1", "md", b"# A\n\nFirst."), GitFile("b.md", "v1", "md", b"# B")],
+        [GitFile("a.md", "v1", "md", None, failed=True), GitFile("b.md", "v1", "md", None)],
+    ]
+
+    async def files(*_: object) -> list[GitFile]:
+        return listings.pop(0)
+
+    monkeypatch.setattr("memory_router.intake_sync.git_files", files)
+    document_id = "pull:docs:a.md"
+    async with httpx.AsyncClient() as client:
+        sync = _sync(database, bank, source, client)
+        await sync.run(None)
+        await sync.pipeline.run_once()
+        assert await _status(database, document_id) == "published"
+        result = await sync.run(2)
+    assert (result.counts.failed, result.counts.removed) == (1, 0)
+    assert await _status(database, document_id) == "published"
 
 
 def test_the_git_client_refuses_another_origin() -> None:

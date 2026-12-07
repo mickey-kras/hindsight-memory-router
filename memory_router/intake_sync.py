@@ -151,6 +151,7 @@ class SourceSync:
         if self.source.adapter == "git":
             versions = {key: str(row["version"]) for key, row in known.items() if row["version"]}
             files = await git_files(self.source, credential, versions)
+            counts.failed += sum(file.failed for file in files)
             return _git_changes(files)
         fetcher = WebFetcher(self.source, credential, self.client)
         return self._pages(fetcher, await fetcher.list_items(), known, counts)
@@ -326,6 +327,6 @@ class SourceSync:
 async def _git_changes(files: list[GitFile]) -> AsyncIterator[Change]:
     for file in files:
         if file.data is None:
-            yield Change(file.path, None)
+            yield Change(file.path, None, failed=file.failed)
         else:
             yield Change(file.path, file.data, file.format, file.path, file.version)

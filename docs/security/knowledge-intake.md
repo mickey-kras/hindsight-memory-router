@@ -385,5 +385,5 @@ Each action writes an audit event with the actor.
 - The router scans each batch of 32 chunks separately. The scan does not find a value that spans two batches.
 - The router converts files to plain text only. It does not keep the layout, images, or tables.
 - A pull source has the `web` and `git` adapters only. A wiki adapter is not available yet.
-- A file in a repository that is larger than `max_bytes` is not in the listing. Thus the router removes its earlier version after `delete_after_runs` runs.
+- The router does not read a file in a repository that is larger than `max_bytes`. The file counts as a failed item, so the router keeps its last version.
 - Hindsight processes the retain asynchronously. The `published` state shows that Hindsight accepted all batches, not that it completed them.
