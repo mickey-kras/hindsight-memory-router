@@ -535,9 +535,7 @@ async def test_the_console_lists_pull_sources_and_syncs_one_now(
 
     async def call(method: str, path: str) -> httpx.Response | Any:
         incoming = request(method, path, body={} if method == "POST" else None)
-        return await intake_admin_response(
-            incoming, path, method, ACTOR, pipeline, scheduler, _body
-        )
+        return await intake_admin_response(incoming, path, ACTOR, pipeline, scheduler, _body)
 
     listed = await call("GET", "/admin/intake/sources")
     [item] = json.loads(listed.body)["items"]
@@ -557,7 +555,6 @@ async def test_the_console_lists_pull_sources_and_syncs_one_now(
     unconfigured = await intake_admin_response(
         request("GET", "/admin/intake/sources"),
         "/admin/intake/sources",
-        "GET",
         ACTOR,
         pipeline,
         None,

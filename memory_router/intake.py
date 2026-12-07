@@ -81,13 +81,10 @@ async def intake_response(
 async def intake_admin(
     request: Request,
     pathname: str,
-    method: str,
     actor: AdminActor,
     intake: Intake | None,
     json_body: JsonBody,
 ) -> Response | None:
     pipeline = None if intake is None else intake.pipeline
     scheduler = None if intake is None else intake.scheduler
-    return await intake_admin_response(
-        request, pathname, method, actor, pipeline, scheduler, json_body
-    )
+    return await intake_admin_response(request, pathname, actor, pipeline, scheduler, json_body)

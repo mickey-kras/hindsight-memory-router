@@ -208,7 +208,6 @@ async def _sync(scheduler: PullScheduler | None, source_id: str, actor: AdminAct
 async def intake_admin_response(
     request: Request,
     pathname: str,
-    method: str,
     actor: AdminActor,
     pipeline: IntakePipeline | None,
     scheduler: PullScheduler | None,
@@ -216,6 +215,7 @@ async def intake_admin_response(
 ) -> Response | None:
     if not pathname.startswith(PREFIX):
         return None
+    method = request.method
     if pipeline is None:
         raise HttpError(404, "admin_endpoint_not_found", "knowledge intake is not configured")
     if method == "GET" and pathname == "/admin/intake/sources":
