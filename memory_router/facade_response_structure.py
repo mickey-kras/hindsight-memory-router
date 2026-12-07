@@ -132,28 +132,71 @@ _MEMORY_LIST_ITEM = ResponseObject(
     }
 )
 _OPERATION_TYPE = _literal(
-    "retain", "consolidation", "refresh_mental_model", "file_convert_retain", "webhook_delivery"
+    "retain",
+    "batch_retain",
+    "consolidation",
+    "refresh_mental_model",
+    "file_convert_retain",
+    "webhook_delivery",
 )
-_OPERATION = ResponseObject(
+_OPERATION_STATUS = _literal(
+    "pending", "processing", "completed", "failed", "cancelled", "not_found"
+)
+_OPERATION_FIELDS: dict[str, ResponseShape | None] = {
+    "id": _UUID,
+    "task_type": _OPERATION_TYPE,
+    "operation_id": _UUID,
+    "operation_type": _OPERATION_TYPE,
+    "items_count": None,
+    "document_id": None,
+    "filename": None,
+    "mental_model_id": None,
+    "details": None,
+    "created_at": _TIMESTAMP,
+    "updated_at": _TIMESTAMP,
+    "started_at": _TIMESTAMP,
+    "completed_at": _TIMESTAMP,
+    "status": _OPERATION_STATUS,
+    "error_message": None,
+    "retry_count": None,
+    "next_retry_at": _TIMESTAMP,
+    "progress": ResponseObject(
+        {"stage": None, "at": _TIMESTAMP, "processed": None, "total": None, "detail": None}
+    ),
+}
+_OPERATION = ResponseObject(_OPERATION_FIELDS)
+# One operation read (Hindsight OperationStatusResponse). Free text, such as error
+# messages, document IDs and the payload, keeps the full scan.
+_OPERATION_READ = ResponseObject(
     {
-        "id": _UUID,
-        "task_type": _OPERATION_TYPE,
-        "operation_id": _UUID,
-        "operation_type": _OPERATION_TYPE,
-        "items_count": None,
-        "document_id": None,
-        "filename": None,
-        "mental_model_id": None,
-        "details": None,
-        "created_at": _TIMESTAMP,
-        "updated_at": _TIMESTAMP,
-        "status": _literal("pending", "processing", "completed", "failed", "cancelled"),
-        "error_message": None,
-        "retry_count": None,
-        "next_retry_at": _TIMESTAMP,
-        "progress": ResponseObject(
-            {"stage": None, "at": _TIMESTAMP, "processed": None, "total": None, "detail": None}
+        **_OPERATION_FIELDS,
+        "result_metadata": ResponseObject(
+            {
+                "items_count": None,
+                "total_tokens": None,
+                "num_sub_batches": None,
+                "is_parent": None,
+                "document_id": None,
+                "parent_operation_id": _UUID,
+                "sub_batch_index": None,
+                "total_sub_batches": None,
+                "unit_ids_count": None,
+                "extraction_errors_count": None,
+                "extraction_errors_sample": None,
+            }
         ),
+        "child_operations": ResponseArray(
+            ResponseObject(
+                {
+                    "operation_id": _UUID,
+                    "status": _OPERATION_STATUS,
+                    "sub_batch_index": None,
+                    "items_count": None,
+                    "error_message": None,
+                }
+            )
+        ),
+        "task_payload": None,
     }
 )
 
@@ -180,6 +223,7 @@ RESPONSE_SHAPES: Mapping[FacadeResponseProfile, ResponseObject] = {
     "memory_list": ResponseObject(
         {"items": ResponseArray(_MEMORY_LIST_ITEM), "total": None, "limit": None, "offset": None}
     ),
+    "operation": _OPERATION_READ,
     "operations": ResponseObject(
         {
             "bank_id": None,

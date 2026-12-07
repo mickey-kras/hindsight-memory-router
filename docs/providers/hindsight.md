@@ -53,6 +53,10 @@ Set `HINDSIGHT_REQUIRE_SECURE_TRANSPORT=true` to make HTTPS mandatory for every 
   If the combined response exceeds a budget, the router blocks it with a `span-limit` finding.
   Each batch of the combined response starts with up to 512 bytes of each field group of the previous batch. Thus, the scan finds text that crosses a batch boundary.
   The facade response scan uses the same carry between its batches.
+- The facade response scan knows the fixed structure of `graph`, `memories/list`, `operations`, and `operations/{operation_id}`.
+  In these responses, the Hindsight key names, generated identifiers, timestamps, and status values stay out of the text that the scan joins across fields.
+  The scan examines each generated identifier alone. Free text, such as error messages, document IDs, and a task payload, keeps the full scan.
+  A finding that crosses fields keeps a redacted excerpt of the value for the reviewer.
 - The router sets the `limit` of `GET /graph` to a maximum of 50. If the request has no `limit`, the router adds `limit=50`. A larger memory graph exceeds the response scan budgets on a typical bank. Use `scripts/scanner-benchmark.py --payload graph` to measure the scan on your host.
 - The number of graph edges increases about as the square of the number of memories. Thus, the node limit does not limit the edges. The router reads a graph response of up to 4 MiB from Hindsight. Then it keeps a maximum of 200 edges before the scan. First, each memory keeps its edge with the largest `weight`. Then each memory keeps its edge with the second largest `weight`. This continues until the router has 200 edges.
 - If the router removes edges, the response gets `total_edges`, the number of edges from Hindsight. `total_units` does not change. If the graph is larger than 1 MiB after the router removes edges, the router sends `422 hindsight_response_too_large`. Use `--graph-edges-per-node 20` with the benchmark to measure a dense graph.
