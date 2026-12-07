@@ -36,38 +36,21 @@ def keygen(kind: str, out: Path) -> str:
     return _raw_public(key)
 
 
-def seal_file(
-    path: Path,
-    *,
-    source_id: str,
-    key_id: str,
-    signing_key_file: Path,
-    intake_public_key: str,
-    title: str,
-    metadata: dict[str, str],
-) -> bytes:
-    signing_key = serialization.load_pem_private_key(signing_key_file.read_bytes(), password=None)
+def _signing_key(path: Path) -> Ed25519PrivateKey:
+    signing_key = serialization.load_pem_private_key(path.read_bytes(), password=None)
     if not isinstance(signing_key, Ed25519PrivateKey):
         raise ValueError("the signing key must be an Ed25519 private key")
-    intake_key = X25519PublicKey.from_public_bytes(
-        base64.b64decode(intake_public_key, validate=True)
-    )
-    file = path.read_bytes()
-    header = UploadHeader(
+    return signing_key
+
+
+def _header(path: Path, file: bytes, title: str, metadata: dict[str, str]) -> UploadHeader:
+    return UploadHeader(
         filename=path.name,
         format=path.suffix.removeprefix(".").lower(),
         title=title,
         metadata=metadata,
         file_sha256=hashlib.sha256(file).hexdigest(),
         size=len(file),
-    )
-    return seal(
-        file,
-        header,
-        source_id=source_id,
-        key_id=key_id,
-        signing_key=signing_key,
-        intake_key=intake_key,
     )
 
 
@@ -101,14 +84,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "keygen":
             print(keygen(args.kind, args.out))
             return 0
-        envelope = seal_file(
-            args.file,
+        file = args.file.read_bytes()
+        envelope = seal(
+            file,
+            _header(args.file, file, args.title, _metadata(args.meta)),
             source_id=args.source,
             key_id=args.key_id,
-            signing_key_file=args.signing_key,
-            intake_public_key=args.intake_public_key,
-            title=args.title,
-            metadata=_metadata(args.meta),
+            signing_key=_signing_key(args.signing_key),
+            intake_key=X25519PublicKey.from_public_bytes(
+                base64.b64decode(args.intake_public_key, validate=True)
+            ),
         )
         args.out.write_bytes(envelope)
         return 0
