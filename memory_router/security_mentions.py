@@ -31,7 +31,9 @@ _MIN_VALUE_TOKEN_ENTROPY = 3.5
 _MIN_ASSIGNED_VALUE_CHARS = 12
 
 _TAG = re.compile(r"</?\s*(system|assistant|tool)\s*>", re.IGNORECASE)
-_FENCE = re.compile(r"```")
+# A fence opens or closes only at the start of a line (real or a JSON `\n` escape),
+# so backticks quoted mid-line or inside inline code never pair up as a block.
+_FENCE = re.compile(r"(?:^|(?<=\\n))[ \t]{0,3}```", re.MULTILINE)
 _INLINE_CODE = re.compile(rf"`[^`\r\n]{{1,{_MAX_INLINE_CODE_CHARS}}}`")
 _FOLLOWING_CONTENT = re.compile(r"(?:\s|\\[nrt])*[^\s\\]")
 _QUOTE_OPEN = re.compile(r"""(?:\\?["'`\u201c\u2018])\Z""")
@@ -121,7 +123,7 @@ class MentionScan:
         """Detector findings to hold."""
         if self.is_key:
             return findings
-        held, _ = split_mentions(
+        held, mentioned = split_mentions(
             self.value,
             findings,
             partial(
@@ -133,22 +135,49 @@ class MentionScan:
                 all_hits=True,
             ),
         )
+        options.mention_detector_matches.update(
+            finding.detector or finding.matched for finding in mentioned
+        )
         return held
 
 
 def window_rule_is_new(
-    context: _WindowScanContext, finding: SafetyFinding, fragments: list[str]
+    context: _WindowScanContext, finding: SafetyFinding, window: str, fragments: list[str]
 ) -> bool:
     """A window rule match is new unless a field already matched it on its own.
 
     A field match that only mentions the rule is not held, so a window raises the
-    rule again only when the hit spans fields.
+    rule again only when the hit spans fields or the joined text acts on it.
     """
     if finding.matched in context.direct_rule_matches:
         return False
     if finding.matched in context.mention_rule_matches:
-        return any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits)
+        return _window_acts_on(finding, window, fragments)
     return True
+
+
+def window_detector_is_new(
+    context: _WindowScanContext, finding: SafetyFinding, window: str, fragments: list[str]
+) -> bool:
+    """A window detector match is new when its hit spans fields.
+
+    A detector hit that a field only mentioned is also new when the joined text
+    gives it structure, such as role tags in separate fields that pair up.
+    """
+    detector = finding.detector or finding.matched
+    if not finding.hits:
+        return detector not in context.direct_detector_matches
+    if detector in context.mention_detector_matches:
+        return _window_acts_on(finding, window, fragments)
+    return any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits)
+
+
+def _window_acts_on(finding: SafetyFinding, window: str, fragments: list[str]) -> bool:
+    if any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits):
+        return True
+    # Only a role tag depends on its neighbours. A quoted finding stays inside one field.
+    tags = bool(finding.hits) and all(_TAG.fullmatch(hit) for hit in finding.hits)
+    return tags and not mention_only(window, finding)
 
 
 def split_mentions(

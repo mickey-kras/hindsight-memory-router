@@ -613,6 +613,7 @@ def _scan_fields(
             finding.matched == (time_limit_match or "time_limit") for finding in result.findings
         ),
         mention_rule_matches=options.mention_rule_matches,
+        mention_detector_matches=options.mention_detector_matches,
     )
     groups = (
         [(key, value) for key, value, is_key in canonical_fields if not is_key],
@@ -843,7 +844,7 @@ def _scan_window(  # NOSONAR
             return
         if (
             isinstance(window, security_provenance.ReviewedText)
-            or security_mentions.window_rule_is_new(context, finding, fragments)
+            or security_mentions.window_rule_is_new(context, finding, window, fragments)
         ) and not security_rules._bare_secret_name_fragments(finding.matched, fragments):
             context.result.add(SafetyFinding(finding.matched, "split_instruction"))
     for finding in detector_findings:
@@ -851,12 +852,7 @@ def _scan_window(  # NOSONAR
             if not security_provenance.wholly_reviewed(finding, window):
                 context.result.add(finding)
             continue
-        detector = finding.detector or finding.matched
-        if (
-            any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits)
-            if finding.hits
-            else detector not in context.direct_detector_matches
-        ):
+        if security_mentions.window_detector_is_new(context, finding, window, fragments):
             context.result.add(
                 SafetyFinding(
                     finding.matched,

@@ -86,6 +86,7 @@ class _WindowScanContext:
         field(default_factory=dict)
     )
     mention_rule_matches: set[str] = field(default_factory=set)
+    mention_detector_matches: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,5 +113,6 @@ class _DirectScanOptions:
     reviewed_fields: frozenset[str]
     # Only for isolated encoded state: a shared state makes the result order-dependent.
     direct_memo: _DirectScanMemo | None = None
-    # Output: rules that a field only mentions, so a window raises them only across fields.
+    # Output: rules and detectors that a field only mentions, for the window scan.
     mention_rule_matches: set[str] = field(default_factory=set)
+    mention_detector_matches: set[str] = field(default_factory=set)
