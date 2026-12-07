@@ -25,7 +25,7 @@ from cryptography.exceptions import InvalidSignature, InvalidTag
 from cryptography.hazmat.primitives import hpke
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 MAGIC = b"HMRI1\n"
 # Matches the contributor key ID pattern of the intake config.
@@ -149,7 +149,7 @@ def open_envelope(
     try:
         raw: Any = json.loads(plaintext[4 : 4 + length])
         header = UploadHeader.model_validate(raw)
-    except (ValueError, ValidationError) as exc:
+    except ValueError as exc:
         raise EnvelopeError("malformed header") from exc
     file = plaintext[4 + length :]
     if len(file) != header.size or hashlib.sha256(file).hexdigest() != header.file_sha256:
