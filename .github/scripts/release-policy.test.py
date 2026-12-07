@@ -170,11 +170,14 @@ process.stdout.write(JSON.stringify(failures));
     return json.loads(result.stdout)
 
 
+WORKERS = ["python", "ui", "release", "integrations"]
+
+
 def successful_quality_needs():
     needs = {name: {"result": "success", "outputs": {}} for name in
-             ["changes", "hindsight", "python", "ui", "release", "security", "container", "docs-ste"]}
-    needs["changes"]["outputs"] = {name: "true" for name in ["python", "ui", "release"]}
-    for name in ["python", "ui", "release"]:
+             ["changes", "hindsight", "python", "ui", "release", "integrations", "security", "container", "docs-ste"]}
+    needs["changes"]["outputs"] = {name: "true" for name in WORKERS}
+    for name in WORKERS:
         needs[name]["outputs"] = {"validation": "full"}
     return needs
 
@@ -207,7 +210,7 @@ class ReleasePolicyTests(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         jobs = workflow["jobs"]
         self.assertEqual(workflow["name"], "ci")
-        self.assertEqual(set(jobs), {"changes", "hindsight", "python", "ui", "release", "security", "checks", "container", "docs-ste"})
+        self.assertEqual(set(jobs), {"changes", "hindsight", "python", "ui", "release", "integrations", "security", "checks", "container", "docs-ste"})
         self.assertEqual(set(jobs["checks"]["needs"]), set(jobs) - {"checks"})
         self.assertEqual(jobs["checks"]["if"], "always()")
         self.assertEqual(jobs["checks"].get("name", "checks"), "checks")
@@ -217,11 +220,11 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertEqual(jobs["docs-ste"]["if"], "github.event_name == 'pull_request'")
         self.assertNotIn("needs", jobs["security"])
         self.assertNotIn("needs", jobs["hindsight"])
-        for name in ["ui", "release"]:
+        for name in ["ui", "release", "integrations"]:
             self.assertEqual(jobs[name]["needs"], "changes")
         self.assertEqual(jobs["python"]["needs"], ["changes", "hindsight"])
         self.assertEqual(jobs["container"]["needs"], "hindsight")
-        for name in ["hindsight", "python", "ui", "release", "security"]:
+        for name in ["hindsight", "python", "ui", "release", "integrations", "security"]:
             self.assertEqual(jobs[name]["if"], "github.event_name != 'pull_request' || github.event.pull_request.draft != true || inputs.candidate_sha != '' || inputs.candidate_ref != ''")
         for job in jobs.values():
             self.assertNotIn("continue-on-error", job)
@@ -275,11 +278,11 @@ class ReleasePolicyTests(unittest.TestCase):
 
     def test_noops_require_successful_jobs_and_matching_explicit_completion(self):
         passing = successful_quality_needs()
-        for name in ["python", "ui", "release"]:
+        for name in WORKERS:
             passing["changes"]["outputs"][name] = "false"
             passing[name]["outputs"]["validation"] = "noop"
         self.assertEqual(quality_gate(passing), [])
-        for name in ["python", "ui", "release"]:
+        for name in WORKERS:
             for state in ["failure", "cancelled", "skipped"]:
                 self.assertTrue(quality_gate({**passing, name: {"result": state, "outputs": {"validation": "noop"}}}))
             for output in [{}, {"validation": "full"}, {"validation": "skipped"}]:
@@ -297,7 +300,7 @@ class ReleasePolicyTests(unittest.TestCase):
 
     def test_noop_steps_and_full_worker_steps_are_complementary(self):
         jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
-        for name in ["python", "ui", "release"]:
+        for name in WORKERS:
             job = jobs[name]
             self.assertEqual(job["if"], "github.event_name != 'pull_request' || github.event.pull_request.draft != true || inputs.candidate_sha != '' || inputs.candidate_ref != ''")
             expected_outputs = {"validation": "${{ steps.completed.outputs.validation }}"}
@@ -355,6 +358,7 @@ class ReleasePolicyTests(unittest.TestCase):
             "python": ["Python runtime lock is current", "Python dev lock is current", "No legacy TypeScript runtime or tests", "OpenClaw compatibility inventory", "Unicode confusables map is reproducible", "Tests and coverage"],
             "ui": ["Aislop CLI regression tests", "UI unit, crypto, and build checks", "UI package consumer check", "Install Playwright Chromium", "UI browser tests", "OpenAPI contract", "Upload OpenAPI diagnostics"],
             "release": ["npm audit filter tests", "Release automation tests", "Attestation CLI and registry compatibility", "Release policy tests", "PR branch updater tests", "Failure reporter tests"],
+            "integrations": ["Integrations lint and format", "Integrations type checks", "Integrations tests and coverage", "Vendored upstream and overlay checks", "Integrations dependency audit", "Verify packages", "Verify packed coding-agent installer", "Verify packed minimum-runtime contracts", "Nix package hashes"],
             "security": [ "Python dependency audit", "Bandit", "Node tooling audit", "Gitleaks", "Upload redacted secret scan", "Semgrep", "Hadolint"],
             "container": ["Default Compose smoke", "Fake Hindsight router-storage parity", "Real Hindsight router-storage parity", "Trivy PR gate"],
         }
@@ -389,7 +393,7 @@ class ReleasePolicyTests(unittest.TestCase):
         original = (ROOT / path).read_text()
         mutations = [
             original.replace("    if: always()", "    if: success()"),
-            original.replace("needs: [changes, hindsight, python, ui, release, security, container, docs-ste]", "needs: [changes, hindsight, python, ui, release, security, container]"),
+            original.replace("needs: [changes, hindsight, python, ui, release, integrations, security, container, docs-ste]", "needs: [changes, hindsight, python, ui, release, security, container, docs-ste]"),
             original.replace("result !== expected", "false"),
             original.replace("  security:\n", "  security:\n    continue-on-error: true\n"),
             original.replace("  ui:\n", "  ui:\n    if: false\n"),
