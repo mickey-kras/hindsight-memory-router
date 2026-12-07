@@ -11,11 +11,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+from urllib.parse import quote
 
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
     Encoding,
     NoEncryption,
@@ -33,7 +35,12 @@ from memory_router.config import RouterSettings
 from memory_router.envelope import decrypt_envelope, recipient_key_id
 from memory_router.errors import HttpError
 from memory_router.hardware_key_store import CREDENTIAL_AUDIT_ID, AuditRecord, DecryptKey
+from memory_router.hindsight import HindsightGateway
+from memory_router.intake import Intake
+from memory_router.intake_config import IntakeConfig
+from memory_router.intake_pipeline import IntakePipeline
 from memory_router.key_wrap import SidecarWrapProvider
+from memory_router.limits import HindsightLimitConfig
 from tests.key_material import rsa_keypair
 from tests.piv_attestation import device
 from tests.webauthn_soft_key import SoftKey
@@ -904,3 +911,89 @@ async def test_mode_off_with_enrolled_keys_logs_a_warning(
         "actor": "startup",
     }
     assert "hardware_key_mode_disabled" in [record.msg for record in caplog.records]
+
+
+async def _intake_document(console: Console, document_id: str, sha: str) -> None:
+    assert console.runtime.database is not None
+    async with console.runtime.database.transaction() as tx:
+        await tx.execute(
+            "INSERT INTO intake_documents(document_id, source_id, contributor, file_sha256, "
+            "format, title, size, work_key, edition_key, status, received_at, updated_at) "
+            "VALUES(?, 'books', 'ann-1', ?, 'txt', 'A Book', 1, ?, ?, 'pending_review', "
+            "'2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')",
+            (document_id, sha, document_id, document_id),
+        )
+
+
+async def test_intake_actions_need_a_step_up_bound_to_the_document(
+    start: StartConsole, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = SoftKey(), SoftKey()
+    await _bootstrap(start, first, second)
+    async with start(mode=True) as console:
+        assert console.runtime.database is not None
+        config = IntakeConfig.model_validate(
+            {
+                "sources": [
+                    {
+                        "id": "books",
+                        "kind": "upload",
+                        "review": "manual",
+                        "bank": "knowledge",
+                        "formats": ["txt"],
+                    }
+                ],
+                "contributors": [],
+            }
+        )
+        pipeline = IntakePipeline(
+            config,
+            console.runtime.database,
+            X25519PrivateKey.generate(),
+            cast(HindsightGateway, None),
+            HindsightLimitConfig(),
+        )
+        monkeypatch.setattr(console.runtime, "intake", Intake(config, None, pipeline))
+        book, other = "upload:books:" + "1" * 64, "upload:books:" + "2" * 64
+        await _intake_document(console, book, "1" * 64)
+        await _intake_document(console, other, "2" * 64)
+        session = await console.login(first)
+        # The console percent-encodes the document ID in the path.
+        path = f"/admin/intake/documents/{quote(book, safe='')}/approve"
+
+        listed = await console.call("GET", "/admin/intake/documents", session)
+        assert listed.status_code == 200 and listed.json()["total"] == 2
+        missing = await console.call("POST", path, session, {})
+        assert missing.json()["error"] == "hardware_key_step_up_required"
+        stale = await console.call(
+            "POST",
+            "/auth/console/step-up/options",
+            session,
+            {"action": "intake_approve", "document_id": book, "expected_sha256": "0" * 64},
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"] == "intake_document_changed"
+        for request_body in (
+            {"action": "intake_approve", "document_id": other, "expected_sha256": "2" * 64},
+            {"action": "intake_reject", "document_id": book, "expected_sha256": "1" * 64},
+        ):
+            wrong = await console.step_up(session, second, request_body)
+            mismatch = await console.call("POST", path, session, {"step_up": wrong})
+            assert mismatch.json()["error"] == "hardware_key_binding_mismatch"
+
+        proof = await console.step_up(
+            session,
+            second,
+            {"action": "intake_approve", "document_id": book, "expected_sha256": "1" * 64},
+        )
+        approved = await console.call("POST", path, session, {"step_up": proof})
+        assert approved.status_code == 200, approved.text
+        assert approved.json() == {"document_id": book, "status": "approved"}
+
+        second_ref = hashlib.sha256(second.credential_id).hexdigest()
+        confirmed = [e for e in await console.events(book) if e["type"] == "hardware_key_confirmed"]
+        assert [event["action"] for event in confirmed] == ["intake_approve"]
+        [audit] = [
+            e for e in await console.events("knowledge_intake") if e["type"] == "intake_approved"
+        ]
+        assert audit["actor"] == f"hardware_key:{second_ref}"

@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { createHardwareKeyMock } from "./mockHardwareKey.mjs";
+import { createIntakeMock } from "./mockIntake.mjs";
 
 const FIXTURES = path.join(path.dirname(fileURLToPath(import.meta.url)), "../fixtures");
 
@@ -67,7 +68,8 @@ export function startMockRouter(port = 8899) {
   let actions;
   let eventCount;
   let warnings;
-  const hardware = createHardwareKeyMock();
+  const intake = createIntakeMock();
+  const hardware = createHardwareKeyMock(intake.digest);
 
   const reset = () => {
     items = new Map();
@@ -82,6 +84,7 @@ export function startMockRouter(port = 8899) {
     actions = [];
     eventCount = 12;
     warnings = null;
+    intake.reset();
     hardware.reset();
   };
   reset();
@@ -156,7 +159,7 @@ export function startMockRouter(port = 8899) {
       return finish(200, { expired: true });
     }
     const consoleRoute = url.pathname.startsWith("/auth/console/");
-    const gated = hardware.active() && url.pathname.startsWith("/admin/quarantine");
+    const gated = hardware.active() && /^\/admin\/(quarantine|intake)/.test(url.pathname);
     if (url.pathname !== "/__hardware" && !consoleRoute && !gated) return handle(req, res);
     readBody(req).then((raw) => {
       const body = parseBody(raw);
@@ -258,6 +261,23 @@ export function startMockRouter(port = 8899) {
         });
       }
       return finish(200, { seeded: 102 });
+    }
+
+    if (url.pathname === "/__intake" && req.method === "POST") {
+      return readBody(req).then((raw) => {
+        intake.configure(parseBody(raw));
+        finish(200, { configured: parseBody(raw).configured !== false });
+      });
+    }
+    // Intake routes: read for GET, review for an action, or a hardware-key gate that already passed.
+    if (url.pathname.startsWith("/admin/intake/")) {
+      if (!req.hardwareGated && !authorized(req, req.method === "GET" ? "read" : "review")) {
+        return finish(401, { error: "unauthorized", message: "invalid or missing admin token" });
+      }
+      return readBody(req).then((raw) => {
+        const result = intake.handle(req.method, url.pathname, url.searchParams, parseBody(raw), actions);
+        finish(result.status, result.body);
+      });
     }
 
     if (!url.pathname.startsWith("/admin/quarantine")) {

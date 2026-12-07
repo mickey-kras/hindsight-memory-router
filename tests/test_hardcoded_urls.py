@@ -7,6 +7,8 @@ ALLOWED_URL_LITERALS = {
     ("memory_router/config.py", "http://hindsight:8888"),
     # Fixed loopback redirect regex; escaped dots end this match.
     ("memory_router/human_auth.py", "http://127"),
+    # EPUB package XML namespace name; it is never fetched.
+    ("memory_router/intake_convert.py", "http://www.idpf.org/2007/opf}"),
 }
 URL_PATTERN = re.compile(r"https?://[^\"'`\s\\]+")
 

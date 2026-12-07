@@ -84,6 +84,7 @@ EVENTS = frozenset(
         "hindsight_readiness_recovered",
         "hindsight_request_failed",
         "human_auth_unavailable",
+        "intake_pipeline_failed",
         "intake_result_withheld",
         "logging_contract_violation",
         "openclaw_security_audit_failed",

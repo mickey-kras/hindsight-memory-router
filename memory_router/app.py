@@ -40,9 +40,9 @@ from .hindsight import HindsightGateway, HindsightGatewayError, hindsight_log_fi
 from .human_auth import HumanAuth
 from .human_auth_config import generation_for, load_human_config
 from .human_auth_store import HumanAuthStore, refresh_policy
-from .intake import Intake, configured_intake, intake_response
+from .intake import Intake, configured_intake, intake_admin, intake_response
 from .key_wrap import WrapProvider
-from .lifecycle import cleanup_result, finish_before_cancelling
+from .lifecycle import cleanup_result, finish_before_cancelling, stop_task
 from .limits import HindsightLimitConfig, HindsightLimits
 from .logging import configure_logging, log_event
 from .logging_contract import MaintenancePhase
@@ -244,9 +244,6 @@ class Runtime:
         )
         registry = load_registry(settings.memory_router_registry)
         principal_registry = self.principal_resolver.registry if self.principal_resolver else None
-        self.intake = configured_intake(
-            settings, principal_registry, registry, backend.database, backend.create_limiter()
-        )
         retain_principals, read_principals = capacity_principals(principal_registry, registry)
         limits = QuarantineLimits(
             max_item_bytes=settings.quarantine_max_item_bytes,
@@ -272,6 +269,11 @@ class Runtime:
             decrypt_recipient_source(self.hardware_key),
         )
         hindsight_limits = HindsightLimits(hconfig, backend.create_limiter())
+        self.intake = configured_intake(
+            settings, principal_registry, registry, backend, hindsight, hconfig
+        )
+        if self.intake:
+            self.intake.start()
         self.policy = RouterPolicy(registry, hindsight, hindsight_limits, store, self.repository)
         self.admin = QuarantineAdminService(
             self.repository,
@@ -311,11 +313,14 @@ class Runtime:
         if self.human_auth:
             resources.push_async_callback(self.human_auth.close)
         if self.sweeper:
-            resources.push_async_callback(self._stop_sweeper, self.sweeper)
+            resources.push_async_callback(stop_task, self.sweeper)
+        if self.intake:
+            resources.push_async_callback(self.intake.aclose)
         try:
             await finish_before_cancelling(resources.aclose())
         finally:
             self.sweeper = None
+            self.intake = None
             self.hindsight = None
             self.wrap_provider = None
             self.rate_limit_database = None
@@ -326,13 +331,6 @@ class Runtime:
             self.auditor = None
             self.human_auth = None
             self.hardware_key = None
-
-    @staticmethod
-    async def _stop_sweeper(sweeper: asyncio.Task[None]) -> None:
-        sweeper.cancel()
-        (result,) = await asyncio.gather(sweeper, return_exceptions=True)
-        if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
-            raise result
 
     async def _sweep_loop(
         self, interval: int, retention_days: int, export_path: str | None = None
@@ -951,7 +949,9 @@ async def _dispatch_admin(request: Request, pathname: str, method: str) -> Respo
     if isinstance(actor, Response):
         return actor
     admin = _require_runtime(runtime.admin, "admin service")
-    response = await _authorized_admin_response(request, admin, pathname, method, actor)
+    response = await intake_admin(
+        request, pathname, method, actor, runtime.intake, _json_body
+    ) or await _authorized_admin_response(request, admin, pathname, method, actor)
     if actor.token_scope == "legacy":  # noqa: S105  # nosec B105 - token scope label, not a credential
         response.headers["Deprecation"] = "true"
     return response

@@ -24,3 +24,11 @@ async def cleanup_result(operation: Awaitable[None]) -> BaseException | None:
         await finish_before_cancelling(cleanup)
     (result,) = cleanup.result()
     return result if isinstance(result, BaseException) else None
+
+
+async def stop_task(task: asyncio.Task[None]) -> None:
+    """Cancel a background task and re-raise any failure other than the cancellation."""
+    task.cancel()
+    (result,) = await asyncio.gather(task, return_exceptions=True)
+    if isinstance(result, BaseException) and not isinstance(result, asyncio.CancelledError):
+        raise result

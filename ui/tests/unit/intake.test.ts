@@ -1,0 +1,154 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  fetchIntakeDocument,
+  listIntakeDocuments,
+  reviewIntakeDocument,
+  type AdminTokens,
+} from "../../src/lib/api";
+import { bytesToBase64url, type HardwareSession } from "../../src/lib/hardwareKey";
+import {
+  allowedIntakeActions,
+  filterLabel,
+  INTAKE_FILTERS,
+  intakeDocumentPath,
+  needsConfirm,
+} from "../../src/lib/intake";
+import { INTAKE_STATUSES } from "../../src/lib/types";
+
+const SHA = "e".repeat(64);
+const DOCUMENT_ID = `upload:books:${SHA}`;
+const TOKENS: AdminTokens = { read: "r", review: "rv", cleanup: "c" };
+const SESSION: HardwareSession = {
+  kind: "hardware",
+  token: `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`,
+  expiresAt: "2099-01-01T00:00:00Z",
+  credential: "c".repeat(64),
+  postponeStepUp: false,
+};
+
+class FakePublicKeyCredential {
+  readonly type = "public-key";
+  constructor(
+    readonly id: string,
+    readonly rawId: ArrayBuffer,
+    readonly response: Record<string, unknown>,
+  ) {}
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status });
+}
+
+let fetchMock: ReturnType<typeof vi.fn>;
+
+function calls(): Array<{ url: string; body: Record<string, unknown> | null; authorization: string | null }> {
+  return fetchMock.mock.calls.map((call) => {
+    const init = call[1] as RequestInit | undefined;
+    return {
+      url: String(call[0]),
+      body: typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : null,
+      authorization: new Headers(init?.headers).get("authorization"),
+    };
+  });
+}
+
+beforeEach(() => {
+  fetchMock = vi.fn();
+  const bytes = (values: number[]) => new Uint8Array(values).buffer;
+  const get = vi.fn().mockResolvedValue(
+    new FakePublicKeyCredential("AQI", bytes([1, 2]), {
+      clientDataJSON: bytes([3]),
+      authenticatorData: bytes([4]),
+      signature: bytes([5]),
+      userHandle: null,
+    }),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("PublicKeyCredential", FakePublicKeyCredential);
+  vi.stubGlobal("navigator", { credentials: { get, create: vi.fn() } });
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("intake rules", () => {
+  it("allows each action only from the states the router accepts", () => {
+    const table = Object.fromEntries(INTAKE_STATUSES.map((status) => [status, allowedIntakeActions(status)]));
+    expect(table).toEqual({
+      received: ["reject", "remove"],
+      converting: [],
+      pending_review: ["approve", "reject", "remove"],
+      approved: ["remove"],
+      publishing: [],
+      published: ["remove"],
+      failed: ["reject", "remove"],
+      rejected: ["remove"],
+      removed: [],
+      removing: ["remove"],
+      superseded: [],
+    });
+  });
+
+  it("asks before the actions that delete the stored file", () => {
+    expect(needsConfirm("approve")).toBe(false);
+    expect(needsConfirm("reject")).toBe(true);
+    expect(needsConfirm("remove")).toBe(true);
+  });
+
+  it("starts the filter at pending review and offers every status and all", () => {
+    expect(INTAKE_FILTERS[0]).toBe("pending_review");
+    expect(new Set(INTAKE_FILTERS)).toEqual(new Set([...INTAKE_STATUSES, "all"]));
+    expect(filterLabel("all")).toBe("all statuses");
+    expect(filterLabel("pending_review")).toBe("pending review");
+  });
+
+  it("keeps the colons of a document ID and encodes every other reserved character", () => {
+    const encoded = DOCUMENT_ID.replaceAll(":", "%3A");
+    expect(intakeDocumentPath(DOCUMENT_ID)).toBe(`/admin/intake/documents/${encoded}`);
+    expect(intakeDocumentPath(DOCUMENT_ID, "approve")).toBe(`/admin/intake/documents/${encoded}/approve`);
+    expect(intakeDocumentPath("a/../b?c#d e")).toBe("/admin/intake/documents/a%2F..%2Fb%3Fc%23d%20e");
+  });
+});
+
+describe("intake API", () => {
+  it("lists with the read token and an optional status", async () => {
+    fetchMock.mockResolvedValueOnce(json({ items: [], total: 0 })).mockResolvedValueOnce(json({ items: [], total: 0 }));
+    await listIntakeDocuments(TOKENS, "pending_review");
+    await listIntakeDocuments(TOKENS);
+    expect(calls()).toEqual([
+      { url: "/admin/intake/documents?status=pending_review", body: null, authorization: "Bearer r" },
+      { url: "/admin/intake/documents", body: null, authorization: "Bearer r" },
+    ]);
+  });
+
+  it("opens one document by its path", async () => {
+    fetchMock.mockResolvedValueOnce(json({ document_id: DOCUMENT_ID }));
+    await fetchIntakeDocument(TOKENS, DOCUMENT_ID);
+    expect(calls()[0]?.url).toBe(`/admin/intake/documents/${encodeURIComponent(DOCUMENT_ID)}`);
+  });
+
+  it("sends only the digest with the review token in token mode", async () => {
+    fetchMock.mockResolvedValueOnce(json({ document_id: DOCUMENT_ID, status: "rejected" }));
+    const result = await reviewIntakeDocument(TOKENS, DOCUMENT_ID, "reject", SHA);
+    expect(result.status).toBe("rejected");
+    expect(calls()).toEqual([
+      { url: `/admin/intake/documents/${encodeURIComponent(DOCUMENT_ID)}/reject`, body: { expected_sha256: SHA }, authorization: "Bearer rv" },
+    ]);
+  });
+
+  it("binds the step-up to the intake action, the document, and the digest", async () => {
+    const options = {
+      challenge_id: "challenge-1",
+      public_key: { challenge: bytesToBase64url(new Uint8Array([1, 2, 3])), rpId: "localhost", allowCredentials: [] },
+    };
+    fetchMock.mockResolvedValueOnce(json(options)).mockResolvedValueOnce(json({ document_id: DOCUMENT_ID, status: "approved" }));
+    await reviewIntakeDocument(SESSION, DOCUMENT_ID, "approve", SHA);
+    const [stepUp, action] = calls();
+    expect(stepUp).toEqual({
+      url: "/auth/console/step-up/options",
+      body: { action: "intake_approve", document_id: DOCUMENT_ID, expected_sha256: SHA },
+      authorization: `Bearer ${SESSION.token}`,
+    });
+    expect(action?.url).toBe(`/admin/intake/documents/${encodeURIComponent(DOCUMENT_ID)}/approve`);
+    expect(action?.body).toMatchObject({ expected_sha256: SHA, step_up: { challenge_id: "challenge-1" } });
+  });
+});

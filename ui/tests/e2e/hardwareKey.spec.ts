@@ -103,7 +103,7 @@ async function openItem(page: Page, id: string) {
 }
 
 // Cleanup and Security keys are in the sidebar, or under More on a phone.
-async function openPage(page: Page, phone: boolean, testId: "nav-cleanup" | "security-keys-toggle") {
+async function openPage(page: Page, phone: boolean, testId: "nav-cleanup" | "nav-intake" | "security-keys-toggle") {
   if (phone) await page.getByTestId("tab-more").click();
   await page.getByTestId(testId).click();
 }
@@ -209,6 +209,27 @@ test("a cleanup execution needs a touch bound to the preview", async ({ page }, 
   await page.getByTestId("cleanup-execute").click();
   await expect(page.getByText(/cleanup removed 3 items/)).toBeVisible();
   expect((await confirmations(page)).map(({ action }) => action)).toEqual(["cleanup"]);
+});
+
+test("an intake approval needs a touch bound to the document and its file digest", async ({ page }, testInfo) => {
+  // The pending document that tests/e2e/mockIntake.mjs seeds.
+  const fileSha = createHash("sha256").update("field guide").digest("hex");
+  const documentId = `upload:books:${fileSha}`;
+  await hardwareMode(page);
+  await signIn(page);
+  await openPage(page, testInfo.project.name === "phone", "nav-intake");
+  await page.getByTestId(`intake-row-${documentId}`).getByRole("button").click();
+  const options = page.waitForRequest((request) => request.url().endsWith("/auth/console/step-up/options"));
+  const action = page.waitForRequest((request) => request.url().endsWith(`${encodeURIComponent(documentId)}/approve`));
+  await page.getByTestId("intake-approve").click();
+  expect((await options).postDataJSON()).toEqual({ action: "intake_approve", document_id: documentId, expected_sha256: fileSha });
+  const sent = (await action).postDataJSON() as { expected_sha256: string; step_up: { challenge_id: string } };
+  expect(sent.expected_sha256).toBe(fileSha);
+  expect(typeof sent.step_up.challenge_id).toBe("string");
+  await expect(page.getByTestId("intake-detail")).toContainText("approved");
+  expect(await confirmations(page)).toMatchObject([
+    { action: "intake_approve", quarantine_id: null, sha256: fileSha, detail: { document_id: documentId } },
+  ]);
 });
 
 test("a restored session keeps key import hidden before the mode request completes", async ({ page }, testInfo) => {
