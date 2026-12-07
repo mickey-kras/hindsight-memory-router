@@ -20,7 +20,7 @@ import logging
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 
@@ -48,6 +48,15 @@ _LOG = logging.getLogger("memory_router.intake")
 _BLANK_LINES = re.compile(r"\n\s*\n")
 _SPACES = re.compile(r"[ \t\r\f\v]+")
 _CLAIMS = {"received": "converting", "approved": "publishing"}
+# A claim that has not moved for this long belongs to a stopped worker. A worker
+# renews it after each retain batch; a conversion ends long before it.
+CLAIM_LEASE = timedelta(minutes=15)
+# Hindsight operation states after which a retain no longer writes.
+_DONE = frozenset({"completed", "failed", "not_found", "cancelled"})
+
+
+class RetainInProgress(RuntimeError):
+    """Hindsight has not finished the retain of a published version."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,9 +145,9 @@ class IntakePipeline:
         self._task = None
 
     async def _loop(self) -> None:
-        await self.recover()
         while True:
             try:
+                await self.recover()
                 await self.run_once()
             except Exception as exc:  # noqa: BLE001 - the loop logs and retries on the next tick
                 log_event(_LOG, "warning", "intake_pipeline_failed", error=exc)
@@ -147,11 +156,16 @@ class IntakePipeline:
             self._wake.clear()
 
     async def recover(self) -> None:
-        """Return documents that a stopped router left in a transient state."""
+        """Return documents whose claim expired: a stopped worker left them in a transient state.
+
+        Another replica's live claim is newer than the lease, so recovery leaves it alone.
+        """
+        expired = iso_format(datetime.now(UTC) - CLAIM_LEASE)
         async with self.db.transaction() as tx:
             for settled, transient in _CLAIMS.items():
                 await tx.execute(
-                    "UPDATE intake_documents SET status=? WHERE status=?", (settled, transient)
+                    "UPDATE intake_documents SET status=? WHERE status=? AND updated_at<?",
+                    (settled, transient, expired),
                 )
 
     async def run_once(self) -> None:
@@ -252,10 +266,13 @@ class IntakePipeline:
     async def _settle(self, document: Document, status: str, review: dict[str, Any] | None) -> None:
         at = utc_now()
         async with self.db.transaction() as tx:
-            await tx.execute(
-                "UPDATE intake_documents SET status=?, updated_at=? WHERE document_id=?",
-                (status, at, document.document_id),
-            )
+            # Only the worker that still holds the claim settles the document.
+            if not await tx.fetchone(
+                "UPDATE intake_documents SET status=?, updated_at=? "
+                "WHERE document_id=? AND status=? RETURNING document_id",
+                (status, at, document.document_id, _CLAIMS[document.status]),
+            ):
+                return
             if review is not None:
                 await tx.execute(
                     "INSERT INTO intake_reviews(document_id, review, updated_at) VALUES(?,?,?) "
@@ -271,12 +288,22 @@ class IntakePipeline:
             return
         source = next(s for s in self.config.sources if s.id == document.source_id)
         try:
+            ancestors = await self._ancestors(document)
+            published = [ancestor for ancestor, status in ancestors if status == "published"]
+            for ancestor in published:
+                # A queued retain would write the old version again after its delete.
+                if await self.retains_pending(source.bank, ancestor):
+                    raise RetainInProgress(ancestor)
             parts = (await self.text(document)).chunks
             operations = await self._retain(source.bank, document, parts)
-            if document.supersedes:
-                await self.remove_from_bank(source.bank, document.supersedes)
+            for ancestor in published:
+                await self.remove_from_bank(source.bank, ancestor)
         except ConversionError as exc:
             await self._settle(document, "failed", {"error": str(exc)})
+            return
+        except RetainInProgress:
+            # The next pass tries again.
+            await self._settle(document, "approved", None)
             return
         except Exception:
             await self._settle(document, "approved", None)
@@ -288,17 +315,20 @@ class IntakePipeline:
                 "WHERE document_id=? AND status='publishing'",
                 (at, document.document_id),
             )
-            if document.supersedes:
+            await tx.execute(
+                "INSERT INTO intake_operations(document_id, operation_ids) VALUES(?,?) "
+                "ON CONFLICT(document_id) DO UPDATE SET operation_ids=excluded.operation_ids",
+                (document.document_id, json.dumps(operations)),
+            )
+            for ancestor, _ in ancestors:
                 await tx.execute(
                     # An older version still waiting is superseded too, so it never publishes.
                     "UPDATE intake_documents SET status='superseded', updated_at=? "
                     "WHERE document_id=? AND status IN "
                     "('received', 'pending_review', 'approved', 'failed', 'published')",
-                    (at, document.supersedes),
+                    (at, ancestor),
                 )
-                await tx.execute(
-                    "DELETE FROM intake_envelopes WHERE document_id=?", (document.supersedes,)
-                )
+                await tx.execute("DELETE FROM intake_envelopes WHERE document_id=?", (ancestor,))
             details = {
                 "document_id": document.document_id,
                 "bank": source.bank,
@@ -308,6 +338,51 @@ class IntakePipeline:
             await insert_event(
                 tx, INTAKE_AUDIT_ID, "intake_published", at, details, actor=LIBRARIAN
             )
+
+    async def _ancestors(self, document: Document) -> list[tuple[str, str]]:
+        """The earlier versions back to the last superseded one, with their states.
+
+        A version that never published (rejected, or still waiting) does not end the
+        chain, so an older published version behind it is found too.
+        """
+        chain: list[tuple[str, str]] = []
+        seen = {document.document_id}
+        current = document.supersedes
+        async with self.db.transaction() as tx:
+            while current is not None and current not in seen:
+                seen.add(current)
+                row = await tx.fetchone(
+                    "SELECT status, supersedes FROM intake_documents WHERE document_id=?",
+                    (current,),
+                )
+                if row is None or row["status"] == "superseded":
+                    break
+                chain.append((current, str(row["status"])))
+                current = row["supersedes"]
+        return chain
+
+    async def retains_pending(self, bank: str, document_id: str) -> bool:
+        """True while Hindsight has a retain of the published document that has not finished."""
+        async with self.db.transaction() as tx:
+            row = await tx.fetchone(
+                "SELECT operation_ids FROM intake_operations WHERE document_id=?", (document_id,)
+            )
+        operations: list[str] = json.loads(row["operation_ids"]) if row else []
+        for operation in operations:
+            path = (
+                f"/v1/default/banks/{quote(bank, safe='')}/operations/{quote(operation, safe='')}"
+            )
+            try:
+                status = await self.hindsight.openclaw_request(
+                    "intake_operation_status", "GET", path
+                )
+            except HindsightGatewayError as exc:
+                if exc.upstream_status == 404:
+                    continue
+                raise
+            if not isinstance(status, dict) or status.get("status") not in _DONE:
+                return True
+        return False
 
     async def _retain(self, bank: str, document: Document, parts: list[str]) -> list[str]:
         """Send the chunks in bounded batches: the first replaces, the rest append."""
@@ -327,6 +402,13 @@ class IntakePipeline:
                 raise HindsightGatewayError("invalid-response", operation="retain", method="POST")
             if isinstance(operation := ack.get("operation_id"), str):
                 operations.append(operation)
+            async with self.db.transaction() as tx:
+                # Renew the claim, so recovery does not take a long publish from this worker.
+                await tx.execute(
+                    "UPDATE intake_documents SET updated_at=? "
+                    "WHERE document_id=? AND status='publishing'",
+                    (utc_now(), document.document_id),
+                )
         return operations
 
     def _batches(

@@ -144,6 +144,13 @@ async def _act(
         raise HttpError(409, "intake_state_conflict", f"cannot {action} a {row['status']} document")
     if action == "remove" and row["status"] == "published":
         source = next(s for s in pipeline.config.sources if s.id == row["source_id"])
+        # A queued retain would write the document again after the delete.
+        if await pipeline.retains_pending(source.bank, document_id):
+            raise HttpError(
+                409,
+                "intake_retain_in_progress",
+                "Hindsight has not finished the retain. Try again later.",
+            )
         await pipeline.remove_from_bank(source.bank, document_id)
     status = {"approve": "approved", "reject": "rejected", "remove": "removed"}[action]
     at = utc_now()

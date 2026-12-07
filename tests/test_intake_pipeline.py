@@ -9,6 +9,7 @@ import subprocess  # nosec B404 - runs the converter sandbox under test
 import sys
 import zipfile
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
@@ -25,10 +26,11 @@ from memory_router.hindsight import HindsightGateway, HindsightGatewayError
 from memory_router.intake_admin import intake_admin_response
 from memory_router.intake_config import IntakeConfig
 from memory_router.intake_convert import ConversionError, Converted, convert
-from memory_router.intake_pipeline import CHUNK_CHARS, IntakePipeline, chunks
+from memory_router.intake_pipeline import CHUNK_CHARS, CLAIM_LEASE, IntakePipeline, chunks, utc_now
 from memory_router.intake_uploads import INTAKE_AUDIT_ID, IntakeUploads
 from memory_router.limits import HindsightLimitConfig
 from memory_router.rate_limit import InMemoryRateLimiter
+from memory_router.timestamps import iso_format
 from tests.request_helpers import request
 from tests.test_intake_uploads import ANN, INTAKE_KEY, NOW, _envelope, _public
 
@@ -118,6 +120,9 @@ class FakeBank:
         self.deletes: list[str] = []
         self.delete_status: int | None = None
         self.retain_error: Exception | None = None
+        # The Hindsight state of each retain operation; "completed" when unset.
+        self.operations: dict[str, str] = {}
+        self.status_reads: list[str] = []
 
     async def retain(self, bank: str, body: dict[str, Any]) -> dict[str, Any]:
         if self.retain_error is not None:
@@ -128,6 +133,14 @@ class FakeBank:
     async def openclaw_request(
         self, operation: str, method: str, path: str, **options: Any
     ) -> dict[str, Any]:
+        if method == "GET":
+            assert operation == "intake_operation_status"
+            operation_id = path.rsplit("/", 1)[1]
+            self.status_reads.append(operation_id)
+            return {
+                "operation_id": operation_id,
+                "status": self.operations.get(operation_id, "completed"),
+            }
         assert (operation, method, options) == (
             "intake_delete_document",
             "DELETE",
@@ -460,21 +473,95 @@ async def test_an_upstream_failure_returns_the_document_for_retry(
     assert await _status(database, document_id) == "published"
 
 
-async def test_recover_returns_transient_states(database: SqliteDatabase, bank: FakeBank) -> None:
+async def test_recover_returns_only_expired_claims(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
     received = await _upload(database, "books", b"One.")
     approved = await _upload(database, "books", b"Two.")
+    live = await _upload(database, "books", b"Three.")
+    expired = iso_format(datetime.now(UTC) - CLAIM_LEASE - timedelta(seconds=1))
     async with database.transaction() as tx:
-        await tx.execute(
-            "UPDATE intake_documents SET status='converting' WHERE document_id=?", (received,)
-        )
-        await tx.execute(
-            "UPDATE intake_documents SET status='publishing' WHERE document_id=?", (approved,)
-        )
+        for document_id, status, at in (
+            (received, "converting", expired),
+            (approved, "publishing", expired),
+            (live, "publishing", utc_now()),
+        ):
+            await tx.execute(
+                "UPDATE intake_documents SET status=?, updated_at=? WHERE document_id=?",
+                (status, at, document_id),
+            )
     await _pipeline(database, bank).recover()
-    assert (await _status(database, received), await _status(database, approved)) == (
+    # The live claim belongs to a worker of another replica.
+    assert [await _status(database, d) for d in (received, approved, live)] == [
         "received",
         "approved",
+        "publishing",
+    ]
+
+
+async def test_a_worker_whose_claim_was_recovered_does_not_settle(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    pipeline = _pipeline(database, bank)
+    document_id = await _upload(database, "books", b"Text.")
+    document = await pipeline.document(document_id)
+    assert document is not None
+    await pipeline._settle(document, "failed", {"error": "late"})
+    assert await _status(database, document_id) == "received"
+
+
+async def test_publishing_supersedes_the_whole_chain_of_versions(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    pipeline = _pipeline(database, bank)
+    first = await _upload(database, "notes", b"Edition one.", title="Guide")
+    await pipeline.run_once()
+    second = await _upload(database, "notes", BLOCKING.encode(), title="Guide")
+    await pipeline.run_once()
+    await _admin(pipeline, "POST", f"/admin/intake/documents/{second}/reject", {})
+    third = await _upload(database, "notes", b"Edition three.", title="Guide")
+    await pipeline.run_once()
+    statuses = [await _status(database, d) for d in (first, second, third)]
+    assert statuses == ["superseded", "rejected", "published"]
+    # The published first version leaves the bank even though the rejected second one is between.
+    assert bank.deletes == [f"/v1/default/banks/notes-bank/documents/upload%3Anotes%3A{first[13:]}"]
+
+
+async def test_publishing_waits_for_the_retain_of_the_older_version(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    pipeline = _pipeline(database, bank)
+    first = await _upload(database, "notes", b"Edition one.", title="Guide")
+    await pipeline.run_once()
+    bank.operations["op-1"] = "pending"
+    second = await _upload(database, "notes", b"Edition two.", title="Guide")
+    await pipeline.run_once()
+    assert (await _status(database, first), await _status(database, second)) == (
+        "published",
+        "approved",
     )
+    assert bank.deletes == [] and len(bank.retains) == 1
+    bank.operations["op-1"] = "completed"
+    await pipeline.run_once()
+    assert (await _status(database, first), await _status(database, second)) == (
+        "superseded",
+        "published",
+    )
+
+
+async def test_removal_waits_for_a_queued_retain(database: SqliteDatabase, bank: FakeBank) -> None:
+    pipeline = _pipeline(database, bank)
+    document_id = await _upload(database, "notes", b"Published.")
+    await pipeline.run_once()
+    bank.operations["op-1"] = "pending"
+    path = f"/admin/intake/documents/{document_id}/remove"
+    with pytest.raises(HttpError) as busy:
+        await _admin(pipeline, "POST", path, {})
+    assert (busy.value.status, busy.value.code) == (409, "intake_retain_in_progress")
+    assert bank.deletes == [] and await _status(database, document_id) == "published"
+    bank.operations["op-1"] = "completed"
+    assert _json(await _admin(pipeline, "POST", path, {}))["status"] == "removed"
+    assert bank.status_reads == ["op-1", "op-1"]
 
 
 async def test_removing_a_missing_document_from_the_bank_is_done(
