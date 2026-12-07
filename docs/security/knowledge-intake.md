@@ -222,7 +222,13 @@ Hindsight can still have a retain of an earlier version in its queue.
 Until that retain is complete, the new version stays in `approved`, and the task tries again on its next pass.
 Thus a queued retain cannot write a deleted version again.
 
+The versions of one document publish one at a time.
+While another worker publishes an earlier version, the new version waits in `approved`.
+If a newer version publishes first, an earlier version changes to `superseded` and does not publish.
+
 If Hindsight does not accept a batch, the document goes back to `approved`, and the task tries again.
+The router keeps the operation ID of each accepted batch.
+Thus a remove also deletes the accepted batches of a document that did not publish completely.
 The task writes `intake_pipeline_failed` to the log for each failed pass.
 
 ## Console

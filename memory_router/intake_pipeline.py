@@ -288,7 +288,13 @@ class IntakePipeline:
             return
         source = next(s for s in self.config.sources if s.id == document.source_id)
         try:
+            if await self._newer_version_published(document.document_id):
+                await self._drop_superseded(document)
+                return
             ancestors = await self._ancestors(document)
+            if any(status == "publishing" for _, status in ancestors):
+                # Another worker publishes an older version: this one publishes after it.
+                raise RetainInProgress(document.document_id)
             published = [ancestor for ancestor, status in ancestors if status == "published"]
             for ancestor in published:
                 # A queued retain would write the old version again after its delete.
@@ -315,11 +321,6 @@ class IntakePipeline:
                 "WHERE document_id=? AND status='publishing'",
                 (at, document.document_id),
             )
-            await tx.execute(
-                "INSERT INTO intake_operations(document_id, operation_ids) VALUES(?,?) "
-                "ON CONFLICT(document_id) DO UPDATE SET operation_ids=excluded.operation_ids",
-                (document.document_id, json.dumps(operations)),
-            )
             for ancestor, _ in ancestors:
                 await tx.execute(
                     # An older version still waiting is superseded too, so it never publishes.
@@ -340,10 +341,10 @@ class IntakePipeline:
             )
 
     async def _ancestors(self, document: Document) -> list[tuple[str, str]]:
-        """The earlier versions back to the last superseded one, with their states.
+        """Every earlier version with its state, oldest last.
 
-        A version that never published (rejected, or still waiting) does not end the
-        chain, so an older published version behind it is found too.
+        The walk does not stop at a rejected, waiting, or superseded version, so an older
+        published version behind it is found too.
         """
         chain: list[tuple[str, str]] = []
         seen = {document.document_id}
@@ -355,11 +356,48 @@ class IntakePipeline:
                     "SELECT status, supersedes FROM intake_documents WHERE document_id=?",
                     (current,),
                 )
-                if row is None or row["status"] == "superseded":
+                if row is None:
                     break
                 chain.append((current, str(row["status"])))
                 current = row["supersedes"]
         return chain
+
+    async def _newer_version_published(self, document_id: str) -> bool:
+        """True when a later version of the document is published or publishing."""
+        pending, seen = [document_id], {document_id}
+        async with self.db.transaction() as tx:
+            while pending:
+                rows = await tx.fetchall(
+                    "SELECT document_id, status FROM intake_documents WHERE supersedes=?",
+                    (pending.pop(),),
+                )
+                for row in rows:
+                    if row["status"] in ("published", "publishing"):
+                        return True
+                    if row["document_id"] not in seen:
+                        seen.add(row["document_id"])
+                        pending.append(row["document_id"])
+        return False
+
+    async def _drop_superseded(self, document: Document) -> None:
+        """A newer version took over while this one waited: it never publishes."""
+        async with self.db.transaction() as tx:
+            if await tx.fetchone(
+                "UPDATE intake_documents SET status='superseded', updated_at=? "
+                "WHERE document_id=? AND status='publishing' RETURNING document_id",
+                (utc_now(), document.document_id),
+            ):
+                await tx.execute(
+                    "DELETE FROM intake_envelopes WHERE document_id=?", (document.document_id,)
+                )
+
+    async def retained(self, document_id: str) -> bool:
+        """True when Hindsight accepted at least one retain batch of the document."""
+        async with self.db.transaction() as tx:
+            row = await tx.fetchone(
+                "SELECT operation_ids FROM intake_operations WHERE document_id=?", (document_id,)
+            )
+        return bool(row and json.loads(row["operation_ids"]))
 
     async def retains_pending(self, bank: str, document_id: str) -> bool:
         """True while Hindsight has a retain of the published document that has not finished."""
@@ -403,6 +441,12 @@ class IntakePipeline:
             if isinstance(operation := ack.get("operation_id"), str):
                 operations.append(operation)
             async with self.db.transaction() as tx:
+                # Keep each accepted batch, so a failed publish can still be removed later.
+                await tx.execute(
+                    "INSERT INTO intake_operations(document_id, operation_ids) VALUES(?,?) "
+                    "ON CONFLICT(document_id) DO UPDATE SET operation_ids=excluded.operation_ids",
+                    (document.document_id, json.dumps(operations)),
+                )
                 # Renew the claim, so recovery does not take a long publish from this worker.
                 await tx.execute(
                     "UPDATE intake_documents SET updated_at=? "

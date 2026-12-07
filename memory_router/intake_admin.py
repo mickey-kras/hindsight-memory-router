@@ -142,7 +142,10 @@ async def _act(
         raise HttpError(409, "intake_document_changed", "the document changed before confirmation")
     if row["status"] not in _FROM[action]:
         raise HttpError(409, "intake_state_conflict", f"cannot {action} a {row['status']} document")
-    if action == "remove" and row["status"] == "published":
+    # A failed publish can leave accepted batches in the bank, so remove checks them too.
+    if action == "remove" and (
+        row["status"] == "published" or await pipeline.retained(document_id)
+    ):
         source = next(s for s in pipeline.config.sources if s.id == row["source_id"])
         # A queued retain would write the document again after the delete.
         if await pipeline.retains_pending(source.bank, document_id):
@@ -163,6 +166,8 @@ async def _act(
             raise HttpError(409, "intake_state_conflict", "the document changed meanwhile")
         if action != "approve":
             await tx.execute("DELETE FROM intake_envelopes WHERE document_id=?", (document_id,))
+        if action == "remove":
+            await tx.execute("DELETE FROM intake_operations WHERE document_id=?", (document_id,))
         details = {"document_id": document_id, "from": row["status"], "to": status}
         await insert_event(tx, INTAKE_AUDIT_ID, f"intake_{status}", at, details, actor=actor.label)
     pipeline.wake()

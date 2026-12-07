@@ -120,12 +120,14 @@ class FakeBank:
         self.deletes: list[str] = []
         self.delete_status: int | None = None
         self.retain_error: Exception | None = None
+        # The number of batches Hindsight accepts before retain_error.
+        self.fail_after = 0
         # The Hindsight state of each retain operation; "completed" when unset.
         self.operations: dict[str, str] = {}
         self.status_reads: list[str] = []
 
     async def retain(self, bank: str, body: dict[str, Any]) -> dict[str, Any]:
-        if self.retain_error is not None:
+        if self.retain_error is not None and len(self.retains) >= self.fail_after:
             raise self.retain_error
         self.retains.append((bank, body))
         return {"success": True, "operation_id": f"op-{len(self.retains)}"}
@@ -679,3 +681,59 @@ async def test_the_console_routes_need_a_configured_pipeline() -> None:
     assert (
         await intake_admin_response(request("GET", path), path, "GET", ACTOR, None, _body) is None
     )
+
+
+async def test_a_version_waits_while_an_older_one_publishes_elsewhere(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    pipeline = _pipeline(database, bank)
+    first = await _upload(database, "notes", b"Edition one.", title="Guide")
+    async with database.transaction() as tx:
+        # Another replica holds the older version.
+        await tx.execute(
+            "UPDATE intake_documents SET status='publishing', updated_at=? WHERE document_id=?",
+            (utc_now(), first),
+        )
+    second = await _upload(database, "notes", b"Edition two.", title="Guide")
+    await pipeline.run_once()
+    assert await _status(database, second) == "approved"
+    assert bank.retains == []
+
+
+async def test_an_older_version_never_publishes_after_a_newer_one(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    pipeline = _pipeline(database, bank)
+    first = await _upload(database, "notes", b"Edition one.", title="Guide")
+    async with database.transaction() as tx:
+        await tx.execute(
+            "UPDATE intake_documents SET status='converting', updated_at=? WHERE document_id=?",
+            (utc_now(), first),
+        )
+    second = await _upload(database, "notes", b"Edition two.", title="Guide")
+    await pipeline.run_once()
+    assert await _status(database, second) == "published"
+    async with database.transaction() as tx:
+        # The older conversion finishes late and approves its version.
+        await tx.execute(
+            "UPDATE intake_documents SET status='approved' WHERE document_id=?", (first,)
+        )
+    await pipeline.run_once()
+    assert await _status(database, first) == "superseded"
+    assert [body["items"][0]["document_id"] for _, body in bank.retains] == [second]
+
+
+async def test_removing_a_partly_published_document_deletes_its_batches(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    text = "\n\n".join(f"Paragraph {n} " + "x" * (CHUNK_CHARS - 20) for n in range(3))
+    document_id = await _upload(database, "notes", text.encode())
+    pipeline = _pipeline(database, bank, HindsightLimitConfig(max_retain_items=1))
+    bank.retain_error, bank.fail_after = HindsightGatewayError("network"), 1
+    with pytest.raises(HindsightGatewayError):
+        await pipeline.run_once()
+    assert await _status(database, document_id) == "approved"
+    assert len(bank.retains) == 1
+    removed = await _admin(pipeline, "POST", f"/admin/intake/documents/{document_id}/remove", {})
+    assert _json(removed)["status"] == "removed"
+    assert bank.status_reads == ["op-1"] and len(bank.deletes) == 1
