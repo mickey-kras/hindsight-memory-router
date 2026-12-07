@@ -2439,7 +2439,7 @@
       "post": {
         "operationId": "createFindingException",
         "summary": "Create a scoped exception from a held finding",
-        "description": "An exception lets later retains of the same writer pass a finding when each hit of the finding is an excerpt that an active exception names. A different excerpt of the same rule stays held. Only the prompt_injection and permission_rewrite categories take an exception. The router counts each use and stops the exception at its expiry or its use limit. With the mode on, an assertion from an enrolled key must confirm the request. Get the challenge with the action create_exception and the same fields.",
+        "description": "An exception lets later retains of the same writer pass a finding. Each hit of the finding must be an excerpt that an active exception names. A different excerpt of the same rule stays held. Only the prompt_injection and permission_rewrite categories take an exception. The router counts each use and stops the exception at its expiry or its use limit. With the mode on, an assertion from an enrolled key must confirm the request. Get the challenge with the action create_exception and the same fields.",
         "tags": [
           "Console security keys"
         ],
