@@ -203,6 +203,7 @@ After a restart, the router puts a `converting` document back in `received` and 
 The `librarian` principal writes each approved document to the bank of its source, and only to that bank.
 Each chunk is one memory with the document ID of the document.
 The tags are `source:`, `contributor:`, `sha256:`, `format:`, and `kind:upload`.
+
 The router sends the chunks in batches within the retain limits of the router.
 The first batch replaces the document in the bank, and the next batches append to it.
 Hindsight processes each batch asynchronously.
@@ -225,7 +226,7 @@ The operator can do these actions:
 
 - Approve a `pending_review` document.
 - Reject a `received`, `pending_review`, or `failed` document. The router deletes the envelope.
-- Remove a document that is not converting or publishing. The router deletes a published document from the bank and deletes the envelope.
+- Remove a document in a state other than `converting` and `publishing`. The router deletes a published document from the bank and deletes the envelope.
 
 In hardware-key mode, each action needs a security key assertion.
 The assertion binds the action, the document ID, and the SHA-256 of the file.

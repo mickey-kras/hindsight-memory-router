@@ -2964,7 +2964,7 @@
       "post": {
         "operationId": "removeIntakeDocument",
         "summary": "Remove an intake document",
-        "description": "The router deletes a published document from the bank of its source and deletes the stored envelope. A document that is converting or publishing returns 409. In hardware-key mode, the action needs a step-up bound to intake_remove, the document ID, and the file SHA-256. A document in another state returns 409 intake_state_conflict.",
+        "description": "The router deletes a published document from the bank of its source and deletes the stored envelope. A document in the converting or publishing state returns 409. In hardware-key mode, the action needs a step-up bound to intake_remove, the document ID, and the file SHA-256. A document in another state returns 409 intake_state_conflict.",
         "tags": [
           "Knowledge intake"
         ],
@@ -5757,7 +5757,7 @@
               "integer",
               "null"
             ],
-            "description": "The chunk with the finding; null for the title or the whole file."
+            "description": "The chunk with the finding. The value is null for the title or the whole file."
           }
         }
       },
