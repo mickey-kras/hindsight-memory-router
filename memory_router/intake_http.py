@@ -38,17 +38,22 @@ async def upload_response(request: Request, pathname: str, uploads: IntakeUpload
         body.extend(chunk)
         if len(body) > limit:
             raise too_large()
-        if not key_checked and len(body) >= len(MAGIC) and not body.startswith(MAGIC):
-            raise HttpError(400, "invalid_envelope", "not an intake envelope")
         if not key_checked:
-            try:
-                key_id = prefix_key_id(bytes(body[:1024]))
-            except EnvelopeError as exc:
-                raise rejected() from exc
-            if key_id is not None:
-                # An unknown key is refused before the router buffers the rest of the body.
-                if uploads.config.contributor(key_id, source.id, datetime.now(UTC)) is None:
-                    raise rejected()
-                key_checked = True
+            key_checked = _check_prefix(body, uploads, source.id)
     result = await uploads.receive(source.id, bytes(body))
     return JSONResponse(result, status_code=202, headers={"Cache-Control": "no-store"})
+
+
+def _check_prefix(body: bytearray, uploads: IntakeUploads, source_id: str) -> bool:
+    if len(body) >= len(MAGIC) and not body.startswith(MAGIC):
+        raise HttpError(400, "invalid_envelope", "not an intake envelope")
+    try:
+        key_id = prefix_key_id(bytes(body[:1024]))
+    except EnvelopeError as exc:
+        raise rejected() from exc
+    if key_id is None:
+        return False
+    # Reject unknown contributors before buffering the rest of the body.
+    if uploads.config.contributor(key_id, source_id, datetime.now(UTC)) is None:
+        raise rejected()
+    return True
