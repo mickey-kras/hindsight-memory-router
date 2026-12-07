@@ -97,7 +97,9 @@ createServer(async (req, res) => {
       const q = (url.searchParams.get("q") ?? "").toLowerCase();
       if (q === "integration-delay") {
         record({ kind: "integration_delay_started" });
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        // The peer router waits at most 2s (_PRINCIPAL_QUEUE_TIMEOUT) for this slot. Hold it
+        // well under that so response handling and lease release fit on a loaded runner.
+        await new Promise((resolve) => setTimeout(resolve, 750));
         record({ kind: "integration_delay_finished" });
       }
       if (q === "integration-peer") record({ kind: "integration_peer_started" });
