@@ -354,7 +354,7 @@ async def test_provider_response_without_capture_still_explains_the_block(
     configured: Configured, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     router, _, private = configured
-    scan = SafetyResult([SafetyFinding("split_base64_limit", "span_limit")])
+    scan = SafetyResult([SafetyFinding("window_limit", "span_limit")])
     monkeypatch.setattr("memory_router.openclaw.scan_facade_response", AsyncMock(return_value=scan))
     router.hindsight.openclaw_request = AsyncMock(return_value={"text": "ordinary"})
     with pytest.raises(HttpError) as blocked:
@@ -373,7 +373,7 @@ async def test_provider_response_without_capture_still_explains_the_block(
         router, private, "security_event", "suspicious_provider_response"
     )
     assert decrypted["scan_findings"] == [
-        {"rule": "split_base64_limit", "category": "span_limit", "excerpts": []}
+        {"rule": "window_limit", "category": "span_limit", "excerpts": []}
     ]
 
 

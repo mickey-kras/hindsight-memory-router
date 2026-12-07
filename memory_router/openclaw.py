@@ -221,13 +221,11 @@ class OpenClawFacade:
                 route.response_limit_bytes if route is not None else MAX_FACADE_RESPONSE_BYTES
             ),
         )
-        if (
-            route is not None
-            and route.read
-            and response_scan.findings
-            and all(finding.matched == "facade_field_limit" for finding in response_scan.findings)
-        ):
-            raise _read_too_large(route, None)
+        matched = {finding.matched for finding in response_scan.findings}
+        if route is not None and route.read and matched and matched <= _BUDGET_FINDINGS:
+            # A dense read exhausts the split Base64 budget the same way on every retry.
+            split = "facade_field_limit" not in matched
+            raise _read_too_large(route, None, split_base64=split)
         if _only_scan_limit_findings(response_scan):
             error_kind = (
                 "timeout"
@@ -403,7 +401,7 @@ def _within_limit(value: str, maximum: int) -> bool:
 
 
 def _read_too_large(
-    route: FacadeRoute, upstream: HindsightGatewayError | None
+    route: FacadeRoute, upstream: HindsightGatewayError | None, *, split_base64: bool = False
 ) -> HindsightGatewayError:
     # Retrying the same read cannot succeed, so this is a client error with a remedy.
     # The detail names the bound that tripped; no upstream error means the scan budget.
@@ -411,6 +409,9 @@ def _read_too_large(
     size: int | None = None
     limit: int | None = MAX_FACADE_SCAN_FIELDS
     bound = f"the response exceeded the safety scan budget of {limit} fields"
+    if split_base64:
+        check, limit = "scan-split-base64", None
+        bound = "the response exceeded the split Base64 safety scan budget"
     if upstream is not None:
         check, size, limit = upstream.limit_check, upstream.response_bytes, upstream.response_limit
         bound = f"the response exceeded the limit of {limit} bytes"
@@ -494,8 +495,12 @@ def bound_graph_edges(value: Any, maximum: int) -> Any:
     }
 
 
+# Findings that report an exhausted scan budget, not content. They never quarantine.
+_BUDGET_FINDINGS = frozenset({"facade_field_limit", "split_base64_limit"})
+
+
 def _only_scan_limit_findings(scan: SafetyResult) -> bool:
-    limits = {"facade_field_limit", "facade_time_limit"}
+    limits = {*_BUDGET_FINDINGS, "facade_time_limit"}
     return bool(scan.findings) and all(finding.matched in limits for finding in scan.findings)
 
 
