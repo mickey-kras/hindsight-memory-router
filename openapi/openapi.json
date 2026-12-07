@@ -3617,7 +3617,7 @@
           "superseded_items": {
             "type": "integer",
             "minimum": 0,
-            "description": "Holds that a later full-document retain of their document replaced. They are not reviewed and expire."
+            "description": "Holds that a later full-document retain of their document replaced. Nobody reviews them, and they expire."
           },
           "encrypted_bytes": {
             "type": "integer",

@@ -163,6 +163,22 @@ async def test_a_reopened_hold_replaces_its_superseded_envelope_bytes(
     assert await _status(repository, first["quarantine_id"]) == "pending"
 
 
+async def test_a_refreshed_hold_from_before_the_upgrade_records_its_document(
+    router: RouterPolicy, repository: QuarantineRepository
+) -> None:
+    body = _capture("one", append=True)
+    held = await router.retain_bank("writer", "main", body, "app")
+    async with repository.db.transaction() as tx:
+        await tx.execute("UPDATE quarantine_items SET document_key=NULL", ())
+
+    await router.retain_bank("writer", "main", body, "app")
+    await router.retain_bank(
+        "writer", "main", _capture("clean", append=False, blocked=False), "app"
+    )
+
+    assert await _status(repository, held["quarantine_id"]) == SUPERSEDED
+
+
 async def test_a_repeated_superseded_capture_reopens_its_hold(
     router: RouterPolicy, repository: QuarantineRepository
 ) -> None:

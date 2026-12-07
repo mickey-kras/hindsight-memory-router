@@ -329,11 +329,10 @@ async def supersede_document(
 ) -> list[str]:
     """Mark the older pending holds of a document superseded and return their ids.
 
-    A full-document retain contains the whole document, so approving an older hold
-    would replace it with older text. An append never supersedes a hold, because
-    only the held append has its text. A superseded hold is not live: a later
-    hold with its identity reopens it, as for an expired hold. It expires. Only holds
-    admitted before `before` (default `at`) are older than the write.
+    Approving an older hold would replace the full document with older text. An append
+    never supersedes, as only the held append has its text. A superseded hold is not
+    live: its identity reopens it, as for an expired hold. Only holds admitted before
+    `before` (default `at`) are older than the write.
     """
     rows = await tx.fetchall(
         tx.select_for_update(_PENDING_OF_DOCUMENT),
@@ -560,10 +559,9 @@ class QuarantineRepository:
     async def supersede_stored(
         self, writer_id: str, bank: str, identity_mode: str, body: dict[str, Any], before: str
     ) -> None:
-        """Supersede the holds of a document that a full-document retain stored.
+        """Supersede the holds of a stored full document admitted before the write started.
 
-        Only holds admitted before the write started are older than it. Hindsight
-        has the write, so a failure here is logged and not returned.
+        Hindsight has the write, so a failure here is logged and not returned.
         """
         document = document_fields(writer_id, bank, identity_mode, body["items"])
         key = document.get("documentKey")
@@ -677,7 +675,7 @@ class QuarantineRepository:
     async def _refresh(self, tx: Tx, quarantine_id: str, item: dict[str, Any], count: int) -> None:
         envelope = json.dumps(item["encrypted"], separators=(",", ":"), ensure_ascii=False)
         await tx.execute(
-            """UPDATE quarantine_items SET updated_at=?,kind=?,reason=?,writer_id=?,source=?,source_bank=?,source_memory_id=?,source_content_sha256=?,dedupe_key=?,sha256=?,encrypted_envelope=?,encrypted_bytes=?,requarantine_count=requarantine_count+1,bank_id=?,audit_summary=? WHERE quarantine_id=?""",
+            """UPDATE quarantine_items SET updated_at=?,kind=?,reason=?,writer_id=?,source=?,source_bank=?,source_memory_id=?,source_content_sha256=?,dedupe_key=?,sha256=?,encrypted_envelope=?,encrypted_bytes=?,requarantine_count=requarantine_count+1,bank_id=?,audit_summary=?,document_key=COALESCE(?,document_key) WHERE quarantine_id=?""",
             (
                 item["updated_at"],
                 item["kind"],
@@ -693,6 +691,7 @@ class QuarantineRepository:
                 len(envelope.encode("utf-8")),
                 item.get("bank_id"),
                 item.get("audit_summary"),
+                item.get("document_key"),
                 quarantine_id,
             ),
         )
@@ -716,7 +715,7 @@ class QuarantineRepository:
     ) -> None:
         envelope = json.dumps(item["encrypted"], separators=(",", ":"), ensure_ascii=False)
         await tx.execute(
-            """UPDATE quarantine_items SET created_at=?,updated_at=?,kind=?,reason=?,writer_id=?,source=?,source_bank=?,source_memory_id=?,source_content_sha256=?,dedupe_key=?,sha256=?,encrypted_envelope=?,encrypted_bytes=?,status='pending',postpone_count=0,requarantine_count=requarantine_count+1,expires_at=?,bank_id=?,audit_summary=? WHERE quarantine_id=?""",
+            """UPDATE quarantine_items SET created_at=?,updated_at=?,kind=?,reason=?,writer_id=?,source=?,source_bank=?,source_memory_id=?,source_content_sha256=?,dedupe_key=?,sha256=?,encrypted_envelope=?,encrypted_bytes=?,status='pending',postpone_count=0,requarantine_count=requarantine_count+1,expires_at=?,bank_id=?,audit_summary=?,document_key=COALESCE(?,document_key) WHERE quarantine_id=?""",
             (
                 item["created_at"],
                 item["updated_at"],
@@ -734,6 +733,7 @@ class QuarantineRepository:
                 item.get("expires_at"),
                 item.get("bank_id"),
                 item.get("audit_summary"),
+                item.get("document_key"),
                 quarantine_id,
             ),
         )
