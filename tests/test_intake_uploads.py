@@ -221,6 +221,10 @@ async def test_duplicates_editions_and_new_versions(database: SqliteDatabase) ->
         "books", _envelope(b"Fixed typo.", metadata={"author": "Ann", "isbn": "9781"}), NOW
     )
     assert version["supersedes"] == first["document_id"]
+    third = await uploads.receive(
+        "books", _envelope(b"Fixed another typo.", metadata={"author": "Ann", "isbn": "978-1"}), NOW
+    )
+    assert third["supersedes"] == version["document_id"]
 
 
 @pytest.mark.parametrize(

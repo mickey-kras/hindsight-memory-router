@@ -158,14 +158,17 @@ class IntakeUploads:
             if tx.dialect == "postgres":
                 # SQLite transactions are already serialized by BEGIN IMMEDIATE.
                 await tx.execute(ADVISORY_LOCK_SQL, (f"intake:{source.id}:{key_id}:{edition}",))
+            # The head of the version chain, so a timestamp tie cannot pick an older version.
             supersedes = await tx.fetchone(
-                "SELECT document_id FROM intake_documents WHERE source_id=? AND edition_key=? "
-                "AND contributor=? AND status<>'removed' ORDER BY received_at DESC LIMIT 1",
+                "SELECT document_id FROM intake_documents d WHERE source_id=? AND edition_key=? "
+                "AND contributor=? AND status<>'removed' AND NOT EXISTS (SELECT 1 FROM "
+                "intake_documents n WHERE n.supersedes=d.document_id AND n.status<>'removed') "
+                "ORDER BY received_at DESC, document_id LIMIT 1",
                 (source.id, edition, key_id),
             )
             edition_of = await tx.fetchone(
                 "SELECT document_id FROM intake_documents WHERE source_id=? AND work_key=? "
-                "AND edition_key<>? ORDER BY received_at LIMIT 1",
+                "AND edition_key<>? ORDER BY received_at, document_id LIMIT 1",
                 (source.id, work, edition),
             )
             row = {
