@@ -16,6 +16,7 @@ vi.mock("../../src/lib/api", async (importOriginal) => ({
 
 const api = await import("../../src/lib/api");
 const { IntakePanel } = await import("../../src/components/IntakePanel");
+const { SOURCES_POLL_MS } = await import("../../src/components/IntakeSources");
 
 const TOKENS: AdminTokens = { read: "r", review: "rv", cleanup: "" };
 const PENDING: IntakeDocument = {
@@ -193,6 +194,30 @@ describe("IntakePanel", () => {
     expect((await screen.findByRole("status")).textContent).toContain("docs-site: sync scheduled");
     await waitFor(() => expect(api.listIntakeSources).toHaveBeenCalledTimes(2));
     expect(button.disabled).toBe(false);
+  });
+
+  it("reloads the sources until a run is no longer due or running", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse("2026-12-07T12:00:00Z") });
+    try {
+      const due = { ...WEB_SOURCE, next_run_at: "2026-12-07T11:59:00Z" };
+      const done = { ...WEB_SOURCE, last_run_at: "2026-12-07T12:00:05Z", last_outcome: "ok" as const };
+      vi.mocked(api.listIntakeSources)
+        .mockResolvedValueOnce({ items: [GIT_SOURCE] })
+        .mockResolvedValueOnce({ items: [due] })
+        .mockResolvedValue({ items: [done] });
+      renderPanel();
+      expect((await screen.findByTestId("intake-source-handbook")).textContent).toContain("running");
+      await vi.advanceTimersByTimeAsync(SOURCES_POLL_MS);
+      await screen.findByTestId("intake-source-docs-site");
+      await vi.advanceTimersByTimeAsync(SOURCES_POLL_MS);
+      await waitFor(() => expect(screen.getByTestId("intake-source-outcome-docs-site").textContent).toBe("ok"));
+      expect(api.listIntakeSources).toHaveBeenCalledTimes(3);
+      // Nothing is due or running: the section stops reloading.
+      await vi.advanceTimersByTimeAsync(SOURCES_POLL_MS * 3);
+      expect(api.listIntakeSources).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows a refused sync like the other errors", async () => {

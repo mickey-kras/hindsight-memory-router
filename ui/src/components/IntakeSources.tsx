@@ -93,6 +93,13 @@ function SourceRow({ source, busy, canReview, onSync, onShowHeld }: RowProps) {
   );
 }
 
+// How often the section reloads while a run is due or in progress.
+export const SOURCES_POLL_MS = 5000;
+
+function active(source: IntakePullSource, now: number): boolean {
+  return source.running || (source.next_run_at !== null && Date.parse(source.next_run_at) <= now);
+}
+
 // Renders nothing while it loads and when the router has no pull source.
 export function PullSourcesSection({ session, onStart, onError, onNotice, onShowHeld }: Props) {
   const [sources, setSources] = useState<IntakePullSource[] | null>(null);
@@ -118,6 +125,13 @@ export function PullSourcesSection({ session, onStart, onError, onNotice, onShow
       current = false;
     };
   }, [session, version, onError]);
+
+  // A run finishes on the router: reload until no source is due or running.
+  useEffect(() => {
+    if (sources === null || !sources.some((source) => active(source, Date.now()))) return;
+    const timer = setTimeout(() => setVersion((value) => value + 1), SOURCES_POLL_MS);
+    return () => clearTimeout(timer);
+  }, [sources]);
 
   const sync = async (sourceId: string) => {
     setBusy(true);

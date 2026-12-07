@@ -194,7 +194,10 @@ sources:
 
 The fetcher contacts only the origins of `links` and `sitemaps`.
 It ignores sitemap entries on other origins.
-It follows a redirect only to one of these origins, so the credential never goes to another host.
+
+A sitemap response must have a `urlset` or `sitemapindex` root. Other XML, such as an error page, fails the listing, so the router removes nothing.
+
+The fetcher follows a redirect only to one of these origins, so the credential never goes to another host.
 The `git` adapter refuses all redirects and other origins.
 Conversion stays offline in its sandbox.
 

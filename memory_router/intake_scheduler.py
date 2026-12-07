@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from . import metrics
 from .db import Database
 from .intake_config import PullSource
-from .intake_pipeline import IntakePipeline
+from .intake_pipeline import PULL_PREFIX, IntakePipeline
 from .intake_sync import SourceSync, SyncResult
 from .intake_web import TIMEOUT
 from .logging import log_event
@@ -114,8 +114,9 @@ class PullScheduler:
                 str(row["source_id"]): int(row["held"])
                 for row in await tx.fetchall(
                     "SELECT source_id, COUNT(*) AS held FROM intake_documents "
-                    "WHERE status='pending_review' AND document_id LIKE 'pull:%' "
-                    "GROUP BY source_id"
+                    "WHERE status='pending_review' AND document_id LIKE ? "
+                    "GROUP BY source_id",
+                    (f"{PULL_PREFIX}%",),
                 )
             }
         return [

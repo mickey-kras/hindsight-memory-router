@@ -79,6 +79,9 @@ class WebFetcher:
             root = ElementTree.fromstring(response[1])  # noqa: S314  # nosec B314
         except ElementTree.ParseError as exc:
             raise WebFetchError("a sitemap is not valid XML") from exc
+        # An XML error or login page is not an empty sitemap: its pages would be removed.
+        if root.tag not in (f"{_SITEMAP_NS}urlset", f"{_SITEMAP_NS}sitemapindex"):
+            raise WebFetchError("a sitemap response is not a sitemap")
         pages = [loc.text.strip() for loc in root.iter(f"{_SITEMAP_NS}loc") if loc.text]
         allowed = [page for page in pages if self._allowed(page)]
         if root.tag == f"{_SITEMAP_NS}sitemapindex":

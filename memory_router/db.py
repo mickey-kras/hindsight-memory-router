@@ -78,8 +78,9 @@ SCHEMA = [
  work_key TEXT NOT NULL, edition_key TEXT NOT NULL, edition_of TEXT, supersedes TEXT,
  status TEXT NOT NULL, received_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
     # Uploads of the same content register once; pulled pages may share content (#1028).
+    # No literal % here: the Postgres driver reads it as a placeholder.
     "DROP INDEX IF EXISTS idx_intake_documents_content",
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_intake_documents_upload_content ON intake_documents(source_id, file_sha256) WHERE document_id LIKE 'upload:%'",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_intake_documents_upload_content ON intake_documents(source_id, file_sha256) WHERE substr(document_id, 1, 7) = 'upload:'",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_work ON intake_documents(source_id, work_key)",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_edition ON intake_documents(source_id, edition_key, contributor)",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_supersedes ON intake_documents(supersedes)",

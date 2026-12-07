@@ -172,6 +172,12 @@ async def test_the_listing_stops_at_max_items_and_fails_on_a_bad_sitemap(site: S
             ).list_items()
         with pytest.raises(WebFetchError, match="sitemap cannot be read"):
             await WebFetcher(_source(sitemaps=[f"{SITE}/gone.xml"]), None, client).list_items()
+        # A well-formed XML error page is not an empty sitemap.
+        site.pages[f"{SITE}/error.xml"] = httpx.Response(
+            200, content=b"<Error><Code>AccessDenied</Code></Error>"
+        )
+        with pytest.raises(WebFetchError, match="not a sitemap"):
+            await WebFetcher(_source(sitemaps=[f"{SITE}/error.xml"]), None, client).list_items()
 
 
 async def test_a_redirect_to_another_origin_never_carries_the_credential(site: Site) -> None:
