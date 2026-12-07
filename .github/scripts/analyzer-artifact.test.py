@@ -118,6 +118,59 @@ class AnalyzerArtifactTests(unittest.TestCase):
             "ui/src/App.tsx",
         )
 
+    def biome_report(self, uri):
+        result = {
+            "ruleId": "lint/suspicious/noDebugger",
+            "message": {"text": "x"},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}}}],
+        }
+        return {
+            "version": "2.1.0",
+            "runs": [{"tool": {"driver": {"name": "Biome"}}, "results": [result]}],
+        }
+
+    def write_integrations(self, report):
+        Path("integrations/reports").mkdir(parents=True)
+        Path("integrations/reports/biome.sarif").write_text(json.dumps(report))
+        Path("integrations/coverage").mkdir(parents=True)
+        Path("integrations/coverage/lcov.info").write_text(
+            "SF:src/plugin.ts\nDA:1,1\nend_of_record\n"
+        )
+
+    def test_integrations_coverage_and_biome_paths_are_portable(self):
+        self.write_integrations(self.biome_report(str(self.root / "integrations/src/plugin.ts")))
+        ARTIFACT.transfer("prepare", "integrations", self.bundle)
+        self.assertIn(
+            "SF:integrations/src/plugin.ts",
+            (self.bundle / "integrations/coverage/lcov.info").read_text(),
+        )
+        report = json.loads((self.bundle / "integrations/reports/biome.sarif").read_text())
+        location = report["runs"][0]["results"][0]["locations"][0]
+        self.assertEqual(
+            location["physicalLocation"]["artifactLocation"]["uri"], "integrations/src/plugin.ts"
+        )
+        Path("integrations/coverage/lcov.info").unlink()
+        ARTIFACT.transfer("restore", "integrations", self.bundle)
+        self.assertIn("SF:integrations/src/", Path("integrations/coverage/lcov.info").read_text())
+
+    def test_biome_findings_outside_the_checkout_are_rejected(self):
+        self.write_integrations(self.biome_report("../outside.ts"))
+        with self.assertRaisesRegex(ValueError, "outside the checkout"):
+            ARTIFACT.transfer("prepare", "integrations", self.bundle)
+
+    def test_other_sarif_tools_are_rejected(self):
+        report = self.biome_report("integrations/src/plugin.ts")
+        report["runs"][0]["tool"]["driver"]["name"] = "Other"
+        self.write_integrations(report)
+        with self.assertRaisesRegex(ValueError, "Biome"):
+            ARTIFACT.transfer("prepare", "integrations", self.bundle)
+
+    def test_modified_integrations_source_is_rejected(self):
+        Path("integrations/src").mkdir(parents=True)
+        Path("integrations/src/changed.ts").write_text("export const changed = true;")
+        with self.assertRaisesRegex(ValueError, "sources or configuration"):
+            ARTIFACT.transfer("prepare", "python", self.bundle)
+
     def test_pr_evidence_is_rejected(self):
         os.environ["GITHUB_EVENT_NAME"] = "pull_request"
         with self.assertRaisesRegex(ValueError, "main run"):

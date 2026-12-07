@@ -49,7 +49,7 @@ function classify(paths) {
     if (parts[0] === 'integrations' && parts.length > 1 && parts[1] !== '.github') {
       // The imported npm packages build, test and pack inside integrations/
       // with their own lockfiles; nothing under it feeds the router workers.
-      // integrations/.github still holds the source repository's automation.
+      // GitHub never runs integrations/.github, so a file there is an unknown input.
       result.integrations = true;
     } else if (/^memory_router\/.+\.(?:py|json)$/.test(path)) {
       // UI pretest/pretest:e2e -> ui/tests/gen_fixtures.py -> envelope,

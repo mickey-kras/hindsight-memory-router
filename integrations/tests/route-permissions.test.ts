@@ -90,7 +90,7 @@ describe("client route permissions", () => {
 });
 
 type Classify = (method: string, suffix: string) => "read" | "write" | "excluded";
-const { compareRoutes } = createRequire(import.meta.url)("../.github/scripts/combination-routes.cjs") as {
+const { compareRoutes } = createRequire(import.meta.url)("../scripts/combination-routes.cjs") as {
   compareRoutes(
     table: readonly RouterRoute[],
     router: readonly Omit<RouterRoute, "access">[],

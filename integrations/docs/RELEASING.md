@@ -232,5 +232,5 @@ Sonar restores coverage by the artifact ID returned by successful quality checks
 
 
 
-CI dependency and policy changes follow [CI policy and independent review](CI_POLICY.md). Lockfiles use semantic validation. Do not bootstrap dependency updates with more hash admissions.
+CI dependency and policy changes follow the repository [policy guard](../../.github/workflows/policy-guard.yml). Lockfiles use semantic validation. Do not bootstrap dependency updates with more hash admissions.
 
