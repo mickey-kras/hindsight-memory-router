@@ -2710,6 +2710,323 @@
           }
         }
       }
+    },
+    "/admin/intake/documents": {
+      "get": {
+        "operationId": "listIntakeDocuments",
+        "summary": "List intake documents",
+        "description": "The response contains metadata and scan findings only, newest first, up to 200 documents. Cache-Control: no-store.",
+        "tags": [
+          "Knowledge intake"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only documents in this status.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "received",
+                "converting",
+                "pending_review",
+                "approved",
+                "publishing",
+                "published",
+                "failed",
+                "rejected",
+                "removed",
+                "superseded"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Intake documents.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeDocumentList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/intake/documents/{document_id}": {
+      "get": {
+        "operationId": "getIntakeDocument",
+        "summary": "Get an intake document with a text preview",
+        "description": "The router decrypts the stored envelope and converts the file again in the sandbox. It returns the start of the text and the chunks with findings. The router does not store the text. Rejected, removed, and superseded documents have no preview. Cache-Control: no-store.",
+        "tags": [
+          "Knowledge intake"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/IntakeDocumentId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeDocumentDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/intake/documents/{document_id}/approve": {
+      "post": {
+        "operationId": "approveIntakeDocument",
+        "summary": "Approve an intake document",
+        "description": "The document must be pending_review. The librarian then publishes it to the bank of its source. In hardware-key mode, the action needs a step-up bound to intake_approve, the document ID, and the file SHA-256. A document in another state returns 409 intake_state_conflict.",
+        "tags": [
+          "Knowledge intake"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/IntakeDocumentId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntakeAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeActionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/admin/intake/documents/{document_id}/reject": {
+      "post": {
+        "operationId": "rejectIntakeDocument",
+        "summary": "Reject an intake document",
+        "description": "Use this action for a document in the received, pending_review, or failed state. The router deletes the stored envelope. In hardware-key mode, the action needs a step-up bound to intake_reject, the document ID, and the file SHA-256. A document in another state returns 409 intake_state_conflict.",
+        "tags": [
+          "Knowledge intake"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/IntakeDocumentId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntakeAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeActionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/admin/intake/documents/{document_id}/remove": {
+      "post": {
+        "operationId": "removeIntakeDocument",
+        "summary": "Remove an intake document",
+        "description": "The router deletes a published document from the bank of its source and deletes the stored envelope. A document that is converting or publishing returns 409. In hardware-key mode, the action needs a step-up bound to intake_remove, the document ID, and the file SHA-256. A document in another state returns 409 intake_state_conflict.",
+        "tags": [
+          "Knowledge intake"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/IntakeDocumentId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntakeAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeActionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4704,7 +5021,7 @@
         "required": [
           "action"
         ],
-        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview. A bulk action must name each item with the SHA-256 and the updated_at that the reviewer saw. An exception action must name the same fields as the request that it confirms.",
+        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview. A bulk action must name each item with the SHA-256 and the updated_at that the reviewer saw. An exception action must name the same fields as the request that it confirms. An intake action must name the document and the file SHA-256 that the reviewer saw.",
         "properties": {
           "action": {
             "type": "string",
@@ -4722,7 +5039,10 @@
               "bulk_reject",
               "bulk_postpone",
               "create_exception",
-              "revoke_exception"
+              "revoke_exception",
+              "intake_approve",
+              "intake_reject",
+              "intake_remove"
             ]
           },
           "quarantine_id": {
@@ -4775,6 +5095,9 @@
             "type": "string",
             "format": "uuid",
             "description": "The exception to revoke (revoke_exception)."
+          },
+          "document_id": {
+            "$ref": "#/components/schemas/IntakeDocumentId"
           }
         }
       },
@@ -5393,6 +5716,250 @@
           "supersedes": {
             "type": "string",
             "description": "The earlier version of the same edition that this upload replaces."
+          }
+        }
+      },
+      "IntakeDocumentId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "upload:<source>:<file SHA-256>"
+      },
+      "IntakeFinding": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rule",
+          "category",
+          "detector",
+          "blocking",
+          "chunk"
+        ],
+        "description": "A finding of the reference scan. It holds no document text.",
+        "properties": {
+          "rule": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string"
+          },
+          "detector": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "blocking": {
+            "type": "boolean",
+            "description": "A blocking finding holds an auto source for review."
+          },
+          "chunk": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The chunk with the finding; null for the title or the whole file."
+          }
+        }
+      },
+      "IntakeDocument": {
+        "type": "object",
+        "required": [
+          "document_id",
+          "source_id",
+          "contributor",
+          "file_sha256",
+          "format",
+          "title",
+          "size",
+          "status",
+          "received_at",
+          "updated_at",
+          "findings",
+          "blocking"
+        ],
+        "properties": {
+          "document_id": {
+            "$ref": "#/components/schemas/IntakeDocumentId"
+          },
+          "source_id": {
+            "type": "string"
+          },
+          "contributor": {
+            "type": "string",
+            "description": "The key ID of the contributor."
+          },
+          "file_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "format": {
+            "type": "string",
+            "enum": [
+              "txt",
+              "md",
+              "pdf",
+              "epub"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "edition_of": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "supersedes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "received",
+              "converting",
+              "pending_review",
+              "approved",
+              "publishing",
+              "published",
+              "failed",
+              "rejected",
+              "removed",
+              "superseded"
+            ]
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "chunks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The number of text chunks after conversion."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the conversion failed."
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IntakeFinding"
+            }
+          },
+          "blocking": {
+            "type": "boolean"
+          }
+        }
+      },
+      "IntakeDocumentList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/IntakeDocument"
+            }
+          },
+          "total": {
+            "type": "integer"
+          }
+        }
+      },
+      "IntakeDocumentDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/IntakeDocument"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "preview": {
+                "type": "string",
+                "maxLength": 2000,
+                "description": "The start of the converted text."
+              },
+              "excerpts": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "chunk",
+                    "text"
+                  ],
+                  "properties": {
+                    "chunk": {
+                      "type": "integer"
+                    },
+                    "text": {
+                      "type": "string",
+                      "maxLength": 1000
+                    }
+                  }
+                }
+              },
+              "preview_error": {
+                "type": "string",
+                "description": "Why the router cannot convert the stored file again."
+              }
+            }
+          }
+        ]
+      },
+      "IntakeAction": {
+        "type": "object",
+        "properties": {
+          "expected_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The file SHA-256 that the reviewer saw. A different value returns 409 intake_document_changed."
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode."
+          }
+        }
+      },
+      "IntakeActionResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "document_id",
+          "status"
+        ],
+        "properties": {
+          "document_id": {
+            "$ref": "#/components/schemas/IntakeDocumentId"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected",
+              "removed"
+            ]
           }
         }
       }

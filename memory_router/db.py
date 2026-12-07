@@ -83,6 +83,9 @@ SCHEMA = [
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_supersedes ON intake_documents(supersedes)",
     """CREATE TABLE IF NOT EXISTS intake_envelopes (
  document_id TEXT PRIMARY KEY, envelope TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS intake_reviews (
+ document_id TEXT PRIMARY KEY, review TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_intake_documents_status ON intake_documents(status, received_at)",
 ] + CAPACITY_INDEXES
 
 _BANK_ID_BACKFILL = (

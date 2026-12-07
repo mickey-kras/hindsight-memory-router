@@ -20,6 +20,14 @@ Source: https://github.com/noxdafox/pebble — use the upstream release tag matc
 
 The container includes `/app/licenses/LGPL-3.0.txt` and `/app/licenses/GPL-3.0.txt`.
 
+## pypdf
+
+Memory Router depends on `pypdf` to extract the text of PDF files for knowledge intake.
+
+`pypdf` is licensed under the BSD 3-Clause License. Its license and source notices remain those of the upstream distribution.
+
+Source: https://github.com/py-pdf/pypdf
+
 ## Unicode Security Mechanisms
 
 The generated ASCII-confusable map uses Unicode UTS #39 data version 17.0.0.

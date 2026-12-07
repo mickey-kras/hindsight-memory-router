@@ -47,6 +47,8 @@ from .hardware_key_store import (
     DecryptKey,
     StoredCredential,
 )
+from .intake_admin import ACTION_PATH as INTAKE_ACTION_PATH
+from .intake_admin import ACTIONS as INTAKE_ACTIONS
 from .paths import _decode_path_segment
 from .repository import QuarantineRepository
 from .request_outcomes import RejectionResponse
@@ -55,11 +57,14 @@ from .timestamps import iso_format, iso_now
 CONSOLE_PREFIX = "/auth/console/"
 ITEM_ACTIONS = frozenset({"approve", "reject", "postpone", "reconcile", "revoke"})
 _BULK_STEP_UP_ACTIONS = {f"bulk_{action}": action for action in BULK_ACTIONS}
+# Intake actions have their own names, so a quarantine proof never confirms an intake action.
+INTAKE_STEP_UP_ACTIONS = frozenset(f"intake_{action}" for action in INTAKE_ACTIONS)
 STEP_UP_ACTIONS = (
     ITEM_ACTIONS
     | {"cleanup", "enroll_key", "remove_key", ENABLE_DECRYPT}
     | {"create_exception", "revoke_exception"}
     | set(_BULK_STEP_UP_ACTIONS)
+    | INTAKE_STEP_UP_ACTIONS
 )
 _CREDENTIAL_REF_RE = re.compile(r"[0-9a-f]{64}")
 _BASE64URL_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -597,6 +602,15 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
         return (await _exception_binding(body, deps))[0]
     if action == "revoke_exception":
         return await _revoke_exception_binding(body, deps)
+    if action in INTAKE_STEP_UP_ACTIONS:
+        binding = await _intake_binding(
+            deps, action, _string(body.get("document_id"), "document_id")
+        )
+        if binding.sha256 != _string(body.get("expected_sha256"), "expected_sha256"):
+            raise HttpError(
+                409, "intake_document_changed", "the document changed before confirmation"
+            )
+        return binding
     quarantine_id = _string(body.get("quarantine_id"), "quarantine_id")
     expected = _string(body.get("expected_sha256"), "expected_sha256")
     detail = (
@@ -610,6 +624,18 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
             409, "quarantine_review_changed", "quarantine item changed before confirmation"
         )
     return binding
+
+
+async def _intake_binding(deps: ConsoleDeps, action: str, document_id: str) -> StepUpBinding:
+    async with deps.repository.db.transaction() as tx:
+        row = await tx.fetchone(
+            "SELECT file_sha256 FROM intake_documents WHERE document_id=?", (document_id,)
+        )
+    if row is None:
+        raise HttpError(404, "intake_document_not_found", "intake document not found")
+    return StepUpBinding(
+        action, sha256=str(row["file_sha256"]), detail={"document_id": document_id}
+    )
 
 
 async def _revoke_exception_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBinding:
@@ -659,6 +685,12 @@ async def _admin_step_up(
         if bulk_action not in BULK_ACTIONS or not deps.service.needs_step_up(bulk_action):
             return None
         return await _bulk_step_up(session, bulk_action, await _object_body(request, deps), deps)
+    if (intake := INTAKE_ACTION_PATH.fullmatch(pathname)) is not None:
+        document_id = _decode_path_segment(intake.group(1))
+        binding = await _intake_binding(deps, f"intake_{intake.group(2)}", document_id)
+        body = await _object_body(request, deps)
+        reference = await _confirm(session, body, binding, document_id, deps)
+        return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=binding.sha256)
     match = _ITEM_ACTION_PATH.fullmatch(pathname)
     if match is None or not deps.service.needs_step_up(match.group(2)):
         return None

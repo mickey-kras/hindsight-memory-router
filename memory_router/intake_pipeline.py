@@ -1,0 +1,382 @@
+"""Review and publish knowledge intake documents (#1026).
+
+A background task moves each uploaded document through these states:
+
+    received -> converting -> pending_review | approved -> publishing -> published
+
+`manual` sources wait in `pending_review` for a hardware-key approval. `auto`
+sources go to `approved` unless a blocking finding holds them for review. The
+librarian publishes approved text to the source's bank only. The router keeps
+no plaintext: it converts the stored envelope again for each preview and publish.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import quote
+
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+
+from .db import Database
+from .hindsight import HindsightGateway, HindsightGatewayError
+from .intake_config import LIBRARIAN, IntakeConfig
+from .intake_convert import ConversionError, convert
+from .intake_envelope import EnvelopeError, open_envelope, parse, verify
+from .limits import HindsightLimitConfig, _string_value_bytes
+from .logging import log_event
+from .reference_scan import blocking
+from .repository import insert_event
+from .scan_executor import scan_reference_fields
+from .security_models import SafetyFinding
+from .timestamps import iso_format
+
+CHUNK_CHARS = 4_000
+SCAN_BATCH = 32
+POLL_SECONDS = 5.0
+MAX_FINDINGS = 50
+INTAKE_AUDIT_ID = "knowledge_intake"
+_LOG = logging.getLogger("memory_router.intake")
+_BLANK_LINES = re.compile(r"\n\s*\n")
+_SPACES = re.compile(r"[ \t\r\f\v]+")
+_CLAIMS = {"received": "converting", "approved": "publishing"}
+
+
+@dataclass(frozen=True, slots=True)
+class Document:
+    document_id: str
+    source_id: str
+    contributor: str
+    file_sha256: str
+    format: str
+    title: str
+    supersedes: str | None
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class Text:
+    chunks: list[str]
+    hidden_text: bool
+
+
+def chunks(text: str) -> list[str]:
+    """Paragraphs packed into chunks of at most CHUNK_CHARS characters."""
+    packed: list[str] = []
+    current = ""
+    for paragraph in _paragraphs(text):
+        if current and len(current) + 2 + len(paragraph) > CHUNK_CHARS:
+            packed.append(current)
+            current = ""
+        current = f"{current}\n\n{paragraph}" if current else paragraph
+    if current:
+        packed.append(current)
+    return packed
+
+
+def _paragraphs(text: str) -> Iterator[str]:
+    for block in _BLANK_LINES.split(text):
+        paragraph = "\n".join(_SPACES.sub(" ", line).strip() for line in block.splitlines())
+        paragraph = paragraph.strip()
+        for start in range(0, len(paragraph), CHUNK_CHARS):
+            yield paragraph[start : start + CHUNK_CHARS]
+
+
+def finding_view(finding: SafetyFinding, chunk: int | None) -> dict[str, Any]:
+    """A finding without its hits, so no document text is stored."""
+    return {
+        "rule": finding.matched,
+        "category": finding.reason,
+        "detector": finding.detector,
+        "blocking": blocking(finding),
+        "chunk": chunk,
+    }
+
+
+def utc_now() -> str:
+    return iso_format(datetime.now(UTC))
+
+
+class IntakePipeline:
+    def __init__(
+        self,
+        config: IntakeConfig,
+        db: Database,
+        private_key: X25519PrivateKey,
+        hindsight: HindsightGateway,
+        limits: HindsightLimitConfig,
+    ) -> None:
+        self.config = config
+        self.db = db
+        self.private_key = private_key
+        self.hindsight = hindsight
+        self.limits = limits
+        self._wake = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+
+    def start(self) -> None:
+        self._task = asyncio.create_task(self._loop())
+
+    def wake(self) -> None:
+        self._wake.set()
+
+    async def aclose(self) -> None:
+        if self._task is None:
+            return
+        self._task.cancel()
+        await asyncio.gather(self._task, return_exceptions=True)
+        self._task = None
+
+    async def _loop(self) -> None:
+        await self.recover()
+        while True:
+            try:
+                await self.run_once()
+            except Exception as exc:  # noqa: BLE001 - the loop logs and retries on the next tick
+                log_event(_LOG, "warning", "intake_pipeline_failed", error=exc)
+            try:
+                await asyncio.wait_for(self._wake.wait(), POLL_SECONDS)
+            except TimeoutError:
+                pass
+            self._wake.clear()
+
+    async def recover(self) -> None:
+        """Return documents that a stopped router left in a transient state."""
+        async with self.db.transaction() as tx:
+            for settled, transient in _CLAIMS.items():
+                await tx.execute(
+                    "UPDATE intake_documents SET status=? WHERE status=?", (settled, transient)
+                )
+
+    async def run_once(self) -> None:
+        for document in await self._documents("received"):
+            await self._review(document)
+        for document in await self._documents("approved"):
+            await self._publish(document)
+
+    async def _documents(self, status: str) -> list[Document]:
+        async with self.db.transaction() as tx:
+            rows = await tx.fetchall(
+                "SELECT document_id, source_id, contributor, file_sha256, format, title, "
+                "supersedes, status FROM intake_documents WHERE status=? "
+                "ORDER BY received_at, document_id LIMIT 20",
+                (status,),
+            )
+        return [Document(**row) for row in rows]
+
+    async def document(self, document_id: str) -> Document | None:
+        async with self.db.transaction() as tx:
+            row = await tx.fetchone(
+                "SELECT document_id, source_id, contributor, file_sha256, format, title, "
+                "supersedes, status FROM intake_documents WHERE document_id=?",
+                (document_id,),
+            )
+        return Document(**row) if row else None
+
+    async def _claim(self, document: Document) -> bool:
+        async with self.db.transaction() as tx:
+            return bool(
+                await tx.fetchone(
+                    "UPDATE intake_documents SET status=?, updated_at=? "
+                    "WHERE document_id=? AND status=? RETURNING document_id",
+                    (_CLAIMS[document.status], utc_now(), document.document_id, document.status),
+                )
+            )
+
+    async def text(self, document: Document) -> Text:
+        """Decrypt the stored envelope and convert it again in the sandbox."""
+        async with self.db.transaction() as tx:
+            row = await tx.fetchone(
+                "SELECT envelope FROM intake_envelopes WHERE document_id=?",
+                (document.document_id,),
+            )
+        if row is None:
+            raise ConversionError("the envelope is gone")
+        envelope = parse(base64.b64decode(row["envelope"]))
+        enrolled = [c for c in self.config.contributors if c.key_id == envelope.key_id]
+        if not enrolled:
+            raise ConversionError("the contributor key is no longer enrolled")
+        try:
+            verify(envelope, document.source_id, enrolled[0].verifier())
+            header, file = open_envelope(envelope, document.source_id, self.private_key)
+        except EnvelopeError as exc:
+            raise ConversionError(str(exc)) from exc
+        if header.file_sha256 != document.file_sha256:
+            raise ConversionError("the envelope does not match the registry")
+        converted = await convert(header.format, file)
+        parts = chunks(converted.text)
+        if not parts:
+            raise ConversionError("the file has no text")
+        return Text(parts, converted.hidden_text)
+
+    async def _review(self, document: Document) -> None:
+        if not await self._claim(document):
+            return
+        try:
+            text = await self.text(document)
+            findings = await self._scan(document.title, text)
+        except ConversionError as exc:
+            await self._settle(document, "failed", {"error": str(exc)})
+            return
+        except Exception:
+            await self._settle(document, "received", None)
+            raise
+        held = any(finding["blocking"] for finding in findings)
+        source = next(s for s in self.config.sources if s.id == document.source_id)
+        status = "approved" if source.review == "auto" and not held else "pending_review"
+        review = {"chunks": len(text.chunks), "findings": findings}
+        await self._settle(document, status, review)
+
+    async def _scan(self, title: str, text: Text) -> list[dict[str, Any]]:
+        """Findings on the title (it becomes each memory's context) and on every chunk."""
+        findings: list[dict[str, Any]] = []
+        if text.hidden_text:
+            findings.append(finding_view(SafetyFinding("hidden_text", "hidden_text"), None))
+        for finding in (await scan_reference_fields([title])).findings:
+            findings.append(finding_view(finding, None))
+        for start in range(0, len(text.chunks), SCAN_BATCH):
+            result = await scan_reference_fields(text.chunks[start : start + SCAN_BATCH])
+            for finding in result.findings:
+                origin = finding.origin or ""
+                index = origin.removeprefix("reference.")
+                chunk = start + int(index) if index.isdigit() else None
+                findings.append(finding_view(finding, chunk))
+        return _distinct(findings)[:MAX_FINDINGS]
+
+    async def _settle(self, document: Document, status: str, review: dict[str, Any] | None) -> None:
+        at = utc_now()
+        async with self.db.transaction() as tx:
+            await tx.execute(
+                "UPDATE intake_documents SET status=?, updated_at=? WHERE document_id=?",
+                (status, at, document.document_id),
+            )
+            if review is not None:
+                await tx.execute(
+                    "INSERT INTO intake_reviews(document_id, review, updated_at) VALUES(?,?,?) "
+                    "ON CONFLICT(document_id) DO UPDATE SET review=excluded.review, "
+                    "updated_at=excluded.updated_at",
+                    (document.document_id, json.dumps(review), at),
+                )
+                details = {"document_id": document.document_id, "status": status}
+                await insert_event(tx, INTAKE_AUDIT_ID, "intake_reviewed", at, details)
+
+    async def _publish(self, document: Document) -> None:
+        if not await self._claim(document):
+            return
+        source = next(s for s in self.config.sources if s.id == document.source_id)
+        try:
+            parts = (await self.text(document)).chunks
+            operations = await self._retain(source.bank, document, parts)
+            if document.supersedes:
+                await self.remove_from_bank(source.bank, document.supersedes)
+        except ConversionError as exc:
+            await self._settle(document, "failed", {"error": str(exc)})
+            return
+        except Exception:
+            await self._settle(document, "approved", None)
+            raise
+        at = utc_now()
+        async with self.db.transaction() as tx:
+            await tx.execute(
+                "UPDATE intake_documents SET status='published', updated_at=? "
+                "WHERE document_id=? AND status='publishing'",
+                (at, document.document_id),
+            )
+            if document.supersedes:
+                await tx.execute(
+                    # An older version still waiting is superseded too, so it never publishes.
+                    "UPDATE intake_documents SET status='superseded', updated_at=? "
+                    "WHERE document_id=? AND status IN "
+                    "('received', 'pending_review', 'approved', 'failed', 'published')",
+                    (at, document.supersedes),
+                )
+                await tx.execute(
+                    "DELETE FROM intake_envelopes WHERE document_id=?", (document.supersedes,)
+                )
+            details = {
+                "document_id": document.document_id,
+                "bank": source.bank,
+                "chunks": len(parts),
+                "operation_ids": operations,
+            }
+            await insert_event(
+                tx, INTAKE_AUDIT_ID, "intake_published", at, details, actor=LIBRARIAN
+            )
+
+    async def _retain(self, bank: str, document: Document, parts: list[str]) -> list[str]:
+        """Send the chunks in bounded batches: the first replaces, the rest append."""
+        tags = [
+            f"source:{document.source_id}",
+            f"contributor:{document.contributor}",
+            f"sha256:{document.file_sha256}",
+            f"format:{document.format}",
+            "kind:upload",
+        ]
+        operations: list[str] = []
+        for number, batch in enumerate(self._batches(bank, document, parts, tags)):
+            for item in batch:
+                item["update_mode"] = "append" if number else "replace"
+            ack = await self.hindsight.retain(bank, {"items": batch, "async": True})
+            if ack.get("success") is False:
+                raise HindsightGatewayError("invalid-response", operation="retain", method="POST")
+            if isinstance(operation := ack.get("operation_id"), str):
+                operations.append(operation)
+        return operations
+
+    def _batches(
+        self, bank: str, document: Document, parts: list[str], tags: list[str]
+    ) -> Iterator[list[dict[str, Any]]]:
+        batch: list[dict[str, Any]] = []
+        for index, part in enumerate(parts):
+            item = {
+                "content": part,
+                "context": f"Reference document: {document.title}"[:500],
+                "document_id": document.document_id,
+                "tags": tags,
+                "metadata": {
+                    "router_writer_id": LIBRARIAN,
+                    "router_source": "intake",
+                    "router_decision": "approved",
+                    "router_target_bank": bank,
+                    "intake_chunk": str(index),
+                },
+            }
+            candidate = [*batch, item]
+            if batch and (
+                len(candidate) > self.limits.max_retain_items
+                or _string_value_bytes({"items": candidate}) > self.limits.max_retain_content_bytes
+            ):
+                yield batch
+                candidate = [item]
+            batch = candidate
+        if batch:
+            yield batch
+
+    async def remove_from_bank(self, bank: str, document_id: str) -> None:
+        path = f"/v1/default/banks/{quote(bank, safe='')}/documents/{quote(document_id, safe='')}"
+        try:
+            await self.hindsight.openclaw_request(
+                "intake_delete_document", "DELETE", path, allow_empty_response=True
+            )
+        except HindsightGatewayError as exc:
+            # A document that is not in the bank is already removed.
+            if exc.upstream_status != 404:
+                raise
+
+
+def _distinct(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[Any, ...]] = set()
+    distinct = []
+    for finding in findings:
+        key = (finding["rule"], finding["category"], finding["detector"])
+        if key not in seen:
+            seen.add(key)
+            distinct.append(finding)
+    return distinct
