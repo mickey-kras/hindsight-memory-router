@@ -84,8 +84,7 @@ You can use a published package version again only with the same bytes.
 A created release branch reserves its version, including after failure or cancellation.
 Failure before branch creation does not reserve a version.
 
-Release the router first.
-Integrations must have the latest immutable release of the router with the same Hindsight pin.
+CI tests the integrations packages against the router image built from the same commit, with the same Hindsight pin.
 `release.json` identifies the exact tested combination.
 It records package versions and checksums, the router commit and digests, Hindsight, upstream integration provenance, and the `nix-openclaw` commit.
 Matching version numbers do not imply compatibility.
@@ -315,21 +314,7 @@ This consolidation of the router workflows does not change the release automatio
 
 The router repository owns the SonarQube endpoint masking helper.
 There is one implementation: `.github/scripts/mask-sonar-context.py`. Its tests are in `tests/test_sonar_privacy.py`.
-Router workflows call the helper at their own revision.
-
-The integrations repository keeps an exact copy of the helper at a recorded commit of this repository.
-Its `compat/router-ci.json` file records that commit and the SHA-256 of the copy.
-Its CI fails when the copy does not agree with the recorded commit.
-
-A commit SHA does not change. Thus, a change in this repository cannot reach the integrations repository without a review there.
-
-To change the helper:
-
-1. Change the helper and its tests in this repository. Merge the PR.
-2. In the integrations repository, run `python3 scripts/sync-router-ci.py <commit SHA>` with the SHA of the merge commit.
-3. Open a PR there with the updated copy and `compat/router-ci.json`. Merge it after its checks pass.
-
-Do not edit the copy in the integrations repository.
+Router workflows call the helper at their own revision. No other copy exists.
 
 ## CI policy admission
 

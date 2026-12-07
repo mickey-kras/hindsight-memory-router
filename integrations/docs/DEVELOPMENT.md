@@ -70,6 +70,7 @@ These need prepared artifacts or services in addition to installed dependencies:
 | Check | Command | Prerequisites and CI boundary |
 | --- | --- | --- |
 | Packed coding-agent installation | `node --test scripts/coding-installer-smoke.mjs` | Coding-agent package built and packed into `packages/`, with matching `PACKAGE_SHA256`. Tests installation from a verified local tarball and loopback URL. Runs in the `quality / integrations` job after package verification. |
+| Packaged clients with router and Hindsight | `bash scripts/combination-smoke.sh` | Both packages packed into `packages/`, the router image `hindsight-memory-router:ci` built from the same checkout, and `HINDSIGHT_TEST_IMAGE`. Requires Docker Compose and OpenSSL. Runs in the `container` CI job. This is the live service boundary, separate from the synthetic client tests. |
 | Minimum supported runtime and consumer types | `node scripts/verify-runtime-contract.mjs` | Run with exactly Node.js 22.14.0 and a freshly packed OpenClaw tarball. Installs into an isolated consumer and checks CommonJS and ESM exports, hosted entry point and production declaration dependencies. Requires npm registry access. |
 
 ### Router route permissions
@@ -85,8 +86,11 @@ The router scope decides the classification. The HTTP method and the facade read
 - `GET /operations/{operation_id}` needs `bank.config.read`. With `include_payload`, it needs `memory.recall`.
   The client sends the two requests. The router enforces the scope.
 
+`tests/test_integrations_route_contract.py` in the router test suite compares the table with the router's own routes and scopes.
+It fails when a scope changes, when the router adds a route or when the router removes a route.
 `tests/route-permissions.test.ts` compares the client with the table.
 A failure shows the method, the route and the expected classification.
+The combination smoke also compares the table and the packaged client with the running router.
 When the router changes a route, update the table and the client in the same PR.
 
 CI verifies provenance with `node scripts/verify-coding-upstream.mjs` and `node scripts/verify-openclaw-overlay.mjs`.

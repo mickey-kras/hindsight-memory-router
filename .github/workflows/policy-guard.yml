@@ -101,8 +101,8 @@ jobs:
               ".github/workflows/pr-validation.yml": "858ebe160cd05c3d06fb0117bc042efe2f50273f830d5462e62af8cccbc0e731",
               ".github/scripts/coverage-artifact.test.py": "511957df17377c4a403edc2d97243b3d285ed2926e2c7c2fb2bb129342f76064",
               ".github/scripts/coverage-artifact.py": "2e5cfaed56648bbaa9a54a9750ba1d0e55f4dda33019cead49609ccb71b1ec47",
-              ".github/scripts/ci-impact.cjs": "c78af802810a92a38c42d6dcb68f247ceb4c0f4872b4c060646ecd6489361e79",
-              ".github/scripts/ci-impact.test.cjs": "65ba314eacc53275132fba4024073ea321284e8bdd143554d35b199584bace3c",
+              ".github/scripts/ci-impact.cjs": "4ec80634456aacb6f690f7beb7dfb2258465ab8469f709a197e36bc1b9c15ac4",
+              ".github/scripts/ci-impact.test.cjs": "46f3d462e03833de9d1ab44534ddfc21326f14b745b2ba678a34ab4f5b7d427b",
               ".github/workflows/dependency-review.yml": "0b87abc672ea46903ff062c35a11fc0ac35005678e8d3757b829392d063fb314",
               ".github/dependency-review-config.yml": "f92f128addcb10acd3d874579771b0d44675a3db4809d5c274211c4f0bb9374f",
               ".github/scripts/pr-branch-updater.cjs": "fadcbf9a09c8fb44a64c3b5a876dfb00aa1e9ab3e13e326a99c2ef1bb8274e59",
@@ -125,7 +125,7 @@ jobs:
               ".github/scripts/publish-image.test.cjs": "bac26ea2f4a54f2a455445fee9e96d8503aabb89e226b82f9eadf551c198350c",
               ".github/workflows/publish.yml": "c102d91c97ac5d79a34e2dc465af313b02b8637effb540bf3a320c04d167cdce",
               ".github/workflows/release.yml": "588a6dfc6f4dd61cc94b78334e324da8d54f3ae12eead536f805786797311634",
-              ".github/workflows/ci.yml": "7f45042bad6018a94d3a73ad77a54d994c60ec6a326f5d90ca75f500832f07f3",
+              ".github/workflows/ci.yml": "c614d173743e7c37912737105d45421015a7ec7324a1f6e5cf1b4055a4dbf0ad",
               ".github/workflows/docs-ste.yml": "44e4cdcfccfd7868f62565c6962130f1652c579864d92f61af33940e337f6b80",
               ".github/workflows/aislop.yml": "e2923da0b89c5d90cf767c29114c3f954f76e57f587c31e6d38520335faed9a9",
               ".github/workflows/codeql.yml": "191f98eeb4e2d2afcfd5bc91b160ea776982c317c41ef1f4aa5eef3d76dfcc7b",
@@ -531,7 +531,7 @@ jobs:
               validateLock(path, await readFileAtHead(path), await readFileAtHead(path, baseSha), await readFileAtHead(manifest));
             }
 
-            const previousCiDigest = '627b7a9dbbd07ba8b9af60b59dc4eae6297ac51df727e44b96c55d4d4d1d407b';
+            const previousCiDigest = 'de715eecca23f506d7246a128e4ea2701e76d88383b8a2186dfe9c71ae4d3275';
             const reviewersPath = '.github/trusted-reviewers.json';
             for (const [path, expected] of Object.entries(releaseProtected)) {
               if (!changed.has(path)) continue;

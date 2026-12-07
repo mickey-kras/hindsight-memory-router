@@ -74,6 +74,8 @@ test('integrations packages affect only the integrations worker', () => {
     assert.deepEqual(classify([path]), integrationsOnly, path);
     assert.deepEqual(classify(['README.md', path]), integrationsOnly, path);
   }
+  assert.deepEqual(classify(['integrations/compat/router-routes.json']),
+    { python: true, ui: false, release: false, integrations: true });
   assert.deepEqual(classify(['integrations/src/plugin.ts', 'ui/src/App.tsx']),
     { python: false, ui: true, release: false, integrations: true });
   for (const path of ['integrations', 'integrations/.github/workflows/ci.yml',
