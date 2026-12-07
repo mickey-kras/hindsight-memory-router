@@ -166,7 +166,6 @@ export function ItemDetail({
     };
   }, []);
   const record = detail?.record ?? item;
-  const linkedId = record.kind === "security_event" && decrypted ? blockedContentId(decrypted.payload) : null;
   // The loader reads the session through a ref. A new session (a new sign-in after
   // the old one ended, or an added token) must not reload the item: a reload
   // clears the decrypted view.
@@ -477,25 +476,16 @@ export function ItemDetail({
           />
         )}
 
-        <WhyHeld
+        <ItemFindings
           record={record}
           decrypted={decrypted}
           rescanFindings={rescanFindings}
           scanning={scanning || busy}
-          help={kindExplanation(record.kind)}
-          onScan={
-            decrypted && canReview && authorized && record.kind !== "security_event"
-              ? () => {
-                  rescan().catch(() => undefined);
-                }
-              : undefined
-          }
-          onOpenBlocked={onOpenItem && linkedId ? () => onOpenItem(linkedId) : undefined}
-          onAllow={
-            canReview && authorized && record.kind === "retain_request" && record.writer_id && tokens !== "host"
-              ? (finding, excerpt) => setAllowing({ finding, excerpt })
-              : undefined
-          }
+          mayReview={canReview && authorized}
+          canCreateException={tokens !== "host"}
+          rescan={rescan}
+          onOpenItem={onOpenItem}
+          onAllow={(finding, excerpt) => setAllowing({ finding, excerpt })}
         />
         {allowing && record.writer_id && (
           <ExceptionForm
@@ -552,6 +542,42 @@ export function ItemDetail({
         </div>
       )}
     </section>
+  );
+}
+
+function ItemFindings({ record, decrypted, rescanFindings, scanning, mayReview, canCreateException, rescan, onOpenItem, onAllow }: {
+  readonly record: QuarantineItemSummary;
+  readonly decrypted: DecryptedQuarantineObject | null;
+  readonly rescanFindings: QuarantineScanFinding[] | null;
+  readonly scanning: boolean;
+  readonly mayReview: boolean;
+  readonly canCreateException: boolean;
+  readonly rescan: () => Promise<void>;
+  readonly onOpenItem: Props["onOpenItem"];
+  readonly onAllow: (finding: QuarantineScanFinding, excerpt: string) => void;
+}) {
+  const linkedId = record.kind === "security_event" && decrypted ? blockedContentId(decrypted.payload) : null;
+  return (
+    <WhyHeld
+      record={record}
+      decrypted={decrypted}
+      rescanFindings={rescanFindings}
+      scanning={scanning}
+      help={kindExplanation(record.kind)}
+      onScan={
+        decrypted && mayReview && record.kind !== "security_event"
+          ? () => {
+              rescan().catch(() => undefined);
+            }
+          : undefined
+      }
+      onOpenBlocked={onOpenItem && linkedId ? () => onOpenItem(linkedId) : undefined}
+      onAllow={
+        mayReview && record.kind === "retain_request" && record.writer_id && canCreateException
+          ? onAllow
+          : undefined
+      }
+    />
   );
 }
 
