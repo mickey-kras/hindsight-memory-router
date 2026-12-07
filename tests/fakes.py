@@ -87,10 +87,11 @@ class FakeHindsight:
         self.recall_calls: list[tuple[str, dict[str, object]]] = []
         self.recall_results = recall_results or []
         self.recall_error: Exception | None = None
+        self.retain_response: dict[str, object] = {"ok": True}
 
-    async def retain(self, bank: str, body: dict[str, object]) -> dict[str, bool]:
+    async def retain(self, bank: str, body: dict[str, object]) -> dict[str, object]:
         self.retain_calls.append((bank, body))
-        return {"ok": True}
+        return self.retain_response
 
     async def recall(self, bank: str, body: dict[str, object]) -> dict[str, object]:
         self.recall_calls.append((bank, body))

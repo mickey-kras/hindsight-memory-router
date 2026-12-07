@@ -1435,7 +1435,7 @@ async def test_policy_bank_paths_use_principal_identity() -> None:
     policy = RouterPolicy(
         SimpleNamespace(writers={}),
         SimpleNamespace(
-            retain=AsyncMock(return_value={"success": True}),
+            retain=AsyncMock(return_value={"success": True, "async": False}),
             recall=AsyncMock(return_value={"results": []}),
         ),
         SimpleNamespace(consume_retain=AsyncMock(), consume_recall=AsyncMock()),
@@ -1445,7 +1445,7 @@ async def test_policy_bank_paths_use_principal_identity() -> None:
     retained = await policy.retain_bank(
         "agent-alpha", "shared", {"items": [{"content": "note"}]}, source="coding-agent"
     )
-    assert retained == {"success": True}
+    assert retained == {"success": True, "async": False}
     bank, body = policy.hindsight.retain.await_args.args
     assert bank == "shared"
     assert body["items"][0]["metadata"]["router_writer_id"] == "agent-alpha"

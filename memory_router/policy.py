@@ -7,10 +7,7 @@ from typing import Any, Literal, get_args, get_origin
 
 from . import blocked_content_review as blocked_review
 from .audit_summary import denied_endpoint_group, normalized_method, normalized_route
-from .blocked_exceptions import (
-    ordered_content_digest,
-    scanner_policy_digest,
-)
+from .blocked_exceptions import ordered_content_digest, scanner_policy_digest
 from .canonical import sha256_hex
 from .dedupe import document_fields, replacement_document_id, request_dedupe_key
 from .errors import QUARANTINE_ERRORS, HttpError
@@ -129,7 +126,10 @@ class RouterPolicy:
         rewritten = prepare_retain_body(body, identity, source, target_bank)
         before = iso_now()  # a hold admitted during the write is not in it
         value = await self.hindsight.retain(target_bank, rewritten)
-        await self.repository.supersede_stored(identity, target_bank, identity_mode, body, before)
+        if isinstance(value, dict) and value.get("success") is True and value.get("async") is False:
+            await self.repository.supersede_stored(
+                identity, target_bank, identity_mode, body, before
+            )
         # After the write: never queue a replay or advise a retry when the ack cannot return.
         try:
             response_scan = await scan_facade_response(

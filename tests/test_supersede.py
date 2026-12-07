@@ -34,9 +34,14 @@ async def repository(tmp_path: Path) -> AsyncIterator[QuarantineRepository]:
         await database.close()
 
 
+_STORED = {"success": True, "bank_id": "main", "items_count": 1, "async": False}
+
+
 @pytest.fixture
 def upstream() -> FakeHindsight:
-    return FakeHindsight()
+    hindsight = FakeHindsight()
+    hindsight.retain_response = dict(_STORED)
+    return hindsight
 
 
 @pytest.fixture
@@ -119,6 +124,31 @@ async def test_a_stored_full_document_closes_the_holds_of_the_document(
     assert await _events(repository, held["quarantine_id"]) == [{"stored": True}]
     assert await _status(repository, other["quarantine_id"]) == "pending"
     assert await _status(repository, elsewhere["quarantine_id"]) == "pending"
+
+
+@pytest.mark.parametrize(
+    "ack",
+    [
+        {**_STORED, "success": False},
+        {**_STORED, "async": True, "operation_id": "op-1"},
+        {"success": True},
+    ],
+)
+async def test_only_a_confirmed_synchronous_store_closes_the_holds(
+    router: RouterPolicy,
+    repository: QuarantineRepository,
+    upstream: FakeHindsight,
+    ack: dict[str, object],
+) -> None:
+    held = await router.retain_bank("writer", "main", _capture("one", append=True), "app")
+    upstream.retain_response = ack
+
+    await router.retain_bank(
+        "writer", "main", _capture("clean", append=False, blocked=False), "app"
+    )
+
+    assert upstream.retain_calls
+    assert await _status(repository, held["quarantine_id"]) == "pending"
 
 
 async def test_a_hold_admitted_during_the_stored_write_is_not_superseded(
