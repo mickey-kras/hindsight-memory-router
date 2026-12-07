@@ -8,7 +8,6 @@ read-only grants on it.
 from __future__ import annotations
 
 import base64
-import binascii
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -61,7 +60,7 @@ class Contributor(BaseModel):
     def ed25519_key(cls, value: str) -> str:
         try:
             Ed25519PublicKey.from_public_bytes(base64.b64decode(value, validate=True))
-        except (ValueError, binascii.Error) as exc:
+        except ValueError as exc:
             raise ValueError("public_key must be a base64 raw Ed25519 key") from exc
         return value
 
