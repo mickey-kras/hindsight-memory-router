@@ -374,6 +374,7 @@ When the router holds or stores such a retain, it closes older pending holds of 
 The same writer, bank, authentication mode, and document ID identify the document.
 A closed hold gets the status `superseded` and an audit event `superseded`.
 The event names the newer hold, or it shows that the router stored the newer retain.
+
 After a stored retain, the router closes holds only when Hindsight replies `success: true` and `async: false`.
 A failed or asynchronous write keeps the holds pending, because Hindsight did not confirm the new text.
 
