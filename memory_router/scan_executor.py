@@ -21,6 +21,7 @@ from .hindsight import _HindsightRecallResult
 from .logging import log_event
 from .observability import current_request_id
 from .recall_structure import response_scan_view, result_scan_view
+from .reference_scan import scan_reference_payload
 from .security import (
     MAX_CORE_SCAN_SECONDS,
     MAX_FACADE_SCAN_SECONDS,
@@ -54,7 +55,7 @@ class _ScannerShutdown(RuntimeError):
 _SCANNER_SHUT_DOWN = "safety scanner shut down"
 CORE_SCAN_TASK_SECONDS = MAX_CORE_SCAN_SECONDS + 1.0
 QUERY_SCAN_TASK_SECONDS = MAX_CORE_SCAN_SECONDS + MAX_QUERY_SCAN_SECONDS + 1.0
-ScanKind = Literal["request", "response", "recall", "retain_response"]
+ScanKind = Literal["request", "response", "recall", "retain_response", "reference"]
 
 
 def _new_scan_executor() -> ProcessPool:
@@ -282,6 +283,7 @@ async def _scan_in_worker(  # NOSONAR
             "retain_response": scan_facade_payload,
             "request": _scan_request_payload,
             "recall": _scan_recalled_payload,
+            "reference": scan_reference_payload,
         }[kind]
         if kind in {"response", "retain_response"} and (
             separate_page_ids or include_numbers or profile is not None
@@ -476,5 +478,16 @@ async def scan_recalled(
         kind="recall",
         task_seconds=task_seconds,
         wait_seconds=task_seconds + 1.0,
+        writer_id=writer_id,
+    )
+
+
+async def scan_reference_fields(fields: list[str], *, writer_id: str | None = None) -> SafetyResult:
+    """Scan intake text fields with the reference profile (#1026)."""
+    return await _scan_in_worker(
+        {"fields": fields},
+        kind="reference",
+        task_seconds=CORE_SCAN_TASK_SECONDS,
+        wait_seconds=CORE_SCAN_TASK_SECONDS + 1.0,
         writer_id=writer_id,
     )

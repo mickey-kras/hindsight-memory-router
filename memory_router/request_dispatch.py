@@ -12,6 +12,8 @@ from .blocked_exceptions import AUTHORIZATION_CONTEXT, authorization_context
 from .errors import HttpError
 from .facade_routes import match_facade_route
 from .hindsight import HindsightGateway
+from .intake_config import IntakeConfig
+from .intake_recall import recall_intake
 from .models import WriterRule
 from .openclaw import OpenClawFacade
 from .policy import RouterPolicy
@@ -66,6 +68,7 @@ class DispatchDependencies:
     principal_rate: PrincipalRate
     concurrency: ConcurrencyRunner
     decode_path_segment: Callable[[str], str]
+    intake: IntakeConfig | None = None
 
 
 class AuthenticatedRequestDispatcher:
@@ -209,8 +212,18 @@ class AuthenticatedRequestDispatcher:
                     request,
                     principal,
                     scope,
-                    lambda: self.deps.policy.recall_bank(
-                        principal.principal_id, writer_id, body, source=principal.source
+                    lambda: (
+                        recall_intake(
+                            self.deps.policy,
+                            principal.principal_id,
+                            writer_id,
+                            body,
+                            principal.source,
+                        )
+                        if self.deps.intake and writer_id in self.deps.intake.banks
+                        else self.deps.policy.recall_bank(
+                            principal.principal_id, writer_id, body, source=principal.source
+                        )
                     ),
                 )
             else:

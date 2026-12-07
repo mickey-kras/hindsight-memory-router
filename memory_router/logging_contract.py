@@ -79,10 +79,12 @@ EVENTS = frozenset(
         "retain_response_scan_failed",
         "request_scan_failed",
         "recall_scan_failed",
+        "reference_scan_failed",
         "hindsight_readiness_failed",
         "hindsight_readiness_recovered",
         "hindsight_request_failed",
         "human_auth_unavailable",
+        "intake_result_withheld",
         "logging_contract_violation",
         "openclaw_security_audit_failed",
         "quarantine_capacity_rejected",
@@ -140,6 +142,7 @@ OPERATIONS = (
             "retain_response_scan",
             "request_scan",
             "recall_scan",
+            "reference_scan",
             "health",
             "invalidate_memory",
             "manage-concurrency-lease",
@@ -212,6 +215,8 @@ REASONS = frozenset(
         "server-stopping",
         "unregistered-event",
         # Scanner finding reasons for blocked recall aggregates.
+        "ai-addressing",
+        "intake-review-state",
         "confusable-unicode",
         "encoded-payload",
         "excessive-autonomy",
@@ -227,6 +232,7 @@ REASONS = frozenset(
 # Scanner detector names and fixed limit labels. Matched content is never a value.
 DETECTORS = frozenset(
     {
+        "ai_addressing",
         "confusable_unicode",
         "confusable_variant_limit",
         "decoded_size_limit",
@@ -235,6 +241,7 @@ DETECTORS = frozenset(
         "facade_time_limit",
         "field_limit",
         "field_size_limit",
+        "high_entropy",
         "invalid_base64",
         "invalid_query_json",
         "invalid_query_unicode",

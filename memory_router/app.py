@@ -40,6 +40,7 @@ from .hindsight import HindsightGateway, HindsightGatewayError, hindsight_log_fi
 from .human_auth import HumanAuth
 from .human_auth_config import generation_for, load_human_config
 from .human_auth_store import HumanAuthStore, refresh_policy
+from .intake_config import IntakeConfig, configured_intake
 from .key_wrap import WrapProvider
 from .lifecycle import cleanup_result, finish_before_cancelling
 from .limits import HindsightLimitConfig, HindsightLimits
@@ -55,11 +56,7 @@ from .principal_gate import (
     principal_admin_metadata_response,
     principal_token_present,
 )
-from .principals import (
-    PrincipalResolver,
-    PrincipalSession,
-    scope_limit_operation,
-)
+from .principals import PrincipalResolver, PrincipalSession, scope_limit_operation
 from .quarantine_store import QuarantineLimits, QuarantineStore
 from .rate_limit import (
     Bucket,
@@ -71,11 +68,7 @@ from .rate_limit import (
     rate_storage_unavailable,
 )
 from .repository import QuarantineRepository, parse_queue_filter, parse_queue_page
-from .request_dispatch import (
-    EMPTY_BODY,
-    AuthenticatedRequestDispatcher,
-    DispatchDependencies,
-)
+from .request_dispatch import EMPTY_BODY, AuthenticatedRequestDispatcher, DispatchDependencies
 from .request_outcomes import RejectionResponse, RequestOutcomeMiddleware, request_outcome
 from .review_repository import REVIEW_STALE_SECONDS, recover_interrupted
 from .runtime_helpers import apply_network_labels, capacity_principals
@@ -128,6 +121,7 @@ class Runtime:
         self.hindsight: HindsightGateway | None = None
         self.wrap_provider: WrapProvider | None = None
         self.policy: RouterPolicy | None = None
+        self.intake: IntakeConfig | None = None
         self.admin: QuarantineAdminService | None = None
         self.auditor: AuthFailureAuditor | None = None
         self.quarantine_limiter: RateLimiter = InMemoryRateLimiter()
@@ -250,6 +244,9 @@ class Runtime:
         )
         registry = load_registry(settings.memory_router_registry)
         principal_registry = self.principal_resolver.registry if self.principal_resolver else None
+        self.intake = configured_intake(
+            settings.memory_router_intake_sources, principal_registry, registry
+        )
         retain_principals, read_principals = capacity_principals(principal_registry, registry)
         limits = QuarantineLimits(
             max_item_bytes=settings.quarantine_max_item_bytes,
@@ -1037,6 +1034,7 @@ async def dispatch(path: str, request: Request) -> Response:
                 principal_rate=_principal_rate,
                 concurrency=_with_principal_concurrency,
                 decode_path_segment=_decode_path_segment,
+                intake=runtime.intake,
             )
         ).dispatch(request, pathname, method, principal, route_class)
     if principal is None and runtime.router_token is not None:
