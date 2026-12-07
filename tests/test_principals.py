@@ -28,6 +28,7 @@ from memory_router.config import (
 )
 from memory_router.errors import HttpError
 from memory_router.facade_routes import FACADE_ROUTES
+from memory_router.intake_config import IntakeConfig
 from memory_router.logging_contract import sanitize_fields
 from memory_router.principals import (
     SCOPE_VOCABULARY,
@@ -692,6 +693,48 @@ async def test_retain_and_recall_follow_grants() -> None:
     identity, bank = app_module.runtime.policy.recall_bank.await_args.args[:2]
     assert (identity, bank) == ("agent-reader", "shared")
     assert app_module.runtime.policy.recall_bank.await_args.kwargs["source"] == "application"
+
+
+@pytest.mark.asyncio
+async def test_recall_from_an_intake_bank_takes_the_intake_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    intake = AsyncMock(return_value={"results": []})
+    monkeypatch.setattr(request_dispatch, "recall_intake", intake)
+    monkeypatch.setattr(
+        app_module.runtime,
+        "intake",
+        IntakeConfig.model_validate(
+            {
+                "sources": [
+                    {
+                        "id": "books",
+                        "kind": "upload",
+                        "review": "manual",
+                        "bank": "shared",
+                        "formats": ["txt"],
+                    }
+                ]
+            }
+        ),
+    )
+    recall = await app_module.dispatch(
+        "x",
+        request(
+            "POST",
+            "/v1/default/banks/shared/memories/recall",
+            headers={"authorization": _bearer("reader-1", READER_SECRET)},
+            body={"query": "hello"},
+        ),
+    )
+    assert recall.status_code == 200
+    app_module.runtime.policy.recall_bank.assert_not_awaited()
+    assert intake.await_args.args[1:] == (
+        "agent-reader",
+        "shared",
+        {"query": "hello"},
+        "application",
+    )
 
 
 @pytest.mark.asyncio

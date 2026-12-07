@@ -397,7 +397,7 @@ def _admit_event(event: str, fields: dict[str, Any]) -> bool:
         key = (*key, fields["maintenance_phase"])
     if event == "quarantine_capacity_rejected":
         key = (*key, str(fields.get("reason", "")))
-    if event == "recall_aggregate_blocked":
+    if event in {"recall_aggregate_blocked", "intake_result_withheld"}:
         key = (*key, str(fields.get("reason", "")), str(fields.get("detector", "")))
     now = time.monotonic()
     last_emitted = _last_emitted.get(key)
