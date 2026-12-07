@@ -9,6 +9,7 @@ ALLOWED_URL_LITERALS = {
     ("memory_router/human_auth.py", "http://127"),
     # EPUB package XML namespace name; it is never fetched.
     ("memory_router/intake_convert.py", "http://www.idpf.org/2007/opf}"),
+    ("memory_router/intake_web.py", "http://www.sitemaps.org/schemas/sitemap/0.9}"),
 }
 URL_PATTERN = re.compile(r"https?://[^\"'`\s\\]+")
 

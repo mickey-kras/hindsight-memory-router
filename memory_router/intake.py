@@ -1,4 +1,4 @@
-"""Knowledge intake wiring (#1026): the source config and the upload service."""
+"""Knowledge intake wiring: the source config, uploads (#1026), and pull sources (#1028)."""
 
 from __future__ import annotations
 
@@ -12,10 +12,11 @@ from .config import RouterSettings
 from .db import Backend
 from .hindsight import HindsightGateway
 from .intake_admin import JsonBody, intake_admin_response
-from .intake_config import IntakeConfig, assert_read_only_banks, load_intake_config
+from .intake_config import IntakeConfig, PullSource, assert_read_only_banks, load_intake_config
 from .intake_http import PREFIX, upload_response
 from .intake_pipeline import IntakePipeline
-from .intake_uploads import IntakeUploads, configured_uploads
+from .intake_scheduler import PullScheduler
+from .intake_uploads import IntakeUploads, configured_uploads, load_intake_key
 from .limits import HindsightLimitConfig
 from .models import WriterRegistry
 from .principals import PrincipalRegistry
@@ -26,6 +27,7 @@ class Intake:
     config: IntakeConfig
     uploads: IntakeUploads | None
     pipeline: IntakePipeline | None = None
+    scheduler: PullScheduler | None = None
 
     @property
     def banks(self) -> frozenset[str]:
@@ -34,8 +36,12 @@ class Intake:
     def start(self) -> None:
         if self.pipeline is not None:
             self.pipeline.start()
+        if self.scheduler is not None:
+            self.scheduler.start()
 
     async def aclose(self) -> None:
+        if self.scheduler is not None:
+            await self.scheduler.aclose()
         if self.pipeline is not None:
             await self.pipeline.aclose()
 
@@ -52,15 +58,13 @@ def configured_intake(
         return None
     config = load_intake_config(settings.memory_router_intake_sources)
     assert_read_only_banks(config, principals, writers)
-    uploads = configured_uploads(
-        config, settings.memory_router_intake_key_file, backend.database, backend.create_limiter()
-    )
-    pipeline = (
-        None
-        if uploads is None
-        else IntakePipeline(config, backend.database, uploads.private_key, hindsight, limits)
-    )
-    return Intake(config, uploads, pipeline)
+    key = load_intake_key(settings.memory_router_intake_key_file)
+    db = backend.database
+    uploads = configured_uploads(config, key, db, backend.create_limiter())
+    pipeline = IntakePipeline(config, db, key, hindsight, limits)
+    pulls = [source for source in config.sources if isinstance(source, PullSource)]
+    scheduler = PullScheduler(pulls, db, key.public_key(), pipeline) if pulls else None
+    return Intake(config, uploads, pipeline, scheduler)
 
 
 async def intake_response(
@@ -83,4 +87,7 @@ async def intake_admin(
     json_body: JsonBody,
 ) -> Response | None:
     pipeline = None if intake is None else intake.pipeline
-    return await intake_admin_response(request, pathname, method, actor, pipeline, json_body)
+    scheduler = None if intake is None else intake.scheduler
+    return await intake_admin_response(
+        request, pathname, method, actor, pipeline, scheduler, json_body
+    )

@@ -3,9 +3,10 @@
 [Documentation](../README.md) | [Repository](../../README.md)
 
 Knowledge intake puts documents, such as books and team docs, into a bank that agents can only read.
-This release adds the source configuration, the reference scan profile, the recall path of an intake bank, and the upload source.
-It also adds the conversion, the review, the publication, and the Intake list of the console.
-A later release adds the pull sources.
+The router has two source kinds.
+An upload source receives signed, encrypted files from enrolled contributors.
+A pull source gets pages or files from a repository at scheduled times. It keeps a bank in sync with them.
+Both kinds use the same conversion, review, publication, and Intake list of the console.
 
 ## Source configuration
 
@@ -91,7 +92,7 @@ The router still scans the recall query with the chat rules.
 Each contributor has an Ed25519 signing key.
 The intake has an X25519 key pair, and the router reads its private key from a PEM file.
 Set `MEMORY_ROUTER_INTAKE_KEY_FILE` to the path of this file.
-The router does not start with an upload source and no key file.
+The router does not start with an intake source and no key file.
 
 Make the keys with the `memory-router-intake` tool:
 
@@ -143,6 +144,126 @@ The router registers the versions of one contributor and edition one at a time, 
 
 To rotate a key, remove it from the `contributors` list and enroll a new key.
 Each key is independent, so a rotation does not affect other contributors.
+
+## The pull source
+
+A pull source gets documents from HTTPS origins at scheduled times:
+
+```yaml
+sources:
+  - id: team-docs
+    kind: pull
+    adapter: web
+    bank: team-docs
+    review: auto
+    links:
+      - https://docs.example.com/start
+    sitemaps:
+      - https://docs.example.com/sitemap.xml
+    schedule: "0 3 * * *"
+    credential_file: /secrets/team-docs-token
+  - id: runbooks
+    kind: pull
+    adapter: git
+    bank: runbooks
+    links:
+      - https://git.example.com/ops/runbooks.git
+    ref: main
+    paths: ["docs/*.md", "*.md"]
+    schedule: "30 */6 * * *"
+```
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `adapter` | none | `web` for pages and sitemaps, `git` for one repository. |
+| `review` | `auto` | `manual` or `auto`, as for an upload source. |
+| `links` | none | `web`: the pages. `git`: the repository URL. HTTPS only, with no user name or password. |
+| `sitemaps` | none | `web` only: sitemaps or sitemap indexes. The router follows one level of sitemap index. |
+| `ref` | `HEAD` | `git` only: the branch. |
+| `paths` | `["*.md"]` | `git` only: the path patterns of the files. |
+| `formats` | `txt`, `md`, `html`, `pdf` | The accepted formats. `epub` is also possible. |
+| `schedule` | none | A five-field cron expression in UTC. |
+| `jitter_seconds` | 300 | A random delay of up to this value after each scheduled time. |
+| `max_bytes` | 16 MiB | The size limit of one page or file. |
+| `max_items` | 2000 | The size limit of the listing. A larger listing fails. |
+| `credential_file` | none | A file that contains the value of the `Authorization` header, for example `Bearer <token>`. |
+| `delete_after_runs` | 2 | The number of runs in a row that an item must be missing before the router removes it. |
+| `max_shrink_percent` | 50 | If the listing is smaller than the last listing by more than this percent, the run removes nothing. |
+
+### Network access
+
+The fetcher contacts only the origins of `links` and `sitemaps`.
+It ignores sitemap entries on other origins.
+It follows a redirect only to one of these origins, so the credential never goes to another host.
+The `git` adapter refuses all redirects and other origins.
+Conversion stays offline in its sandbox.
+
+The `git` adapter does a shallow fetch of one ref in a child process.
+The child process keeps the repository in memory and cannot write files.
+It has CPU, memory, and process limits.
+The credential goes to the child process on its standard input.
+
+### Credentials
+
+The router reads the credential from `credential_file` at the start of each run.
+Thus a rotated credential takes effect at the next run.
+The router does not write the credential to the log, the database, an error message, or the console.
+Use a credential with read-only scope.
+
+### Sync
+
+Each run lists the items of the source.
+The ID of each document is `pull:<source>:<external ID>`.
+The external ID is the page URL or the path of the file in the repository.
+
+The router keeps the version of each item: the ETag and Last-Modified values of a page, or the blob ID of a file.
+A run fetches a page with a conditional request and reads only the changed files of a repository.
+If the content has the same SHA-256, the run does nothing more.
+Thus an unchanged page causes no retain.
+
+A changed item goes back to `received` and goes through conversion and review again.
+Its first retain batch replaces the earlier version in the bank.
+The router keeps the file encrypted to the intake key until it publishes the document.
+While the pipeline converts or publishes a document, a run does not change it.
+The next run registers the change.
+
+If one page fails, the run keeps the last version of that page and continues.
+The outcome is then `partial`.
+
+### Deletes
+
+If an item is missing from `delete_after_runs` listings in a row, the router removes it from the bank.
+The document changes to `removed`, and the router writes the `intake_removed` audit event.
+If the retain of the document in Hindsight is not complete, the router waits for a later run.
+
+A run removes nothing in these cases:
+
+- The listing fails, for example because the site is down or the credential is not valid. The outcome is `failed`.
+- The listing is smaller than the last good listing by more than `max_shrink_percent`. The outcome is `partial`.
+
+After a shrunken listing, the router keeps the last good listing as the reference.
+To accept a large removal, increase `max_shrink_percent` for one run.
+
+### Schedule
+
+Each replica runs the scheduler.
+A run starts only on the replica that gets the lease of the source in the database.
+Thus only one run of a source occurs at a time.
+A new source runs soon after the router starts.
+
+After a run, the next run is at the next scheduled time plus the jitter.
+After a failed run, the router tries again after 5 minutes. Each retry doubles the delay: 10 minutes, then 20 minutes, then 40 minutes.
+A retry never occurs later than the next scheduled time.
+
+### Status
+
+`GET /admin/intake/sources` gives the status of each pull source.
+The status has the next run, the last run, and the outcome and item counts of the last run.
+It also has the last error and the number of documents that wait for review.
+`POST /admin/intake/sources/{source_id}/sync` makes a source due at once, and writes the `intake_sync_requested` audit event.
+
+Each run writes `intake_sync_completed` or `intake_sync_failed` to the log.
+The metrics are `memory_router_intake_sync_runs_total` and `memory_router_intake_sync_items_total`.
 
 ## Conversion
 
@@ -207,7 +328,8 @@ The worker renews its claim after each retain batch, so the router does not take
 
 The `librarian` principal writes each approved document to the bank of its source, and only to that bank.
 Each chunk is one memory with the document ID of the document.
-The tags are `source:`, `contributor:`, `sha256:`, `format:`, and `kind:upload`.
+The tags are `source:`, `contributor:`, `sha256:`, `format:`, and `kind:upload` or `kind:pull`.
+The contributor of a pulled document is `librarian`.
 
 The router sends the chunks in batches within the retain limits of the router.
 The first batch replaces the document in the bank, and the next batches append to it.
@@ -259,4 +381,6 @@ Each action writes an audit event with the actor.
 - The `hidden_text` check finds hidden PDF text only by its render mode. A scanned PDF with an OCR text layer usually uses render mode 3, so a review is necessary for it.
 - The router scans each batch of 32 chunks separately. The scan does not find a value that spans two batches.
 - The router converts files to plain text only. It does not keep the layout, images, or tables.
+- A pull source has the `web` and `git` adapters only. A wiki adapter is not available yet.
+- A file in a repository that is larger than `max_bytes` is not in the listing. Thus the router removes its earlier version after `delete_after_runs` runs.
 - Hindsight processes the retain asynchronously. The `published` state shows that Hindsight accepted all batches, not that it completed them.

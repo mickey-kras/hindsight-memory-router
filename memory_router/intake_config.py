@@ -10,9 +10,11 @@ from __future__ import annotations
 import base64
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 import yaml  # type: ignore[import-untyped]
+from croniter import croniter
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -33,16 +35,84 @@ READ_ONLY_SCOPES = frozenset(
 )
 
 
-class IntakeSource(BaseModel):
+_SOURCE_ID = r"^[a-z0-9][a-z0-9-]{0,63}$"
+_BANK = r"^[A-Za-z0-9._:-]{1,128}$"
+# An origin is (scheme, host, port): the fetcher contacts no other.
+Origin = tuple[str, str, int]
+
+
+class UploadSource(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    id: str = Field(pattern=_SOURCE_ID)
     kind: Literal["upload"]
     review: Literal["manual", "auto"]
-    bank: str = Field(pattern=r"^[A-Za-z0-9._:-]{1,128}$")
+    bank: str = Field(pattern=_BANK)
     formats: list[Literal["txt", "md", "epub", "pdf"]] = Field(min_length=1)
     max_bytes: int = Field(16 * 1024 * 1024, ge=1, le=MAX_UPLOAD_BYTES)
     uploads_per_hour: int = Field(20, ge=1, le=10_000)
+
+
+def origin(url: str) -> Origin:
+    parts = urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+        raise ValueError("links must be https URLs without credentials")
+    return ("https", parts.hostname.lower(), parts.port or 443)
+
+
+PullFormat = Literal["txt", "md", "epub", "pdf", "html"]
+_PULL_FORMATS: tuple[PullFormat, ...] = ("txt", "md", "html", "pdf")
+
+
+class PullSource(BaseModel):
+    """A source the router fetches on a schedule (#1028)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    id: str = Field(pattern=_SOURCE_ID)
+    kind: Literal["pull"]
+    adapter: Literal["web", "git"]
+    review: Literal["manual", "auto"] = "auto"
+    bank: str = Field(pattern=_BANK)
+    # web: the pages; git: one repository URL.
+    links: list[str] = Field(min_length=1, max_length=500)
+    sitemaps: list[str] = Field(default_factory=list, max_length=20)
+    ref: str | None = Field(None, pattern=r"^[A-Za-z0-9._/-]{1,200}$")
+    paths: list[str] = Field(default_factory=lambda: ["*.md"], min_length=1, max_length=50)
+    formats: list[PullFormat] = Field(default_factory=lambda: list(_PULL_FORMATS), min_length=1)
+    schedule: str = Field(min_length=9, max_length=100)
+    jitter_seconds: int = Field(300, ge=0, le=3600)
+    max_bytes: int = Field(16 * 1024 * 1024, ge=1, le=MAX_UPLOAD_BYTES)
+    max_items: int = Field(2000, ge=1, le=20_000)
+    # A file whose content is the Authorization header value, such as "Bearer <token>".
+    credential_file: str | None = Field(None, min_length=1)
+    delete_after_runs: int = Field(2, ge=1, le=100)
+    # A listing smaller by more than this percent removes nothing.
+    max_shrink_percent: int = Field(50, ge=1, le=100)
+
+    @field_validator("schedule")
+    @classmethod
+    def cron(cls, value: str) -> str:
+        if not croniter.is_valid(value):
+            raise ValueError("schedule must be a five-field cron expression")
+        return value
+
+    @model_validator(mode="after")
+    def adapter_fields(self) -> PullSource:
+        for url in [*self.links, *self.sitemaps]:
+            origin(url)
+        if self.adapter == "git" and (len(self.links) != 1 or self.sitemaps):
+            raise ValueError("a git source has one repository link and no sitemaps")
+        if self.adapter == "web" and self.ref is not None:
+            raise ValueError("ref applies to a git source only")
+        return self
+
+    @property
+    def origins(self) -> frozenset[Origin]:
+        return frozenset(origin(url) for url in [*self.links, *self.sitemaps])
+
+
+IntakeSource = Annotated[UploadSource | PullSource, Field(discriminator="kind")]
 
 
 class Contributor(BaseModel):

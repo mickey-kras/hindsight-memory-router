@@ -86,6 +86,8 @@ EVENTS = frozenset(
         "human_auth_unavailable",
         "intake_pipeline_failed",
         "intake_result_withheld",
+        "intake_sync_completed",
+        "intake_sync_failed",
         "logging_contract_violation",
         "openclaw_security_audit_failed",
         "quarantine_capacity_rejected",

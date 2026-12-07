@@ -11,7 +11,9 @@ dependencies = [
   "agent-memory-guard==0.4.0",
   "aiosqlite==0.22.1",
   "Pebble==5.2.3",
+  "croniter==7.0.0",
   "cryptography==51.0.0",
+  "dulwich==1.2.22",
   "fastapi==0.165.1",
   "httpx==0.28.1",
   "joserfc==1.8.0",
@@ -44,6 +46,7 @@ dev = [
   "pytest-httpx==0.36.2",
   "pytest-xdist==3.8.0",
   "ruff==0.17.6",
+  "types-croniter==6.2.4.20261122",
 ]
 
 [project.scripts]

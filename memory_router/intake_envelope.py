@@ -155,3 +155,24 @@ def open_envelope(
     if len(file) != header.size or hashlib.sha256(file).hexdigest() != header.file_sha256:
         raise EnvelopeError("file does not match its header")
     return header, file
+
+
+STORED_MAGIC = b"HMRS1\n"
+
+
+def _stored_info(document_id: str) -> bytes:
+    return b"\0".join((_DOMAIN, b"stored", document_id.encode()))
+
+
+def seal_stored(file: bytes, document_id: str, intake_key: X25519PublicKey) -> bytes:
+    """Encrypt a pulled file at rest to the intake key, bound to its document ID (#1028)."""
+    return STORED_MAGIC + _SUITE.encrypt(file, intake_key, info=_stored_info(document_id))
+
+
+def open_stored(data: bytes, document_id: str, recipient: X25519PrivateKey) -> bytes:
+    if not data.startswith(STORED_MAGIC):
+        raise EnvelopeError("not a stored intake file")
+    try:
+        return _SUITE.decrypt(data[len(STORED_MAGIC) :], recipient, info=_stored_info(document_id))
+    except (InvalidTag, ValueError) as exc:
+        raise EnvelopeError("the stored file does not decrypt") from exc

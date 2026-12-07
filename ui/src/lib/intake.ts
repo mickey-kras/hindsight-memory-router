@@ -1,8 +1,10 @@
 // Pure rules of the Intake page: which action each document status allows,
-// the labels and tones of the statuses, and the path of one document.
+// the labels and tones of the statuses, the path of one document, and the
+// sync status of the pull sources.
 
 import type { Tone } from "./format";
-import type { IntakeActionName, IntakeStatus } from "./types";
+import { ApiError } from "./http";
+import type { IntakeActionName, IntakeStatus, IntakeSyncCounts, IntakeSyncOutcome } from "./types";
 
 // The states each action may start from (memory_router/intake_admin.py _FROM).
 const ALLOWED_FROM: Record<IntakeActionName, readonly IntakeStatus[]> = {
@@ -91,4 +93,41 @@ export const INTAKE_ACTION_LABEL: Record<IntakeActionName, string> = {
 export function intakeDocumentPath(documentId: string, action?: IntakeActionName): string {
   const segment = encodeURIComponent(documentId);
   return `/admin/intake/documents/${segment}${action === undefined ? "" : `/${action}`}`;
+}
+
+// A router without knowledge intake, or without this intake route, answers with this 404.
+export function intakeNotConfigured(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 404 && err.code === "admin_endpoint_not_found";
+}
+
+// The router decodes the segment, so a source ID can never add a path segment or a query.
+export function intakeSourceSyncPath(sourceId: string): string {
+  return `/admin/intake/sources/${encodeURIComponent(sourceId)}/sync`;
+}
+
+export const SYNC_OUTCOME_LABEL: Record<IntakeSyncOutcome, string> = {
+  ok: "ok",
+  partial: "partial",
+  failed: "failed",
+};
+
+export const SYNC_OUTCOME_TONE: Record<IntakeSyncOutcome, Tone> = {
+  ok: "ok",
+  partial: "warn",
+  failed: "danger",
+};
+
+// Null outcome: the source has not finished a run yet.
+export function syncOutcomeLabel(outcome: IntakeSyncOutcome | null): string {
+  return outcome === null ? "never run" : SYNC_OUTCOME_LABEL[outcome];
+}
+
+export function syncOutcomeTone(outcome: IntakeSyncOutcome | null): Tone {
+  return outcome === null ? "neutral" : SYNC_OUTCOME_TONE[outcome];
+}
+
+// "3 added, 1 updated, 0 removed, 0 failed"; null before the first run.
+export function syncCountsSummary(counts: IntakeSyncCounts | null): string | null {
+  if (counts === null) return null;
+  return `${counts.added} added, ${counts.updated} updated, ${counts.removed} removed, ${counts.failed} failed`;
 }

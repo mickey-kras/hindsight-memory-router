@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import logging
 import re
@@ -30,7 +31,7 @@ from .db import Database
 from .hindsight import HindsightGateway, HindsightGatewayError
 from .intake_config import LIBRARIAN, IntakeConfig
 from .intake_convert import ConversionError, convert
-from .intake_envelope import EnvelopeError, open_envelope, parse, verify
+from .intake_envelope import EnvelopeError, open_envelope, open_stored, parse, verify
 from .limits import HindsightLimitConfig, _string_value_bytes
 from .logging import log_event
 from .reference_scan import blocking
@@ -44,6 +45,7 @@ SCAN_BATCH = 32
 POLL_SECONDS = 5.0
 MAX_FINDINGS = 50
 INTAKE_AUDIT_ID = "knowledge_intake"
+PULL_PREFIX = "pull:"
 _LOG = logging.getLogger("memory_router.intake")
 _BLANK_LINES = re.compile(r"\n\s*\n")
 _SPACES = re.compile(r"[ \t\r\f\v]+")
@@ -53,6 +55,10 @@ _CLAIMS = {"received": "converting", "approved": "publishing"}
 CLAIM_LEASE = timedelta(minutes=15)
 # Hindsight operation states after which a retain no longer writes.
 _DONE = frozenset({"completed", "failed", "not_found", "cancelled"})
+
+
+class RemovalConflict(RuntimeError):
+    """The document changed, or another removal holds it."""
 
 
 class RetainInProgress(RuntimeError):
@@ -212,7 +218,28 @@ class IntakePipeline:
             )
         if row is None:
             raise ConversionError("the envelope is gone")
-        envelope = parse(base64.b64decode(row["envelope"]))
+        if document.document_id.startswith(PULL_PREFIX):
+            file = self._pulled(document, base64.b64decode(row["envelope"]))
+            format_ = document.format
+        else:
+            file, format_ = self._uploaded(document, base64.b64decode(row["envelope"]))
+        converted = await convert(format_, file)
+        parts = chunks(converted.text)
+        if not parts:
+            raise ConversionError("the file has no text")
+        return Text(parts, converted.hidden_text)
+
+    def _pulled(self, document: Document, data: bytes) -> bytes:
+        try:
+            file = open_stored(data, document.document_id, self.private_key)
+        except EnvelopeError as exc:
+            raise ConversionError(str(exc)) from exc
+        if hashlib.sha256(file).hexdigest() != document.file_sha256:
+            raise ConversionError("the stored file does not match the registry")
+        return file
+
+    def _uploaded(self, document: Document, data: bytes) -> tuple[bytes, str]:
+        envelope = parse(data)
         enrolled = [c for c in self.config.contributors if c.key_id == envelope.key_id]
         if not enrolled:
             raise ConversionError("the contributor key is no longer enrolled")
@@ -223,11 +250,7 @@ class IntakePipeline:
             raise ConversionError(str(exc)) from exc
         if header.file_sha256 != document.file_sha256:
             raise ConversionError("the envelope does not match the registry")
-        converted = await convert(header.format, file)
-        parts = chunks(converted.text)
-        if not parts:
-            raise ConversionError("the file has no text")
-        return Text(parts, converted.hidden_text)
+        return file, header.format
 
     async def _review(self, document: Document) -> None:
         if not await self._claim(document):
@@ -430,7 +453,7 @@ class IntakePipeline:
             f"contributor:{document.contributor}",
             f"sha256:{document.file_sha256}",
             f"format:{document.format}",
-            "kind:upload",
+            "kind:pull" if document.document_id.startswith(PULL_PREFIX) else "kind:upload",
         ]
         # Keep the IDs of an earlier attempt, so removal still waits for them.
         operations = await self._operations(document.document_id)
@@ -492,6 +515,44 @@ class IntakePipeline:
             batch = candidate
         if batch:
             yield batch
+
+    async def remove(self, bank: str, document_id: str, status: str) -> None:
+        """Claim the document for removal, then delete what Hindsight holds of it.
+
+        The claim (`removing`) keeps the worker from publishing the document while the
+        bank delete runs. On success the document stays in `removing` for the caller to
+        settle. If the delete cannot run, the document goes back to its earlier state.
+        """
+        expired = iso_format(datetime.now(UTC) - CLAIM_LEASE)
+        async with self.db.transaction() as tx:
+            before = await tx.fetchone(
+                "SELECT updated_at FROM intake_documents WHERE document_id=? AND status=?",
+                (document_id, status),
+            )
+            if before is None:
+                raise RemovalConflict("the document changed meanwhile")
+            if status == "removing" and before["updated_at"] >= expired:
+                raise RemovalConflict("another removal is in progress")
+            await tx.execute(
+                "UPDATE intake_documents SET status='removing', updated_at=? "
+                "WHERE document_id=? AND status=?",
+                (utc_now(), document_id, status),
+            )
+        try:
+            # A failed publish can leave accepted batches in the bank, so remove checks them too.
+            if status in ("published", "removing") or await self.retained(document_id):
+                # A queued retain would write the document again after the delete.
+                if await self.retains_pending(bank, document_id):
+                    raise RetainInProgress(document_id)
+                await self.remove_from_bank(bank, document_id)
+        except BaseException:
+            async with self.db.transaction() as tx:
+                await tx.execute(
+                    "UPDATE intake_documents SET status=?, updated_at=? "
+                    "WHERE document_id=? AND status='removing'",
+                    (status, before["updated_at"], document_id),
+                )
+            raise
 
     async def remove_from_bank(self, bank: str, document_id: str) -> None:
         path = f"/v1/default/banks/{quote(bank, safe='')}/documents/{quote(document_id, safe='')}"

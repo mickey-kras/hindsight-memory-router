@@ -77,7 +77,9 @@ SCHEMA = [
  file_sha256 TEXT NOT NULL, format TEXT NOT NULL, title TEXT NOT NULL, size INTEGER NOT NULL,
  work_key TEXT NOT NULL, edition_key TEXT NOT NULL, edition_of TEXT, supersedes TEXT,
  status TEXT NOT NULL, received_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
-    "CREATE UNIQUE INDEX IF NOT EXISTS idx_intake_documents_content ON intake_documents(source_id, file_sha256)",
+    # Uploads of the same content register once; pulled pages may share content (#1028).
+    "DROP INDEX IF EXISTS idx_intake_documents_content",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_intake_documents_upload_content ON intake_documents(source_id, file_sha256) WHERE document_id LIKE 'upload:%'",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_work ON intake_documents(source_id, work_key)",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_edition ON intake_documents(source_id, edition_key, contributor)",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_supersedes ON intake_documents(supersedes)",
@@ -89,6 +91,13 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS intake_operations (
  document_id TEXT PRIMARY KEY, operation_ids TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_status ON intake_documents(status, received_at)",
+    """CREATE TABLE IF NOT EXISTS intake_pull_items (
+ source_id TEXT NOT NULL, external_id TEXT NOT NULL, document_id TEXT NOT NULL,
+ version TEXT, etag TEXT, last_modified TEXT, content_sha256 TEXT NOT NULL,
+ missing_runs INTEGER NOT NULL, seen_at TEXT NOT NULL, PRIMARY KEY (source_id, external_id))""",
+    """CREATE TABLE IF NOT EXISTS intake_pull_sources (
+ source_id TEXT PRIMARY KEY, lease_until TEXT, next_run_at TEXT, last_run_at TEXT,
+ last_outcome TEXT, last_error TEXT, last_counts TEXT, listed INTEGER, failures INTEGER NOT NULL)""",
 ] + CAPACITY_INDEXES
 
 _BANK_ID_BACKFILL = (

@@ -221,7 +221,7 @@ async def _admin(
     actor: AdminActor = ACTOR,
 ) -> Response:
     response = await intake_admin_response(
-        request(method, path, body=body), path.split("?")[0], method, actor, pipeline, _body
+        request(method, path, body=body), path.split("?")[0], method, actor, pipeline, None, _body
     )
     assert response is not None
     return response
@@ -686,7 +686,8 @@ async def test_the_console_routes_need_a_configured_pipeline() -> None:
     assert refused.value.status == 404
     path = "/admin/quarantine/queue"
     assert (
-        await intake_admin_response(request("GET", path), path, "GET", ACTOR, None, _body) is None
+        await intake_admin_response(request("GET", path), path, "GET", ACTOR, None, None, _body)
+        is None
     )
 
 
