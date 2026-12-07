@@ -23,9 +23,6 @@ from io import BytesIO
 from typing import Any
 from xml.etree import ElementTree  # nosec B405 - expat 2.4+ limits entity expansion
 
-from pypdf import PdfReader
-from pypdf.errors import PyPdfError
-
 FORMATS = ("txt", "md", "pdf", "epub")
 MAX_TEXT_CHARS = 8 * 1024 * 1024
 MAX_PDF_PAGES = 5_000
@@ -142,6 +139,10 @@ def _text(file: bytes) -> Converted:
 
 
 def _pdf(file: bytes) -> Converted:
+    # Only the conversion child reads PDFs, so the router process does not import pypdf.
+    from pypdf import PdfReader  # noqa: PLC0415
+    from pypdf.errors import PyPdfError  # noqa: PLC0415
+
     hidden = False
 
     def visit(operator: bytes, operands: list[Any], *_: Any) -> None:
