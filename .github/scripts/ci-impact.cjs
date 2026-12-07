@@ -1,6 +1,6 @@
 const { execFileSync } = require('node:child_process');
 
-const WORKERS = ['python', 'ui', 'release'];
+const WORKERS = ['python', 'ui', 'release', 'integrations'];
 const PYTHON_CACHE_NAMES = new Set(['.mypy_cache', '.pytest_cache', '.ruff_cache', '__pycache__']);
 const full = () => Object.fromEntries(WORKERS.map(name => [name, true]));
 
@@ -32,7 +32,7 @@ function parseDiff(data) {
 
 function classify(paths) {
   if (!Array.isArray(paths) || paths.length === 0) return full();
-  const result = { python: false, ui: false, release: false };
+  const result = { python: false, ui: false, release: false, integrations: false };
   for (const path of paths) {
     const parts = path.split('/');
     // check-tracked-artifacts.py scans every tracked path, including docs/UI.
@@ -46,7 +46,12 @@ function classify(paths) {
         /^docs\/(?:[^/]+\/)*[^/]+\.md$/.test(path) ||
         /^docs\/architecture\/generated\/[^/]+\.svg$/.test(path)) continue;
 
-    if (/^memory_router\/.+\.(?:py|json)$/.test(path)) {
+    if (parts[0] === 'integrations' && parts.length > 1 && parts[1] !== '.github') {
+      // The imported npm packages build, test and pack inside integrations/
+      // with their own lockfiles; nothing under it feeds the router workers.
+      // integrations/.github still holds the source repository's automation.
+      result.integrations = true;
+    } else if (/^memory_router\/.+\.(?:py|json)$/.test(path)) {
       // UI pretest/pretest:e2e -> ui/tests/gen_fixtures.py -> envelope,
       // key_wrap -> canonical/errors; runtime API contracts also feed the UI.
       // Keep the entire runtime closure instead of a fragile import list.
