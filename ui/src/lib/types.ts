@@ -295,6 +295,7 @@ export const INTAKE_STATUSES = [
   "failed",
   "rejected",
   "removed",
+  "removing",
   "superseded",
 ] as const;
 

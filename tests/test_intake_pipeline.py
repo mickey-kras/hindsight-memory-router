@@ -8,7 +8,7 @@ import json
 import subprocess  # nosec B404 - runs the converter sandbox under test
 import sys
 import zipfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -28,7 +28,7 @@ from memory_router.intake_config import IntakeConfig
 from memory_router.intake_convert import ConversionError, Converted, convert
 from memory_router.intake_pipeline import CHUNK_CHARS, CLAIM_LEASE, IntakePipeline, chunks, utc_now
 from memory_router.intake_uploads import INTAKE_AUDIT_ID, IntakeUploads
-from memory_router.limits import HindsightLimitConfig
+from memory_router.limits import HindsightLimitConfig, _string_value_bytes
 from memory_router.rate_limit import InMemoryRateLimiter
 from memory_router.timestamps import iso_format
 from tests.request_helpers import request
@@ -125,11 +125,16 @@ class FakeBank:
         # The Hindsight state of each retain operation; "completed" when unset.
         self.operations: dict[str, str] = {}
         self.status_reads: list[str] = []
+        self.ack_without_id = False
+        # Runs while Hindsight answers a status read, to race a concurrent worker.
+        self.on_status: Callable[[], Awaitable[None]] | None = None
 
     async def retain(self, bank: str, body: dict[str, Any]) -> dict[str, Any]:
         if self.retain_error is not None and len(self.retains) >= self.fail_after:
             raise self.retain_error
         self.retains.append((bank, body))
+        if self.ack_without_id:
+            return {"success": True}
         return {"success": True, "operation_id": f"op-{len(self.retains)}"}
 
     async def openclaw_request(
@@ -139,6 +144,8 @@ class FakeBank:
             assert operation == "intake_operation_status"
             operation_id = path.rsplit("/", 1)[1]
             self.status_reads.append(operation_id)
+            if self.on_status is not None:
+                await self.on_status()
             return {
                 "operation_id": operation_id,
                 "status": self.operations.get(operation_id, "completed"),
@@ -761,3 +768,101 @@ async def test_a_retry_waits_for_and_keeps_the_batches_of_the_failed_attempt(
             "SELECT operation_ids FROM intake_operations WHERE document_id=?", (document_id,)
         )
     assert row is not None and json.loads(row["operation_ids"])[0] == "op-1"
+
+
+async def test_an_acknowledgement_without_an_operation_id_is_invalid(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    document_id = await _upload(database, "notes", b"Published.")
+    bank.ack_without_id = True
+    with pytest.raises(HindsightGatewayError):
+        await _pipeline(database, bank).run_once()
+    assert await _status(database, document_id) == "approved"
+
+
+async def test_every_batch_with_its_update_mode_stays_within_the_byte_limit(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    text = "\n\n".join(f"Paragraph {n} " + "x" * (CHUNK_CHARS - 20) for n in range(5))
+    document_id = await _upload(database, "notes", text.encode())
+    probe = _pipeline(database, bank)
+    document = await probe.document(document_id)
+    assert document is not None
+    tags = [
+        f"source:{document.source_id}",
+        f"contributor:{document.contributor}",
+        f"sha256:{document.file_sha256}",
+        f"format:{document.format}",
+        "kind:upload",
+    ]
+    parts = (await probe.text(document)).chunks
+    target = next(s.bank for s in probe.config.sources if s.id == document.source_id)
+    items = [next(probe._batches(target, document, [part], tags))[0] for part in parts]
+    sizes = [_string_value_bytes({"items": [item]}) for item in items]
+    for item in items:
+        item.pop("update_mode", None)
+    bare = [_string_value_bytes({"items": [item]}) for item in items]
+    # Room for two chunks only when update_mode is not counted.
+    limit = max(a + b for a, b in zip(bare, bare[1:], strict=False)) + 1
+    assert max(sizes) <= limit
+    pipeline = _pipeline(database, bank, HindsightLimitConfig(max_retain_content_bytes=limit))
+    await pipeline.run_once()
+    assert await _status(database, document_id) == "published"
+    assert len(bank.retains) == 5
+    assert all(_string_value_bytes(body["items"]) <= limit for _, body in bank.retains)
+
+
+async def test_a_chunk_over_the_byte_limit_fails_without_a_retain(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    document_id = await _upload(database, "notes", b"x" * 2_000)
+    pipeline = _pipeline(database, bank, HindsightLimitConfig(max_retain_content_bytes=1_000))
+    await pipeline.run_once()
+    assert await _status(database, document_id) == "failed"
+    assert bank.retains == []
+
+
+async def test_the_worker_does_not_publish_a_document_while_it_is_removed(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    text = "\n\n".join(f"Paragraph {n} " + "x" * (CHUNK_CHARS - 20) for n in range(3))
+    document_id = await _upload(database, "notes", text.encode())
+    pipeline = _pipeline(database, bank, HindsightLimitConfig(max_retain_items=1))
+    bank.retain_error, bank.fail_after = HindsightGatewayError("network"), 1
+    with pytest.raises(HindsightGatewayError):
+        await pipeline.run_once()
+    bank.retain_error = None
+    seen: list[str] = []
+
+    async def race() -> None:
+        seen.append(await _status(database, document_id))
+        await pipeline.run_once()
+
+    bank.on_status = race
+    removed = await _admin(pipeline, "POST", f"/admin/intake/documents/{document_id}/remove", {})
+    assert _json(removed)["status"] == "removed"
+    assert "removing" in seen and len(bank.retains) == 1 and len(bank.deletes) == 1
+
+
+async def test_a_stopped_removal_can_be_removed_again_after_the_lease(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    pipeline = _pipeline(database, bank)
+    document_id = await _upload(database, "notes", b"Published.")
+    await pipeline.run_once()
+    path = f"/admin/intake/documents/{document_id}/remove"
+    async with database.transaction() as tx:
+        await tx.execute(
+            "UPDATE intake_documents SET status='removing', updated_at=? WHERE document_id=?",
+            (utc_now(), document_id),
+        )
+    with pytest.raises(HttpError) as busy:
+        await _admin(pipeline, "POST", path, {})
+    assert (busy.value.status, busy.value.code) == (409, "intake_state_conflict")
+    async with database.transaction() as tx:
+        await tx.execute(
+            "UPDATE intake_documents SET updated_at=? WHERE document_id=?",
+            (iso_format(datetime.now(UTC) - CLAIM_LEASE - timedelta(minutes=1)), document_id),
+        )
+    assert _json(await _admin(pipeline, "POST", path, {}))["status"] == "removed"
+    assert len(bank.deletes) == 1

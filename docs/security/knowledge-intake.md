@@ -191,6 +191,7 @@ A document moves through these states:
 | `failed` | The file did not convert. The `error` value gives the reason. |
 | `rejected` | An operator refused the document. |
 | `removed` | An operator removed the document. |
+| `removing` | The router deletes the document from the bank. The librarian does not publish it. |
 | `superseded` | A newer version of the same edition replaced the document. |
 
 A `manual` source puts each document in `pending_review`.
@@ -210,6 +211,7 @@ The tags are `source:`, `contributor:`, `sha256:`, `format:`, and `kind:upload`.
 
 The router sends the chunks in batches within the retain limits of the router.
 The first batch replaces the document in the bank, and the next batches append to it.
+If one chunk is larger than the byte limit of a retain, the document changes to `failed`, and the router sends nothing.
 Hindsight processes each batch asynchronously.
 The audit event `intake_published` gives the operation IDs of the batches.
 
@@ -226,7 +228,7 @@ The versions of one document publish one at a time.
 While another worker publishes an earlier version, the new version waits in `approved`.
 If a newer version publishes first, an earlier version changes to `superseded` and does not publish.
 
-If Hindsight does not accept a batch, the document goes back to `approved`, and the task tries again.
+If Hindsight does not accept a batch or does not return its operation ID, the document goes back to `approved`, and the task tries again.
 The router keeps the operation ID of each accepted batch.
 Thus a remove also deletes the accepted batches of a document that did not publish completely.
 The next try keeps these IDs, and it starts only after Hindsight completes those batches.
@@ -243,6 +245,10 @@ The operator can do these actions:
 - Approve a `pending_review` document.
 - Reject a `received`, `pending_review`, or `failed` document. The router deletes the envelope.
 - Remove a document in a state other than `converting` and `publishing`. The router deletes a published document from the bank and deletes the envelope. If the retain of the document in Hindsight is not complete, the router returns 409 `intake_retain_in_progress`. Try again later.
+
+While the router deletes the document from the bank, the document is in `removing`, so the librarian cannot publish it at the same time.
+If the delete fails, the document goes back to its earlier state.
+If the router stops during a remove, the document stays in `removing`. After 15 minutes, an operator can remove it again.
 
 In hardware-key mode, each action needs a security key assertion.
 The assertion binds the action, the document ID, and the SHA-256 of the file.

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote
 
@@ -18,8 +19,9 @@ from starlette.responses import JSONResponse, Response
 from .admin import AdminActor
 from .errors import HttpError
 from .intake_convert import ConversionError
-from .intake_pipeline import INTAKE_AUDIT_ID, IntakePipeline, utc_now
+from .intake_pipeline import CLAIM_LEASE, INTAKE_AUDIT_ID, IntakePipeline, utc_now
 from .repository import insert_event
+from .timestamps import iso_format
 
 # The router's bounded body reader, which also returns a body the step-up gate already read.
 JsonBody = Callable[[Request], Awaitable[Any]]
@@ -38,6 +40,7 @@ _STATUSES = frozenset(
         "failed",
         "rejected",
         "removed",
+        "removing",
         "superseded",
     }
 )
@@ -45,7 +48,16 @@ _STATUSES = frozenset(
 _FROM = {
     "approve": ("pending_review",),
     "reject": ("pending_review", "failed", "received"),
-    "remove": ("pending_review", "failed", "received", "approved", "published", "rejected"),
+    "remove": (
+        "pending_review",
+        "failed",
+        "received",
+        "approved",
+        "published",
+        "rejected",
+        # Only a claim older than the lease: the removal that held it stopped.
+        "removing",
+    ),
 }
 _PREVIEW_CHARS = 2_000
 _EXCERPT_CHARS = 1_000
@@ -130,6 +142,51 @@ async def _detail(pipeline: IntakePipeline, document_id: str) -> Response:
     return JSONResponse({**view, **preview}, headers={"Cache-Control": "no-store"})
 
 
+async def _remove_from_bank(pipeline: IntakePipeline, row: dict[str, Any]) -> str:
+    """Claim the document for removal, then delete what Hindsight holds of it.
+
+    The claim keeps the worker from publishing the document while the bank delete runs.
+    If the delete cannot run, the document goes back to its earlier state.
+    """
+    document_id = row["document_id"]
+    expired = iso_format(datetime.now(UTC) - CLAIM_LEASE)
+    async with pipeline.db.transaction() as tx:
+        before = await tx.fetchone(
+            "SELECT updated_at FROM intake_documents WHERE document_id=? AND status=?",
+            (document_id, row["status"]),
+        )
+        if before is None:
+            raise HttpError(409, "intake_state_conflict", "the document changed meanwhile")
+        if row["status"] == "removing" and before["updated_at"] >= expired:
+            raise HttpError(409, "intake_state_conflict", "another removal is in progress")
+        await tx.execute(
+            "UPDATE intake_documents SET status='removing', updated_at=? "
+            "WHERE document_id=? AND status=?",
+            (utc_now(), document_id, row["status"]),
+        )
+    try:
+        # A failed publish can leave accepted batches in the bank, so remove checks them too.
+        if row["status"] in ("published", "removing") or await pipeline.retained(document_id):
+            source = next(s for s in pipeline.config.sources if s.id == row["source_id"])
+            # A queued retain would write the document again after the delete.
+            if await pipeline.retains_pending(source.bank, document_id):
+                raise HttpError(
+                    409,
+                    "intake_retain_in_progress",
+                    "Hindsight has not finished the retain. Try again later.",
+                )
+            await pipeline.remove_from_bank(source.bank, document_id)
+    except BaseException:
+        async with pipeline.db.transaction() as tx:
+            await tx.execute(
+                "UPDATE intake_documents SET status=?, updated_at=? "
+                "WHERE document_id=? AND status='removing'",
+                (row["status"], before["updated_at"], document_id),
+            )
+        raise
+    return "removing"
+
+
 async def _act(
     pipeline: IntakePipeline, body: Any, document_id: str, action: str, actor: AdminActor
 ) -> Response:
@@ -142,26 +199,16 @@ async def _act(
         raise HttpError(409, "intake_document_changed", "the document changed before confirmation")
     if row["status"] not in _FROM[action]:
         raise HttpError(409, "intake_state_conflict", f"cannot {action} a {row['status']} document")
-    # A failed publish can leave accepted batches in the bank, so remove checks them too.
-    if action == "remove" and (
-        row["status"] == "published" or await pipeline.retained(document_id)
-    ):
-        source = next(s for s in pipeline.config.sources if s.id == row["source_id"])
-        # A queued retain would write the document again after the delete.
-        if await pipeline.retains_pending(source.bank, document_id):
-            raise HttpError(
-                409,
-                "intake_retain_in_progress",
-                "Hindsight has not finished the retain. Try again later.",
-            )
-        await pipeline.remove_from_bank(source.bank, document_id)
+    claimed = row["status"]
+    if action == "remove":
+        claimed = await _remove_from_bank(pipeline, row)
     status = {"approve": "approved", "reject": "rejected", "remove": "removed"}[action]
     at = utc_now()
     async with pipeline.db.transaction() as tx:
         if not await tx.fetchone(
             "UPDATE intake_documents SET status=?, updated_at=? "
             "WHERE document_id=? AND status=? RETURNING document_id",
-            (status, at, document_id, row["status"]),
+            (status, at, document_id, claimed),
         ):
             raise HttpError(409, "intake_state_conflict", "the document changed meanwhile")
         if action != "approve":

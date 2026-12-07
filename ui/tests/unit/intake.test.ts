@@ -83,6 +83,7 @@ describe("intake rules", () => {
       failed: ["reject", "remove"],
       rejected: ["remove"],
       removed: [],
+      removing: ["remove"],
       superseded: [],
     });
   });

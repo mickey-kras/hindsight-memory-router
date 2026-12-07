@@ -292,8 +292,8 @@ class IntakePipeline:
                 await self._drop_superseded(document)
                 return
             ancestors = await self._ancestors(document)
-            if any(status == "publishing" for _, status in ancestors):
-                # Another worker publishes an older version: this one publishes after it.
+            if any(status in ("publishing", "removing") for _, status in ancestors):
+                # Another worker publishes or removes an older version: this one goes after it.
                 raise RetainInProgress(document.document_id)
             published = [ancestor for ancestor, status in ancestors if status == "published"]
             for pending in [*published, document.document_id]:
@@ -434,14 +434,17 @@ class IntakePipeline:
         ]
         # Keep the IDs of an earlier attempt, so removal still waits for them.
         operations = await self._operations(document.document_id)
-        for number, batch in enumerate(self._batches(bank, document, parts, tags)):
+        # Size every batch before the first one goes, so a chunk over the limit sends nothing.
+        batches = list(self._batches(bank, document, parts, tags))
+        for number, batch in enumerate(batches):
             for item in batch:
                 item["update_mode"] = "append" if number else "replace"
             ack = await self.hindsight.retain(bank, {"items": batch, "async": True})
-            if ack.get("success") is False:
+            operation = ack.get("operation_id")
+            # Without its operation ID, removal could not wait for the queued write.
+            if ack.get("success") is False or not isinstance(operation, str) or not operation:
                 raise HindsightGatewayError("invalid-response", operation="retain", method="POST")
-            if isinstance(operation := ack.get("operation_id"), str):
-                operations.append(operation)
+            operations.append(operation)
             async with self.db.transaction() as tx:
                 # Keep each accepted batch, so a failed publish can still be removed later.
                 await tx.execute(
@@ -474,7 +477,11 @@ class IntakePipeline:
                     "router_target_bank": bank,
                     "intake_chunk": str(index),
                 },
+                # The longest mode, so the size check holds for each batch that is sent.
+                "update_mode": "replace",
             }
+            if _string_value_bytes({"items": [item]}) > self.limits.max_retain_content_bytes:
+                raise ConversionError("a chunk is larger than the retain byte limit")
             candidate = [*batch, item]
             if batch and (
                 len(candidate) > self.limits.max_retain_items

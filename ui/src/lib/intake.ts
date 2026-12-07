@@ -8,7 +8,15 @@ import type { IntakeActionName, IntakeStatus } from "./types";
 const ALLOWED_FROM: Record<IntakeActionName, readonly IntakeStatus[]> = {
   approve: ["pending_review"],
   reject: ["pending_review", "failed", "received"],
-  remove: ["pending_review", "failed", "received", "approved", "published", "rejected"],
+  remove: [
+    "pending_review",
+    "failed",
+    "received",
+    "approved",
+    "published",
+    "rejected",
+    "removing",
+  ],
 };
 
 const ACTION_ORDER: readonly IntakeActionName[] = ["approve", "reject", "remove"];
@@ -36,6 +44,7 @@ export const INTAKE_FILTERS: readonly IntakeFilter[] = [
   "published",
   "rejected",
   "removed",
+  "removing",
   "superseded",
   "all",
 ];
@@ -50,6 +59,7 @@ export const INTAKE_STATUS_LABEL: Record<IntakeStatus, string> = {
   failed: "failed",
   rejected: "rejected",
   removed: "removed",
+  removing: "removing",
   superseded: "superseded",
 };
 
@@ -63,6 +73,7 @@ export const INTAKE_STATUS_TONE: Record<IntakeStatus, Tone> = {
   failed: "warn",
   rejected: "danger",
   removed: "neutral",
+  removing: "neutral",
   superseded: "neutral",
 };
 

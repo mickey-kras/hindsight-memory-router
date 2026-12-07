@@ -2744,6 +2744,7 @@
                 "failed",
                 "rejected",
                 "removed",
+                "removing",
                 "superseded"
               ]
             }
@@ -2964,7 +2965,7 @@
       "post": {
         "operationId": "removeIntakeDocument",
         "summary": "Remove an intake document",
-        "description": "The router deletes a published document from the bank of its source and deletes the stored envelope. A document in the converting or publishing state returns 409. If the retain of the document in Hindsight is not complete, the response is 409 intake_retain_in_progress. In hardware-key mode, the action needs a step-up bound to intake_remove, the document ID, and the file SHA-256. A document in another state returns 409 intake_state_conflict.",
+        "description": "The router deletes a published document from the bank of its source and deletes the stored envelope. A document in the converting or publishing state returns 409. While the removal runs, the document is in the removing state, so the router does not publish it. If the retain of the document in Hindsight is not complete, the response is 409 intake_retain_in_progress. In hardware-key mode, the action needs a step-up bound to intake_remove, the document ID, and the file SHA-256. A document in another state returns 409 intake_state_conflict.",
         "tags": [
           "Knowledge intake"
         ],
@@ -5831,6 +5832,7 @@
               "failed",
               "rejected",
               "removed",
+              "removing",
               "superseded"
             ]
           },
