@@ -181,6 +181,17 @@ jobs:
           PRODUCER_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: python .github/scripts/analyzer-artifact.py restore ui "$RUNNER_TEMP/ui-analyzers"
 
+      - name: Download integrations analyzer reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: integrations-analyzers-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integrations-analyzers
+          digest-mismatch: error
+      - name: Verify integrations analyzer reports
+        env:
+          PRODUCER_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: python .github/scripts/analyzer-artifact.py restore integrations "$RUNNER_TEMP/integrations-analyzers"
+
       - name: Mask configured SonarQube endpoint
         env:
           SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}

@@ -12,7 +12,19 @@ from pathlib import Path
 PAYLOADS = {
     "python": ("reports/ruff.json", "reports/mypy.txt"),
     "ui": ("reports/eslint.json", "ui/coverage/lcov.info"),
+    "integrations": ("integrations/reports/biome.sarif", "integrations/coverage/lcov.info"),
 }
+# Coverage reporters write paths relative to their package; Sonar reads them from the root.
+COVERAGE_ROOTS = {"ui": "ui", "integrations": "integrations"}
+
+
+def portable(value: str) -> str:
+    path = Path(value)
+    if path.is_absolute():
+        return path.relative_to(Path.cwd()).as_posix()
+    if ".." in path.parts:
+        raise ValueError("analyzer diagnostic is outside the checkout")
+    return value
 
 
 def transfer(mode: str, kind: str, directory: Path) -> None:
@@ -47,6 +59,14 @@ def transfer(mode: str, kind: str, directory: Path) -> None:
             "ui/tsconfig.json",
             "ui/eslint.config.mjs",
             "ui/vitest.config.ts",
+            "integrations/src",
+            "integrations/tests",
+            "integrations/package.json",
+            "integrations/npm-shrinkwrap.json",
+            "integrations/biome.json",
+            "integrations/vitest.config.ts",
+            "integrations/tsconfig.json",
+            "integrations/tsconfig.test.json",
             "pyproject.toml",
             "dev-requirements.txt",
             "requirements.txt",
@@ -74,16 +94,25 @@ def transfer(mode: str, kind: str, directory: Path) -> None:
                     raise ValueError("analyzer JSON must be a diagnostics array")
                 field = "filePath" if kind == "ui" else "filename"
                 for diagnostic in diagnostics:
-                    path = Path(diagnostic[field])
-                    if path.is_absolute():
-                        diagnostic[field] = path.relative_to(Path.cwd()).as_posix()
-                    elif ".." in path.parts:
-                        raise ValueError("analyzer diagnostic is outside the checkout")
+                    diagnostic[field] = portable(diagnostic[field])
                 data = (json.dumps(diagnostics) + "\n").encode()
+            if name.endswith(".sarif"):
+                report = json.loads(data)
+                if report.get("version") != "2.1.0" or not report.get("runs"):
+                    raise ValueError("analyzer SARIF must be a 2.1.0 report")
+                for run in report["runs"]:
+                    if run["tool"]["driver"]["name"] != "Biome":
+                        raise ValueError("analyzer SARIF must come from Biome")
+                    for result in run["results"]:
+                        for location in result.get("locations", []):
+                            artifact = location["physicalLocation"]["artifactLocation"]
+                            artifact["uri"] = portable(artifact["uri"])
+                data = (json.dumps(report) + "\n").encode()
             if name.endswith(".info"):
+                root = COVERAGE_ROOTS[kind]
                 if b"SF:src/" not in data:
-                    raise ValueError("UI coverage contains no source files")
-                data = data.replace(b"SF:src/", b"SF:ui/src/")
+                    raise ValueError(f"{root} coverage contains no source files")
+                data = data.replace(b"SF:src/", f"SF:{root}/src/".encode())
             hashes[name] = hashlib.sha256(data).hexdigest()
             target = directory / name
             target.parent.mkdir(parents=True, exist_ok=True)

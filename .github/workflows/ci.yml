@@ -616,13 +616,13 @@ jobs:
           coding_repeat="$(cd src/upstream/coding-agents && npm pack --pack-destination "$RUNNER_TEMP/repack" --json | jq -r '.[0].filename')"
           test "$coding_artifact" = "$coding_repeat"
           cmp "packages/$coding_artifact" "$RUNNER_TEMP/repack/$coding_repeat"
-          node .github/scripts/verify-package-inventory.cjs
+          node scripts/verify-package-inventory.cjs
           sha256sum --check PACKAGE_SHA256
           printf 'root_artifact=%s\n' "$artifact" >> "$GITHUB_OUTPUT"
       - name: Verify packed coding-agent installer
         if: ${{ needs.changes.outputs.integrations != 'false' }}
         working-directory: integrations
-        run: node --test .github/scripts/coding-installer-smoke.mjs
+        run: node --test scripts/coding-installer-smoke.mjs
       - name: Use minimum supported Node.js
         if: ${{ needs.changes.outputs.integrations != 'false' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -663,6 +663,21 @@ jobs:
           printf 'expected npm dependency hash: %s\nactual npm dependency hash:   %s\n' \
             "$expected_deps" "$actual_deps"
           test "$actual_deps" = "$expected_deps"
+      - name: Prepare integrations analyzer reports
+        if: ${{ success() && needs.changes.outputs.integrations != 'false' && inputs.candidate_sha == '' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+        env:
+          PRODUCER_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          mkdir -p integrations/reports
+          (cd integrations && npm exec -- biome lint . --max-diagnostics=none --reporter=sarif --reporter-file=reports/biome.sarif)
+          python3 .github/scripts/analyzer-artifact.py prepare integrations "$RUNNER_TEMP/integrations-analyzers"
+      - name: Upload integrations analyzer reports
+        if: ${{ success() && needs.changes.outputs.integrations != 'false' && inputs.candidate_sha == '' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: integrations-analyzers-${{ inputs.candidate_sha || github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integrations-analyzers/
+          if-no-files-found: error
 
       - name: Record successful validation
         id: completed
@@ -686,7 +701,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mickey-kras/hindsight-memory-router
-          ref: 71ea980cf50219978f1983ba4da5f1fc3d8f1059
+          ref: f9266590541ccae7dd25052922c40c49ec121632
           path: trusted
           persist-credentials: false
       - name: Check out candidate source
