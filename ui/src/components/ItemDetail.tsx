@@ -94,6 +94,30 @@ export interface ImportedKey {
   readonly keyId: string;
 }
 
+function ItemNavigation({ narrow, position, onClose }: {
+  readonly narrow: boolean;
+  readonly position: ItemPosition | undefined;
+  readonly onClose: () => void;
+}) {
+  return (
+    <div className="flex items-center gap-1 text-sm text-muted">
+      {narrow && (
+        <Button tone="ghost" size="sm" icon={ArrowLeft} onClick={onClose} aria-label="close detail" className="-ml-2" />
+      )}
+      {position?.onPrevious !== undefined && (
+        <Button tone="ghost" size="sm" icon={ChevronUp} aria-label="previous item" onClick={position.onPrevious} />
+      )}
+      {position?.onNext !== undefined && (
+        <Button tone="ghost" size="sm" icon={ChevronDown} aria-label="next item" onClick={position.onNext} />
+      )}
+      {position && <span className="ml-1">{position.text}</span>}
+      {!narrow && (
+        <Button tone="ghost" size="sm" icon={X} onClick={onClose} aria-label="close detail" className="ml-auto" />
+      )}
+    </div>
+  );
+}
+
 export function ItemDetail({
   item,
   tokens,
@@ -421,21 +445,7 @@ export function ItemDetail({
   return (
     <section data-testid="item-detail" className={`flex min-w-0 flex-col ${narrow ? "pb-24" : ""}`}>
       <header className="flex flex-col gap-3 border-b border-line pb-4">
-        <div className="flex items-center gap-1 text-sm text-muted">
-          {narrow && (
-            <Button tone="ghost" size="sm" icon={ArrowLeft} onClick={onClose} aria-label="close detail" className="-ml-2" />
-          )}
-          {position?.onPrevious !== undefined && (
-            <Button tone="ghost" size="sm" icon={ChevronUp} aria-label="previous item" onClick={position.onPrevious} />
-          )}
-          {position?.onNext !== undefined && (
-            <Button tone="ghost" size="sm" icon={ChevronDown} aria-label="next item" onClick={position.onNext} />
-          )}
-          {position && <span className="ml-1">{position.text}</span>}
-          {!narrow && (
-            <Button tone="ghost" size="sm" icon={X} onClick={onClose} aria-label="close detail" className="ml-auto" />
-          )}
-        </div>
+        <ItemNavigation narrow={narrow} position={position} onClose={onClose} />
         <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
           <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-1.5">
             <h2 data-testid="item-summary" className="break-words text-lg font-semibold leading-snug">

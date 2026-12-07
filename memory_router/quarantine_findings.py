@@ -54,11 +54,7 @@ def quarantine_scan_findings(
     findings: list[QuarantineScanFinding] = []
     budget = MAX_EXCERPT_TOTAL_CHARS
     for finding in scan.findings:
-        path = (
-            _pointer(location, finding.origin)
-            if location is not None and finding.origin is not None
-            else None
-        )
+        path = _pointer(location, finding.origin)
         rule = finding.matched[:MAX_FINDING_LABEL_CHARS]
         category = finding.reason[:MAX_FINDING_LABEL_CHARS]
         hits = finding.hits or finding.excerpts
@@ -143,8 +139,10 @@ def _excerpts(hits: Iterable[str], budget: int, present: list[str]) -> list[str]
     return excerpts
 
 
-def _pointer(location: ScanLocation, origin: str) -> str | None:
+def _pointer(location: ScanLocation | None, origin: str | None) -> str | None:
     """Map a dotted scan field key to a JSON pointer, only when exactly one field matches."""
+    if location is None or origin is None:
+        return None
     if origin == location.field_prefix:
         rest: str | None = None
     elif origin.startswith(f"{location.field_prefix}."):

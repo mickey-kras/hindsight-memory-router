@@ -215,10 +215,10 @@ export function ExceptionForm({
           onChange={(event) => setBankScoped(event.target.checked)}
           data-testid="exception-bank"
         />
-        Only in the bank of this item
+        <span>Only in the bank of this item</span>
       </label>
       <label className="flex items-center gap-2">
-        Expires after
+        <span>Expires after</span>
         <input
           type="number"
           min={1}
@@ -229,7 +229,7 @@ export function ExceptionForm({
           data-testid="exception-days"
           className="w-16 rounded border border-line bg-page px-2 py-1"
         />
-        days, after
+        <span>days, after</span>
         <input
           type="number"
           min={1}
@@ -240,7 +240,7 @@ export function ExceptionForm({
           data-testid="exception-uses"
           className="w-20 rounded border border-line bg-page px-2 py-1"
         />
-        uses
+        <span>uses</span>
       </label>
       <span className="flex gap-2">
         <Button

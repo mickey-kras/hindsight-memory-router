@@ -178,13 +178,19 @@ async def console_response(request: Request, operation: str, deps: ConsoleDeps) 
         return await _decrypt_keys(request, deps)
     if method == "POST" and operation == "credentials/options":
         return await _registration_options(request, deps)
-    removal = _REMOVE_PATH.fullmatch(operation)
-    if method == "POST" and removal is not None:
-        return await _remove_credential(request, removal.group(1), deps)
     if operation == "exceptions" and method in {"GET", "POST"}:
         return await _exceptions(request, deps)
+    if method != "POST":
+        raise HttpError(404, "not_found", "not found")
+    return await _console_resource_action(request, operation, deps)
+
+
+async def _console_resource_action(request: Request, operation: str, deps: ConsoleDeps) -> Response:
+    removal = _REMOVE_PATH.fullmatch(operation)
+    if removal is not None:
+        return await _remove_credential(request, removal.group(1), deps)
     revoked = _REVOKE_EXCEPTION_PATH.fullmatch(operation)
-    if method == "POST" and revoked is not None:
+    if revoked is not None:
         return await _revoke_exception(request, revoked.group(1), deps)
     raise HttpError(404, "not_found", "not found")
 
@@ -590,12 +596,7 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
     if action == "create_exception":
         return (await _exception_binding(body, deps))[0]
     if action == "revoke_exception":
-        exception_id = _string(body.get("exception_id"), "exception_id")
-        if not _REVOKE_EXCEPTION_PATH.fullmatch(f"exceptions/{exception_id}/revoke"):
-            raise HttpError(400, "invalid_request", "exception_id is not an exception id")
-        if await finding_exceptions.get(deps.repository.db, exception_id) is None:
-            raise HttpError(404, "exception_not_found", "exception not found")
-        return StepUpBinding(action, detail={"exception_id": exception_id})
+        return await _revoke_exception_binding(body, deps)
     quarantine_id = _string(body.get("quarantine_id"), "quarantine_id")
     expected = _string(body.get("expected_sha256"), "expected_sha256")
     detail = (
@@ -609,6 +610,15 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
             409, "quarantine_review_changed", "quarantine item changed before confirmation"
         )
     return binding
+
+
+async def _revoke_exception_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBinding:
+    exception_id = _string(body.get("exception_id"), "exception_id")
+    if not _REVOKE_EXCEPTION_PATH.fullmatch(f"exceptions/{exception_id}/revoke"):
+        raise HttpError(400, "invalid_request", "exception_id is not an exception id")
+    if await finding_exceptions.get(deps.repository.db, exception_id) is None:
+        raise HttpError(404, "exception_not_found", "exception not found")
+    return StepUpBinding("revoke_exception", detail={"exception_id": exception_id})
 
 
 def _decrypt_key_id(body: dict[str, Any], item: dict[str, Any]) -> str | None:

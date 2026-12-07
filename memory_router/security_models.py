@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,6 +14,9 @@ class SafetyFinding:
     origin: str | None = field(default=None, compare=False, repr=False)
     # Redacted excerpts for the reviewer when the hits do not hold the matched text.
     excerpts: tuple[str, ...] = field(default=(), compare=False, repr=False)
+
+    def with_hits(self, hits: tuple[str, ...]) -> SafetyFinding:
+        return replace(self, hits=hits)
 
     def public(self) -> dict[str, str]:
         return {"matched": self.matched, "reason": self.reason}
