@@ -53,23 +53,62 @@ def quarantine_scan_findings(
         return []
     findings: list[QuarantineScanFinding] = []
     budget = MAX_EXCERPT_TOTAL_CHARS
-    for finding in scan.findings[:MAX_SCAN_FINDINGS]:
-        excerpts = _excerpts(finding.hits, budget)
-        budget -= sum(len(excerpt) for excerpt in excerpts)
-        entry: QuarantineScanFinding = {
-            "rule": finding.matched[:MAX_FINDING_LABEL_CHARS],
-            "category": finding.reason[:MAX_FINDING_LABEL_CHARS],
-            "excerpts": excerpts,
-        }
+    for finding in scan.findings:
         path = (
             _pointer(location, finding.origin)
             if location is not None and finding.origin is not None
             else None
         )
+        rule = finding.matched[:MAX_FINDING_LABEL_CHARS]
+        category = finding.reason[:MAX_FINDING_LABEL_CHARS]
+        hits = finding.hits or finding.excerpts
+        same = _same_rule(findings, rule, category, path)
+        if (
+            same is None
+            and finding.detector is not None
+            and _covered(findings, category, path, hits)
+        ):
+            # A detector finding that repeats a router rule at the same place adds no line.
+            continue
+        if same is None and len(findings) == MAX_SCAN_FINDINGS:
+            continue
+        excerpts = _excerpts(hits, budget, same["excerpts"] if same is not None else [])
+        budget -= sum(len(excerpt) for excerpt in excerpts)
+        if same is not None:
+            same["excerpts"].extend(excerpts)
+            continue
+        entry: QuarantineScanFinding = {"rule": rule, "category": category, "excerpts": excerpts}
         if path is not None:
             entry["path"] = path
         findings.append(entry)
     return findings
+
+
+def _same_rule(
+    findings: list[QuarantineScanFinding], rule: str, category: str, path: str | None
+) -> QuarantineScanFinding | None:
+    """The stored finding of the same rule at the same place: one rule is one line."""
+    return next(
+        (
+            entry
+            for entry in findings
+            if (entry["rule"], entry["category"], entry.get("path")) == (rule, category, path)
+        ),
+        None,
+    )
+
+
+def _covered(
+    findings: list[QuarantineScanFinding], category: str, path: str | None, hits: Iterable[str]
+) -> bool:
+    """True when another finding of the category at this place already shows each hit."""
+    wanted = {hit.casefold() for hit in hits}
+    return bool(wanted) and any(
+        entry["category"] == category
+        and entry.get("path") == path
+        and wanted <= {excerpt.casefold() for excerpt in entry["excerpts"]}
+        for entry in findings
+    )
 
 
 def audit_scan_findings(scan: SafetyResult | None) -> list[QuarantineScanFinding]:
@@ -78,20 +117,27 @@ def audit_scan_findings(scan: SafetyResult | None) -> list[QuarantineScanFinding
     The event holds a digest in place of the blocked content, so an excerpt or a
     pointer would add content that the event does not keep.
     """
+    if scan is None:
+        return []
+    # One code per scan finding: the event payload lists the same findings in the same order.
     return [
-        {"rule": finding["rule"], "category": finding["category"], "excerpts": []}
-        for finding in quarantine_scan_findings(scan, None)
+        {
+            "rule": finding.matched[:MAX_FINDING_LABEL_CHARS],
+            "category": finding.reason[:MAX_FINDING_LABEL_CHARS],
+            "excerpts": [],
+        }
+        for finding in scan.findings[:MAX_SCAN_FINDINGS]
     ]
 
 
-def _excerpts(hits: Iterable[str], budget: int) -> list[str]:
-    """Distinct, truncated excerpts that fit the remaining character budget."""
+def _excerpts(hits: Iterable[str], budget: int, present: list[str]) -> list[str]:
+    """Distinct, truncated excerpts, not in ``present``, that fit the remaining budget."""
     excerpts: list[str] = []
     for hit in hits:
         excerpt = hit[:MAX_EXCERPT_CHARS]
-        if len(excerpts) == MAX_FINDING_EXCERPTS or len(excerpt) > budget:
+        if len(present) + len(excerpts) == MAX_FINDING_EXCERPTS or len(excerpt) > budget:
             break
-        if excerpt and excerpt not in excerpts:
+        if excerpt and excerpt not in excerpts and excerpt not in present:
             excerpts.append(excerpt)
             budget -= len(excerpt)
     return excerpts

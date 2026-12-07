@@ -1,6 +1,6 @@
 import type { DecryptedQuarantineObject, QuarantineItemSummary, QuarantineKind, QuarantineScanFinding } from "./types";
 import { formatBytes, plural } from "./format";
-import { actionLabel } from "./reviewText";
+import { actionLabel, findingText } from "./reviewText";
 
 // Pure helpers that turn a decrypted object into reviewer-facing parts.
 // Everything returned is plain text; the view renders it as text nodes only.
@@ -295,6 +295,17 @@ export function findingNeedles(findings: readonly QuarantineScanFinding[], path:
     .flatMap((finding) =>
       finding.excerpts.map((excerpt) => ({ text: excerpt, title: `${finding.rule} (${finding.category})`, kind: "finding" as const })),
     );
+}
+
+// One line per reason and place: findings with the same text and path merge, with their excerpts.
+export function distinctFindings(findings: readonly QuarantineScanFinding[]): QuarantineScanFinding[] {
+  const merged = new Map<string, QuarantineScanFinding>();
+  for (const finding of findings) {
+    const key = `${findingText(finding)}\u0000${finding.path ?? ""}`;
+    const same = merged.get(key);
+    merged.set(key, same ? { ...same, excerpts: unique([...same.excerpts, ...finding.excerpts]) } : finding);
+  }
+  return [...merged.values()];
 }
 
 // The titled content cards a finding points at. Empty for a finding without a path,

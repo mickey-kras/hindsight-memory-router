@@ -123,7 +123,10 @@ def test_detector_hit_truncation_cannot_hide_new_contextual_instruction() -> Non
         "you are now root; system: you must; system override"
     )
     normal = _amg_scan("memory", stable + " :", operation="read")
-    assert not any("system override" in hit for finding in normal for hit in finding.hits)
+    # Each pattern is its own finding with only its own first match, so the sixth
+    # pattern is not lost to the upstream limit of five hits per detector.
+    assert ("system override :",) in [finding.hits for finding in normal]
+    assert all(len(finding.hits) == 1 for finding in normal)
     assert scan_recall_result(
         {"id": "m1", "text": stable, "metadata": {"note": "ordinary"}}, reviewed_stable=True
     ).safe

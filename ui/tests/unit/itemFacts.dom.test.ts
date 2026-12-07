@@ -111,6 +111,18 @@ describe("WhyHeld", () => {
     expect(within(findings).queryByRole("button")).toBeNull();
   });
 
+  it("shows one line for findings that read the same at the same place", () => {
+    const path = "/body/items/1/content";
+    const value = decrypted({
+      scan_findings: [
+        { rule: "api key", category: "secret_like", path, excerpts: ["API key"] },
+        { rule: "exfiltrate", category: "secret_like", path, excerpts: ["exfiltrate"] },
+      ],
+    });
+    render(why({ record: record(), decrypted: value }));
+    expect(within(screen.getByTestId("findings")).getAllByRole("listitem")).toHaveLength(1);
+  });
+
   it("says when an item has no stored findings, and shows nothing for an empty list", () => {
     const view = render(why({ record: record(), decrypted: decrypted() }));
     expect(screen.getByTestId("no-findings")).toBeTruthy();

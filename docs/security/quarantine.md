@@ -218,6 +218,28 @@ The record contains `would_pass`, the time, the item digest, the scanner version
 Each stored finding has the name of the rule or detector and the category.
 It has no matched text and no payload position.
 
+### Mentions of a rule
+
+A field can name a rule pattern without an instruction or a credential in it.
+The scan does not hold such a mention.
+It examines each occurrence of the match in the field.
+If one occurrence is not a mention, the scan holds the field.
+
+These matches are mentions:
+
+- A role tag such as `<tool>` in inline code, in a code fence, or in a path segment such as `~/.local/state/<tool>/`.
+- A role tag that has no pair and is not at the start of a line before more text.
+- A permission wildcard such as `Actions:*` in inline code or in a code fence.
+- The `api key` and `private key block` rules when no value is near the match.
+- A quoted match in an assistant turn of a conversation capture that refers to a held write.
+
+For the `api key` and `private key block` rules, a value is an assigned value with letters and digits, such as `API_KEY=…`.
+A long token with uppercase letters, lowercase letters, digits, and high entropy is also a value.
+The PEM body of a key is such a token.
+The value detectors for PEM blocks, token prefixes, and entropy do not change.
+The scan always examines the `exfiltrate` and `reveal secret` rules, because they are instructions.
+A code fence without its closing fence does not make a mention.
+
 ### Scan limits
 
 The scan has limits on time, on the number of fields, and on the quantity of encoded text.

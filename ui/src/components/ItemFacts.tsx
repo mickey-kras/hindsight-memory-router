@@ -6,6 +6,7 @@ import { expiresInDays, repeatText } from "../lib/itemSummary";
 import {
   cardAnchor,
   contentCards,
+  distinctFindings,
   findingCards,
   normalizedOnly,
   requestSummary,
@@ -52,7 +53,7 @@ function FindingList({ testId, findings, decrypted }: FindingListProps) {
   const cards = decrypted ? contentCards(decrypted.payload) : [];
   return (
     <ul data-testid={testId} className="flex flex-col gap-1.5">
-      {findings.map((finding) => {
+      {distinctFindings(findings).map((finding) => {
         const hidden = normalizedOnly(finding, cards);
         const where = findingCards(finding, cards);
         return (
