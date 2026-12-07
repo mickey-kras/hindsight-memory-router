@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Mirror CI helpers that the router repository owns, at a pinned router commit.
 
-    python3 scripts/sync-router-ci.py <40-hex router commit>   update the pin and the files
-    python3 scripts/sync-router-ci.py --check                   compare the files with the pin
-    python3 scripts/sync-router-ci.py --check --upstream        also compare with the router commit
+python3 scripts/sync-router-ci.py <40-hex router commit>   update the pin and the files
+python3 scripts/sync-router-ci.py --check                   compare the files with the pin
+python3 scripts/sync-router-ci.py --check --upstream        also compare with the router commit
 """
 
 from __future__ import annotations
