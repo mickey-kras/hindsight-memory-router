@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 from memory_router.db import PostgresTx
 from memory_router.models import WriterRegistry
@@ -86,10 +87,11 @@ class FakeHindsight:
         self.recall_calls: list[tuple[str, dict[str, object]]] = []
         self.recall_results = recall_results or []
         self.recall_error: Exception | None = None
+        self.retain_response: dict[str, object] = {"ok": True}
 
-    async def retain(self, bank: str, body: dict[str, object]) -> dict[str, bool]:
+    async def retain(self, bank: str, body: dict[str, object]) -> dict[str, object]:
         self.retain_calls.append((bank, body))
-        return {"ok": True}
+        return self.retain_response
 
     async def recall(self, bank: str, body: dict[str, object]) -> dict[str, object]:
         self.recall_calls.append((bank, body))
@@ -114,6 +116,12 @@ class FakeRepository:
     def __init__(self, state: dict[str, object] | None = None) -> None:
         self.state = state
         self.states: dict[tuple[str, str], dict[str, object]] = {}
+        self.superseded: list[tuple[str, str, str, dict[str, Any]]] = []
+
+    async def supersede_stored(
+        self, writer_id: str, bank: str, identity_mode: str, body: dict[str, Any], before: str
+    ) -> None:
+        self.superseded.append((writer_id, bank, identity_mode, body))
 
     async def find_memory_state(self, bank: str, memory_id: str) -> dict[str, object] | None:
         return self.states.get((bank, memory_id), self.state)

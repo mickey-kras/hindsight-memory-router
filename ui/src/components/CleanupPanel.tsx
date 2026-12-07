@@ -35,7 +35,7 @@ function byReasonText(entries: NonNullable<CleanupResponse["by_reason"]>): strin
 
 function StorageStats({ stats }: Readonly<{ stats: QuarantineStats }>) {
   const tiles: Array<{ label: string; value: string; testId?: string; detail?: string }> = [
-    { label: "Held", value: String(stats.pending_items + stats.postponed_items), detail: `${stats.postponed_items} postponed` },
+    { label: "Held", value: String(stats.pending_items + stats.postponed_items), detail: `${stats.postponed_items} postponed, ${stats.superseded_items} superseded` },
     { label: "Encrypted size", value: formatBytes(stats.encrypted_bytes) },
     {
       label: "Need reconcile",

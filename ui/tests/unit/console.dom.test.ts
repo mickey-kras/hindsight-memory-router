@@ -55,6 +55,7 @@ const STATS: QuarantineStats = {
   review_side_effect_completed_items: 1,
   reviewed_allowed_items: 2,
   reviewed_blocked_items: 1,
+  superseded_items: 0,
   encrypted_bytes: 2048,
   event_count: 42,
   banks: [],

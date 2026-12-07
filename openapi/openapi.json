@@ -2992,7 +2992,8 @@
           "review_side_effect_started",
           "review_side_effect_completed",
           "reviewed_allowed",
-          "reviewed_blocked"
+          "reviewed_blocked",
+          "superseded"
         ]
       },
       "QuarantineItemSummary": {
@@ -3579,6 +3580,7 @@
           "review_side_effect_completed_items",
           "reviewed_allowed_items",
           "reviewed_blocked_items",
+          "superseded_items",
           "encrypted_bytes",
           "event_count",
           "banks"
@@ -3611,6 +3613,11 @@
           "reviewed_blocked_items": {
             "type": "integer",
             "minimum": 0
+          },
+          "superseded_items": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Holds that a later full-document retain of their document replaced. Nobody reviews them, and they expire."
           },
           "encrypted_bytes": {
             "type": "integer",

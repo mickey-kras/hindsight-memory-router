@@ -29,6 +29,7 @@ from .repository import (
     PENDING,
     REVIEW_IN_PROGRESS,
     REVIEWABLE_STATUSES,
+    SUPERSEDED,
     AdmissionEvidence,
     AdmissionSnapshot,
     QuarantineRepository,
@@ -191,7 +192,7 @@ class QuarantineStore:
             input_["kind"] in {"retain_request", "recall_request"}
             and input_.get("dedupeKey")
             and existing
-            and existing["status"] not in REVIEWABLE_STATUSES
+            and existing["status"] not in REVIEWABLE_STATUSES | {SUPERSEDED}
         ):
             raise HttpError(
                 409,
@@ -310,6 +311,8 @@ class QuarantineStore:
             "dedupe_key": input_.get("dedupeKey"),
             "legacy_dedupe_key": input_.get("legacyDedupeKey"),
             "bank_id": input_.get("bankId"),
+            "document_key": input_.get("documentKey"),
+            "full_document": bool(input_.get("fullDocument")),
             "audit_summary": security_audit_summary(input_, current_client()),
             "review_banks": input_.get("reviewBanks", []),
             "sha256": encrypted["sha256"],

@@ -73,6 +73,7 @@ def service(
                 "review_side_effect_completed_items": 0,
                 "reviewed_allowed_items": 3,
                 "reviewed_blocked_items": 4,
+                "superseded_items": 8,
                 "encrypted_bytes": 5,
                 "event_count": 6,
             }

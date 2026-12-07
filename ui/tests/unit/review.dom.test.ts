@@ -59,6 +59,7 @@ const STATS: QuarantineStats = {
   review_side_effect_completed_items: 0,
   reviewed_allowed_items: 0,
   reviewed_blocked_items: 0,
+  superseded_items: 0,
   encrypted_bytes: 0,
   event_count: 0,
   banks: [],
@@ -161,7 +162,7 @@ describe("WarningStrip", () => {
 describe("Cleanup statistics", () => {
   it("names review outcomes differently from the blocked lists", () => {
     render(createElement(CleanupPanel, {
-      tokens: "host", stats: { ...STATS, postponed_items: 2, reviewed_allowed_items: 4, reviewed_blocked_items: 7, encrypted_bytes: 4096, event_count: 9 },
+      tokens: "host", stats: { ...STATS, postponed_items: 2, superseded_items: 3, reviewed_allowed_items: 4, reviewed_blocked_items: 7, encrypted_bytes: 4096, event_count: 9 },
       onUnauthorized: vi.fn(), onDone: vi.fn(),
     }));
     const stats = screen.getByTestId("cleanup-stats");
@@ -169,7 +170,7 @@ describe("Cleanup statistics", () => {
       "Held", "Encrypted size", "Need reconcile", "Reviewed", "Audit events",
     ]);
     expect(screen.getByTestId("reviewed").textContent).toBe("kept 4 / dropped 7");
-    expect(stats.firstElementChild?.textContent).toBe("Held72 postponed");
+    expect(stats.firstElementChild?.textContent).toBe("Held72 postponed, 3 superseded");
     expect(stats.textContent).toContain("4.0 KiB");
   });
 });
