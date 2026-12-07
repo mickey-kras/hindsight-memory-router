@@ -151,15 +151,15 @@ function ContentCardView({ entry, findings }: Readonly<{ entry: ContentCard; fin
   return (
     <article id={cardAnchor(entry.path)} data-testid="content-card" className="flex scroll-mt-4 flex-col gap-3">
       <header className="flex flex-wrap items-center gap-2">
-        <h4 className="text-sm font-medium">{entry.title}</h4>
-        {entry.transcript && <Chip>conversation, {entry.transcript.length} messages</Chip>}
+        {entry.title !== null && <h4 className="text-sm font-medium">{entry.title}</h4>}
+        {entry.badge !== null && <Chip testId="content-badge">{entry.badge}</Chip>}
         <label className="ml-auto flex items-center gap-1.5 rounded-lg border border-line bg-page px-2 py-1 text-sm focus-within:border-brand">
           <Search aria-hidden="true" className="size-3.5 text-muted" />
           <input
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            aria-label={`search in ${entry.title}`}
+            aria-label={`search in ${entry.title ?? "content"}`}
             placeholder="Find in content"
             className="w-36 bg-transparent text-sm outline-none"
           />

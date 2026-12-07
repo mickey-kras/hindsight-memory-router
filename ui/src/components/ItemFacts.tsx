@@ -6,7 +6,7 @@ import { expiresInDays, repeatText } from "../lib/itemSummary";
 import {
   cardAnchor,
   contentCards,
-  findingLocation,
+  findingCards,
   normalizedOnly,
   requestSummary,
   technicalFields,
@@ -54,7 +54,7 @@ function FindingList({ testId, findings, decrypted }: FindingListProps) {
     <ul data-testid={testId} className="flex flex-col gap-1.5">
       {findings.map((finding) => {
         const hidden = normalizedOnly(finding, cards);
-        const where = finding.path === undefined ? [] : cards.filter((entry) => findingLocation(finding, [entry]).length > 0);
+        const where = findingCards(finding, cards);
         return (
           <li key={`${findingCode(finding)}:${finding.excerpts.join("\u0000")}`} className="flex items-start gap-2">
             <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn-fg" />

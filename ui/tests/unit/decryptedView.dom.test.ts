@@ -79,6 +79,7 @@ describe("DecryptedView", () => {
     const cards = screen.getAllByTestId("content-card");
     expect(cards[1]?.querySelector("b, a")).toBeNull();
     expect(cards[1]?.textContent).toContain("<b>bold</b>");
+    expect(cards.map((card) => card.querySelector("h4")?.textContent)).toEqual(["Item 1 of 2", "Item 2 of 2"]);
   });
 
   it("collapses long items, expands them, and searches inside them", () => {
@@ -87,7 +88,7 @@ describe("DecryptedView", () => {
     const toggle = within(card).getByRole("button", { name: "Show all (40 lines)" });
     fireEvent.click(toggle);
     expect(within(card).getByRole("button", { name: "Show less" })).toBeDefined();
-    fireEvent.change(within(card).getByLabelText("search in Item 2"), { target: { value: "LINE 3" } });
+    fireEvent.change(within(card).getByLabelText("search in Item 2 of 2"), { target: { value: "LINE 3" } });
     expect(within(card).getByTestId("search-count").textContent).toBe("11 found");
     expect(within(card).queryByRole("button", { name: "Show less" })).toBeNull();
   });
@@ -131,7 +132,10 @@ describe("conversation view", () => {
     expect(time?.textContent).toBe(clockTime("2026-01-01T05:51:00Z"));
     expect(time?.getAttribute("title")).toBe("2026-01-01T05:51:00Z");
     const card = screen.getByTestId("content-card");
-    expect(card.textContent).toContain("conversation, 7 messages");
+    expect(within(card).getByTestId("content-badge").textContent).toMatch(/^conversation · 7 messages · \d+(\.\d)? (B|KiB)$/);
+    // The only item of a write has no "Item 1" heading.
+    expect(card.querySelector("h4")).toBeNull();
+    expect(screen.getByTestId("content").textContent).not.toContain("Item 1");
     expect(card.textContent).not.toContain("conversation between the user and you");
     expect(card.querySelector("dl")).toBeNull();
   });
@@ -153,7 +157,7 @@ describe("conversation view", () => {
   it("searches the messages and opens a tool run that has a match", () => {
     view(conversation());
     const card = screen.getByTestId("content-card");
-    const search = within(card).getByLabelText("search in Item 1");
+    const search = within(card).getByLabelText("search in content");
     fireEvent.change(search, { target: { value: "grep" } });
     expect(within(card).getByTestId("search-count").textContent).toBe("1 found");
     expect(card.querySelector("mark[data-kind=search]")?.textContent).toBe("Grep");

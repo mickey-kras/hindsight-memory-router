@@ -9,6 +9,10 @@ import type {
 // Colour tone of a chip or a status (see components/ui.tsx).
 export type Tone = "neutral" | "brand" | "ok" | "danger" | "warn";
 
+export function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
 export function formatBytes(value: number | undefined): string {
   if (value === undefined) return "-";
   if (value < 1024) return `${value} B`;
