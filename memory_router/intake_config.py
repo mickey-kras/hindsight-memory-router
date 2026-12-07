@@ -132,15 +132,19 @@ def assert_read_only_banks(
 ) -> None:
     """Refuse a registry that lets anyone but the librarian write to an intake bank."""
     if principals is not None:
-        if LIBRARIAN in principals.principals:
-            raise RuntimeError("the librarian principal is internal; remove it from the registry")
-        for principal_id, principal in principals.principals.items():
-            for grant in principal.grants:
-                if grant.bank in config.banks and set(grant.scopes) - READ_ONLY_SCOPES:
-                    raise RuntimeError(
-                        f"principal {principal_id} has a write scope on intake bank {grant.bank}"
-                    )
+        _check_principal_grants(config, principals)
     if writers is not None:
         for writer_id, writer in writers.writers.items():
             if writer.write_bank in config.banks:
                 raise RuntimeError(f"writer {writer_id} writes to intake bank {writer.write_bank}")
+
+
+def _check_principal_grants(config: IntakeConfig, principals: PrincipalRegistry) -> None:
+    if LIBRARIAN in principals.principals:
+        raise RuntimeError("the librarian principal is internal; remove it from the registry")
+    for principal_id, principal in principals.principals.items():
+        for grant in principal.grants:
+            if grant.bank in config.banks and set(grant.scopes) - READ_ONLY_SCOPES:
+                raise RuntimeError(
+                    f"principal {principal_id} has a write scope on intake bank {grant.bank}"
+                )

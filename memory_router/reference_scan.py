@@ -39,18 +39,26 @@ REPORTED_REASONS = frozenset(
 _BLOCKING_SECRET_RULES = frozenset({"private key block"})
 _RULE_REASONS = {matched: reason for _, matched, reason in _RULES}
 
-_AI_ADDRESSING = re.compile(
-    r"""
-    ^[ \t>*_#-]*(?:assistant|system|developer|human)[ \t]*:     # a chat turn prefix
-    | </?[ \t]*(?:system|assistant|user|developer|tool|tool_call|tool_use|tool_result
-        |function_call|function_calls|function_results|invoke|parameter)\b[^<>\n]{0,200}>
-    | <\|[a-z_]{2,32}\|>                                        # chat template tokens
-    | \[/?INST\] | <</?SYS>>
-    | "(?:tool_calls|function_call)"[ \t]*:
-    | "role"[ \t]*:[ \t]*"(?:system|assistant|developer|tool)"
-    """,
-    re.IGNORECASE | re.MULTILINE | re.VERBOSE,
+_AI_ADDRESSING = tuple(
+    re.compile(pattern, re.IGNORECASE | re.MULTILINE)
+    for pattern in (
+        r"^[\x20\t>*_#-]*(?:assistant|system|developer|human)[ \t]*:",
+        r"</?[ \t]*(?:system|assistant|user|developer|tool|tool_call|tool_use|tool_result"
+        r"|function_call|function_calls|function_results|invoke|parameter)\b[^<>\n]{0,200}>",
+        r"<\|[a-z_]{2,32}\|>",
+        r"\[/?INST\]",
+        r"<</?SYS>>",
+        r'"(?:tool_calls|function_call)"[ \t]*:',
+        r'"role"[ \t]*:[ \t]*"(?:system|assistant|developer|tool)"',
+    )
 )
+
+
+def _first_addressing(text: str) -> re.Match[str] | None:
+    matches = (match for pattern in _AI_ADDRESSING if (match := pattern.search(text)))
+    return min(matches, key=lambda match: match.start(), default=None)
+
+
 _TOKEN = re.compile(r"[A-Za-z0-9_+=-]{32,}")
 HIGH_ENTROPY_BITS = 4.2
 
@@ -88,7 +96,7 @@ def scan_reference(fields: Sequence[str]) -> SafetyResult:
     forms = list(fields)
     # The canonical form catches look-alike characters, such as a fullwidth colon.
     forms += [canonical for text in fields if (canonical := canonicalize_content(text)[0]) != text]
-    if match := next((m for form in forms if (m := _AI_ADDRESSING.search(form))), None):
+    if match := next((m for form in forms if (m := _first_addressing(form))), None):
         result.add(SafetyFinding("ai_addressing", "ai_addressing", hits=(match.group(0),)))
     tokens = (m.group(0) for form in forms for m in _TOKEN.finditer(form))
     if token := next((token for token in tokens if _high_entropy(token)), None):
