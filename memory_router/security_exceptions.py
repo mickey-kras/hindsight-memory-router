@@ -99,6 +99,12 @@ def waived(finding: SafetyFinding) -> bool:
     return state is not None and identity(finding) in state.waived
 
 
+def named(finding: SafetyFinding) -> bool:
+    """Whether an active exception names the rule of this finding."""
+    state = _STATE.get()
+    return state is not None and state.names_any(finding)
+
+
 def covers(finding: SafetyFinding, hits: Iterable[str]) -> bool:
     """Whether exceptions cover every hit; the exceptions that do are recorded as used."""
     state = _STATE.get()

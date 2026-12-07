@@ -160,7 +160,10 @@ def window_rule_is_new(
     if security_exceptions.waived(finding):
         return _window_uncovered(context, finding, window, fragments, ("rule", rescan))
     if finding.matched in context.mention_rule_matches:
-        return _window_acts_on(context, finding, window, fragments, ("rule", rescan))
+        return _window_acts_on(context, finding, window, fragments, ("rule", rescan)) and (
+            not security_exceptions.named(finding)
+            or _window_uncovered(context, finding, window, fragments, ("rule", rescan))
+        )
     return True
 
 
@@ -190,7 +193,10 @@ def window_detector_is_new(
     if security_exceptions.waived(finding):
         return _window_uncovered(context, finding, window, fragments, (key, rescan))
     if detector in context.mention_detector_matches:
-        return _window_acts_on(context, finding, window, fragments, (key, rescan))
+        return _window_acts_on(context, finding, window, fragments, (key, rescan)) and (
+            not security_exceptions.named(finding)
+            or _window_uncovered(context, finding, window, fragments, (key, rescan))
+        )
     return any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits)
 
 
