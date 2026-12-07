@@ -52,6 +52,11 @@ def test_a_held_finding_lists_every_hit_once_an_exception_names_it() -> None:
     )
 
 
+def test_a_window_counts_the_exceptions_that_waive_it() -> None:
+    exceptions = _tag_exceptions("<tool>", "</tool>", "<system>", "</system>")
+    assert _scan(exceptions, TAGGED, "<system>", "x", "</system>") == ([], {"e0", "e1", "e2", "e3"})
+
+
 def test_an_exception_never_waives_another_category_or_a_spanning_hit() -> None:
     findings, used = _scan(_tag_exceptions("<tool>", "</tool>", category="secret_like"), TAGGED)
     assert (findings, used) == ([("<tool>", ("<tool>",))], set())

@@ -85,12 +85,10 @@ def waive(
     for finding in findings:
         others = (o.hits for o in complete if identity(o) == identity(finding))
         hits = tuple(dict.fromkeys(finding.hits + tuple(hit for o in others for hit in o)))
-        used = covering(finding, hits)
-        if used is None:
+        if not covers(finding, hits):
             # The reviewer sees every hit, so the next exception can name the rest.
             held.append(replace(finding, hits=hits) if state.names_any(finding) else finding)
             continue
-        state.used.update(exception.exception_id for exception in used)
         state.waived.add(identity(finding))
     return held
 
@@ -101,14 +99,15 @@ def waived(finding: SafetyFinding) -> bool:
     return state is not None and identity(finding) in state.waived
 
 
-def covering(finding: SafetyFinding, hits: Iterable[str]) -> list[ScanException] | None:
-    """The exceptions that cover every hit, or None when one hit is not covered."""
+def covers(finding: SafetyFinding, hits: Iterable[str]) -> bool:
+    """Whether exceptions cover every hit; the exceptions that do are recorded as used."""
     state = _STATE.get()
     hits = set(hits)
     if state is None or not hits:
-        return None
+        return False
     named = [exception for exception in state.exceptions if exception.names(finding)]
     digests = {sha256_hex(hit) for hit in hits}
     if not digests <= {exception.excerpt_sha256 for exception in named}:
-        return None
-    return [exception for exception in named if exception.excerpt_sha256 in digests]
+        return False
+    state.used.update(e.exception_id for e in named if e.excerpt_sha256 in digests)
+    return True

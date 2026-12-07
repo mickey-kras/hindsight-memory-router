@@ -240,7 +240,7 @@ def _window_uncovered(
     for other in rescanned:
         if security_exceptions.identity(other) == security_exceptions.identity(finding):
             hits.update(hit for hit in other.hits if hit in window)
-    return security_exceptions.covering(finding, hits) is None
+    return not security_exceptions.covers(finding, hits)
 
 
 def _rescanned(
