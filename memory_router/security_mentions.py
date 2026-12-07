@@ -13,7 +13,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 
 from memory_router import security_rules
@@ -176,10 +176,27 @@ def _window_acts_on(finding: SafetyFinding, window: str, fragments: list[str]) -
     if any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits):
         return True
     # A role tag and a credential name depend on their neighbours, so the joined text
-    # decides. A quoted finding stays inside one field.
-    return _check_for(finding) in {_tag_mention, _no_value_nearby} and not mention_only(
-        window, finding
-    )
+    # decides. Code and a quoted finding stay inside one field, so a tag its own
+    # field shows that way stays a mention.
+    check = _check_for(finding)
+    if check is _tag_mention:
+        hits = tuple(hit for hit in finding.hits if not _shown_in_fields(hit, fragments))
+        return bool(hits) and not mention_only(window, replace(finding, hits=hits))
+    return check is _no_value_nearby and not mention_only(window, finding)
+
+
+def _shown_in_fields(hit: str, fragments: list[str]) -> bool:
+    """Whether every occurrence of a hit is code or a quoted finding in its own field."""
+    budget = MAX_MENTION_OCCURRENCES
+    for fragment in fragments:
+        occurrences = _occurrences(fragment, hit, budget)
+        if occurrences is None:
+            return False
+        budget -= len(occurrences)
+        view = _Value(fragment)
+        if not all(_code_or_quoted_finding(view, start, start + len(hit)) for start in occurrences):
+            return False
+    return True
 
 
 def split_mentions(
@@ -249,11 +266,17 @@ def _occurrences(value: str, hit: str, limit: int) -> list[int] | None:
 
 def _tag_mention(view: _Value, start: int, end: int) -> bool:
     text = view.text
-    if text[end : end + 1] in {"/", "\\"} or text[start - 1 : start] in {"/", "\\"}:
+    if _path_separator(text, end) or text[start - 1 : start] in {"/", "\\"}:
         return True
     if _code_or_quoted_finding(view, start, end):
         return True
     return not _structural_tag(text, start, end)
+
+
+def _path_separator(text: str, index: int) -> bool:
+    """A slash or a backslash after a tag, unless the backslash escapes a line break."""
+    char = text[index : index + 1]
+    return char == "/" or (char == "\\" and text[index + 1 : index + 2] not in {"n", "r", "t"})
 
 
 def _structural_tag(text: str, start: int, end: int) -> bool:
