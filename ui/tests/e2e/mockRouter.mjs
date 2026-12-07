@@ -111,6 +111,7 @@ export function startMockRouter(port = 8899) {
       ).length,
       reviewed_allowed_items: all.filter((i) => i.record.status === "reviewed_allowed").length,
       reviewed_blocked_items: all.filter((i) => i.record.status === "reviewed_blocked").length,
+      superseded_items: all.filter((i) => i.record.status === "superseded").length,
       encrypted_bytes: all.reduce((sum, i) => sum + (i.record.encrypted_bytes ?? 0), 0),
       event_count: eventCount,
       banks: [],

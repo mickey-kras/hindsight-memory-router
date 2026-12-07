@@ -83,6 +83,7 @@ export const STATUS_TONE: Record<QuarantineStatus, Tone> = {
   review_side_effect_started: "warn",
   reviewed_allowed: "ok",
   reviewed_blocked: "danger",
+  superseded: "neutral",
 };
 
 export const KIND_LABEL: Record<QuarantineKind, string> = {
@@ -119,6 +120,7 @@ export const STATUS_LABEL: Record<QuarantineStatus, string> = {
   review_side_effect_completed: "needs finalize",
   reviewed_allowed: "reviewed: kept",
   reviewed_blocked: "reviewed: dropped",
+  superseded: "superseded",
 };
 
 export const BUCKETS: readonly CapacityBucket[] = ["write", "read", "security"];

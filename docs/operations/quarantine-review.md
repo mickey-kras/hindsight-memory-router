@@ -63,6 +63,8 @@ For a difference in any other field, the console shows a warning.
 The statistics line shows reviewed items as **kept** and **dropped**.
 **Kept** counts items with the status `reviewed_allowed`.
 **Dropped** counts items with the status `reviewed_blocked`.
+The **Held** tile also shows the count of `superseded` holds.
+A newer full-document retain of the same document replaced these holds, so they need no review.
 
 The console shows plain messages for known router error codes.
 Point to a message to see the code.

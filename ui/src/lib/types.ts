@@ -13,7 +13,8 @@ export type QuarantineStatus =
   | "review_side_effect_started"
   | "review_side_effect_completed"
   | "reviewed_allowed"
-  | "reviewed_blocked";
+  | "reviewed_blocked"
+  | "superseded";
 
 // The three openclaw_ codes are on records stored before the rename to neutral codes.
 export const REASONS = [
@@ -231,6 +232,7 @@ export interface QuarantineStats {
   review_side_effect_completed_items: number;
   reviewed_allowed_items: number;
   reviewed_blocked_items: number;
+  superseded_items: number;
   encrypted_bytes: number;
   event_count: number;
   banks: QuarantineBankStats[];

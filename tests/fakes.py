@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 from memory_router.db import PostgresTx
 from memory_router.models import WriterRegistry
@@ -114,6 +115,12 @@ class FakeRepository:
     def __init__(self, state: dict[str, object] | None = None) -> None:
         self.state = state
         self.states: dict[tuple[str, str], dict[str, object]] = {}
+        self.superseded: list[tuple[str, str, str, dict[str, Any]]] = []
+
+    async def supersede_stored(
+        self, writer_id: str, bank: str, identity_mode: str, body: dict[str, Any]
+    ) -> None:
+        self.superseded.append((writer_id, bank, identity_mode, body))
 
     async def find_memory_state(self, bank: str, memory_id: str) -> dict[str, object] | None:
         return self.states.get((bank, memory_id), self.state)

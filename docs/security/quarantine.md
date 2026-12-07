@@ -366,6 +366,20 @@ Classification-only captures do not have a dedupe key.
 A repeated `security_event` or `blocked_content` item with the same evidence only increases `requarantine_count`.
 The router does not wrap the item again and does not record an event.
 The encrypted envelope, the SHA-256, `created_at`, and `updated_at` do not change.
+
+### Superseded holds
+
+A retain that replaces a whole document contains all of its text.
+When the router holds or stores such a retain, it closes older pending holds of the same document.
+The same writer, bank, authentication mode, and document ID identify the document.
+A closed hold gets the status `superseded` and an audit event `superseded`.
+The event names the newer hold, or it shows that the router stored the newer retain.
+
+An approval of an older hold would replace the newer document with older text, so the router never approves or stores a superseded hold.
+A retain that appends to a document never supersedes a hold, because only the held append has its text.
+The queue does not show superseded holds, and the statistics count them in `superseded_items`.
+They expire at their usual expiry time.
+If the same request arrives again, the router reopens the hold as `pending` and records `requarantined`.
 A reviewer can thus decrypt the item and complete the review while a client repeats the blocked call.
 
 The evidence is the same when only the admission timestamp differs from the pending item.

@@ -23,8 +23,10 @@ from .capacity import (
     scoped_pending_count,
 )
 from .db import Database, Tx
+from .dedupe import document_fields
 from .errors import HttpError
-from .timestamps import parse_iso
+from .logging import log_event
+from .timestamps import iso_now, parse_iso
 
 logger = logging.getLogger(__name__)
 # Bound both bind count (400) and OR depth below SQLite's conservative limits.
@@ -37,6 +39,8 @@ REVIEW_SIDE_EFFECT_STARTED = "review_side_effect_started"
 REVIEW_SIDE_EFFECT_COMPLETED = "review_side_effect_completed"
 REVIEWED_ALLOWED = "reviewed_allowed"
 REVIEWED_BLOCKED = "reviewed_blocked"
+# A hold that a later full-document retain of its document replaced (#1023).
+SUPERSEDED = "superseded"
 REVIEWABLE_STATUSES = frozenset({PENDING, POSTPONED})
 IN_REVIEW_STATUSES = frozenset(
     {REVIEW_IN_PROGRESS, REVIEW_SIDE_EFFECT_STARTED, REVIEW_SIDE_EFFECT_COMPLETED}
@@ -72,6 +76,7 @@ STAT_KEYS = (
     "expired_items",
     "reviewed_allowed_items",
     "reviewed_blocked_items",
+    "superseded_items",
     "encrypted_bytes",
     "event_count",
 )
@@ -313,6 +318,35 @@ def current_reevaluation(row: dict[str, Any]) -> dict[str, Any] | None:
     return record if current else None
 
 
+_PENDING_OF_DOCUMENT = (
+    "SELECT quarantine_id FROM quarantine_items WHERE document_key=? "
+    "AND status IN ('pending','postponed') AND quarantine_id<>?"
+)
+
+
+async def supersede_document(
+    tx: Tx, document_key: str, at: str, *, superseded_by: str | None
+) -> list[str]:
+    """Mark the older pending holds of a document superseded and return their ids.
+
+    A full-document retain contains the whole document, so approving an older hold
+    would replace it with older text. An append never supersedes a hold, because
+    only the held append has its text. A superseded hold is not live: a later
+    hold with its identity reopens it, as for an expired hold. It expires.
+    """
+    rows = await tx.fetchall(
+        tx.select_for_update(_PENDING_OF_DOCUMENT), (document_key, superseded_by or "")
+    )
+    for row in rows:
+        await tx.execute(
+            "UPDATE quarantine_items SET status=?,updated_at=? WHERE quarantine_id=?",
+            (SUPERSEDED, at, row["quarantine_id"]),
+        )
+        details = {"superseded_by": superseded_by} if superseded_by else {"stored": True}
+        await insert_event(tx, row["quarantine_id"], "superseded", at, details)
+    return [str(row["quarantine_id"]) for row in rows]
+
+
 async def insert_event(
     tx: Tx,
     quarantine_id: str,
@@ -431,6 +465,7 @@ class QuarantineRepository:
               SUM(CASE WHEN status IN ('pending','postponed') AND expires_at IS NOT NULL AND expires_at<=? THEN 1 ELSE 0 END) expired_items,
               SUM(CASE WHEN status='reviewed_allowed' THEN 1 ELSE 0 END) reviewed_allowed_items,
               SUM(CASE WHEN status='reviewed_blocked' THEN 1 ELSE 0 END) reviewed_blocked_items,
+              SUM(CASE WHEN status='superseded' THEN 1 ELSE 0 END) superseded_items,
               COALESCE(SUM(CASE WHEN status IN ('pending','postponed') AND expires_at IS NOT NULL AND expires_at<=? THEN 0 ELSE encrypted_bytes END),0) encrypted_bytes FROM quarantine_items""",
                     (at, at, at, at),
                 )
@@ -514,8 +549,36 @@ class QuarantineRepository:
                 await before_store(tx, existing)
             if not existing:
                 await self.insert_item(tx, item)
-                return
-            await self._update_existing(tx, item, existing, mode=mode, at=at)
+            else:
+                await self._update_existing(tx, item, existing, mode=mode, at=at)
+            if item.get("full_document") and item.get("document_key"):
+                stored_id = existing["quarantine_id"] if existing else item["quarantine_id"]
+                await supersede_document(tx, item["document_key"], at, superseded_by=stored_id)
+
+    async def supersede_stored(
+        self, writer_id: str, bank: str, identity_mode: str, body: dict[str, Any]
+    ) -> None:
+        """Supersede the holds of a document that a full-document retain stored.
+
+        Hindsight has the write, so a failure here is logged and not returned.
+        """
+        document = document_fields(writer_id, bank, identity_mode, body["items"])
+        key = document.get("documentKey")
+        if not document.get("fullDocument") or not isinstance(key, str):
+            return
+        try:
+            async with self.db.transaction() as tx:
+                await supersede_document(tx, key, iso_now(), superseded_by=None)
+        except Exception as exc:  # the write is stored, so report the failure and keep it
+            log_event(
+                logger,
+                "warning",
+                "quarantine_write_unavailable",
+                operation="quarantine_admission",
+                error_kind="storage",
+                error_fingerprint=type(exc).__name__,
+                outcome="failed",
+            )
 
     async def count_repeat(
         self,
@@ -552,7 +615,8 @@ class QuarantineRepository:
         self, tx: Tx, item: dict[str, Any], existing: dict[str, Any], *, mode: str, at: str
     ) -> None:
         if _expired(existing, at):
-            await self._reopen_expired(tx, existing["quarantine_id"], item)
+            superseded = existing["status"] == SUPERSEDED
+            await self._reopen_expired(tx, existing["quarantine_id"], item, superseded=superseded)
             return
         if mode == "request" and existing["status"] not in REVIEWABLE_STATUSES:
             return
@@ -595,7 +659,7 @@ class QuarantineRepository:
     async def insert_item(self, tx: Tx, item: dict[str, Any]) -> None:
         envelope = json.dumps(item["encrypted"], separators=(",", ":"), ensure_ascii=False)
         await tx.execute(
-            """INSERT INTO quarantine_items(quarantine_id,created_at,updated_at,kind,reason,writer_id,source,source_bank,source_memory_id,source_content_sha256,dedupe_key,sha256,encrypted_envelope,encrypted_bytes,status,postpone_count,requarantine_count,expires_at,bank_id,audit_summary) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            """INSERT INTO quarantine_items(quarantine_id,created_at,updated_at,kind,reason,writer_id,source,source_bank,source_memory_id,source_content_sha256,dedupe_key,sha256,encrypted_envelope,encrypted_bytes,status,postpone_count,requarantine_count,expires_at,bank_id,audit_summary,document_key) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             _params(item, envelope),
         )
         await _store_review_banks(tx, item["quarantine_id"], item)
@@ -644,7 +708,9 @@ class QuarantineRepository:
                 },
             )
 
-    async def _reopen_expired(self, tx: Tx, quarantine_id: str, item: dict[str, Any]) -> None:
+    async def _reopen_expired(
+        self, tx: Tx, quarantine_id: str, item: dict[str, Any], *, superseded: bool = False
+    ) -> None:
         envelope = json.dumps(item["encrypted"], separators=(",", ":"), ensure_ascii=False)
         await tx.execute(
             """UPDATE quarantine_items SET created_at=?,updated_at=?,kind=?,reason=?,writer_id=?,source=?,source_bank=?,source_memory_id=?,source_content_sha256=?,dedupe_key=?,sha256=?,encrypted_envelope=?,encrypted_bytes=?,status='pending',postpone_count=0,requarantine_count=requarantine_count+1,expires_at=?,bank_id=?,audit_summary=? WHERE quarantine_id=?""",
@@ -678,7 +744,7 @@ class QuarantineRepository:
                 "kind": item["kind"],
                 "reason": item["reason"],
                 "sha256": item["sha256"],
-                "expired": True,
+                "superseded" if superseded else "expired": True,
             },
         )
 
@@ -889,6 +955,7 @@ def _params(item: dict[str, Any], envelope: str) -> tuple[Any, ...]:
         item.get("expires_at"),
         item.get("bank_id"),
         item.get("audit_summary"),
+        item.get("document_key"),
     )
 
 
@@ -902,6 +969,9 @@ def is_expired(item: dict[str, Any], at: str) -> bool:
 
 
 def _expired(item: dict[str, Any], at: str) -> bool:
+    """Whether a stored hold is no longer live: expired, or superseded."""
+    if item.get("status") == SUPERSEDED:
+        return True
     return item.get("status") in REVIEWABLE_STATUSES and is_expired(item, at)
 
 
@@ -937,7 +1007,7 @@ def _assert_admissible(
     if (
         require_reviewable_request
         and mode == "request"
-        and existing["status"] not in REVIEWABLE_STATUSES
+        and existing["status"] not in REVIEWABLE_STATUSES | {SUPERSEDED}
     ):
         raise HttpError(
             409,

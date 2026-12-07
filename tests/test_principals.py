@@ -1440,7 +1440,7 @@ async def test_policy_bank_paths_use_principal_identity() -> None:
         ),
         SimpleNamespace(consume_retain=AsyncMock(), consume_recall=AsyncMock()),
         SimpleNamespace(put=AsyncMock(return_value={"quarantine_id": "q1"})),
-        SimpleNamespace(),
+        SimpleNamespace(supersede_stored=AsyncMock()),
     )
     retained = await policy.retain_bank(
         "agent-alpha", "shared", {"items": [{"content": "note"}]}, source="coding-agent"
@@ -1451,6 +1451,9 @@ async def test_policy_bank_paths_use_principal_identity() -> None:
     assert body["items"][0]["metadata"]["router_writer_id"] == "agent-alpha"
     assert body["items"][0]["metadata"]["router_target_bank"] == "shared"
     assert body["items"][0]["metadata"]["router_source"] == "coding-agent"
+    policy.repository.supersede_stored.assert_awaited_once_with(
+        "agent-alpha", "shared", "principal", {"items": [{"content": "note"}]}
+    )
     assert await policy.recall_bank(
         "agent-alpha", "shared", {"query": "note"}, source="coding-agent"
     ) == {"results": []}

@@ -12,7 +12,7 @@ from .blocked_exceptions import (
     scanner_policy_digest,
 )
 from .canonical import sha256_hex
-from .dedupe import replacement_document_id, request_dedupe_key
+from .dedupe import document_fields, replacement_document_id, request_dedupe_key
 from .errors import QUARANTINE_ERRORS, HttpError
 from .hindsight import HindsightGateway, HindsightGatewayError, recall_score_certification
 from .limits import HindsightLimits
@@ -128,6 +128,7 @@ class RouterPolicy:
             )
         rewritten = prepare_retain_body(body, identity, source, target_bank)
         value = await self.hindsight.retain(target_bank, rewritten)
+        await self.repository.supersede_stored(identity, target_bank, identity_mode, body)
         # This check runs after the write. Never queue a replay or advise a retry
         # when its acknowledgment cannot safely be returned.
         try:
@@ -851,6 +852,7 @@ class RouterPolicy:
                 "reason": reason,
                 "bankId": target_bank,
                 **identity,
+                **document_fields(writer_id, target_bank, identity_mode, body["items"]),
                 "payload": payload,
                 "scanFindings": ScanLocation("retain", "/body", body).findings(scan),
             }
