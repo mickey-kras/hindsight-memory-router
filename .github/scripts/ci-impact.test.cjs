@@ -57,19 +57,36 @@ test('source dependencies include runtime crypto closure, API and shared UI type
   for (const path of ['memory_router/envelope.py', 'memory_router/key_wrap.py',
     'memory_router/canonical.py', 'memory_router/errors.py', 'memory_router/__init__.py',
     'memory_router/admin.py', 'openapi/openapi.json', 'openapi/openclaw.json', 'ui/src/lib/types.ts']) {
-    assert.deepEqual(classify([path]), { python: true, ui: true, release: false }, path);
+    assert.deepEqual(classify([path]), { python: true, ui: true, release: false, integrations: false }, path);
   }
   for (const path of ['ui/src/App.tsx', 'ui/tests/gen_fixtures.py', 'ui/tests/e2e/console.spec.ts']) {
-    assert.deepEqual(classify([path]), { python: false, ui: true, release: false }, path);
+    assert.deepEqual(classify([path]), { python: false, ui: true, release: false, integrations: false }, path);
   }
-  assert.deepEqual(classify(['tests/test_envelope_validation.py']), { python: true, ui: false, release: false });
-  assert.deepEqual(classify(['ui/src/App.tsx', 'tests/test_admin.py']), { python: true, ui: true, release: false });
+  assert.deepEqual(classify(['tests/test_envelope_validation.py']), { python: true, ui: false, release: false, integrations: false });
+  assert.deepEqual(classify(['ui/src/App.tsx', 'tests/test_admin.py']), { python: true, ui: true, release: false, integrations: false });
+});
+
+test('integrations packages affect only the integrations worker', () => {
+  const integrationsOnly = { python: false, ui: false, release: false, integrations: true };
+  for (const path of ['integrations/src/plugin.ts', 'integrations/tests/route-permissions.test.ts',
+    'integrations/package.json', 'integrations/npm-shrinkwrap.json', 'integrations/README.md',
+    'integrations/src/upstream/coding-agents/src/index.ts', 'integrations/scripts/sync-upstream.py']) {
+    assert.deepEqual(classify([path]), integrationsOnly, path);
+    assert.deepEqual(classify(['README.md', path]), integrationsOnly, path);
+  }
+  assert.deepEqual(classify(['integrations/src/plugin.ts', 'ui/src/App.tsx']),
+    { python: false, ui: true, release: false, integrations: true });
+  for (const path of ['integrations', 'integrations/.github/workflows/ci.yml',
+    'integrations/.github/scripts/verify-package-inventory.cjs', 'integrations/.github/scripts/package-lock.json',
+    'integrations/src/__pycache__/x.pyc', 'integrations/package-lock.json']) {
+    assert.deepEqual(classify([path]), full(), path);
+  }
 });
 
 test('only known documentation inputs have no affected workers', () => {
   for (const path of ['README.md', 'SECURITY.md', 'docs/OPENAPI.md',
     'docs/security/quarantine.md', 'docs/architecture/generated/Recall.svg']) {
-    assert.deepEqual(classify([path]), { python: false, ui: false, release: false }, path);
+    assert.deepEqual(classify([path]), { python: false, ui: false, release: false, integrations: false }, path);
   }
   for (const path of ['THIRD_PARTY_NOTICES.md', 'ui/README.md', 'docs/docker-compose.swagger.yml',
     'docs/architecture/workspace.dsl', 'new/path.md']) assert.deepEqual(classify([path]), full(), path);
@@ -101,7 +118,7 @@ test('artifact names are exact path components, not similarly named documentatio
     'docs/.ruff_cache-guide.md', 'docs/__pycache__-guide.md', 'docs/pkg.egg-info.md',
     'docs/pkg.egg-info-sources/readme.md']) {
     put(path, 'source documentation\n');
-    assert.deepEqual(classify([path]), { python: false, ui: false, release: false }, path);
+    assert.deepEqual(classify([path]), { python: false, ui: false, release: false, integrations: false }, path);
   }
   git(['add', '-A']);
   const accepted = spawnSync('python3', [join(__dirname, 'check-tracked-artifacts.py')],
@@ -159,18 +176,18 @@ test('real Git history handles cross-boundary renames, deletion, and diverged ba
   git(['mv', 'memory_router/crypto.py', 'docs/runtime.md']);
   let head = commit();
   const options = { eventName: 'pull_request', baseSha: base, headSha: head };
-  assert.deepEqual(impact(options, git), { python: true, ui: true, release: false },
+  assert.deepEqual(impact(options, git), { python: true, ui: true, release: false, integrations: false },
     'rename into allowlisted docs still includes old runtime');
   git(['reset', '--hard', base]);
   put('ui/src/placeholder.ts', 'placeholder');
   git(['mv', 'docs/guide.md', 'ui/src/Widget.tsx']);
   head = commit();
-  assert.deepEqual(impact({ ...options, headSha: head }, git), { python: false, ui: true, release: false },
+  assert.deepEqual(impact({ ...options, headSha: head }, git), { python: false, ui: true, release: false, integrations: false },
     'rename out of docs includes the new UI dependency');
   git(['reset', '--hard', base]);
   git(['rm', 'memory_router/crypto.py']);
   head = commit();
-  assert.deepEqual(impact({ ...options, headSha: head }, git), { python: true, ui: true, release: false });
+  assert.deepEqual(impact({ ...options, headSha: head }, git), { python: true, ui: true, release: false, integrations: false });
   git(['reset', '--hard', base]);
   put('docs/guide.md', 'changed docs\n');
   head = commit();
@@ -178,7 +195,7 @@ test('real Git history handles cross-boundary renames, deletion, and diverged ba
   put('unrelated-base-config', 'base advanced\n');
   const advancedBase = commit();
   assert.deepEqual(impact({ ...options, baseSha: advancedBase, headSha: head }, git),
-    { python: false, ui: false, release: false }, 'PR three-dot diff excludes unrelated base changes');
+    { python: false, ui: false, release: false, integrations: false }, 'PR three-dot diff excludes unrelated base changes');
 }));
 
 test('diffs larger than REST file ceilings are complete', () => repository(({ git, put, commit }) => {
@@ -194,7 +211,7 @@ test('missing history, shallow history, ambiguity, malformed and truncated diff 
   const options = { eventName: 'pull_request', baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40) };
   const git = args => Buffer.from(args[0] === 'rev-parse' ? 'false\n' :
     args[0] === 'merge-base' ? 'c'.repeat(40) + '\n' : args[0] === 'diff' ? 'M\0README.md\0' : '');
-  assert.deepEqual(impact(options, git), { python: false, ui: false, release: false });
+  assert.deepEqual(impact(options, git), { python: false, ui: false, release: false, integrations: false });
   for (const command of ['rev-parse', 'cat-file', 'merge-base', 'diff']) {
     assert.deepEqual(impact(options, args => {
       if (args[0] === command) throw new Error('Git failed, timed out or exceeded maxBuffer');
@@ -235,25 +252,26 @@ test('actual workflow uses trusted base classifier and forces full for classifie
   const base = commit();
   put('README.md', 'doc edit');
   let head = commit();
-  assert.deepEqual(runWrapper(directory, base, head), { python: 'false', ui: 'false', release: 'false' });
+  assert.deepEqual(runWrapper(directory, base, head), { python: 'false', ui: 'false', release: 'false', integrations: 'false' });
   put('.github/scripts/ci-impact.cjs', "require('node:fs').writeFileSync('untrusted-executed', 'bad'); module.exports.impact=()=>({python:false,ui:false,release:false});");
   head = commit();
-  assert.deepEqual(runWrapper(directory, base, head), { python: 'true', ui: 'true', release: 'true' });
+  assert.deepEqual(runWrapper(directory, base, head), { python: 'true', ui: 'true', release: 'true', integrations: 'true' });
   assert.equal(existsSync(join(directory, 'untrusted-executed')), false);
   for (const extra of [{ eventName: 'push' }, { CANDIDATE_SHA: base }, { CANDIDATE_REF: 'release/1' }]) {
-    assert.deepEqual(runWrapper(directory, base, head, extra), { python: 'true', ui: 'true', release: 'true' });
+    assert.deepEqual(runWrapper(directory, base, head, extra), { python: 'true', ui: 'true', release: 'true', integrations: 'true' });
   }
 }));
 
 test('actual workflow defaults full for bootstrap, classifier errors and invalid outputs', () => repository(({ directory, put, commit }) => {
   put('README.md', 'baseline');
   let base = commit();
-  assert.deepEqual(runWrapper(directory, base, base), { python: 'true', ui: 'true', release: 'true' });
+  assert.deepEqual(runWrapper(directory, base, base), { python: 'true', ui: 'true', release: 'true', integrations: 'true' });
   for (const code of ["throw new Error('classifier failure')", 'module.exports.impact=()=>null',
     'module.exports.impact=()=>({python:false,ui:false})',
-    'module.exports.impact=()=>({python:"false",ui:false,release:false})']) {
+    'module.exports.impact=()=>({python:"false",ui:false,release:false})',
+    'module.exports.impact=()=>({python:false,ui:false,release:false})']) {
     put('.github/scripts/ci-impact.cjs', code);
     base = commit();
-    assert.deepEqual(runWrapper(directory, base, base), { python: 'true', ui: 'true', release: 'true' });
+    assert.deepEqual(runWrapper(directory, base, base), { python: 'true', ui: 'true', release: 'true', integrations: 'true' });
   }
 }));
