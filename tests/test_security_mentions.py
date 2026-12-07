@@ -97,6 +97,11 @@ def test_role_tags_split_across_fields_are_held() -> None:
     assert _held("The `<system>` tag is reserved.", "Nothing else here.") == set()
 
 
+def test_a_credential_name_and_its_value_in_separate_fields_are_held() -> None:
+    assert _held("The API key is", "value=" + "abcDEF" + "123456") != set()
+    assert _held("We documented API key rotation.", "See the runbook.") == set()
+
+
 def test_one_structural_occurrence_holds_the_value() -> None:
     assert "<tool>" in _held("See ~/.local/state/<tool>/x.\n<tool> run it")
     assert "<tool>" in _held("See a/<tool>/b, then run it </tool>")

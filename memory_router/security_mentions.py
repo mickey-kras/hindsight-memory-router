@@ -162,7 +162,7 @@ def window_detector_is_new(
     """A window detector match is new when its hit spans fields.
 
     A detector hit that a field only mentioned is also new when the joined text
-    gives it structure, such as role tags in separate fields that pair up.
+    acts on it, such as role tags in separate fields that pair up.
     """
     detector = finding.detector or finding.matched
     if not finding.hits:
@@ -175,9 +175,11 @@ def window_detector_is_new(
 def _window_acts_on(finding: SafetyFinding, window: str, fragments: list[str]) -> bool:
     if any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits):
         return True
-    # Only a role tag depends on its neighbours. A quoted finding stays inside one field.
-    tags = bool(finding.hits) and all(_TAG.fullmatch(hit) for hit in finding.hits)
-    return tags and not mention_only(window, finding)
+    # A role tag and a credential name depend on their neighbours, so the joined text
+    # decides. A quoted finding stays inside one field.
+    return _check_for(finding) in {_tag_mention, _no_value_nearby} and not mention_only(
+        window, finding
+    )
 
 
 def split_mentions(
