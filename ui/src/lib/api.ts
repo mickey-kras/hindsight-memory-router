@@ -7,6 +7,7 @@
 import { apiUrl, resolveUiConfig } from "./config";
 import { confirmWithKey, isHardwareSession, type HardwareSession, type StepUpRequest } from "./hardwareKey";
 import { ApiError, sendJson } from "./http";
+import { intakeDocumentPath } from "./intake";
 
 import type {
   BulkApproveItem,
@@ -16,6 +17,11 @@ import type {
   CleanupRequest,
   CleanupResponse,
   DecryptedQuarantineObject,
+  IntakeActionName,
+  IntakeActionResult,
+  IntakeDocumentDetail,
+  IntakeDocumentList,
+  IntakeStatus,
   QuarantineItemResponse,
   QuarantineQueueResponse,
   QuarantineStatus,
@@ -226,5 +232,31 @@ export async function runCleanup(tokens: AdminSession, body: CleanupRequest): Pr
   return request("/admin/quarantine/cleanup", "cleanup", tokens, {
     method: "POST",
     body: await withStepUp(tokens, confirm, { ...body }),
+  });
+}
+
+// Intake documents, newest first. No status lists every status.
+export function listIntakeDocuments(tokens: AdminSession, status?: IntakeStatus): Promise<IntakeDocumentList> {
+  const filter = status === undefined ? "" : `?status=${status}`;
+  return request(`/admin/intake/documents${filter}`, "read", tokens);
+}
+
+// The document with the start of its text and the chunks with findings.
+export function fetchIntakeDocument(tokens: AdminSession, documentId: string): Promise<IntakeDocumentDetail> {
+  return request(intakeDocumentPath(documentId), "read", tokens);
+}
+
+// Approves, rejects, or removes the document version with this file digest.
+// A hardware-key session confirms the action, the document, and the digest.
+export async function reviewIntakeDocument(
+  tokens: AdminSession,
+  documentId: string,
+  action: IntakeActionName,
+  expectedSha256: string,
+): Promise<IntakeActionResult> {
+  const confirm: StepUpRequest = { action: `intake_${action}`, document_id: documentId, expected_sha256: expectedSha256 };
+  return request(intakeDocumentPath(documentId, action), "review", tokens, {
+    method: "POST",
+    body: await withStepUp(tokens, confirm, { expected_sha256: expectedSha256 }),
   });
 }

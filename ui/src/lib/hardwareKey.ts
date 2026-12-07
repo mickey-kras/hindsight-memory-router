@@ -54,7 +54,13 @@ export type StepUpRequest =
   | { readonly action: "enable_decrypt"; readonly credential: string; readonly key_id: string }
   // The same fields as the exception request that the touch confirms.
   | ({ readonly action: "create_exception" } & ExceptionRequest)
-  | { readonly action: "revoke_exception"; readonly exception_id: string };
+  | { readonly action: "revoke_exception"; readonly exception_id: string }
+  // An intake document action names the document and the file SHA-256 that the reviewer saw.
+  | {
+      readonly action: "intake_approve" | "intake_reject" | "intake_remove";
+      readonly document_id: string;
+      readonly expected_sha256: string;
+    };
 
 // Only these finding categories take a scoped exception; credentials never do.
 export const WAIVABLE_CATEGORIES: ReadonlySet<string> = new Set(["prompt_injection", "permission_rewrite"]);

@@ -283,3 +283,69 @@ export interface RouterError {
 export interface LivenessResponse {
   status: "alive";
 }
+
+// Knowledge intake (#1026): documents that contributors upload for a source bank.
+export const INTAKE_STATUSES = [
+  "received",
+  "converting",
+  "pending_review",
+  "approved",
+  "publishing",
+  "published",
+  "failed",
+  "rejected",
+  "removed",
+  "superseded",
+] as const;
+
+export type IntakeStatus = (typeof INTAKE_STATUSES)[number];
+
+export type IntakeActionName = "approve" | "reject" | "remove";
+
+// A finding of the reference scan. It holds no document text.
+export interface IntakeFinding {
+  rule: string;
+  category: string;
+  detector: string | null;
+  blocking: boolean;
+  // Null for the title or the whole file.
+  chunk: number | null;
+}
+
+export interface IntakeDocument {
+  document_id: string;
+  source_id: string;
+  // The key ID of the contributor.
+  contributor: string;
+  file_sha256: string;
+  format: "txt" | "md" | "pdf" | "epub";
+  title: string;
+  size: number;
+  edition_of: string | null;
+  supersedes: string | null;
+  status: IntakeStatus;
+  received_at: string;
+  updated_at: string;
+  chunks: number | null;
+  // Why the conversion failed.
+  error: string | null;
+  findings: IntakeFinding[];
+  blocking: boolean;
+}
+
+export interface IntakeDocumentList {
+  items: IntakeDocument[];
+  total: number;
+}
+
+// Rejected, removed, and superseded documents have no preview.
+export interface IntakeDocumentDetail extends IntakeDocument {
+  preview?: string;
+  excerpts?: { chunk: number; text: string }[];
+  preview_error?: string;
+}
+
+export interface IntakeActionResult {
+  document_id: string;
+  status: "approved" | "rejected" | "removed";
+}

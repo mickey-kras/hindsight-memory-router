@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import re
@@ -141,10 +142,8 @@ class IntakePipeline:
                 await self.run_once()
             except Exception as exc:  # noqa: BLE001 - the loop logs and retries on the next tick
                 log_event(_LOG, "warning", "intake_pipeline_failed", error=exc)
-            try:
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), POLL_SECONDS)
-            except TimeoutError:
-                pass
             self._wake.clear()
 
     async def recover(self) -> None:

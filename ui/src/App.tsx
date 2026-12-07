@@ -39,9 +39,10 @@ import { BulkBar } from "./components/BulkBar";
 import { HardwareLogin } from "./components/HardwareLogin";
 import { SecurityKeysPanel } from "./components/SecurityKeysPanel";
 import { ExceptionsPanel } from "./components/ExceptionsPanel";
+import { IntakePanel } from "./components/IntakePanel";
 import { listDecryptKeys, type DecryptKeys } from "./lib/prfDecrypt";
 import { SessionBar } from "./components/SessionBar";
-import { BottomTabs, MoreSheet, PageHeader, Sidebar, useMediaQuery, WarningStrip, WIDE_QUERY, type View } from "./components/Shell";
+import { BottomTabs, isReviewView, MoreSheet, PageHeader, Sidebar, useMediaQuery, WarningStrip, WIDE_QUERY, type View } from "./components/Shell";
 import { Button, CARD, Dialog, Kbd } from "./components/ui";
 import { bulkFailureText, describeError, warningLines, type BulkFailure } from "./lib/reviewText";
 import { KeyRound, LogOut } from "lucide-react";
@@ -92,10 +93,11 @@ const SUBTITLE: Record<View, string> = {
   read: "Reads that the router blocked, and recalled memories that looked unsafe.",
   security: "Calls that the router refused. Audit records only: nothing was stored or returned.",
   cleanup: "Storage of the quarantine, and deletion of held items.",
+  intake: "Documents that contributors uploaded for a source bank. Approve publishes one to the bank.",
   keys: "Security keys sign in, confirm each action, and decrypt new items.",
 };
 
-const PAGE_TITLE: Record<View, string> = { ...BUCKET_LABEL, cleanup: "Cleanup", keys: "Security keys" };
+const PAGE_TITLE: Record<View, string> = { ...BUCKET_LABEL, cleanup: "Cleanup", intake: "Intake", keys: "Security keys" };
 
 // Items that wait for a reconcile or a finalize step. The router filters one status at a time.
 const ACTION_STATUSES = ["review_side_effect_started", "review_side_effect_completed"] as const;
@@ -158,7 +160,7 @@ function SessionCard({ tokens, live, ended, onEnded, onSignedIn, onDisconnect }:
 
 function navTestId(view: View): string {
   if (view === "keys") return "security-keys-toggle";
-  if (view === "cleanup") return "nav-cleanup";
+  if (view === "cleanup" || view === "intake") return `nav-${view}`;
   return `tab-${view}`;
 }
 
@@ -173,7 +175,7 @@ interface EmbedNavProps {
 
 // The navigation of an embedded console, in place of the sidebar and the tab bar.
 function EmbedNav({ view, counts, showKeys, onView, tokens, onDisconnect }: EmbedNavProps) {
-  const entries: View[] = [...BUCKETS, "cleanup", ...(showKeys ? ["keys" as const] : [])];
+  const entries: View[] = [...BUCKETS, "cleanup", "intake", ...(showKeys ? ["keys" as const] : [])];
   return (
     <nav aria-label="Review" data-testid="stats" className="flex flex-wrap gap-1">
       <div role="tablist" aria-label="Review" className="flex flex-wrap gap-1">
@@ -188,7 +190,7 @@ function EmbedNav({ view, counts, showKeys, onView, tokens, onDisconnect }: Embe
             className={`rounded-lg px-3 py-1.5 text-sm ${view === entry ? "bg-brand/12 font-medium text-brand-fg" : "text-muted hover:bg-raised"}`}
           >
             {PAGE_TITLE[entry]}
-            {entry !== "cleanup" && entry !== "keys" && <span className="ml-1.5 text-xs">{counts[entry] ?? "…"}</span>}
+            {isReviewView(entry) && <span className="ml-1.5 text-xs">{counts[entry] ?? "…"}</span>}
           </button>
         ))}
       </div>
@@ -310,7 +312,7 @@ interface Layout {
 }
 
 function layoutOf(view: View, wide: boolean, itemOpen: boolean, moreOpen: boolean): Layout {
-  const reviewView = view !== "cleanup" && view !== "keys";
+  const reviewView = isReviewView(view);
   const detailOnly = !wide && itemOpen && reviewView;
   const sheetOpen = moreOpen && !wide;
   return { reviewView, detailOnly, sheetOpen, pageChrome: !detailOnly && !sheetOpen };
@@ -447,7 +449,7 @@ export default function App() {
       return;
     }
     clearPageState();
-    setView((current) => (current === "keys" || current === "cleanup" ? activeBucket.current : current));
+    setView((current) => (isReviewView(current) ? current : activeBucket.current));
     setNotice(null);
     setError(HOST_UNAUTHORIZED);
   }, [tokens, clearPageState]);
@@ -663,7 +665,7 @@ export default function App() {
   const showView = (next: View) => {
     setMoreOpen(false);
     setView(next);
-    if (next !== "cleanup" && next !== "keys") selectBucket(next);
+    if (isReviewView(next)) selectBucket(next);
   };
 
   // Opens an item by ID, in the list that holds it.
@@ -807,6 +809,7 @@ export default function App() {
     if (view === "cleanup") {
       return <CleanupPanel tokens={tokens} stats={stats} onDone={onAction} onUnauthorized={expireHostSession} onAddToken={(value) => addToken("cleanup", value)} />;
     }
+    if (view === "intake") return <IntakePanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />;
     if (view === "keys" && consoleMode) {
       return (
         <div className="flex flex-col gap-4">

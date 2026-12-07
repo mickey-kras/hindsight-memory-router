@@ -18,6 +18,7 @@ const ITEM_ACTION = /^\/admin\/quarantine\/items\/([^/]+)\/(approve|reject|postp
 // Recipient key ids that the mode route reports as attested.
 const RECIPIENTS = ["a".repeat(64), "b".repeat(64)];
 const BULK_ACTION = /^\/admin\/quarantine\/bulk\/(approve|reject|postpone)$/;
+const INTAKE_ACTION = /^\/admin\/intake\/documents\/([^/]+)\/(approve|reject|remove)$/;
 
 const sha256 = (value) => createHash("sha256").update(value).digest();
 const reference = (rawId) => sha256(Buffer.from(rawId, "base64url")).toString("hex");
@@ -28,7 +29,8 @@ const canonical = (value) =>
       : entry,
   );
 
-export function createHardwareKeyMock() {
+// intakeDigest(documentId) returns the file SHA-256 of an intake document, or null.
+export function createHardwareKeyMock(intakeDigest = () => null) {
   let state;
   const reset = () => {
     state = {
@@ -140,6 +142,12 @@ export function createHardwareKeyMock() {
     };
   };
 
+  // Mirrors hardware_key_http.py _intake_binding: the document and its file digest.
+  const intakeBinding = (action, documentId) => {
+    const digest = intakeDigest(documentId);
+    return digest === null ? null : { action, quarantine_id: null, sha256: digest, detail: { document_id: documentId } };
+  };
+
   const cleanupDetail = (body) => ({
     scope: body.scope ?? "pending",
     reasons: body.reasons ?? null,
@@ -176,6 +184,11 @@ export function createHardwareKeyMock() {
     if (body.action === "enroll_key") return { action: "enroll_key", quarantine_id: null, sha256: null, detail: { credential_id: body.credential_id } };
     if (body.action === "remove_key") return { action: "remove_key", quarantine_id: null, sha256: null, detail: { credential: body.credential } };
     if (body.action === "enable_decrypt") return decryptBinding(body.credential, body.key_id);
+    if (["intake_approve", "intake_reject", "intake_remove"].includes(body.action)) {
+      const binding = intakeBinding(body.action, body.document_id);
+      if (binding && binding.sha256 !== body.expected_sha256) return "intake_changed";
+      return binding;
+    }
     if (["bulk_approve", "bulk_reject", "bulk_postpone"].includes(body.action)) {
       return bulkBinding(body.action.slice("bulk_".length), body.items, items);
     }
@@ -228,7 +241,8 @@ export function createHardwareKeyMock() {
     if (operation === "step-up/options" && req.method === "POST") {
       const binding = requestedBinding(body, items);
       if (binding === "changed") return fail(409, "quarantine_review_changed");
-      if (!binding) return fail(404, "quarantine_not_found");
+      if (binding === "intake_changed") return fail(409, "intake_document_changed");
+      if (!binding) return fail(404, body.action?.startsWith("intake_") ? "intake_document_not_found" : "quarantine_not_found");
       const only = body.action === "enable_decrypt" ? body.credential : null;
       return { status: 200, body: options("step_up", canonical(binding), session, only) };
     }
@@ -309,6 +323,13 @@ export function createHardwareKeyMock() {
       const binding = bulkBinding(bulk[1], body.items, items);
       if (binding === "changed") return fail(409, "quarantine_review_changed");
       if (!binding) return fail(404, "quarantine_not_found");
+      const result = confirm(session, body.step_up, binding);
+      return result.ref ? null : result;
+    }
+    const intake = INTAKE_ACTION.exec(pathname);
+    if (intake) {
+      const binding = intakeBinding(`intake_${intake[2]}`, decodeURIComponent(intake[1]));
+      if (!binding) return fail(404, "intake_document_not_found");
       const result = confirm(session, body.step_up, binding);
       return result.ref ? null : result;
     }

@@ -5,6 +5,7 @@ import {
   Clock,
   Ellipsis,
   Gauge,
+  Inbox,
   KeyRound,
   Moon,
   PencilLine,
@@ -22,7 +23,14 @@ import { Button, CARD, ThemeSwitch } from "./ui";
 
 // The frame of the console: navigation, page header and the warning strip.
 
-export type View = CapacityBucket | "cleanup" | "keys";
+export type View = CapacityBucket | "cleanup" | "intake" | "keys";
+
+// The pages under Manage; the other views are review lists.
+const MANAGE_VIEWS: ReadonlySet<View> = new Set<View>(["cleanup", "intake", "keys"]);
+
+export function isReviewView(view: View): view is CapacityBucket {
+  return !MANAGE_VIEWS.has(view);
+}
 
 const BUCKET_ICON: Record<CapacityBucket, LucideIcon> = { write: PencilLine, read: BookOpen, security: Shield };
 
@@ -145,6 +153,7 @@ export function Sidebar({ productName, view, onView, counts, warned, showKeys, t
         <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Manage</p>
         <div role="tablist" aria-label="Manage" aria-orientation="vertical" className="flex flex-col gap-1">
           <NavButton active={view === "cleanup"} icon={Trash2} label="Cleanup" testId="nav-cleanup" onClick={() => onView("cleanup")} />
+          <NavButton active={view === "intake"} icon={Inbox} label="Intake" testId="nav-intake" onClick={() => onView("intake")} />
           {showKeys && (
             <NavButton active={view === "keys"} icon={KeyRound} label="Security keys" testId="security-keys-toggle" onClick={() => onView("keys")} />
           )}
@@ -191,10 +200,10 @@ export function BottomTabs({ view, onView, counts, warned, moreOpen, onMore }: B
         <button
           type="button"
           role="tab"
-          aria-selected={moreOpen || view === "cleanup" || view === "keys"}
+          aria-selected={moreOpen || !isReviewView(view)}
           data-testid="tab-more"
           onClick={onMore}
-          className={tab(moreOpen || view === "cleanup" || view === "keys")}
+          className={tab(moreOpen || !isReviewView(view))}
         >
           <Ellipsis aria-hidden="true" className="size-5" />
           More
@@ -226,6 +235,11 @@ export function MoreSheet({ onView, showKeys, theme, onTheme, session, onClose }
         <button type="button" data-testid="nav-cleanup" className={row} onClick={() => onView("cleanup")}>
           <Trash2 aria-hidden="true" className="size-4 text-muted" />
           Cleanup
+          <ChevronRight aria-hidden="true" className="ml-auto size-4 text-muted" />
+        </button>
+        <button type="button" data-testid="nav-intake" className={row} onClick={() => onView("intake")}>
+          <Inbox aria-hidden="true" className="size-4 text-muted" />
+          Intake
           <ChevronRight aria-hidden="true" className="ml-auto size-4 text-muted" />
         </button>
         {showKeys && (

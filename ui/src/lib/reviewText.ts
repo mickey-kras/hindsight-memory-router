@@ -34,6 +34,9 @@ const ERROR_TEXT: Readonly<Record<string, string>> = {
   hardware_key_assertion_invalid: "The router could not verify the security key. Retry with an enrolled key.",
   hardware_key_session_capacity: "Too many console sessions are open. Wait a few minutes, then sign in again.",
   hardware_key_cancelled: "The security key prompt was cancelled or timed out.",
+  intake_state_conflict: "This document changed state since you opened it. Refresh and retry.",
+  intake_document_changed: "This document changed since you opened it. Refresh and retry.",
+  intake_document_not_found: "This document no longer exists. Refresh the list.",
   network_error: "The router is unreachable.",
 };
 
