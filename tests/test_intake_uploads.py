@@ -441,3 +441,13 @@ async def test_postgres_registration_locks_the_contributor_edition(
     await uploads.receive("books", _envelope(metadata={"author": "Ann", "isbn": "978-1"}), NOW)
     assert len(locks) == 1
     assert locks[0][0].startswith("intake:books:ann-1:")
+
+
+async def test_a_separator_in_a_title_does_not_join_two_books(database: SqliteDatabase) -> None:
+    uploads = _uploads(database)
+    await uploads.receive("books", _envelope(b"one", title="A|B", metadata={"author": "C"}), NOW)
+    other = await uploads.receive(
+        "books", _envelope(b"two", title="A", metadata={"author": "B|C"}), NOW
+    )
+    assert "supersedes" not in other
+    assert "edition_of" not in other

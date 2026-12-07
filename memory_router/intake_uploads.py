@@ -8,6 +8,7 @@ publishing read the stored envelope again later.
 from __future__ import annotations
 
 import base64
+import json
 import re
 import unicodedata
 import zipfile
@@ -89,10 +90,11 @@ def file_type_matches(format_: str, file: bytes) -> bool:
 def identity_keys(header: UploadHeader) -> tuple[str, str]:
     """The work key links editions; the edition key finds a new version of one."""
     metadata = {key.casefold(): value for key, value in header.metadata.items()}
-    work = f"{_normalized(header.title)}|{_normalized(metadata.get('author', ''))}"
+    # JSON arrays keep the components apart, so a "|" in a title cannot join two books.
+    parts = [_normalized(header.title), _normalized(metadata.get("author", ""))]
     isbn = re.sub(r"[^0-9X]", "", metadata.get("isbn", "").upper())
-    edition = f"isbn:{isbn}" if isbn else f"{work}|{_normalized(metadata.get('edition', ''))}"
-    return work, edition
+    edition = ["isbn", isbn] if isbn else [*parts, _normalized(metadata.get("edition", ""))]
+    return json.dumps(parts), json.dumps(edition)
 
 
 class IntakeUploads:

@@ -79,6 +79,8 @@ SCHEMA = [
  status TEXT NOT NULL, received_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_intake_documents_content ON intake_documents(source_id, file_sha256)",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_work ON intake_documents(source_id, work_key)",
+    "CREATE INDEX IF NOT EXISTS idx_intake_documents_edition ON intake_documents(source_id, edition_key, contributor)",
+    "CREATE INDEX IF NOT EXISTS idx_intake_documents_supersedes ON intake_documents(supersedes)",
     """CREATE TABLE IF NOT EXISTS intake_envelopes (
  document_id TEXT PRIMARY KEY, envelope TEXT NOT NULL)""",
 ] + CAPACITY_INDEXES
