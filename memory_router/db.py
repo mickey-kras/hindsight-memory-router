@@ -66,6 +66,12 @@ SCHEMA = [
  quarantine_id TEXT NOT NULL REFERENCES quarantine_items(quarantine_id) ON DELETE CASCADE,
  bank_id TEXT NOT NULL, PRIMARY KEY (quarantine_id, bank_id))""",
     "CREATE INDEX IF NOT EXISTS idx_quarantine_review_banks_bank ON quarantine_review_banks(bank_id, quarantine_id)",
+    """CREATE TABLE IF NOT EXISTS finding_exceptions (
+ exception_id TEXT PRIMARY KEY, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
+ writer_id TEXT NOT NULL, bank_id TEXT, category TEXT NOT NULL, rule TEXT NOT NULL,
+ excerpt_sha256 TEXT NOT NULL, max_uses INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0,
+ created_by TEXT NOT NULL, source_quarantine_id TEXT NOT NULL, revoked_at TEXT, revoked_by TEXT)""",
+    "CREATE INDEX IF NOT EXISTS idx_finding_exceptions_writer ON finding_exceptions(writer_id, expires_at)",
 ] + CAPACITY_INDEXES
 
 _BANK_ID_BACKFILL = (

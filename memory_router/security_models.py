@@ -27,6 +27,8 @@ _ENCODED_LIMITS = frozenset({"span_limit", "decoded_size_limit"})
 class SafetyResult:
     findings: list[SafetyFinding] = field(default_factory=list)
     transformations: set[str] = field(default_factory=set)
+    # Ids of the scoped exceptions that waived a finding of this scan (#1023).
+    waived: set[str] = field(default_factory=set)
 
     @property
     def safe(self) -> bool:

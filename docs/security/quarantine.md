@@ -240,6 +240,38 @@ The value detectors for PEM blocks, token prefixes, and entropy do not change.
 The scan always examines the `exfiltrate` and `reveal secret` rules, because they are instructions.
 A code fence without its closing fence does not make a mention.
 
+### Scoped exceptions
+
+A reviewer can create an exception from a finding of a held retain.
+The exception names the category, the rule, and one excerpt of the finding.
+It applies to the writer of the held item and, as an option, to the bank of the item only.
+It must have an expiry of 1 to 30 days and a limit of 1 to 1,000 uses.
+Only the `prompt_injection` and `permission_rewrite` categories accept an exception.
+The `secret_like` and `sensitive_data` categories never accept one.
+
+The router keeps the SHA-256 of the excerpt, not the excerpt.
+A scan of a later retain from the same writer finds each hit of the rule.
+If each hit is an excerpt that an active exception names, the scan does not hold the retain.
+If one hit is a different excerpt, the scan holds the retain, and the finding lists each hit.
+Thus a reviewer can see each excerpt that a new exception must name, such as a closing tag `</tool>`.
+A hit that spans two fields always stays a finding.
+
+The excerpt is the matched text only, not the text around it.
+Thus an exception allows the excerpt in each context of a later retain from the writer.
+Create an exception only for text that is safe in all contexts, such as a path placeholder.
+For a detector finding, the exception stores the rule `detector`, because the label of the finding holds matched text.
+
+Each retain that an exception lets through adds one use.
+At the expiry, at the use limit, or after a revocation, the exception stops.
+If an exception stops while a scan runs, the router scans the retain again without exceptions.
+The audit trail uses the ID `finding_exceptions` for these events: `exception_created`, `exception_used`, and `exception_revoked`.
+The events do not contain the excerpt.
+
+The console lists the exceptions on the security-key page.
+In hardware-key mode, a touch of an enrolled key confirms each creation and each revocation.
+With the mode off, the admin token for review creates and revokes exceptions.
+These routes work only when the console has its security-key settings, also with the mode off.
+
 ### Scan limits
 
 The scan has limits on time, on the number of fields, and on the quantity of encoded text.

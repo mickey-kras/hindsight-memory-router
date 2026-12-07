@@ -38,6 +38,7 @@ import { Banner } from "./components/Banner";
 import { BulkBar } from "./components/BulkBar";
 import { HardwareLogin } from "./components/HardwareLogin";
 import { SecurityKeysPanel } from "./components/SecurityKeysPanel";
+import { ExceptionsPanel } from "./components/ExceptionsPanel";
 import { listDecryptKeys, type DecryptKeys } from "./lib/prfDecrypt";
 import { SessionBar } from "./components/SessionBar";
 import { BottomTabs, MoreSheet, PageHeader, Sidebar, useMediaQuery, WarningStrip, WIDE_QUERY, type View } from "./components/Shell";
@@ -808,16 +809,19 @@ export default function App() {
     }
     if (view === "keys" && consoleMode) {
       return (
-        <SecurityKeysPanel
-          session={tokens}
-          hardwareKeyMode={consoleMode.hardwareKeyMode}
-          onUnauthorized={expireHostSession}
-          onChanged={() => {
-            syncSessionExpiry();
-            setDecryptKeysVersion((version) => version + 1);
-          }}
-          decryptKeys={decryptKeys}
-        />
+        <div className="flex flex-col gap-4">
+          <SecurityKeysPanel
+            session={tokens}
+            hardwareKeyMode={consoleMode.hardwareKeyMode}
+            onUnauthorized={expireHostSession}
+            onChanged={() => {
+              syncSessionExpiry();
+              setDecryptKeysVersion((version) => version + 1);
+            }}
+            decryptKeys={decryptKeys}
+          />
+          <ExceptionsPanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />
+        </div>
       );
     }
     if (detailOnly) return detailPanel;

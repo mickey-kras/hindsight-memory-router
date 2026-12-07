@@ -2388,6 +2388,209 @@
           }
         }
       }
+    },
+    "/auth/console/exceptions": {
+      "get": {
+        "operationId": "listFindingExceptions",
+        "summary": "List the scoped finding exceptions",
+        "description": "The list shows each active exception, then the 50 newest revoked, expired, or used-up exceptions. With the mode off, the read or review admin token lists them. With the mode on, a console session lists them.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "exceptions"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "exceptions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/FindingException"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createFindingException",
+        "summary": "Create a scoped exception from a held finding",
+        "description": "An exception lets a later retain of the same writer pass a finding when an active exception names each hit as an excerpt. A different excerpt of the same rule stays held. Only the prompt_injection and permission_rewrite categories take an exception. The router counts each use and stops the exception at its expiry or its use limit. With the mode on, an assertion from an enrolled key must confirm the request. Get the challenge with the action create_exception and the same fields.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFindingExceptionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The router created the exception. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingException"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "The item is not a held retain of a known writer, or bank_scoped is true and the item names no bank (exception_not_available). Or the router has 200 active exceptions (exception_limit), or the confirmation is for another action.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The category cannot take an exception (exception_not_waivable).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/auth/console/exceptions/{exception_id}/revoke": {
+      "post": {
+        "operationId": "revokeFindingException",
+        "summary": "Revoke a scoped finding exception",
+        "description": "After the revocation, the router applies the exception to no retain. With the mode on, an assertion from an enrolled key must confirm the revocation. Get the challenge with the action revoke_exception and the exception_id.",
+        "tags": [
+          "Console security keys"
+        ],
+        "security": [
+          {
+            "ConsoleSession": []
+          },
+          {
+            "AdminToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "exception_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "step_up": {
+                    "$ref": "#/components/schemas/StepUpProof"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FindingException"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "description": "The router has no exception with this ID (exception_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The confirmation is for another action (hardware_key_binding_mismatch).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4368,7 +4571,7 @@
         "required": [
           "action"
         ],
-        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview. A bulk action must name each item with the SHA-256 and the updated_at that the reviewer saw.",
+        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview. A bulk action must name each item with the SHA-256 and the updated_at that the reviewer saw. An exception action must name the same fields as the request that it confirms.",
         "properties": {
           "action": {
             "type": "string",
@@ -4384,7 +4587,9 @@
               "enable_decrypt",
               "bulk_approve",
               "bulk_reject",
-              "bulk_postpone"
+              "bulk_postpone",
+              "create_exception",
+              "revoke_exception"
             ]
           },
           "quarantine_id": {
@@ -4432,6 +4637,11 @@
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
             "description": "The recipient key ID of the new decrypt key (enable_decrypt)."
+          },
+          "exception_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The exception to revoke (revoke_exception)."
           }
         }
       },
@@ -4884,6 +5094,144 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "FindingException": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "A scoped exception for one finding. The router keeps the SHA-256 of the excerpt, not the excerpt.",
+        "required": [
+          "exception_id",
+          "created_at",
+          "expires_at",
+          "writer_id",
+          "bank_id",
+          "category",
+          "rule",
+          "max_uses",
+          "uses",
+          "created_by",
+          "source_quarantine_id",
+          "revoked_at",
+          "revoked_by"
+        ],
+        "properties": {
+          "exception_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "writer_id": {
+            "type": "string"
+          },
+          "bank_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The bank of the exception. Null means all banks of the writer."
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "prompt_injection",
+              "permission_rewrite"
+            ]
+          },
+          "rule": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "A router rule label, or detector for an exception from a detector finding."
+          },
+          "max_uses": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "uses": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "source_quarantine_id": {
+            "$ref": "#/components/schemas/QuarantineId"
+          },
+          "revoked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "revoked_by": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "CreateFindingExceptionRequest": {
+        "type": "object",
+        "required": [
+          "quarantine_id",
+          "category",
+          "rule",
+          "excerpt",
+          "bank_scoped",
+          "expires_in_days",
+          "max_uses"
+        ],
+        "description": "The finding of a held retain that the exception names. Copy the category, the rule, and one excerpt from the decrypted finding.",
+        "properties": {
+          "quarantine_id": {
+            "$ref": "#/components/schemas/QuarantineId"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "prompt_injection",
+              "permission_rewrite"
+            ]
+          },
+          "rule": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "The rule of the finding. The router stores a label that is not a router rule as detector."
+          },
+          "excerpt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "The matched text. The exception allows this text in each context of a later retain from the writer."
+          },
+          "bank_scoped": {
+            "type": "boolean",
+            "description": "True limits the exception to the bank of the held item."
+          },
+          "expires_in_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30
+          },
+          "max_uses": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof"
           }
         }
       }

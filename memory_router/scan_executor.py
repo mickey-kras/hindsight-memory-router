@@ -4,14 +4,17 @@ import asyncio
 import json
 import logging
 import multiprocessing
+from collections.abc import Sequence
 from contextlib import suppress
 from contextvars import ContextVar
+from dataclasses import asdict
 from functools import partial
 from threading import BoundedSemaphore, Lock
 from typing import Any, Literal, cast
 
 from pebble import ProcessExpired, ProcessPool
 
+from . import security_exceptions
 from .errors import HttpError
 from .facade_routes import MAX_FACADE_RESPONSE_BYTES, FacadeResponseProfile
 from .hindsight import _HindsightRecallResult
@@ -30,6 +33,7 @@ from .security import (
     scan_recall_result,
     scan_retain_body,
 )
+from .security_exceptions import ScanException
 from .security_provenance import ReviewedSpan
 
 logger = logging.getLogger(__name__)
@@ -354,11 +358,14 @@ async def _scan_in_worker(  # NOSONAR
 
 def _scan_request_payload(payload: bytes) -> SafetyResult:
     request = json.loads(payload)
-    result = (
-        scan_recall_body(request["body"])
-        if request["operation"] == "recall"
-        else scan_retain_body(request["body"])
-    )
+    exceptions = [ScanException(**exception) for exception in request.get("exceptions", ())]
+    with security_exceptions.applied(exceptions) as used:
+        result = (
+            scan_recall_body(request["body"])
+            if request["operation"] == "recall"
+            else scan_retain_body(request["body"])
+        )
+    result.waived = set(used)
     if request["query"] is not None:
         result.extend(scan_query_values(request["query"]))
     return result
@@ -370,10 +377,14 @@ async def scan_request(
     operation: Literal["retain", "recall"],
     writer_id: str | None = None,
     query: list[tuple[str, str]] | None = None,
+    exceptions: Sequence[ScanException] = (),
 ) -> SafetyResult:
     task_seconds = QUERY_SCAN_TASK_SECONDS if query else CORE_SCAN_TASK_SECONDS
+    request: dict[str, Any] = {"body": body, "operation": operation, "query": query}
+    if exceptions:
+        request["exceptions"] = [asdict(exception) for exception in exceptions]
     return await _scan_in_worker(
-        {"body": body, "operation": operation, "query": query},
+        request,
         kind="request",
         task_seconds=task_seconds,
         wait_seconds=task_seconds + 1.0,

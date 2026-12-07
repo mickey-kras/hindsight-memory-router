@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 from memory_router.db import PostgresTx
@@ -112,9 +113,23 @@ class FakeLimits:
         self.recall.append(writer)
 
 
+class _NoExceptionsTx:
+    async def fetchall(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        return []
+
+
+class NoExceptionsDatabase:
+    """A database without scoped exceptions, for a policy built on a fake repository."""
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[_NoExceptionsTx]:
+        yield _NoExceptionsTx()
+
+
 class FakeRepository:
     def __init__(self, state: dict[str, object] | None = None) -> None:
         self.state = state
+        self.db = NoExceptionsDatabase()
         self.states: dict[tuple[str, str], dict[str, object]] = {}
         self.superseded: list[tuple[str, str, str, dict[str, Any]]] = []
 

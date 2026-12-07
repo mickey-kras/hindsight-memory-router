@@ -138,6 +138,23 @@ describe("WhyHeld", () => {
   });
 });
 
+describe("WhyHeld exceptions", () => {
+  it("offers an exception for each excerpt of a waivable finding only", () => {
+    const onAllow = vi.fn();
+    const value = decrypted({
+      scan_findings: [
+        { rule: "<tool>", category: "prompt_injection", excerpts: ["<tool>", "</tool>"] },
+        { rule: "api key", category: "secret_like", excerpts: ["api key"] },
+      ],
+    });
+    render(why({ record: record(), decrypted: value, onAllow }));
+    const buttons = screen.getAllByTestId("allow-excerpt");
+    expect(buttons.map((button) => button.textContent)).toEqual(["Allow <tool>", "Allow </tool>"]);
+    fireEvent.click(buttons[1]!);
+    expect(onAllow).toHaveBeenCalledWith(value.scan_findings![0], "</tool>");
+  });
+});
+
 describe("WhyHeld help", () => {
   it("explains the kind of item on request", () => {
     render(why({ record: record(), decrypted: null }));

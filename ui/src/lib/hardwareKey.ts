@@ -9,6 +9,7 @@ import type { BulkItemSnapshot } from "./types";
 const CONSOLE = "/auth/console";
 const SESSION_TOKEN_RE = /^mrhk_[0-9a-f]{32}\.[A-Za-z0-9_-]{43}$/;
 const CREDENTIAL_REF_RE = /^[0-9a-f]{64}$/;
+const EXCEPTION_ID_RE = /^[0-9a-f-]{36}$/;
 
 export interface HardwareSession {
   readonly kind: "hardware";
@@ -50,7 +51,40 @@ export type StepUpRequest =
   | { readonly action: "enroll_key"; readonly credential_id: string }
   | { readonly action: "remove_key"; readonly credential: string }
   // The security key with this reference gets the decrypt recipient with this key id.
-  | { readonly action: "enable_decrypt"; readonly credential: string; readonly key_id: string };
+  | { readonly action: "enable_decrypt"; readonly credential: string; readonly key_id: string }
+  // The same fields as the exception request that the touch confirms.
+  | ({ readonly action: "create_exception" } & ExceptionRequest)
+  | { readonly action: "revoke_exception"; readonly exception_id: string };
+
+// Only these finding categories take a scoped exception; credentials never do.
+export const WAIVABLE_CATEGORIES: ReadonlySet<string> = new Set(["prompt_injection", "permission_rewrite"]);
+
+export interface ExceptionRequest {
+  readonly quarantine_id: string;
+  readonly category: string;
+  readonly rule: string;
+  readonly excerpt: string;
+  readonly bank_scoped: boolean;
+  readonly expires_in_days: number;
+  readonly max_uses: number;
+}
+
+// The router keeps the SHA-256 of the excerpt, so a listed exception has no excerpt.
+export interface FindingException {
+  readonly exception_id: string;
+  readonly created_at: string;
+  readonly expires_at: string;
+  readonly writer_id: string;
+  readonly bank_id: string | null;
+  readonly category: string;
+  readonly rule: string;
+  readonly max_uses: number;
+  readonly uses: number;
+  readonly created_by: string;
+  readonly source_quarantine_id: string;
+  readonly revoked_at: string | null;
+  readonly revoked_by: string | null;
+}
 
 export interface StepUpProof {
   readonly challenge_id: string;
@@ -352,4 +386,30 @@ export async function removeKey(session: AdminSession, credential: string): Prom
     authorization,
     post(step_up ? { step_up } : {}),
   );
+}
+
+export async function listExceptions(session: AdminSession): Promise<FindingException[]> {
+  const body = record(
+    await sendJson<unknown>(`${CONSOLE}/exceptions`, credentialsAuthorization(session, "read"), { cache: "no-store" }),
+  );
+  if (!Array.isArray(body.exceptions)) throw new HardwareKeyError("hardware_key_failed", "invalid exception list");
+  return body.exceptions as FindingException[];
+}
+
+// Creates a scoped exception. With the mode on, a touch confirms the same fields.
+export async function createException(session: AdminSession, request: ExceptionRequest): Promise<FindingException> {
+  const authorization = credentialsAuthorization(session, "review");
+  const step_up = isHardwareSession(session)
+    ? await confirmWithKey(session, { action: "create_exception", ...request })
+    : undefined;
+  return sendJson<FindingException>(`${CONSOLE}/exceptions`, authorization, post(step_up ? { ...request, step_up } : request));
+}
+
+export async function revokeException(session: AdminSession, exceptionId: string): Promise<FindingException> {
+  if (!EXCEPTION_ID_RE.test(exceptionId)) throw new HardwareKeyError("hardware_key_failed", "invalid exception id");
+  const authorization = credentialsAuthorization(session, "review");
+  const step_up = isHardwareSession(session)
+    ? await confirmWithKey(session, { action: "revoke_exception", exception_id: exceptionId })
+    : undefined;
+  return sendJson<FindingException>(`${CONSOLE}/exceptions/${exceptionId}/revoke`, authorization, post(step_up ? { step_up } : {}));
 }

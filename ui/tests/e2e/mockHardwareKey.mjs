@@ -237,6 +237,7 @@ export function createHardwareKeyMock() {
       if (req.method === "POST") return enableDecrypt(session, body, items);
     }
     if (operation === "credentials" && req.method === "GET") return { status: 200, body: credentialsList() };
+    if (operation === "exceptions" && req.method === "GET") return { status: 200, body: { exceptions: [] } };
     if (operation === "credentials/options" && req.method === "POST") {
       const challenge = randomBytes(32).toString("base64url");
       const id = randomBytes(16).toString("hex");
