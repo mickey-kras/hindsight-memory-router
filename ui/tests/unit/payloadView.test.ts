@@ -3,6 +3,7 @@ import {
   blockedContentId,
   contentCards,
   contextText,
+  distinctFindings,
   findingCards,
   findingNeedles,
   groupTranscript,
@@ -297,6 +298,20 @@ describe("findings", () => {
     const cards = contentCards({ action: "retain", body: { items: [{ content: "plain" }] } });
     const finding: QuarantineScanFinding = { rule: "r", category: "c", path: "/body/items/0/content", excerpts: ["plain"] };
     expect(findingCards(finding, cards)).toEqual([]);
+  });
+
+  it("merges findings that read the same at the same path", () => {
+    const merged = distinctFindings([
+      { rule: "api key", category: "secret_like", path: "/body/items/0/content", excerpts: ["API key"] },
+      { rule: "exfiltrate", category: "secret_like", path: "/body/items/0/content", excerpts: ["exfiltrate", "API key"] },
+      { rule: "api key", category: "secret_like", path: "/body/items/1/content", excerpts: ["api key"] },
+      { rule: "<tool>", category: "prompt_injection", path: "/body/items/0/content", excerpts: ["<tool>"] },
+    ]);
+    expect(merged).toEqual([
+      { rule: "api key", category: "secret_like", path: "/body/items/0/content", excerpts: ["API key", "exfiltrate"] },
+      { rule: "api key", category: "secret_like", path: "/body/items/1/content", excerpts: ["api key"] },
+      { rule: "<tool>", category: "prompt_injection", path: "/body/items/0/content", excerpts: ["<tool>"] },
+    ]);
   });
 
   it("lists excerpts that only matched after normalization", () => {

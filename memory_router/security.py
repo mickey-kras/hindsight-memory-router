@@ -8,6 +8,7 @@ from typing import Any
 
 from . import (
     security_base64,
+    security_mentions,
     security_provenance,
     security_rules,
     security_screen,
@@ -588,7 +589,7 @@ def _scan_fields(
         keycap_values,
     ) = _scan_direct_fields(
         fields,
-        _DirectScanOptions(
+        options := _DirectScanOptions(
             operation=operation,
             isolated_encoded_fields=isolated_encoded_fields,
             deadline=deadline,
@@ -611,6 +612,7 @@ def _scan_fields(
         limit_reached=any(
             finding.matched == (time_limit_match or "time_limit") for finding in result.findings
         ),
+        mention_rule_matches=options.mention_rule_matches,
     )
     groups = (
         [(key, value) for key, value, is_key in canonical_fields if not is_key],
@@ -718,9 +720,6 @@ def _scan_direct_fields(  # NOSONAR
                 if cached is None
                 else cached.rule_findings
             )
-            for finding in rule_findings:
-                result.add(finding)
-                direct_rule_matches.add(finding.matched)
             detector_findings = (
                 security_rules._amg_scan(
                     key,
@@ -731,7 +730,13 @@ def _scan_direct_fields(  # NOSONAR
                 if cached is None
                 else cached.detector_findings
             )
-            for finding in detector_findings:
+            mention = security_mentions.MentionScan(key, canonical, is_key, strip_inword_digits)
+            held_rules = mention.held_rules(rule_findings, options)
+            held_detectors = mention.held_detectors(detector_findings, options)
+            for finding in held_rules:
+                result.add(finding)
+                direct_rule_matches.add(finding.matched)
+            for finding in held_detectors:
                 result.add(finding)
                 direct_detector_matches.add(finding.detector or finding.matched)
             if cached is None:
@@ -838,7 +843,7 @@ def _scan_window(  # NOSONAR
             return
         if (
             isinstance(window, security_provenance.ReviewedText)
-            or finding.matched not in context.direct_rule_matches
+            or security_mentions.window_rule_is_new(context, finding, fragments)
         ) and not security_rules._bare_secret_name_fragments(finding.matched, fragments):
             context.result.add(SafetyFinding(finding.matched, "split_instruction"))
     for finding in detector_findings:

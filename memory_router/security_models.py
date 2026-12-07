@@ -12,6 +12,8 @@ class SafetyFinding:
     hits: tuple[str, ...] = field(default=(), compare=False, repr=False)
     # Scan field key of the single value that produced the hits; None when unknown.
     origin: str | None = field(default=None, compare=False, repr=False)
+    # Redacted excerpts for the reviewer when the hits do not hold the matched text.
+    excerpts: tuple[str, ...] = field(default=(), compare=False, repr=False)
 
     def public(self) -> dict[str, str]:
         return {"matched": self.matched, "reason": self.reason}
@@ -83,6 +85,7 @@ class _WindowScanContext:
     scan_cache: dict[tuple[str, str, bool], tuple[list[SafetyFinding], list[SafetyFinding]]] = (
         field(default_factory=dict)
     )
+    mention_rule_matches: set[str] = field(default_factory=set)
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,3 +112,5 @@ class _DirectScanOptions:
     reviewed_fields: frozenset[str]
     # Only for isolated encoded state: a shared state makes the result order-dependent.
     direct_memo: _DirectScanMemo | None = None
+    # Output: rules that a field only mentions, so a window raises them only across fields.
+    mention_rule_matches: set[str] = field(default_factory=set)
