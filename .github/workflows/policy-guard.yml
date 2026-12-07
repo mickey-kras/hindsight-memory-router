@@ -90,7 +90,7 @@ jobs:
             // trailing version comments on uses lines) preserve workflow shape.
             const releaseProtected = {
               ".github/scripts/analyzer-artifact.test.py": "f7c5b51ea5376dee45186b77926050d17db8589ba70a0e06f990b82be5dc7d66",
-              ".github/scripts/analyzer-artifact.py": "adf88c3b29bfacf24c95470344843734596c17a273a01fe6487882558d57ea95",
+              ".github/scripts/analyzer-artifact.py": "039563ace1728ec5fe04ab3389e06905a67b65a5f183adc54d9c949364868bbf",
               ".github/CODEOWNERS": "9b847e665150fab23893753a76743f32d159f2d347766a011906848e34f95af0",
               ".github/trusted-reviewers.json": "c2ed5e40d207ab1d50777ae35fd451b8609566a1bfd5b7d1009834e445e5b9fc",
               ".github/rulesets/require-ci-owner-review.json": "1decb20b1e1239ca11c56b0a3004d956efb21250bb7a49170fe2d41886fa55d8",

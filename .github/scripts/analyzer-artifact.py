@@ -100,13 +100,16 @@ def transfer(mode: str, kind: str, directory: Path) -> None:
                 report = json.loads(data)
                 if report.get("version") != "2.1.0" or not report.get("runs"):
                     raise ValueError("analyzer SARIF must be a 2.1.0 report")
-                for run in report["runs"]:
-                    if run["tool"]["driver"]["name"] != "Biome":
-                        raise ValueError("analyzer SARIF must come from Biome")
-                    for result in run["results"]:
-                        for location in result.get("locations", []):
-                            artifact = location["physicalLocation"]["artifactLocation"]
-                            artifact["uri"] = portable(artifact["uri"])
+                if any(run["tool"]["driver"]["name"] != "Biome" for run in report["runs"]):
+                    raise ValueError("analyzer SARIF must come from Biome")
+                locations = [
+                    location["physicalLocation"]["artifactLocation"]
+                    for run in report["runs"]
+                    for result in run["results"]
+                    for location in result.get("locations", [])
+                ]
+                for artifact in locations:
+                    artifact["uri"] = portable(artifact["uri"])
                 data = (json.dumps(report) + "\n").encode()
             if name.endswith(".info"):
                 root = COVERAGE_ROOTS[kind]
