@@ -569,7 +569,8 @@ test("a write with several items numbers them and links each finding to its item
   await expect(cards.locator("h4")).toHaveText(["Item 1 of 3", "Item 2 of 3", "Item 3 of 3"]);
   await expect(cards.getByTestId("content-badge")).toHaveText([/^text · \d+ B$/, /^text · \d+ B$/, /^text · \d+ B$/]);
   const finding = drawer.getByTestId("findings").getByRole("listitem");
-  await expect(finding).toHaveText('Prompt-injection phrase: "ignore previous instructions" in Item 2 of 3');
+  await expect(finding).toContainText('Prompt-injection phrase: "ignore previous instructions" in Item 2 of 3');
+  await expect(finding.getByRole("button", { name: /^Allow / })).toHaveText("Allow ignore all previous instructions");
   await finding.getByRole("button", { name: "Item 2 of 3" }).click();
   await expect(cards.nth(1)).toBeInViewport();
 });
