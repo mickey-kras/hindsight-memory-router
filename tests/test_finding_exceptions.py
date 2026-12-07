@@ -62,6 +62,9 @@ def test_an_exception_never_waives_another_category_or_a_spanning_hit() -> None:
     assert (findings, used) == ([("<tool>", ("<tool>",))], set())
     findings, used = _scan(_tag_exceptions("<tool>", "</tool>"), "Call <to", "ol>search now")
     assert findings and not used
+    exceptions = _tag_exceptions("<tool>", "</tool>", "<system>", "</system>")
+    # A held scan consumes no exception, so only the hold matters here.
+    assert _scan(exceptions, f"{TAGGED} <sys", "tem>x</system>")[0]
 
 
 @pytest.fixture

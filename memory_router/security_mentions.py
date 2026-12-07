@@ -230,8 +230,6 @@ def _window_uncovered(
     rescan: tuple[str, Callable[[], list[SafetyFinding]]],
 ) -> bool:
     """Whether a window raises a waived finding again: a hit spans fields or is not excepted."""
-    if any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits):
-        return True
     hits = set(finding.hits)
     try:
         rescanned = _rescanned(context, window, rescan)
@@ -240,6 +238,9 @@ def _window_uncovered(
     for other in rescanned:
         if security_exceptions.identity(other) == security_exceptions.identity(finding):
             hits.update(hit for hit in other.hits if hit in window)
+    # A rescan can find a spanning hit that the first hits of the window did not show.
+    if any(security_rules._crosses_field_boundary(hit, fragments) for hit in hits):
+        return True
     return not security_exceptions.covers(finding, hits)
 
 
