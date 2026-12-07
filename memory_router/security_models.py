@@ -87,6 +87,8 @@ class _WindowScanContext:
     )
     mention_rule_matches: set[str] = field(default_factory=set)
     mention_detector_matches: set[str] = field(default_factory=set)
+    # Every hit of a window, scanned once to confirm a mention before it is dropped.
+    mention_rescans: dict[tuple[str, str], list[SafetyFinding]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

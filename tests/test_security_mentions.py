@@ -171,14 +171,22 @@ def test_a_window_raises_a_mentioned_rule_only_across_fields() -> None:
     )
     finding = SafetyFinding("api key", "secret_like", hits=("api key",))
 
-    assert not window_rule_is_new(context, finding, "the api key docs x", ["the api key docs", "x"])
-    assert window_rule_is_new(context, finding, "the api key docs", ["the api", "key docs"])
+    assert not window_rule_is_new(
+        context, finding, "the api key docs x", ["the api key docs", "x"], False
+    )
+    assert window_rule_is_new(context, finding, "the api key docs", ["the api", "key docs"], False)
     assert window_rule_is_new(
         context,
         SafetyFinding("exfiltrate", "secret_like", hits=("exfiltrate",)),
         "exfiltrate",
         ["exfiltrate"],
+        False,
     )
+    # The first hit is far from the value. A later spelling sits next to it.
+    label = "API key rotation docs. " + "ordinary notes. " * 8 + "api_key"
+    value = "value=" + "abcDEF" + "123456"
+    first = SafetyFinding("api key", "secret_like", hits=("API key",))
+    assert window_rule_is_new(context, first, f"{label} {value}", [label, value], False)
 
 
 def test_a_variant_hit_or_too_many_occurrences_keeps_the_finding() -> None:

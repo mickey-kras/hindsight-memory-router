@@ -22,6 +22,7 @@ from memory_router.security_models import (
     _DirectScanOptions,
     _WindowScanContext,
 )
+from memory_router.unicode_security import UnicodeScanDeadlineExceeded
 
 MAX_MENTION_OCCURRENCES = 64
 _SECRET_CONTEXT_CHARS = 80
@@ -142,7 +143,11 @@ class MentionScan:
 
 
 def window_rule_is_new(
-    context: _WindowScanContext, finding: SafetyFinding, window: str, fragments: list[str]
+    context: _WindowScanContext,
+    finding: SafetyFinding,
+    window: str,
+    fragments: list[str],
+    strip_inword_digits: bool,
 ) -> bool:
     """A window rule match is new unless a field already matched it on its own.
 
@@ -152,12 +157,23 @@ def window_rule_is_new(
     if finding.matched in context.direct_rule_matches:
         return False
     if finding.matched in context.mention_rule_matches:
-        return _window_acts_on(finding, window, fragments)
+        rescan = partial(
+            security_rules._split_instruction_rule_scan,
+            window,
+            deadline=context.deadline,
+            strip_inword_digits=strip_inword_digits,
+            all_hits=True,
+        )
+        return _window_acts_on(context, finding, window, fragments, ("rule", rescan))
     return True
 
 
 def window_detector_is_new(
-    context: _WindowScanContext, finding: SafetyFinding, window: str, fragments: list[str]
+    context: _WindowScanContext,
+    finding: SafetyFinding,
+    window: str,
+    fragments: list[str],
+    key: str,
 ) -> bool:
     """A window detector match is new when its hit spans fields.
 
@@ -168,13 +184,49 @@ def window_detector_is_new(
     if not finding.hits:
         return detector not in context.direct_detector_matches
     if detector in context.mention_detector_matches:
-        return _window_acts_on(finding, window, fragments)
+        rescan = partial(
+            security_rules._amg_scan,
+            f"rolling.{key}",
+            window,
+            operation=context.operation,
+            deadline=context.deadline,
+            all_hits=True,
+        )
+        return _window_acts_on(context, finding, window, fragments, (key, rescan))
     return any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits)
 
 
-def _window_acts_on(finding: SafetyFinding, window: str, fragments: list[str]) -> bool:
+def _window_acts_on(
+    context: _WindowScanContext,
+    finding: SafetyFinding,
+    window: str,
+    fragments: list[str],
+    rescan: tuple[str, Callable[[], list[SafetyFinding]]],
+) -> bool:
     if any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits):
         return True
+    if _joined_acts_on(finding, window, fragments):
+        return True
+    # A scan keeps the first hit of each pattern, so every spelling found literally
+    # in the joined text is checked before the mention is dropped.
+    cache_key = rescan[0], window
+    if cache_key not in context.mention_rescans:
+        try:
+            context.mention_rescans[cache_key] = rescan[1]()
+        except UnicodeScanDeadlineExceeded:
+            return True
+    for other in context.mention_rescans[cache_key]:
+        hits = tuple(hit for hit in other.hits if hit in window)
+        if (
+            (other.detector or other.matched) == (finding.detector or finding.matched)
+            and hits
+            and _joined_acts_on(replace(other, hits=hits), window, fragments)
+        ):
+            return True
+    return False
+
+
+def _joined_acts_on(finding: SafetyFinding, window: str, fragments: list[str]) -> bool:
     # A role tag and a credential name depend on their neighbours, so the joined text
     # decides. Code and a quoted finding stay inside one field, so a tag its own
     # field shows that way stays a mention.

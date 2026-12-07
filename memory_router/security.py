@@ -844,7 +844,9 @@ def _scan_window(  # NOSONAR
             return
         if (
             isinstance(window, security_provenance.ReviewedText)
-            or security_mentions.window_rule_is_new(context, finding, window, fragments)
+            or security_mentions.window_rule_is_new(
+                context, finding, window, fragments, strip_inword_digits
+            )
         ) and not security_rules._bare_secret_name_fragments(finding.matched, fragments):
             context.result.add(SafetyFinding(finding.matched, "split_instruction"))
     for finding in detector_findings:
@@ -852,7 +854,7 @@ def _scan_window(  # NOSONAR
             if not security_provenance.wholly_reviewed(finding, window):
                 context.result.add(finding)
             continue
-        if security_mentions.window_detector_is_new(context, finding, window, fragments):
+        if security_mentions.window_detector_is_new(context, finding, window, fragments, key):
             context.result.add(
                 SafetyFinding(
                     finding.matched,
