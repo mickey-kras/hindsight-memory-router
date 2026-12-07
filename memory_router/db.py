@@ -72,6 +72,17 @@ SCHEMA = [
  excerpt_sha256 TEXT NOT NULL, max_uses INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0,
  created_by TEXT NOT NULL, source_quarantine_id TEXT NOT NULL, revoked_at TEXT, revoked_by TEXT)""",
     "CREATE INDEX IF NOT EXISTS idx_finding_exceptions_writer ON finding_exceptions(writer_id, expires_at)",
+    """CREATE TABLE IF NOT EXISTS intake_documents (
+ document_id TEXT PRIMARY KEY, source_id TEXT NOT NULL, contributor TEXT NOT NULL,
+ file_sha256 TEXT NOT NULL, format TEXT NOT NULL, title TEXT NOT NULL, size INTEGER NOT NULL,
+ work_key TEXT NOT NULL, edition_key TEXT NOT NULL, edition_of TEXT, supersedes TEXT,
+ status TEXT NOT NULL, received_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_intake_documents_content ON intake_documents(source_id, file_sha256)",
+    "CREATE INDEX IF NOT EXISTS idx_intake_documents_work ON intake_documents(source_id, work_key)",
+    "CREATE INDEX IF NOT EXISTS idx_intake_documents_edition ON intake_documents(source_id, edition_key, contributor)",
+    "CREATE INDEX IF NOT EXISTS idx_intake_documents_supersedes ON intake_documents(supersedes)",
+    """CREATE TABLE IF NOT EXISTS intake_envelopes (
+ document_id TEXT PRIMARY KEY, envelope TEXT NOT NULL)""",
 ] + CAPACITY_INDEXES
 
 _BANK_ID_BACKFILL = (

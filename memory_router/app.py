@@ -40,7 +40,7 @@ from .hindsight import HindsightGateway, HindsightGatewayError, hindsight_log_fi
 from .human_auth import HumanAuth
 from .human_auth_config import generation_for, load_human_config
 from .human_auth_store import HumanAuthStore, refresh_policy
-from .intake_config import IntakeConfig, configured_intake
+from .intake import Intake, configured_intake, intake_response
 from .key_wrap import WrapProvider
 from .lifecycle import cleanup_result, finish_before_cancelling
 from .limits import HindsightLimitConfig, HindsightLimits
@@ -121,7 +121,7 @@ class Runtime:
         self.hindsight: HindsightGateway | None = None
         self.wrap_provider: WrapProvider | None = None
         self.policy: RouterPolicy | None = None
-        self.intake: IntakeConfig | None = None
+        self.intake: Intake | None = None
         self.admin: QuarantineAdminService | None = None
         self.auditor: AuthFailureAuditor | None = None
         self.quarantine_limiter: RateLimiter = InMemoryRateLimiter()
@@ -245,7 +245,7 @@ class Runtime:
         registry = load_registry(settings.memory_router_registry)
         principal_registry = self.principal_resolver.registry if self.principal_resolver else None
         self.intake = configured_intake(
-            settings.memory_router_intake_sources, principal_registry, registry
+            settings, principal_registry, registry, backend.database, backend.create_limiter()
         )
         retain_principals, read_principals = capacity_principals(principal_registry, registry)
         limits = QuarantineLimits(
@@ -1005,6 +1005,8 @@ async def dispatch(path: str, request: Request) -> Response:
         early_response = await _dispatch_admin(request, pathname, method)
     if early_response is None:
         early_response = await _dispatch_metrics(request, pathname, method)
+    if early_response is None:
+        early_response = await intake_response(request, pathname, runtime.intake)
     if early_response is not None:
         return early_response
 

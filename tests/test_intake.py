@@ -12,7 +12,6 @@ from memory_router.config import DEFAULT_REGISTRY
 from memory_router.intake_config import (
     IntakeConfig,
     assert_read_only_banks,
-    configured_intake,
     load_intake_config,
 )
 from memory_router.principals import PrincipalRegistry
@@ -66,7 +65,6 @@ def test_a_source_config_names_the_intake_banks(tmp_path: Path) -> None:
     config = _config(tmp_path)
     assert config.banks == frozenset({"knowledge"})
     assert config.sources[0].formats == ["epub", "pdf"]
-    assert configured_intake(None, None, None) is None
 
 
 @pytest.mark.parametrize(

@@ -12,7 +12,7 @@ from .blocked_exceptions import AUTHORIZATION_CONTEXT, authorization_context
 from .errors import HttpError
 from .facade_routes import match_facade_route
 from .hindsight import HindsightGateway
-from .intake_config import IntakeConfig
+from .intake import Intake
 from .intake_recall import recall_intake
 from .models import WriterRule
 from .openclaw import OpenClawFacade
@@ -68,7 +68,7 @@ class DispatchDependencies:
     principal_rate: PrincipalRate
     concurrency: ConcurrencyRunner
     decode_path_segment: Callable[[str], str]
-    intake: IntakeConfig | None = None
+    intake: Intake | None = None
 
 
 class AuthenticatedRequestDispatcher:

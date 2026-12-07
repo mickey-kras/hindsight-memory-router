@@ -43,6 +43,7 @@ EXPECTED_ROUTES = {
     "/admin/quarantine/items/{quarantine_id}/postpone": {"post"},
     "/admin/quarantine/items/{quarantine_id}/reconcile": {"post"},
     "/admin/quarantine/items/{quarantine_id}/reevaluate": {"post"},
+    "/v1/intake/sources/{source_id}/uploads": {"post"},
 }
 
 
@@ -135,6 +136,7 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
             "memory_router/metrics_http.py",
             "memory_router/human_auth.py",
             "memory_router/hardware_key_http.py",
+            "memory_router/intake_http.py",
         )
     )
     markers = {
@@ -176,6 +178,7 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
         "/admin/quarantine/items/{quarantine_id}/postpone": '"postpone": _postpone_item_response',
         "/admin/quarantine/items/{quarantine_id}/reconcile": '"reconcile": _reconcile_item_response',
         "/admin/quarantine/items/{quarantine_id}/reevaluate": '"reevaluate": _reevaluate_item_response',
+        "/v1/intake/sources/{source_id}/uploads": r"/v1/intake/sources/([a-z0-9][a-z0-9-]{0,63})/uploads",
     }
     assert set(markers) == set(EXPECTED_ROUTES)
     for path, marker in markers.items():
