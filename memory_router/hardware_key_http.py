@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
+from . import finding_exceptions
 from .admin import AdminActor, log_admin_action
 from .auth import AuthFailureAuditor
 from .bulk_review import (
@@ -57,6 +58,7 @@ _BULK_STEP_UP_ACTIONS = {f"bulk_{action}": action for action in BULK_ACTIONS}
 STEP_UP_ACTIONS = (
     ITEM_ACTIONS
     | {"cleanup", "enroll_key", "remove_key", ENABLE_DECRYPT}
+    | {"create_exception", "revoke_exception"}
     | set(_BULK_STEP_UP_ACTIONS)
 )
 _CREDENTIAL_REF_RE = re.compile(r"[0-9a-f]{64}")
@@ -67,6 +69,7 @@ _ITEM_ACTION_PATH = re.compile(
     r"/admin/quarantine/items/([^/]+)/(approve|reject|postpone|reconcile|revoke)"
 )
 _REMOVE_PATH = re.compile(r"credentials/([0-9a-f]{64})/remove")
+_REVOKE_EXCEPTION_PATH = re.compile(r"exceptions/([0-9a-f-]{36})/revoke")
 _NO_STORE = {"Cache-Control": "no-store"}
 _SESSION_REQUIRED = {
     "error": "hardware_key_session_required",
@@ -178,6 +181,11 @@ async def console_response(request: Request, operation: str, deps: ConsoleDeps) 
     removal = _REMOVE_PATH.fullmatch(operation)
     if method == "POST" and removal is not None:
         return await _remove_credential(request, removal.group(1), deps)
+    if operation == "exceptions" and method in {"GET", "POST"}:
+        return await _exceptions(request, deps)
+    revoked = _REVOKE_EXCEPTION_PATH.fullmatch(operation)
+    if method == "POST" and revoked is not None:
+        return await _revoke_exception(request, revoked.group(1), deps)
     raise HttpError(404, "not_found", "not found")
 
 
@@ -296,6 +304,85 @@ async def _remove_credential(request: Request, reference: str, deps: ConsoleDeps
     await deps.service.store.remove_credential(reference, iso_now(), audit)
     log_admin_action("remove_key", _admin_actor(caller, audit))
     return _json({"removed": True, "credential": reference})
+
+
+def _exception_view(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: row[key]
+        for key in (
+            "exception_id",
+            "created_at",
+            "expires_at",
+            "writer_id",
+            "bank_id",
+            "category",
+            "rule",
+            "max_uses",
+            "uses",
+            "created_by",
+            "source_quarantine_id",
+            "revoked_at",
+            "revoked_by",
+        )
+    }
+
+
+async def _exception_binding(
+    body: dict[str, Any], deps: ConsoleDeps
+) -> tuple[StepUpBinding, dict[str, Any]]:
+    """The binding and the validated row of an exception, checked before any touch."""
+    quarantine_id = _string(body.get("quarantine_id"), "quarantine_id")
+    if not QUARANTINE_ID_RE.fullmatch(quarantine_id):
+        raise HttpError(400, "invalid_quarantine_id", "invalid quarantine_id")
+    row = finding_exceptions.new_exception(await deps.repository.get(quarantine_id), body)
+    detail = {
+        "category": row["category"],
+        "rule": row["rule"],
+        "excerpt_sha256": row["excerpt_sha256"],
+        "bank_id": row["bank_id"],
+        "expires_in_days": body["expires_in_days"],
+        "max_uses": row["max_uses"],
+    }
+    return StepUpBinding("create_exception", quarantine_id, detail=detail), row
+
+
+async def _exceptions(request: Request, deps: ConsoleDeps) -> Response:
+    caller = await _caller(request, deps, "read" if request.method == "GET" else "review")
+    if isinstance(caller, Response):
+        return caller
+    if request.method == "GET":
+        rows = await finding_exceptions.listed(deps.repository.db)
+        return _json({"exceptions": [_exception_view(row) for row in rows]})
+    body = await _object_body(request, deps)
+    binding, row = await _exception_binding(body, deps)
+    actor = caller.actor
+    if caller.session is not None:
+        target = str(binding.quarantine_id)
+        actor = f"hardware_key:{await _confirm(caller.session, body, binding, target, deps)}"
+    row = await finding_exceptions.insert(deps.repository.db, row, actor)
+    log_admin_action("create_exception", _exception_actor(caller, actor))
+    return _json(_exception_view(row), status_code=201)
+
+
+async def _revoke_exception(request: Request, exception_id: str, deps: ConsoleDeps) -> Response:
+    caller = await _caller(request, deps, "review")
+    if isinstance(caller, Response):
+        return caller
+    actor = caller.actor
+    if caller.session is not None:
+        binding = StepUpBinding("revoke_exception", detail={"exception_id": exception_id})
+        body = await _object_body(request, deps)
+        audit_target = finding_exceptions.EXCEPTION_AUDIT_ID
+        actor = f"hardware_key:{await _confirm(caller.session, body, binding, audit_target, deps)}"
+    row = await finding_exceptions.revoke(deps.repository.db, exception_id, actor)
+    log_admin_action("revoke_exception", _exception_actor(caller, actor))
+    return _json(_exception_view(row))
+
+
+def _exception_actor(caller: _Caller, actor: str) -> AdminActor:
+    if actor.startswith("hardware_key:"):
+        return AdminActor(credential_ref=actor.removeprefix("hardware_key:"), step_up=True)
+    return AdminActor(token_scope=caller.token_scope)
 
 
 def _decrypt_key_view(key: DecryptKey) -> dict[str, Any]:
@@ -500,6 +587,15 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
         return StepUpBinding(action, detail={"credential": reference, "key_id": key_id})
     if action in _BULK_STEP_UP_ACTIONS:
         return (await _bulk_binding(deps, _BULK_STEP_UP_ACTIONS[action], body))[0]
+    if action == "create_exception":
+        return (await _exception_binding(body, deps))[0]
+    if action == "revoke_exception":
+        exception_id = _string(body.get("exception_id"), "exception_id")
+        if not _REVOKE_EXCEPTION_PATH.fullmatch(f"exceptions/{exception_id}/revoke"):
+            raise HttpError(400, "invalid_request", "exception_id is not an exception id")
+        if await finding_exceptions.get(deps.repository.db, exception_id) is None:
+            raise HttpError(404, "exception_not_found", "exception not found")
+        return StepUpBinding(action, detail={"exception_id": exception_id})
     quarantine_id = _string(body.get("quarantine_id"), "quarantine_id")
     expected = _string(body.get("expected_sha256"), "expected_sha256")
     detail = (

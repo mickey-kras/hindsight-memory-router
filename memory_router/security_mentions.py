@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from functools import partial
 
-from memory_router import security_rules
+from memory_router import security_exceptions, security_rules
 from memory_router.security_models import (
     SafetyFinding,
     _DirectScanOptions,
@@ -104,19 +104,16 @@ class MentionScan:
         """Rule findings to hold. Mentioned rules go to the options output."""
         if self.is_key:
             return findings
-        held, mentioned = split_mentions(
+        rescan = partial(
+            security_rules._rule_scan,
             self.value,
-            findings,
-            partial(
-                security_rules._rule_scan,
-                self.value,
-                deadline=options.deadline,
-                strip_inword_digits=self.strip_inword_digits,
-                all_hits=True,
-            ),
+            deadline=options.deadline,
+            strip_inword_digits=self.strip_inword_digits,
+            all_hits=True,
         )
+        held, mentioned = split_mentions(self.value, findings, rescan)
         options.mention_rule_matches.update(finding.matched for finding in mentioned)
-        return held
+        return security_exceptions.waive(held, rescan)
 
     def held_detectors(
         self, findings: list[SafetyFinding], options: _DirectScanOptions
@@ -124,22 +121,19 @@ class MentionScan:
         """Detector findings to hold."""
         if self.is_key:
             return findings
-        held, mentioned = split_mentions(
+        rescan = partial(
+            security_rules._amg_scan,
+            self.key,
             self.value,
-            findings,
-            partial(
-                security_rules._amg_scan,
-                self.key,
-                self.value,
-                operation=options.operation,
-                deadline=options.deadline,
-                all_hits=True,
-            ),
+            operation=options.operation,
+            deadline=options.deadline,
+            all_hits=True,
         )
+        held, mentioned = split_mentions(self.value, findings, rescan)
         options.mention_detector_matches.update(
             finding.detector or finding.matched for finding in mentioned
         )
-        return held
+        return security_exceptions.waive(held, rescan)
 
 
 def window_rule_is_new(
@@ -156,14 +150,16 @@ def window_rule_is_new(
     """
     if finding.matched in context.direct_rule_matches:
         return False
+    rescan = partial(
+        security_rules._split_instruction_rule_scan,
+        window,
+        deadline=context.deadline,
+        strip_inword_digits=strip_inword_digits,
+        all_hits=True,
+    )
+    if security_exceptions.waived(finding):
+        return _window_uncovered(context, finding, window, fragments, ("rule", rescan))
     if finding.matched in context.mention_rule_matches:
-        rescan = partial(
-            security_rules._split_instruction_rule_scan,
-            window,
-            deadline=context.deadline,
-            strip_inword_digits=strip_inword_digits,
-            all_hits=True,
-        )
         return _window_acts_on(context, finding, window, fragments, ("rule", rescan))
     return True
 
@@ -183,15 +179,17 @@ def window_detector_is_new(
     detector = finding.detector or finding.matched
     if not finding.hits:
         return detector not in context.direct_detector_matches
+    rescan = partial(
+        security_rules._amg_scan,
+        f"rolling.{key}",
+        window,
+        operation=context.operation,
+        deadline=context.deadline,
+        all_hits=True,
+    )
+    if security_exceptions.waived(finding):
+        return _window_uncovered(context, finding, window, fragments, (key, rescan))
     if detector in context.mention_detector_matches:
-        rescan = partial(
-            security_rules._amg_scan,
-            f"rolling.{key}",
-            window,
-            operation=context.operation,
-            deadline=context.deadline,
-            all_hits=True,
-        )
         return _window_acts_on(context, finding, window, fragments, (key, rescan))
     return any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits)
 
@@ -209,13 +207,11 @@ def _window_acts_on(
         return True
     # A scan keeps the first hit of each pattern, so every spelling found literally
     # in the joined text is checked before the mention is dropped.
-    cache_key = rescan[0], window
-    if cache_key not in context.mention_rescans:
-        try:
-            context.mention_rescans[cache_key] = rescan[1]()
-        except UnicodeScanDeadlineExceeded:
-            return True
-    for other in context.mention_rescans[cache_key]:
+    try:
+        rescanned = _rescanned(context, window, rescan)
+    except UnicodeScanDeadlineExceeded:
+        return True
+    for other in rescanned:
         hits = tuple(hit for hit in other.hits if hit in window)
         if (
             (other.detector or other.matched) == (finding.detector or finding.matched)
@@ -224,6 +220,39 @@ def _window_acts_on(
         ):
             return True
     return False
+
+
+def _window_uncovered(
+    context: _WindowScanContext,
+    finding: SafetyFinding,
+    window: str,
+    fragments: list[str],
+    rescan: tuple[str, Callable[[], list[SafetyFinding]]],
+) -> bool:
+    """Whether a window raises a waived finding again: a hit spans fields or is not excepted."""
+    if any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits):
+        return True
+    hits = set(finding.hits)
+    try:
+        rescanned = _rescanned(context, window, rescan)
+    except UnicodeScanDeadlineExceeded:
+        return True
+    for other in rescanned:
+        if security_exceptions.identity(other) == security_exceptions.identity(finding):
+            hits.update(hit for hit in other.hits if hit in window)
+    return security_exceptions.covering(finding, hits) is None
+
+
+def _rescanned(
+    context: _WindowScanContext,
+    window: str,
+    rescan: tuple[str, Callable[[], list[SafetyFinding]]],
+) -> list[SafetyFinding]:
+    """Every hit of the window, scanned once per window; a deadline raises."""
+    cache_key = rescan[0], window
+    if cache_key not in context.mention_rescans:
+        context.mention_rescans[cache_key] = rescan[1]()
+    return context.mention_rescans[cache_key]
 
 
 def _joined_acts_on(finding: SafetyFinding, window: str, fragments: list[str]) -> bool:

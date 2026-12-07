@@ -39,6 +39,7 @@ from memory_router.principals import (
     load_principal_registry,
 )
 from memory_router.rate_limit import ConcurrencyLeaseLost, InMemoryConcurrencyLimiter
+from tests.fakes import NoExceptionsDatabase
 from tests.request_helpers import request
 
 ALPHA_SECRET = "a" * 64
@@ -1440,7 +1441,7 @@ async def test_policy_bank_paths_use_principal_identity() -> None:
         ),
         SimpleNamespace(consume_retain=AsyncMock(), consume_recall=AsyncMock()),
         SimpleNamespace(put=AsyncMock(return_value={"quarantine_id": "q1"})),
-        SimpleNamespace(supersede_stored=AsyncMock()),
+        SimpleNamespace(supersede_stored=AsyncMock(), db=NoExceptionsDatabase()),
     )
     retained = await policy.retain_bank(
         "agent-alpha", "shared", {"items": [{"content": "note"}]}, source="coding-agent"
