@@ -12,11 +12,15 @@ from __future__ import annotations
 import json
 import math
 import re
-import time
 from collections import Counter
 from collections.abc import Sequence
 
-from .security import MAX_CORE_SCAN_SECONDS, _scan_fields
+from .security import (
+    MAX_CORE_SCAN_SECONDS,
+    MAX_RECALL_RESPONSE_SCAN_FIELDS,
+    MAX_SPLIT_WINDOW_BYTES,
+    _scan_batched_fields,
+)
 from .security_models import SafetyFinding, SafetyResult
 from .security_rules import _RULES
 from .unicode_security import canonicalize_content
@@ -70,12 +74,16 @@ def scan_reference(fields: Sequence[str]) -> SafetyResult:
     """Every finding of the fields: the chat scan plus the structural detectors.
 
     Fields stay separate, so the chat scan reconstructs values split across them
-    within its bounded windows.
+    within its bounded windows. Batches carry those windows, as on the recall path.
     """
-    result = _scan_fields(
-        [(f"reference.{index}", text, False) for index, text in enumerate(fields)],
+    result = _scan_batched_fields(
+        ((f"reference.{index}", text, False) for index, text in enumerate(fields)),
         operation="write",
-        deadline=time.monotonic() + MAX_CORE_SCAN_SECONDS,
+        max_fields=MAX_RECALL_RESPONSE_SCAN_FIELDS,
+        field_limit_match="field_limit",
+        deadline_seconds=MAX_CORE_SCAN_SECONDS,
+        time_limit_match="time_limit",
+        carry_window_bytes=MAX_SPLIT_WINDOW_BYTES,
     )
     forms = list(fields)
     # The canonical form catches look-alike characters, such as a fullwidth colon.

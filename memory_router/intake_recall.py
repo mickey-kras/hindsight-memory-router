@@ -9,6 +9,7 @@ with its provenance. Results with a blocking finding are withheld.
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING, Any
 
 from . import reference_scan
@@ -31,6 +32,7 @@ NOTICE = (
 )
 TRUST = "untrusted_reference"
 _PROVENANCE_TAGS = ("source", "contributor", "sha256")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
 async def recall_intake(
@@ -66,7 +68,9 @@ async def recall_intake(
             _withhold(principal_id, bank, held)
             continue
         results.append(item)
-        scanned.extend(returned)
+        # A digest is a whole token, scanned with its result. In the aggregate it
+        # would only spend the split Base64 work limit.
+        scanned.extend(value for value in returned if not _DIGEST.fullmatch(value))
     # Values split across results can form a blocked value only together.
     if len(results) > 1 and (held := await _blocking(scanned, principal_id)):
         _withhold(principal_id, bank, held)

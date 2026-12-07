@@ -288,3 +288,20 @@ def test_a_reference_scanner_failure_logs_its_own_contract_event(
         ("reference_scan", "timeout")
     ]
     assert not [record for record in caplog.records if record.msg == "logging_contract_violation"]
+
+
+async def test_intake_recall_scans_many_results_in_batches() -> None:
+    results = [
+        {
+            "id": f"40000000-{index:04d}-4789-8aaa-bbbbbbbbbbbb",
+            "text": f"Chapter {index}",
+            "document_id": f"book-{index}",
+            "tags": ["source:friends-books", "contributor:ann", f"sha256:{index:064x}"],
+        }
+        for index in range(40)
+    ]
+    router, _, _, _ = policy(FakeHindsight(results))
+    response = await intake_recall.recall_intake(
+        router, "reader", "knowledge", {"query": "q"}, "agent"
+    )
+    assert len(response["results"]) == 40
