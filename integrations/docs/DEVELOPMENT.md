@@ -56,49 +56,12 @@ The Sonar job verifies the commit and content provenance of the successful CI co
 
 ### Python and node:test automation tests
 
-These run separately from Vitest. Install the release-tool dependencies with `npm ci --prefix .github/scripts --ignore-scripts --no-audit --no-fund` before the automation tests. The Sonar Python suites use only the standard library. The release-policy and trusted scanner boundary suites also need Python 3 with PyYAML.
-Before you run those suites, install PyYAML in your active Python virtual environment:
+These run separately from Vitest.
 
-```sh
-python3 -m pip install PyYAML
-```
-
-| Family | Command | CI workflow |
-| --- | --- | --- |
-| Sonar finding rendering and tracker behavior | `python3 -m unittest tests/test_sonar_finding_sync.py` | [trusted-ci.yml](../.github/workflows/trusted-ci.yml) |
-| Sonar privacy, redaction, authenticated redirects and masking order | `python3 -m unittest discover -s tests -p test_sonar_privacy.py` | [trusted-ci.yml](../.github/workflows/trusted-ci.yml) |
-| Policy for releases | `python3 .github/scripts/release-policy.test.py` | [trusted-ci.yml](../.github/workflows/trusted-ci.yml) |
-| Vendored-file verification | `node --test scripts/verify-vendored-files.test.mjs` | [trusted-ci.yml](../.github/workflows/trusted-ci.yml) |
-| Release, combination resolution, cleanup and coverage provenance | `node --test .github/scripts/release.test.cjs .github/scripts/combination.test.cjs .github/scripts/release-cleanup.test.cjs .github/scripts/coverage-artifact.test.cjs` | [trusted-ci.yml](../.github/workflows/trusted-ci.yml) |
-| PR branch updater | `node --test .github/scripts/pr-branch-updater.test.cjs` | [trusted-ci.yml](../.github/workflows/trusted-ci.yml) |
-| npm audit tooling | `node --test .github/scripts/npm-audit.test.cjs` | [trusted-ci.yml](../.github/workflows/trusted-ci.yml) |
-| Trusted scanner boundaries | `node --test .github/trusted-ci/*.test.cjs` | [trusted-ci.yml](../.github/workflows/trusted-ci.yml) |
-| Dependabot merge policy | `node --test .github/scripts/dependabot-auto-merge.test.cjs` | `dependabot-policy-tests.yml` |
-| Dependabot preparation | `node --test .github/scripts/dependabot-preparation.test.cjs` | `dependabot-policy-tests.yml` |
-
-Run the trusted scanner glob in a Unix-like environment with symlink support. It skips two Gitleaks binary cases unless `GITLEAKS_BINARY` points to the verified pinned Gitleaks 8.24.3 executable. Those cases also need Git and Bash. The security job downloads and verifies the pinned binary before explicitly running `gitleaks.test.cjs` with `GITLEAKS_BINARY` set.
-
-The finding-sync suite checks finding-body rendering for all three finding kinds.
-Each keeps diagnostic fields and public commit and workflow links, without Sonar links. Tests cover configured and absent servers. The privacy suite separately checks final redaction on creation and editing of configured and advertised endpoints.
-It also checks authenticated redirect rejection, mask escaping, endpoint discovery failures and workflow masking order.
-
-### SonarQube masking helper
-
-The router repository owns `.github/scripts/mask-sonar-context.py`. This repository keeps an exact copy.
-Do not edit the copy here. Change the helper and its tests in the router repository.
-
-`compat/router-ci.json` records the router commit and the SHA-256 of the copy.
-A commit SHA does not change. Thus, a change in the router reaches this repository only through a reviewed PR here.
-
-To get a router change:
-
-1. Merge the change in the router repository. Record the full SHA of the merge commit.
-2. Run `python3 scripts/sync-router-ci.py <commit SHA>`. The script replaces the copy and updates `compat/router-ci.json`.
-3. Run `python3 -m unittest discover -s tests -p test_sonar_privacy.py`. Open a PR with the two changed files.
-
-The privacy suite fails when the copy does not agree with `compat/router-ci.json`.
-In CI, the suite also compares the copy with the file at the recorded router commit.
-`python3 scripts/sync-router-ci.py --check --upstream` does the same comparison on your computer.
+| Family | Command |
+| --- | --- |
+| Vendored-file verification | `node --test scripts/verify-vendored-files.test.mjs` |
+| Upstream sync script | `python3 -m unittest discover -s scripts -p test_sync_upstream.py` |
 
 ### Packed artifacts and service integration
 
@@ -106,9 +69,8 @@ These need prepared artifacts or services in addition to installed dependencies:
 
 | Check | Command | Prerequisites and CI boundary |
 | --- | --- | --- |
-| Packed coding-agent installation | `node --test .github/scripts/coding-installer-smoke.mjs` | Coding-agent package built and packed into `packages/`, with matching `PACKAGE_SHA256`. Tests installation from a verified local tarball and loopback URL. Runs in [trusted-ci.yml](../.github/workflows/trusted-ci.yml) after package verification. |
+| Packed coding-agent installation | `node --test scripts/coding-installer-smoke.mjs` | Coding-agent package built and packed into `packages/`, with matching `PACKAGE_SHA256`. Tests installation from a verified local tarball and loopback URL. Runs in the `quality / integrations` job after package verification. |
 | Minimum supported runtime and consumer types | `node scripts/verify-runtime-contract.mjs` | Run with exactly Node.js 22.14.0 and a freshly packed OpenClaw tarball. Installs into an isolated consumer and checks CommonJS and ESM exports, hosted entry point and production declaration dependencies. Requires npm registry access. |
-| Packaged clients with router and Hindsight | `bash .github/scripts/combination-smoke.sh` | The `release combination` job in [trusted-ci.yml](../.github/workflows/trusted-ci.yml) prepares pinned packages. It creates a checkout of the matching router harness in `.router`. It sets the resolved image, version and runner environment. Requires Docker Compose, OpenSSL and image and registry access. See [release verification](RELEASING.md). This is the live service boundary, separate from synthetic client tests and `combination.test.cjs`. |
 
 ### Router route permissions
 
@@ -125,16 +87,13 @@ The router scope decides the classification. The HTTP method and the facade read
 
 `tests/route-permissions.test.ts` compares the client with the table.
 A failure shows the method, the route and the expected classification.
-The `release combination` job compares the table and the packaged client with the resolved router.
-It fails when a scope changes, when the router adds a route or when the router removes a route.
-It also sends these requests through the packaged client to the live router.
 When the router changes a route, update the table and the client in the same PR.
 
 CI verifies provenance with `node scripts/verify-coding-upstream.mjs` and `node scripts/verify-openclaw-overlay.mjs`.
-It checks package inventory with `node .github/scripts/verify-package-inventory.cjs`.
+It checks package inventory with `node scripts/verify-package-inventory.cjs`.
 It also compares the bytes of repeat packs and checks SHA-256 and Nix pins. 
 
-The [trusted CI workflow](../.github/workflows/trusted-ci.yml) implements artifact preparation and security gates. [main.yml](../.github/workflows/main.yml) and [pr-validation.yml](../.github/workflows/pr-validation.yml) call it at a pinned commit. [ci.yml](../.github/workflows/ci.yml) is a pinned reusable-workflow wrapper. The [Dependabot workflow](../.github/workflows/dependabot-policy-tests.yml) also probes pinned upstream metadata with a repository token.
+The `quality / integrations` job in the repository [CI workflow](../../.github/workflows/ci.yml) runs these checks. It runs when a PR changes files under `integrations/`.
 
 CI builds packages from source (`npm pack`) and attaches them to the GitHub release.
 `PACKAGE_SHA256` pins their SHA-256 hashes. `PACKAGE_NIX_HASHES` pins their Nix hashes. Do not commit tarballs. Git ignores `packages/`. OpenClaw provenance: `UPSTREAM_VERSION`.

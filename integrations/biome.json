@@ -16,25 +16,5 @@
         "useIterableCallbackReturn": "off"
       }
     }
-  },
-  "overrides": [
-    {
-      "includes": [".github/scripts/dependabot-preparation.test.cjs", ".github/trusted-ci/workflows.test.cjs"],
-      "linter": {
-        "rules": {
-          "suspicious": {
-            "noTemplateCurlyInString": "off"
-          }
-        }
-      }
-    },
-    {
-      "includes": [".github/rulesets/protect-release-branches.json"],
-      "json": {
-        "formatter": {
-          "expand": "always"
-        }
-      }
-    }
-  ]
+  }
 }
