@@ -18,7 +18,7 @@ from .observability import current_request_id
 from .recall_identifiers import mask_uuids
 from .repository import REVIEWED_ALLOWED, MemoryReviewState
 from .review_capture import recalled_content_digest
-from .scan_executor import scan_reference_text, scan_request
+from .scan_executor import scan_reference_fields, scan_request
 from .security_models import SafetyFinding
 
 if TYPE_CHECKING:
@@ -66,16 +66,16 @@ async def recall_intake(
             _withhold(principal_id, bank, held)
             continue
         results.append(item)
-        scanned.append(returned)
+        scanned.extend(returned)
     # Values split across results can form a blocked value only together.
-    if len(scanned) > 1 and (held := await _blocking("\n".join(scanned), principal_id)):
+    if len(results) > 1 and (held := await _blocking(scanned, principal_id)):
         _withhold(principal_id, bank, held)
         return {"results": []}
     # Chunks, entities and other aggregate fields carry unwrapped text, so they stay out.
     return {"results": results}
 
 
-def _scan_view(item: dict[str, Any], text: str) -> str:
+def _scan_view(item: dict[str, Any], text: str) -> list[str]:
     """Every returned field, so provenance cannot carry a blocked value.
 
     Generated UUIDs are masked as on the chat recall path: their digit groups can
@@ -84,11 +84,11 @@ def _scan_view(item: dict[str, Any], text: str) -> str:
     provenance = dict(item["provenance"])
     if "document_id" in provenance:
         provenance["document_id"] = mask_uuids(provenance["document_id"])
-    return "\n".join([text, mask_uuids(str(item["id"])), *provenance.values()])
+    return [text, mask_uuids(str(item["id"])), *provenance.values()]
 
 
-async def _blocking(text: str, principal_id: str) -> list[SafetyFinding]:
-    held, _ = reference_scan.split(await scan_reference_text(text, writer_id=principal_id))
+async def _blocking(fields: list[str], principal_id: str) -> list[SafetyFinding]:
+    held, _ = reference_scan.split(await scan_reference_fields(fields, writer_id=principal_id))
     return held
 
 

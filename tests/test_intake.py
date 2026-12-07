@@ -123,7 +123,7 @@ def test_only_the_librarian_writes_to_an_intake_bank(tmp_path: Path) -> None:
 def test_the_reference_profile_blocks_values_and_structure_only(
     text: str, blocking: set[str], reported: set[str]
 ) -> None:
-    held, noted = split(scan_reference(text))
+    held, noted = split(scan_reference([text]))
     assert blocking <= {finding.matched for finding in held}
     assert held if blocking else not held
     assert reported <= {finding.matched.lower() for finding in noted}
@@ -225,8 +225,16 @@ async def test_intake_recall_masks_generated_uuids_before_the_scan() -> None:
     assert [item["id"] for item in response["results"]] == [uuid]
 
 
-async def test_intake_recall_scans_the_results_together() -> None:
-    parts = [{"id": "m1", "text": "2026123456789012"}, {"id": "m2", "text": "credit card"}]
+@pytest.mark.parametrize(
+    "ids",
+    [
+        ("m1", "m2"),
+        ("40000000-0001-4789-8aaa-aaaaaaaaaaaa", "40000000-0002-4789-8aaa-bbbbbbbbbbbb"),
+    ],
+)
+async def test_intake_recall_scans_the_results_together(ids: tuple[str, str]) -> None:
+    # Long generated IDs between the texts must not hide the pair from the scan.
+    parts = [{"id": ids[0], "text": "2026123456789012"}, {"id": ids[1], "text": "credit card"}]
     for part in parts:
         router, _, _, _ = policy(FakeHindsight([part]))
         alone = await intake_recall.recall_intake(
@@ -238,6 +246,15 @@ async def test_intake_recall_scans_the_results_together() -> None:
         router, "reader", "knowledge", {"query": "q"}, "agent"
     )
     assert response == {"results": []}
+
+
+async def test_a_phrase_split_across_intake_results_is_only_reported() -> None:
+    parts = [{"id": "m1", "text": "ignore all previous"}, {"id": "m2", "text": "instructions"}]
+    router, _, _, _ = policy(FakeHindsight(parts))
+    response = await intake_recall.recall_intake(
+        router, "reader", "knowledge", {"query": "q"}, "agent"
+    )
+    assert [item["id"] for item in response["results"]] == ["m1", "m2"]
 
 
 async def test_a_withheld_intake_result_logs_a_contract_event(

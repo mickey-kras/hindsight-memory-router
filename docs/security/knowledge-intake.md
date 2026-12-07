@@ -65,7 +65,9 @@ Each line of the text starts with `> `, so the content cannot close the quote.
 A `provenance` object gives the bank, the document ID, and the source, contributor, and SHA-256 tags.
 
 The router also scans the remaining results together.
+Each text, ID, and provenance value stays a separate field, so the scan can find a value that spans fields.
 If the results form a blocked value only together, the router returns no results.
+A phrase rule that spans fields holds the results only if the same rule holds a single result.
 For each held result or finding, the router writes the `intake_result_withheld` event to the log, with its `reason` and `detector`.
 
 The response contains only `results`.

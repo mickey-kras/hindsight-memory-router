@@ -482,10 +482,10 @@ async def scan_recalled(
     )
 
 
-async def scan_reference_text(text: str, *, writer_id: str | None = None) -> SafetyResult:
-    """Scan one intake document text with the reference profile (#1026)."""
+async def scan_reference_fields(fields: list[str], *, writer_id: str | None = None) -> SafetyResult:
+    """Scan intake text fields with the reference profile (#1026)."""
     return await _scan_in_worker(
-        {"text": text},
+        {"fields": fields},
         kind="reference",
         task_seconds=CORE_SCAN_TASK_SECONDS,
         wait_seconds=CORE_SCAN_TASK_SECONDS + 1.0,

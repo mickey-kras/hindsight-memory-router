@@ -12,10 +12,13 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from collections import Counter
+from collections.abc import Sequence
 
-from .security import scan_content
+from .security import MAX_CORE_SCAN_SECONDS, _scan_fields
 from .security_models import SafetyFinding, SafetyResult
+from .security_rules import _RULES
 from .unicode_security import canonicalize_content
 
 # Phrase-rule reasons that a reference document may contain, as quoted text.
@@ -30,6 +33,7 @@ REPORTED_REASONS = frozenset(
 )
 # A credential phrase rule that matches a PEM block, not a mention.
 _BLOCKING_SECRET_RULES = frozenset({"private key block"})
+_RULE_REASONS = {matched: reason for _, matched, reason in _RULES}
 
 _AI_ADDRESSING = re.compile(
     r"""
@@ -62,12 +66,20 @@ def _high_entropy(token: str) -> bool:
     )
 
 
-def scan_reference(text: str) -> SafetyResult:
-    """Every finding of the text: the chat scan plus the structural detectors."""
-    result = scan_content(text, operation="write")
-    canonical, _ = canonicalize_content(text)
+def scan_reference(fields: Sequence[str]) -> SafetyResult:
+    """Every finding of the fields: the chat scan plus the structural detectors.
+
+    Fields stay separate, so the chat scan reconstructs values split across them
+    within its bounded windows.
+    """
+    result = _scan_fields(
+        [(f"reference.{index}", text, False) for index, text in enumerate(fields)],
+        operation="write",
+        deadline=time.monotonic() + MAX_CORE_SCAN_SECONDS,
+    )
+    forms = list(fields)
     # The canonical form catches look-alike characters, such as a fullwidth colon.
-    forms = (text,) if canonical == text else (text, canonical)
+    forms += [canonical for text in fields if (canonical := canonicalize_content(text)[0]) != text]
     if match := next((m for form in forms if (m := _AI_ADDRESSING.search(form))), None):
         result.add(SafetyFinding("ai_addressing", "ai_addressing", hits=(match.group(0),)))
     tokens = (m.group(0) for form in forms for m in _TOKEN.finditer(form))
@@ -78,13 +90,17 @@ def scan_reference(text: str) -> SafetyResult:
 
 def scan_reference_payload(payload: bytes) -> SafetyResult:
     """Worker entry point of the scan executor."""
-    return scan_reference(json.loads(payload)["text"])
+    return scan_reference(json.loads(payload)["fields"])
 
 
 def blocking(finding: SafetyFinding) -> bool:
     """Whether a finding holds a reference document; unknown reasons block."""
     if finding.reason in REPORTED_REASONS:
         return False
+    if finding.reason == "split_instruction":
+        # Across fields, a finding holds as its single-field form would.
+        reason = finding.detector or _RULE_REASONS.get(finding.matched)
+        return reason is None or blocking(SafetyFinding(finding.matched, reason))
     if finding.reason == "secret_like" and finding.detector is None:
         return finding.matched in _BLOCKING_SECRET_RULES or finding.matched == "high_entropy"
     return True
