@@ -46,7 +46,11 @@ function classify(paths) {
         /^docs\/(?:[^/]+\/)*[^/]+\.md$/.test(path) ||
         /^docs\/architecture\/generated\/[^/]+\.svg$/.test(path)) continue;
 
-    if (parts[0] === 'integrations' && parts.length > 1 && parts[1] !== '.github') {
+    if (path === 'integrations/compat/router-routes.json') {
+      // tests/test_integrations_route_contract.py checks this table against the
+      // router's routes and scopes; the integrations suite checks the client.
+      result.python = result.integrations = true;
+    } else if (parts[0] === 'integrations' && parts.length > 1 && parts[1] !== '.github') {
       // The imported npm packages build, test and pack inside integrations/
       // with their own lockfiles; nothing under it feeds the router workers.
       // GitHub never runs integrations/.github, so a file there is an unknown input.
