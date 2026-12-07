@@ -63,6 +63,7 @@ The marker has a monotonic per-process count and no event fields.
   - `response-body`: the bytes that the router read.
   - `bounded-graph`: the size of a graph after the router removed edges.
   - `scan-fields`: the field limit of the response scan. `response_limit` is in fields.
+  - `scan-split-base64`: the work limit of the split Base64 scan. The log record has no `response_limit`.
 - `detector`: the scanner detector or fixed limit label. Values are in `memory_router/logging_contract.py`. The logger drops other values, so matched content never goes into the log.
 
 The `REASONS` set in `memory_router/logging_contract.py` also lists the fixed audit and capacity categories.
