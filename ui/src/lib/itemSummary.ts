@@ -1,5 +1,5 @@
 import type { DecryptedQuarantineObject, QuarantineItemSummary, QuarantineKind } from "./types";
-import { clockTime, formatBytes, formatTime, KIND_LABEL, writerLabel } from "./format";
+import { clockTime, formatBytes, formatTime, KIND_LABEL, plural, writerLabel } from "./format";
 import { contentCards } from "./payloadView";
 
 // Titles and short lines of a held item. The stored record gives the list its
@@ -33,10 +33,6 @@ function conversation(decrypted: DecryptedQuarantineObject): Conversation | null
 function shortDay(iso: string): string | null {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? null : date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 // The title of an item: "Session · 10 messages · Dec 2, 21:51–21:54" for a
