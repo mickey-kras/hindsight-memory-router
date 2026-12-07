@@ -127,10 +127,10 @@ class RouterPolicy:
                 identity, source, reason, body, target_bank, scan, identity_mode
             )
         rewritten = prepare_retain_body(body, identity, source, target_bank)
+        before = iso_now()  # a hold admitted during the write is not in it
         value = await self.hindsight.retain(target_bank, rewritten)
-        await self.repository.supersede_stored(identity, target_bank, identity_mode, body)
-        # This check runs after the write. Never queue a replay or advise a retry
-        # when its acknowledgment cannot safely be returned.
+        await self.repository.supersede_stored(identity, target_bank, identity_mode, body, before)
+        # After the write: never queue a replay or advise a retry when the ack cannot return.
         try:
             response_scan = await scan_facade_response(
                 value, writer_id=identity, include_numbers=True, native_retain=True

@@ -118,7 +118,7 @@ class FakeRepository:
         self.superseded: list[tuple[str, str, str, dict[str, Any]]] = []
 
     async def supersede_stored(
-        self, writer_id: str, bank: str, identity_mode: str, body: dict[str, Any]
+        self, writer_id: str, bank: str, identity_mode: str, body: dict[str, Any], before: str
     ) -> None:
         self.superseded.append((writer_id, bank, identity_mode, body))
 

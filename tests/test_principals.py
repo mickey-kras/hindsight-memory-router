@@ -12,7 +12,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -1452,7 +1452,7 @@ async def test_policy_bank_paths_use_principal_identity() -> None:
     assert body["items"][0]["metadata"]["router_target_bank"] == "shared"
     assert body["items"][0]["metadata"]["router_source"] == "coding-agent"
     policy.repository.supersede_stored.assert_awaited_once_with(
-        "agent-alpha", "shared", "principal", {"items": [{"content": "note"}]}
+        "agent-alpha", "shared", "principal", {"items": [{"content": "note"}]}, ANY
     )
     assert await policy.recall_bank(
         "agent-alpha", "shared", {"query": "note"}, source="coding-agent"

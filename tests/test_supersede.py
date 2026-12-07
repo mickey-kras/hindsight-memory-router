@@ -121,6 +121,48 @@ async def test_a_stored_full_document_closes_the_holds_of_the_document(
     assert await _status(repository, elsewhere["quarantine_id"]) == "pending"
 
 
+async def test_a_hold_admitted_during_the_stored_write_is_not_superseded(
+    router: RouterPolicy,
+    repository: QuarantineRepository,
+    upstream: FakeHindsight,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write = upstream.retain
+    late: dict[str, Any] = {}
+
+    async def retain(bank: str, body: dict[str, Any]) -> Any:
+        late.update(
+            await router.retain_bank("writer", "main", _capture("late", append=True), "app")
+        )
+        return await write(bank, body)
+
+    monkeypatch.setattr(upstream, "retain", retain)
+    await router.retain_bank(
+        "writer", "main", _capture("clean", append=False, blocked=False), "app"
+    )
+
+    assert await _status(repository, late["quarantine_id"]) == "pending"
+
+
+async def test_a_reopened_hold_replaces_its_superseded_envelope_bytes(
+    router: RouterPolicy, repository: QuarantineRepository
+) -> None:
+    body = _capture("one", append=True)
+    first = await router.retain_bank("writer", "main", body, "app")
+    newer = await router.retain_bank("writer", "main", _capture("all", append=False), "app")
+    stored = [
+        await repository.get(first["quarantine_id"]),
+        await repository.get(newer["quarantine_id"]),
+    ]
+    total = sum(int(item["encrypted_bytes"]) for item in stored if item is not None)
+    router.store.capacity.max_encrypted_bytes = total + 64
+
+    again = await router.retain_bank("writer", "main", body, "app")
+
+    assert again["quarantine_id"] == first["quarantine_id"]
+    assert await _status(repository, first["quarantine_id"]) == "pending"
+
+
 async def test_a_repeated_superseded_capture_reopens_its_hold(
     router: RouterPolicy, repository: QuarantineRepository
 ) -> None:
@@ -153,7 +195,9 @@ async def test_a_failed_supersede_keeps_the_stored_write(
 ) -> None:
     held = await router.retain_bank("writer", "main", _capture("one", append=True), "app")
 
-    async def broken(tx: Tx, document_key: str, at: str, *, superseded_by: str | None) -> list[str]:
+    async def broken(
+        tx: Tx, document_key: str, at: str, *, superseded_by: str | None, before: str | None = None
+    ) -> list[str]:
         raise RuntimeError("storage down")
 
     monkeypatch.setattr(repository_module, "supersede_document", broken)

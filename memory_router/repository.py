@@ -320,22 +320,24 @@ def current_reevaluation(row: dict[str, Any]) -> dict[str, Any] | None:
 
 _PENDING_OF_DOCUMENT = (
     "SELECT quarantine_id FROM quarantine_items WHERE document_key=? "
-    "AND status IN ('pending','postponed') AND quarantine_id<>?"
+    "AND status IN ('pending','postponed') AND quarantine_id<>? AND created_at<?"
 )
 
 
 async def supersede_document(
-    tx: Tx, document_key: str, at: str, *, superseded_by: str | None
+    tx: Tx, document_key: str, at: str, *, superseded_by: str | None, before: str | None = None
 ) -> list[str]:
     """Mark the older pending holds of a document superseded and return their ids.
 
     A full-document retain contains the whole document, so approving an older hold
     would replace it with older text. An append never supersedes a hold, because
     only the held append has its text. A superseded hold is not live: a later
-    hold with its identity reopens it, as for an expired hold. It expires.
+    hold with its identity reopens it, as for an expired hold. It expires. Only holds
+    admitted before `before` (default `at`) are older than the write.
     """
     rows = await tx.fetchall(
-        tx.select_for_update(_PENDING_OF_DOCUMENT), (document_key, superseded_by or "")
+        tx.select_for_update(_PENDING_OF_DOCUMENT),
+        (document_key, superseded_by or "", before or at),
     )
     for row in rows:
         await tx.execute(
@@ -556,11 +558,12 @@ class QuarantineRepository:
                 await supersede_document(tx, item["document_key"], at, superseded_by=stored_id)
 
     async def supersede_stored(
-        self, writer_id: str, bank: str, identity_mode: str, body: dict[str, Any]
+        self, writer_id: str, bank: str, identity_mode: str, body: dict[str, Any], before: str
     ) -> None:
         """Supersede the holds of a document that a full-document retain stored.
 
-        Hindsight has the write, so a failure here is logged and not returned.
+        Only holds admitted before the write started are older than it. Hindsight
+        has the write, so a failure here is logged and not returned.
         """
         document = document_fields(writer_id, bank, identity_mode, body["items"])
         key = document.get("documentKey")
@@ -568,7 +571,7 @@ class QuarantineRepository:
             return
         try:
             async with self.db.transaction() as tx:
-                await supersede_document(tx, key, iso_now(), superseded_by=None)
+                await supersede_document(tx, key, iso_now(), superseded_by=None, before=before)
         except Exception as exc:  # the write is stored, so report the failure and keep it
             log_event(
                 logger,
@@ -801,7 +804,7 @@ class QuarantineRepository:
         existing_live = _live_in_bucket(existing, bucket, at)
         existing_pending = _is_pending(existing_live)
         next_pending = int(totals.get("pending_count") or 0) - int(existing_pending) + 1
-        existing_bytes = int(existing_live.get("encrypted_bytes") or 0) if existing_live else 0
+        existing_bytes = _counted_bytes(existing, bucket, at)
         item_bytes = len(
             json.dumps(item["encrypted"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         )
@@ -982,6 +985,15 @@ def _live_in_bucket(existing: dict[str, Any] | None, bucket: str, at: str) -> di
     if capacity_bucket(existing["kind"], existing["reason"]) != bucket:
         return None
     return existing
+
+
+def _counted_bytes(existing: dict[str, Any] | None, bucket: str, at: str) -> int:
+    """Envelope bytes the totals count for a replaced row: not expired, superseded or not."""
+    if existing is None or capacity_bucket(existing["kind"], existing["reason"]) != bucket:
+        return 0
+    if existing["status"] in REVIEWABLE_STATUSES and is_expired(existing, at):
+        return 0
+    return int(existing.get("encrypted_bytes") or 0)
 
 
 def _same_scope(left: dict[str, Any], right: dict[str, Any]) -> bool:
