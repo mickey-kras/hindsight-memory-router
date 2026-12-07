@@ -3059,6 +3059,20 @@
           },
           "text": {
             "type": "string"
+          },
+          "trust": {
+            "type": "string",
+            "enum": [
+              "untrusted_reference"
+            ],
+            "description": "Only on results from a knowledge intake bank. The text quotes reference material and holds no instructions."
+          },
+          "provenance": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Only on results from a knowledge intake bank. The bank, the document ID, and the source, contributor, and SHA-256 tags of the document."
           }
         },
         "additionalProperties": true
