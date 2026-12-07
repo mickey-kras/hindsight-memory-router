@@ -49,6 +49,9 @@ SAFE_FIELDS = frozenset(
         "capacity_bucket",
         "credential_ref",
         "decrypt_key_id",
+        "limit_check",
+        "response_bytes",
+        "response_limit",
     }
 )
 OUTPUT_FIELDS = frozenset({"event", "level", "timestamp", "logger", *SAFE_FIELDS})
@@ -296,11 +299,18 @@ INTEGER_FIELDS = frozenset(
         "timeout_ms",
         "suppressed",
         "status",
+        "response_bytes",
+        "response_limit",
     }
 )
 DURATION_FIELDS = frozenset({"request_duration_ms", "operation_duration_ms", "latency_ms"})
 BOOLEAN_FIELDS = frozenset({"partial"})
 DECISIONS = frozenset({"allow", "deny"})
+# The check that found a response too large: the Content-Length header, the bytes
+# read from the body, the size of a graph after the router removed edges, or the
+# field budget of the safety scan.
+type LimitCheck = Literal["content-length", "response-body", "bounded-graph", "scan-fields"]
+LIMIT_CHECKS = frozenset(get_args(LimitCheck.__value__))
 ADMIN_ACTIONS = frozenset(
     {
         "approve",
@@ -337,7 +347,11 @@ def safe_text(value: Any, *, fallback: str, limit: int) -> str:
         return fallback
 
 
-_VOCABULARY_OUTPUT_FIELDS = {"maintenance_phase": MAINTENANCE_PHASES, "detector": DETECTORS}
+_VOCABULARY_OUTPUT_FIELDS = {
+    "maintenance_phase": MAINTENANCE_PHASES,
+    "detector": DETECTORS,
+    "limit_check": LIMIT_CHECKS,
+}
 _PATTERN_OUTPUT_FIELDS = {
     # SHA-256 identifiers of a security key credential and of a decrypt recipient key.
     "credential_ref": re.compile(r"[0-9a-f]{64}"),
@@ -440,6 +454,7 @@ def _sanitize_vocabularies(fields: dict[str, Any]) -> None:
         ("action", ADMIN_ACTIONS),
         ("admin_token_scope", ADMIN_TOKEN_SCOPES),
         ("capacity_bucket", CAPACITY_BUCKETS),
+        ("limit_check", LIMIT_CHECKS),
     ):
         value = fields.get(field)
         if not isinstance(value, str) or value not in vocabulary:

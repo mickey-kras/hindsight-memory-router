@@ -15,6 +15,12 @@ MAX_FACADE_RESPONSE_BYTES = 256 * 1024
 LIST_FACADE_RESPONSE_BYTES = 1024 * 1024
 # A larger memory graph exceeds the facade scan budgets on a typical bank.
 MAX_GRAPH_LIMIT = 50
+# Edges grow with the square of the nodes, so the node clamp does not bound them.
+# The router keeps the strongest edges of each node up to this total. One edge
+# costs 17 scan fields: 50 nodes and 200 edges stay well under the field budget.
+MAX_GRAPH_EDGES = 200
+# The router reads the upstream graph up to this size, then drops the excess edges.
+GRAPH_UPSTREAM_RESPONSE_BYTES = 4 * 1024 * 1024
 
 # Response bounds per profile: (response byte limit, cap on the forwarded `limit` query value).
 _DEFAULT_BOUNDS: tuple[int, int | None] = (MAX_FACADE_RESPONSE_BYTES, None)
@@ -47,6 +53,9 @@ class FacadeRoute:
     response_profile: FacadeResponseProfile | None
     allow_empty_response: bool
     response_limit_bytes: int
+    # The router reads at most this many bytes from Hindsight. It is larger than
+    # response_limit_bytes only where the router bounds the response before the scan.
+    upstream_limit_bytes: int
     max_limit: int | None
     pattern: re.Pattern[str]
 
@@ -103,6 +112,9 @@ def _route(
         or method == "DELETE"
         or (method == "POST" and body == "none"),
         response_limit_bytes=response_limit_bytes,
+        upstream_limit_bytes=(
+            GRAPH_UPSTREAM_RESPONSE_BYTES if response_profile == "graph" else response_limit_bytes
+        ),
         max_limit=max_limit,
         pattern=pattern,
     )
