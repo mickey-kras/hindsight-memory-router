@@ -13,7 +13,7 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import partial
 
 from memory_router import security_exceptions, security_rules
@@ -37,7 +37,7 @@ _TAG = re.compile(r"</?\s*(system|assistant|tool)\s*>", re.IGNORECASE)
 _FENCE = re.compile(r"(?:^|(?<=\\n))[ \t]{0,3}```", re.MULTILINE)
 _INLINE_CODE = re.compile(rf"`[^`\r\n]{{1,{_MAX_INLINE_CODE_CHARS}}}`")
 _FOLLOWING_CONTENT = re.compile(r"(?:\s|\\[nrt])*[^\s\\]")
-_QUOTE_OPEN = re.compile(r"""(?:\\?["'`\u201c\u2018])\Z""")
+_QUOTE_OPEN = re.compile(r"""\\?["'`\u201c\u2018]\Z""")
 _QUOTE_CLOSE = re.compile(r"""\\?["'`\u201d\u2019]""")
 _ASSIGNED_VALUE = re.compile(
     rf"""[A-Za-z_][A-Za-z0-9_]*(?:\\?["'])?\s*[=:]\s*\\?["']?([A-Za-z0-9_\-+/.=]{{{_MIN_ASSIGNED_VALUE_CHARS},}})"""
@@ -222,7 +222,7 @@ def _window_acts_on(
         if (
             (other.detector or other.matched) == (finding.detector or finding.matched)
             and hits
-            and _joined_acts_on(replace(other, hits=hits), window, fragments)
+            and _joined_acts_on(other.with_hits(hits), window, fragments)
         ):
             return True
     return False
@@ -269,7 +269,7 @@ def _joined_acts_on(finding: SafetyFinding, window: str, fragments: list[str]) -
     check = _check_for(finding)
     if check is _tag_mention:
         hits = tuple(hit for hit in finding.hits if not _shown_in_fields(hit, fragments))
-        return bool(hits) and not mention_only(window, replace(finding, hits=hits))
+        return bool(hits) and not mention_only(window, finding.with_hits(hits))
     return check is _no_value_nearby and not mention_only(window, finding)
 
 
