@@ -45,7 +45,7 @@ async function readRouterErrorCode(
   // Non-JSON gateways may stream indefinitely. The legacy 502 safety-code path also accepts
   // unlabelled JSON, so keep probing those bodies within the original deadline.
   if (response.status !== 502 && mediaType !== "application/json") {
-    void response.body.cancel().catch(() => undefined);
+    response.body.cancel().catch(() => undefined);
     return undefined;
   }
   const reader = response.body.getReader();
@@ -74,7 +74,7 @@ async function readRouterErrorCode(
     return undefined;
   } finally {
     // Observe cleanup failures without waiting for an underlying source to finish.
-    void reader.cancel().catch(() => undefined);
+    reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
