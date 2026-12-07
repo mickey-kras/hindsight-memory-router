@@ -200,12 +200,20 @@ class IntakePipeline:
         return Document(**row) if row else None
 
     async def _claim(self, document: Document) -> bool:
+        # The digest binds the claim to the version this worker read: a pull sync can
+        # replace a received document with a new version under the same ID meanwhile.
         async with self.db.transaction() as tx:
             return bool(
                 await tx.fetchone(
                     "UPDATE intake_documents SET status=?, updated_at=? "
-                    "WHERE document_id=? AND status=? RETURNING document_id",
-                    (_CLAIMS[document.status], utc_now(), document.document_id, document.status),
+                    "WHERE document_id=? AND status=? AND file_sha256=? RETURNING document_id",
+                    (
+                        _CLAIMS[document.status],
+                        utc_now(),
+                        document.document_id,
+                        document.status,
+                        document.file_sha256,
+                    ),
                 )
             )
 

@@ -390,6 +390,58 @@ async def test_a_run_leaves_a_document_that_the_pipeline_holds(
     assert await _status(database, document_id) == "received"
 
 
+async def test_a_held_item_that_is_listed_again_restarts_its_missing_count(
+    database: SqliteDatabase, bank: FakeBank, site: Site
+) -> None:
+    source = _source(links=[f"{SITE}/a", f"{SITE}/b"], delete_after_runs=2)
+    site.page(f"{SITE}/a", "A", "First.")
+    site.page(f"{SITE}/b", "B", "Other.")
+    document_id = f"pull:docs:{SITE}/a"
+    async with site.client() as client:
+        await _sync(database, bank, source, client).run(None)
+        listed_b = _source(links=[f"{SITE}/b"], delete_after_runs=2)
+        await _sync(database, bank, listed_b, client).run(2)
+        async with database.transaction() as tx:
+            await tx.execute(
+                "UPDATE intake_documents SET status='publishing' WHERE document_id=?",
+                (document_id,),
+            )
+        site.page(f"{SITE}/a", "A", "Second.")
+        assert (await _sync(database, bank, source, client).run(2)).counts.updated == 0
+        item = [
+            r for r in await _rows(database, "intake_pull_items") if r["document_id"] == document_id
+        ]
+        assert item[0]["missing_runs"] == 0
+        async with database.transaction() as tx:
+            await tx.execute(
+                "UPDATE intake_documents SET status='published' WHERE document_id=?",
+                (document_id,),
+            )
+        # One absence after the reappearance is not enough to remove the item.
+        assert (await _sync(database, bank, listed_b, client).run(2)).counts.removed == 0
+    assert await _status(database, document_id) == "published"
+
+
+async def test_a_worker_does_not_claim_a_version_that_a_sync_replaced(
+    database: SqliteDatabase, bank: FakeBank, site: Site
+) -> None:
+    source = _source(links=[f"{SITE}/a"])
+    site.page(f"{SITE}/a", "A", "First.")
+    document_id = f"pull:docs:{SITE}/a"
+    async with site.client() as client:
+        sync = _sync(database, bank, source, client)
+        await sync.run(None)
+        stale = await sync.pipeline.document(document_id)
+        assert stale is not None and stale.status == "received"
+        site.page(f"{SITE}/a", "A", "Second.")
+        assert (await sync.run(1)).counts.updated == 1
+    await sync.pipeline._review(stale)
+    assert await _status(database, document_id) == "received"
+    await sync.pipeline.run_once()
+    assert await _status(database, document_id) == "published"
+    assert bank.retains and "Second." in json.dumps(bank.retains[-1])
+
+
 def test_the_credential_comes_from_its_file_only(tmp_path: Path) -> None:
     path = tmp_path / "token"
     path.write_text("Bearer from-file\n", encoding="utf-8")

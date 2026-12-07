@@ -147,7 +147,8 @@ class PullScheduler:
         return (None if row["listed"] is None else int(row["listed"])), int(row["failures"])
 
     async def _run(self, source: PullSource, listed: int | None, failures: int) -> None:
-        assert self._client is not None  # noqa: S101 - start() creates it before the loop
+        if self._client is None:
+            raise RuntimeError("the pull scheduler runs a source before start()")
         sync = SourceSync(source, self.db, self.intake_key, self.pipeline, self._client)
         try:
             async with asyncio.timeout(RUN_SECONDS):

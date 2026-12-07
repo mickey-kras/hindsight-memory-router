@@ -200,6 +200,13 @@ class SourceSync:
         sealed = base64.b64encode(seal_stored(change.data, document_id, self.intake_key)).decode()
         async with self.db.transaction() as tx:
             if not await self._register(tx, change, document_id, digest, at):
+                # The item is listed, so its absence is no longer consecutive. It keeps its
+                # old digest, so the next run registers the change.
+                await tx.execute(
+                    "UPDATE intake_pull_items SET missing_runs=0, seen_at=? "
+                    "WHERE source_id=? AND external_id=?",
+                    (at, self.source.id, change.external_id),
+                )
                 return
             await tx.execute(
                 "INSERT INTO intake_envelopes(document_id, envelope) VALUES(?,?) "
