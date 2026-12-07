@@ -701,7 +701,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: mickey-kras/hindsight-memory-router
-          ref: f9266590541ccae7dd25052922c40c49ec121632
+          ref: d8c00a9c7ebf00cf9d09028fa638c0103115a916
           path: trusted
           persist-credentials: false
       - name: Check out candidate source
