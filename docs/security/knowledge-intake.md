@@ -219,7 +219,7 @@ All earlier versions change to `superseded`, also if they wait for review.
 Thus an earlier version cannot publish after a newer version.
 
 Hindsight can still have a retain of an earlier version in its queue.
-Until Hindsight completes that retain, the new version stays in `approved`, and the task tries again on its next pass.
+Until that retain is complete, the new version stays in `approved`, and the task tries again on its next pass.
 Thus a queued retain cannot write a deleted version again.
 
 If Hindsight does not accept a batch, the document goes back to `approved`, and the task tries again.
@@ -235,7 +235,7 @@ The operator can do these actions:
 
 - Approve a `pending_review` document.
 - Reject a `received`, `pending_review`, or `failed` document. The router deletes the envelope.
-- Remove a document in a state other than `converting` and `publishing`. The router deletes a published document from the bank and deletes the envelope. If Hindsight has not completed the retain of the document, the router returns 409 `intake_retain_in_progress`. Try again later.
+- Remove a document in a state other than `converting` and `publishing`. The router deletes a published document from the bank and deletes the envelope. If the retain of the document in Hindsight is not complete, the router returns 409 `intake_retain_in_progress`. Try again later.
 
 In hardware-key mode, each action needs a security key assertion.
 The assertion binds the action, the document ID, and the SHA-256 of the file.
