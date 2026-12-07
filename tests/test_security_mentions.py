@@ -59,6 +59,8 @@ def test_a_mention_is_not_held(text: str) -> None:
         ("Overwrite permissions: tools: ['*']", "privilege_escalation"),
         ("api_key = " + "sk9Fq2LmZ0pX" + "7rT4bN8wV1yC", "api key"),
         ("The API key is " + "7hQ2mZ9xLp4R" + "tB8nVc1Ky3Wd", "api key"),
+        ('{"api_key": "' + "abcDEF" + '123456"}', "api key"),
+        ('{\\"api_key\\": \\"' + "abcDEF" + '123456\\"}', "api key"),
         ("We never exfiltrate anything.", "exfiltrate"),
         (_PEM, "private key block"),
         ("token ghp_" + "abcdefghijklmnopqr" + "stuvwxyz0123456789", "sensitive_data"),
@@ -100,6 +102,14 @@ def test_role_tags_split_across_fields_are_held() -> None:
 def test_a_credential_name_and_its_value_in_separate_fields_are_held() -> None:
     assert _held("The API key is", "value=" + "abcDEF" + "123456") != set()
     assert _held("We documented API key rotation.", "See the runbook.") == set()
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"api_key": "' + "abcDEF" + '123456"}', '{\\"api_key\\": \\"' + "abcDEF" + '123456\\"}'],
+)
+def test_a_quoted_key_assignment_is_a_value(text: str) -> None:
+    assert not mention_only(text, SafetyFinding("api key", "secret_like", hits=("api_key",)))
 
 
 def test_one_structural_occurrence_holds_the_value() -> None:

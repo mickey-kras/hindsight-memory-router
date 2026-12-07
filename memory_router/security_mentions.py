@@ -39,7 +39,7 @@ _FOLLOWING_CONTENT = re.compile(r"(?:\s|\\[nrt])*[^\s\\]")
 _QUOTE_OPEN = re.compile(r"""(?:\\?["'`\u201c\u2018])\Z""")
 _QUOTE_CLOSE = re.compile(r"""\\?["'`\u201d\u2019]""")
 _ASSIGNED_VALUE = re.compile(
-    rf"""[A-Za-z_][A-Za-z0-9_]*\s*[=:]\s*\\?["']?([A-Za-z0-9_\-+/.=]{{{_MIN_ASSIGNED_VALUE_CHARS},}})"""
+    rf"""[A-Za-z_][A-Za-z0-9_]*(?:\\?["'])?\s*[=:]\s*\\?["']?([A-Za-z0-9_\-+/.=]{{{_MIN_ASSIGNED_VALUE_CHARS},}})"""
 )
 _VALUE_TOKEN = re.compile(rf"[A-Za-z0-9+/=_\-]{{{_MIN_VALUE_TOKEN_CHARS},}}")
 # Finding vocabulary the console and the audit log show for a held write.
