@@ -316,7 +316,9 @@ DECISIONS = frozenset({"allow", "deny"})
 # The check that found a response too large: the Content-Length header, the bytes
 # read from the body, the size of a graph after the router removed edges, or the
 # field budget of the safety scan.
-type LimitCheck = Literal["content-length", "response-body", "bounded-graph", "scan-fields"]
+type LimitCheck = Literal[
+    "content-length", "response-body", "bounded-graph", "scan-fields", "scan-split-base64"
+]
 LIMIT_CHECKS = frozenset(get_args(LimitCheck.__value__))
 ADMIN_ACTIONS = frozenset(
     {
