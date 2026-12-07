@@ -1248,7 +1248,7 @@ async def test_upstream_response_over_the_route_limit(
     assert blocked.value.status == status
     assert blocked.value.code == "hindsight_response_too_large"
     assert policy.hindsight.openclaw_request.await_args.kwargs["response_limit"] == (
-        route.response_limit_bytes
+        route.upstream_limit_bytes
     )
 
 

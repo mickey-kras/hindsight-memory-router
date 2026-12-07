@@ -13,6 +13,7 @@ from . import metrics
 from .canonical import assert_json_depth, canonical_json, reject_json_constant
 from .errors import HttpError
 from .facade_routes import MAX_FACADE_RESPONSE_BYTES
+from .logging_contract import LimitCheck
 from .models import RecallResponse
 from .observability import current_duration_ms, current_request_id
 
@@ -82,6 +83,9 @@ class HindsightGatewayError(HttpError):
         client_status: int | None = None,
         write_uncertain: bool = False,
         detail: str | None = None,
+        limit_check: LimitCheck | None = None,
+        response_bytes: int | None = None,
+        response_limit: int | None = None,
     ) -> None:
         code = {
             "timeout": "hindsight_timeout",
@@ -113,6 +117,10 @@ class HindsightGatewayError(HttpError):
         self.kind = kind
         self.upstream_status = upstream_status
         self.context = {"operation": operation, "method": method, "timeout_ms": timeout_ms}
+        # The bound that a response-too-large error tripped, for the log line.
+        self.limit_check = limit_check
+        self.response_bytes = response_bytes
+        self.response_limit = response_limit
 
     def details(self) -> dict[str, Any]:
         details: dict[str, Any] = {"error_kind": self.kind, "status": self.status}
@@ -407,12 +415,16 @@ class HindsightGateway:
                         operation=operation,
                         method=method,
                     )
-                if _response_too_large(response, max_response_bytes):
+                declared = _declared_length(response)
+                if declared is not None and declared > max_response_bytes:
                     raise HindsightGatewayError(
                         "response-too-large",
                         upstream_status=response.status_code,
                         operation=operation,
                         method=method,
+                        limit_check="content-length",
+                        response_bytes=declared,
+                        response_limit=max_response_bytes,
                     )
                 return await _read_response(
                     response, max_response_bytes, operation, method, allow_empty_response
@@ -454,6 +466,9 @@ async def _read_response(
                 upstream_status=response.status_code,
                 operation=operation,
                 method=method,
+                limit_check="response-body",
+                response_bytes=size,
+                response_limit=limit,
             )
         chunks.append(chunk)
     raw = b"".join(chunks)
@@ -496,9 +511,12 @@ def _raise_http_error(
     )
 
 
-def _response_too_large(response: httpx.Response, limit: int) -> bool:
-    content_length = response.headers.get("content-length")
-    return bool(content_length and content_length.isdigit() and int(content_length) > limit)
+def _declared_length(response: httpx.Response) -> int | None:
+    content_length = response.headers.get("content-length", "")
+    if not (content_length.isascii() and content_length.isdigit()):
+        return None
+    # More than 18 digits is above any limit; int() rejects very long digit strings.
+    return int(content_length) if len(content_length) <= 18 else 10**18
 
 
 def hindsight_log_fields(error: HindsightGatewayError) -> dict[str, Any]:
@@ -511,4 +529,7 @@ def hindsight_log_fields(error: HindsightGatewayError) -> dict[str, Any]:
         "timeout_ms": error.context.get("timeout_ms"),
         "http_status": error.status,
         "request_duration_ms": current_duration_ms(),
+        "limit_check": error.limit_check,
+        "response_bytes": error.response_bytes,
+        "response_limit": error.response_limit,
     }

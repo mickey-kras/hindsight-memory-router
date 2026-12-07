@@ -3,7 +3,9 @@
 
 Run it once for each candidate MEMORY_ROUTER_SCANNER_CONCURRENCY value on the
 target host and compare the results. `--payload graph` scans a memory graph
-response at the router's graph limit instead of a retain request.
+response at the router's graph limit instead of a retain request. Use
+`--graph-edges-per-node 20` or more for a dense graph, like a real bank. The
+router bounds the edges of a graph before its scan, and so does this benchmark.
 Linux only: it reads /proc.
 """
 
@@ -21,7 +23,8 @@ from typing import Any
 from uuid import UUID
 
 from memory_router import scan_executor
-from memory_router.facade_routes import MAX_GRAPH_LIMIT, facade_route
+from memory_router.facade_routes import MAX_GRAPH_EDGES, MAX_GRAPH_LIMIT, facade_route
+from memory_router.openclaw import bound_graph_edges
 
 _PAGE_KIB = os.sysconf("SC_PAGE_SIZE") // 1024
 _BODY = {
@@ -53,13 +56,15 @@ def _memory_text(generator: Random) -> str:
     return " ".join(sentences)
 
 
-def _graph(nodes: int) -> dict[str, Any]:
-    """A Hindsight 1.3 graph response with two semantic edges per memory."""
+def _graph(nodes: int, edges_per_node: int = 2) -> dict[str, Any]:
+    """A Hindsight 1.3 graph response with `edges_per_node` semantic edges per memory."""
     generator = Random(859)  # noqa: S311 - reproducible identifiers, not secrets
     ids = [str(UUID(int=generator.getrandbits(128), version=4)) for _ in range(nodes)]
     texts = [_memory_text(generator) for _ in ids]
     edges = [
-        (source, ids[(index + step) % nodes]) for index, source in enumerate(ids) for step in (1, 2)
+        (source, ids[(index + step) % nodes])
+        for index, source in enumerate(ids)
+        for step in range(1, edges_per_node + 1)
     ]
     return {
         "nodes": [
@@ -128,9 +133,12 @@ def _scanner_rss_kib() -> int:
     return total
 
 
-async def _measure(concurrency: int, scans: int, graph_nodes: int | None) -> dict[str, float | int]:
+async def _measure(
+    concurrency: int, scans: int, graph_nodes: int | None, edges_per_node: int
+) -> dict[str, float | int]:
     await asyncio.to_thread(scan_executor.start_scan_executor, concurrency)
-    graph = None if graph_nodes is None else _graph(graph_nodes)
+    upstream = None if graph_nodes is None else _graph(graph_nodes, edges_per_node)
+    graph = None if upstream is None else bound_graph_edges(upstream, MAX_GRAPH_EDGES)
     route = facade_route("GET", "graph")
     peak_kib = 0
     latencies: list[float] = []
@@ -168,6 +176,7 @@ async def _measure(concurrency: int, scans: int, graph_nodes: int | None) -> dic
         measured = {
             "graph_nodes": len(graph["nodes"]),
             "graph_edges": len(graph["edges"]),
+            "upstream_edges": graph["total_edges"],
             "response_kib": round(len(json.dumps(graph).encode()) / 1024),
         }
     return {
@@ -200,11 +209,22 @@ def main() -> None:
         metavar="1-5000",
         help=f"graph memories for --payload graph (default {MAX_GRAPH_LIMIT}, the router limit)",
     )
+    parser.add_argument(
+        "--graph-edges-per-node",
+        type=int,
+        choices=range(1, 201),
+        default=2,
+        metavar="1-200",
+        help="upstream edges per memory for --payload graph (default 2, a sparse graph)",
+    )
     arguments = parser.parse_args()
     if arguments.scans < 2:
         parser.error("--scans must be at least 2")
     graph_nodes = arguments.graph_nodes if arguments.payload == "graph" else None
-    print(json.dumps(asyncio.run(_measure(arguments.concurrency, arguments.scans, graph_nodes))))
+    measured = _measure(
+        arguments.concurrency, arguments.scans, graph_nodes, arguments.graph_edges_per_node
+    )
+    print(json.dumps(asyncio.run(measured)))
 
 
 if __name__ == "__main__":

@@ -7,16 +7,16 @@ from urllib.parse import quote, urlencode
 from .blocked_content_review import blocked_content_link
 from .canonical import canonical_json, sha256_hex
 from .errors import HttpError
-from .facade_routes import MAX_FACADE_RESPONSE_BYTES, FacadeRoute
+from .facade_routes import MAX_FACADE_RESPONSE_BYTES, MAX_GRAPH_EDGES, FacadeRoute
 from .hindsight import HindsightGatewayError
 from .logging import log_event
-from .logging_contract import DETECTORS
+from .logging_contract import DETECTORS, LimitCheck
 from .observability import current_request_id
 from .openclaw_contracts import validate_facade_response, validate_openclaw_response
 from .quarantine_findings import ScanLocation, audit_scan_findings
 from .review_capture import context_digest
 from .scan_executor import scan_facade_response, scan_request, scan_unavailable
-from .security import SafetyResult
+from .security import MAX_FACADE_SCAN_FIELDS, SafetyResult
 
 logger = logging.getLogger(__name__)
 
@@ -68,12 +68,14 @@ class OpenClawFacade:
                 body,
                 expected_status=route.success_status,
                 allow_empty_response=route.allow_empty_response,
-                response_limit=route.response_limit_bytes,
+                response_limit=route.upstream_limit_bytes,
             )
         except HindsightGatewayError as exc:
             if route.read and exc.kind == "response-too-large":
-                raise _read_too_large(route, exc.upstream_status) from exc
+                raise _read_too_large(route, exc) from exc
             raise
+        if route.response_profile == "graph":
+            value = bound_graph_edges(value, MAX_GRAPH_EDGES)
         if value is not None:
             await self._scan_upstream_response(
                 route, writer_id, source, value, target_bank, request_evidence
@@ -398,16 +400,77 @@ def _within_limit(value: str, maximum: int) -> bool:
     )
 
 
-def _read_too_large(route: FacadeRoute, upstream_status: int | None) -> HindsightGatewayError:
+def _read_too_large(
+    route: FacadeRoute, upstream: HindsightGatewayError | None
+) -> HindsightGatewayError:
     # Retrying the same read cannot succeed, so this is a client error with a remedy.
+    # The detail names the bound that tripped; no upstream error means the scan budget.
+    check: LimitCheck | None = "scan-fields"
+    size: int | None = None
+    limit: int | None = MAX_FACADE_SCAN_FIELDS
+    bound = f"the response exceeded the safety scan budget of {limit} fields"
+    if upstream is not None:
+        check, size, limit = upstream.limit_check, upstream.response_bytes, upstream.response_limit
+        bound = f"the response exceeded the limit of {limit} bytes"
     return HindsightGatewayError(
         "response-too-large",
-        upstream_status=upstream_status,
+        upstream_status=upstream.upstream_status if upstream is not None else None,
         operation=f"openclaw_{route.operation}",
         method=route.method,
         client_status=422,
-        detail="request fewer items, for example with a lower limit query parameter",
+        detail=f"{bound}; request fewer items, for example with a lower limit query parameter",
+        limit_check=check,
+        response_bytes=size,
+        response_limit=limit,
     )
+
+
+def _edge_weight(edge: Any) -> float:
+    data = edge.get("data") if isinstance(edge, dict) else None
+    weight = data.get("weight") if isinstance(data, dict) else None
+    return (
+        float(weight) if isinstance(weight, int | float) and not isinstance(weight, bool) else 0.0
+    )
+
+
+def _edge_ends(edge: Any) -> list[str]:
+    data = edge.get("data") if isinstance(edge, dict) else None
+    if not isinstance(data, dict):
+        return []
+    return [end for end in (data.get("source"), data.get("target")) if isinstance(end, str)]
+
+
+def bound_graph_edges(value: Any, maximum: int) -> Any:
+    """Keep at most `maximum` edges of a graph response, the strongest edges of each node first.
+
+    Round N takes the N-th strongest edge of each node, so every node keeps its best
+    edges before any node gets more. A bounded graph gets `total_edges`, the upstream
+    edge count. An edge without a source or a target node is dropped when the graph is bounded.
+    """
+    if not isinstance(value, dict) or not isinstance(value.get("edges"), list):
+        return value
+    edges: list[Any] = value["edges"]
+    if len(edges) <= maximum:
+        return value
+    # sorted() is stable: equal weights keep the upstream order.
+    ranked = sorted(range(len(edges)), key=lambda index: -_edge_weight(edges[index]))
+    per_node: dict[str, list[int]] = {}
+    for index in ranked:
+        for end in _edge_ends(edges[index]):
+            per_node.setdefault(end, []).append(index)
+    kept: set[int] = set()
+    depth = max((len(queue) for queue in per_node.values()), default=0)
+    for round_index in range(depth):
+        for queue in per_node.values():
+            if len(kept) == maximum:
+                break
+            if round_index < len(queue):
+                kept.add(queue[round_index])
+    return {
+        **value,
+        "edges": [edge for index, edge in enumerate(edges) if index in kept],
+        "total_edges": len(edges),
+    }
 
 
 def _only_scan_limit_findings(scan: SafetyResult) -> bool:

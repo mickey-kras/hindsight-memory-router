@@ -5,7 +5,7 @@
 The logger writes one bounded JSON object to stdout per event.
 The mandatory fields are `event`, `level`, `logger`, and `timestamp`.
 
-Optional fields include `request_id`, `operation`, `maintenance_phase`, `request_method`, `upstream_method`, `error_kind`, `error_code`, `error_fingerprint`, `exception_type`, `body_bytes`, `upstream_status`, `http_status`, `outcome`, `request_duration_ms`, `operation_duration_ms`, `route_class`, `principal`, `bank`, `writer_id`, `reason`, `detector`, `timeout_ms`, `suppressed`, `credential_ref`, and `decrypt_key_id`.
+Optional fields include `request_id`, `operation`, `maintenance_phase`, `request_method`, `upstream_method`, `error_kind`, `error_code`, `error_fingerprint`, `exception_type`, `body_bytes`, `upstream_status`, `http_status`, `outcome`, `request_duration_ms`, `operation_duration_ms`, `route_class`, `principal`, `bank`, `writer_id`, `reason`, `detector`, `timeout_ms`, `suppressed`, `credential_ref`, `decrypt_key_id`, `limit_check`, `response_bytes`, and `response_limit`.
 
 Text caps are 128 for request IDs, writer IDs, and logger names, 64 for operation names, and 16 for methods.
 `request_id` accepts `[A-Za-z0-9._:-]` from the client.
@@ -20,6 +20,7 @@ Recall degradation events record the exception class name in `error_fingerprint`
 When an exception causes an `unexpected` event, `exception_type` contains the bounded class name.
 Security audit failures use a fixed category in `reason` and can include an allowlisted `detector`.
 For a quarantine write failure, `error_kind` and `http_status` come from the error code.
+For a `response-too-large` error, `limit_check` identifies the check that failed. `response_limit` is the limit. `response_bytes` is the measured size when it is known.
 
 Each rejected request from an authenticated principal emits one unthrottled `request_rejected` event.
 For a request without a principal, the router throttles `request_rejected` by route class, HTTP status, and error identifier.
@@ -54,6 +55,7 @@ The marker has a monotonic per-process count and no event fields.
 - `operation`: values in `memory_router/logging_contract.py`, plus `facade_scan` and `openclaw_<allowlist operation>`
 - `maintenance_phase`: `session-prune`, `review-recovery`, `expiry`, `event-retention`, `warning-webhook`. The logger drops other values.
 - `reason`: `admin-cleanup-token-missing`, `admin-read-token-missing`, `admin-review-token-missing`, `anonymous-mode`, `application-shutdown`, `application-startup`, `asgi-application-error`, `direct-stdlib-log`, `hardware-key-assertion-invalid`, `hardware-key-binding-mismatch`, `hardware-key-mode-off-with-credentials`, `hardware-key-registration-invalid`, `hardware-key-session-required`, `hardware-key-sign-count-conflict`, `hardware-key-unknown-credential`, `http-protocol-error`, `legacy-admin-token`, `legacy-router-token`, `suspicious-provider-response`, `suspicious-request`, `unknown-api-writer`, `reserved-field`, `router-token-missing`, `runtime-other`, `server-finished`, `server-running`, `server-started`, `server-stopping`, `unregistered-event`. Blocked recall aggregates also use the scanner finding reasons: `confusable-unicode`, `encoded-payload`, `excessive-autonomy`, `invisible-unicode`, `permission-rewrite`, `prompt-injection`, `secret-like`, `span-limit`, `split-instruction`, `tool-abuse`
+- `limit_check`: `content-length` (the `Content-Length` header of the Hindsight response), `response-body` (the bytes that the router read), `scan-fields` (the field limit of the response scan; `response_limit` is a number of fields)
 - `detector`: the scanner detector or fixed limit label. Values are in `memory_router/logging_contract.py`. The logger drops other values, so matched content never goes into the log.
 
 The `REASONS` set in `memory_router/logging_contract.py` also lists the fixed audit and capacity categories.
