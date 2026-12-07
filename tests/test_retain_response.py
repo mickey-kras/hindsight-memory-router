@@ -8,8 +8,8 @@ import httpx
 import pytest
 
 from memory_router import app as app_module
+from memory_router import finding_exceptions, scan_executor
 from memory_router import policy as policy_module
-from memory_router import scan_executor
 from memory_router.errors import HttpError
 from memory_router.hindsight import HindsightGateway, HindsightGatewayError
 from memory_router.policy import RouterPolicy
@@ -202,7 +202,7 @@ async def test_native_retain_response_scan_failure_has_memory_log_context(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.WARNING, logger="memory_router.scan_executor")
-    monkeypatch.setattr(policy_module, "scan_request", AsyncMock(return_value=SafetyResult()))
+    monkeypatch.setattr(finding_exceptions, "scan_request", AsyncMock(return_value=SafetyResult()))
     monkeypatch.setattr(
         scan_executor, "_SCAN_CAPACITY", SimpleNamespace(acquire=Mock(return_value=False))
     )

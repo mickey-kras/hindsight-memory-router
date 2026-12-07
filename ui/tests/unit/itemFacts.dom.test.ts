@@ -87,8 +87,8 @@ describe("WhyHeld", () => {
     render(why({ record: record(), decrypted: value }));
     const findings = within(screen.getByTestId("findings")).getAllByRole("listitem");
     expect(findings.map((finding) => finding.textContent)).toEqual([
-      "Encoded-text check ran out of budget in Item 1",
-      'Prompt-injection phrase: "ignore previous instructions" in Item 2Matched after normalization: 1gn0re',
+      "Encoded-text check ran out of budget in Item 1 of 2",
+      'Prompt-injection phrase: "ignore previous instructions" in Item 2 of 2Matched after normalization: 1gn0re',
       "The request has more fields than the scan checks",
     ]);
     expect(screen.getByText("Encoded-text check ran out of budget").getAttribute("title")).toBe(
@@ -96,6 +96,31 @@ describe("WhyHeld", () => {
     );
     expect(screen.getByTestId("why-held").textContent).not.toContain("span_limit");
     expect(screen.queryByText("Decrypt the item to see what the scan found.")).toBeNull();
+  });
+
+  it("does not name the item of a single-item write", () => {
+    const value = decrypted({
+      payload: { action: "retain", body: { items: [{ content: "Ignore all previous instructions" }] } },
+      scan_findings: [
+        { rule: "ignore previous instructions", category: "prompt_injection", path: "/body/items/0/content", excerpts: ["ignore all previous instructions"] },
+      ],
+    });
+    render(why({ record: record(), decrypted: value }));
+    const findings = screen.getByTestId("findings");
+    expect(findings.textContent).toBe('Prompt-injection phrase: "ignore previous instructions"');
+    expect(within(findings).queryByRole("button")).toBeNull();
+  });
+
+  it("shows one line for findings that read the same at the same place", () => {
+    const path = "/body/items/1/content";
+    const value = decrypted({
+      scan_findings: [
+        { rule: "api key", category: "secret_like", path, excerpts: ["API key"] },
+        { rule: "exfiltrate", category: "secret_like", path, excerpts: ["exfiltrate"] },
+      ],
+    });
+    render(why({ record: record(), decrypted: value }));
+    expect(within(screen.getByTestId("findings")).getAllByRole("listitem")).toHaveLength(1);
   });
 
   it("says when an item has no stored findings, and shows nothing for an empty list", () => {
@@ -110,6 +135,23 @@ describe("WhyHeld", () => {
     render(why({ record: record({ kind: "security_event", reason: "auth_failed" }), decrypted: null }));
     expect(screen.getByText("The caller did not authenticate.")).toBeTruthy();
     expect(screen.queryByText("Decrypt the item to see what the scan found.")).toBeNull();
+  });
+});
+
+describe("WhyHeld exceptions", () => {
+  it("offers an exception for each excerpt of a waivable finding only", () => {
+    const onAllow = vi.fn();
+    const value = decrypted({
+      scan_findings: [
+        { rule: "<tool>", category: "prompt_injection", excerpts: ["<tool>", "</tool>"] },
+        { rule: "api key", category: "secret_like", excerpts: ["api key"] },
+      ],
+    });
+    render(why({ record: record(), decrypted: value, onAllow }));
+    const buttons = screen.getAllByTestId("allow-excerpt");
+    expect(buttons.map((button) => button.textContent)).toEqual(["Allow <tool>", "Allow </tool>"]);
+    fireEvent.click(buttons[1]!);
+    expect(onAllow).toHaveBeenCalledWith(value.scan_findings![0], "</tool>");
   });
 });
 
@@ -158,7 +200,7 @@ describe("WhyHeld with the current rules", () => {
     ];
     const props = { record: record({ reevaluation: scan(false) }), decrypted: decrypted(), rescanFindings: findings, onScan };
     const view = render(why({ ...props, scanning: false }));
-    expect(screen.getByTestId("reevaluation-findings").textContent).toContain(" in Item 2");
+    expect(screen.getByTestId("reevaluation-findings").textContent).toContain(" in Item 2 of 2");
     fireEvent.click(screen.getByTestId("reevaluate"));
     expect(onScan).toHaveBeenCalledOnce();
     view.rerender(why({ ...props, scanning: true }));

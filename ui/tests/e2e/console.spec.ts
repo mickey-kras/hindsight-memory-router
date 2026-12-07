@@ -10,6 +10,7 @@ const RETAIN_ID = "q_retain_0123456789abcdef";
 const RECALL_ID = "q_recall_aaaabbbbccccdddd";
 const QUERY_ID = "q_query_f00df00df00df00d";
 const CONVERSATION_ID = "q_retain_c0ffee0123456789";
+const MULTI_ITEM_ID = "q_retain_00000000000a17e3";
 const RECALL_SHA = (JSON.parse(
   readFileSync(path.join(FIXTURES, `${RECALL_ID}.envelope.json`), "utf8"),
 ) as { sha256: string }).sha256;
@@ -123,6 +124,9 @@ test("decrypt an item with the real key and approve it", async ({ page }) => {
   await page.getByTestId("decrypt").click();
 
   await expect(page.getByTestId("content-text")).toHaveText(/correct-horse-battery-staple/);
+  // The only item of a write has no "Item 1" heading; the badge gives its kind and size.
+  await expect(page.getByTestId("content-badge")).toHaveText(/^text · \d+ B$/);
+  await expect(page.getByTestId("item-detail")).not.toContainText("Item 1");
   await expect(page.getByTestId("detail-id")).toContainText(RETAIN_ID);
   // Details start collapsed; the raw JSON there holds the decrypted object without the content shown above.
   const payload = page.getByTestId("payload");
@@ -552,6 +556,25 @@ test("the group header holds the shared facts and bulk takes one group", async (
   await expect(page.getByTestId("reviewed")).toHaveText(/^kept \d+ \/ dropped \d+$/);
 });
 
+test("a write with several items numbers them and links each finding to its item", async ({ page }) => {
+  await page.request.post(`${MOCK_ORIGIN}/__seed-multi-item`);
+  await connect(page);
+  await openItem(page, MULTI_ITEM_ID);
+  await page.getByTestId("key-input").fill(PRIVATE_PEM);
+  await page.getByTestId("import-key").click();
+  await page.getByTestId("decrypt").click();
+
+  const drawer = page.getByTestId("item-detail");
+  const cards = drawer.getByTestId("content-card");
+  await expect(cards.locator("h4")).toHaveText(["Item 1 of 3", "Item 2 of 3", "Item 3 of 3"]);
+  await expect(cards.getByTestId("content-badge")).toHaveText([/^text · \d+ B$/, /^text · \d+ B$/, /^text · \d+ B$/]);
+  const finding = drawer.getByTestId("findings").getByRole("listitem");
+  await expect(finding).toContainText('Prompt-injection phrase: "ignore previous instructions" in Item 2 of 3');
+  await expect(finding.getByRole("button", { name: /^Allow / })).toHaveText("Allow ignore all previous instructions");
+  await finding.getByRole("button", { name: "Item 2 of 3" }).click();
+  await expect(cards.nth(1)).toBeInViewport();
+});
+
 test("a held conversation reads as a chat with the reason first", async ({ page }, testInfo) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-conversation`);
   await connect(page);
@@ -590,7 +613,9 @@ test("a held conversation reads as a chat with the reason first", async ({ page 
   await runs.first().getByRole("button").click();
   await expect(transcript.locator("li[data-role=action]")).toHaveCount(0);
 
-  await drawer.getByLabel("search in Item 1").fill("backup");
+  await expect(drawer.getByTestId("content-badge")).toHaveText(/^conversation · 10 messages · \d+(\.\d)? (B|KiB)$/);
+  await expect(drawer).not.toContainText("Item 1");
+  await drawer.getByLabel("search in content").fill("backup");
   await expect(drawer.getByTestId("search-count")).toHaveText(/^[1-9]\d* found$/);
   await expect(transcript.locator("mark[data-kind=search]").first()).toBeVisible();
 

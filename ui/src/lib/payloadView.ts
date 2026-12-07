@@ -1,6 +1,6 @@
 import type { DecryptedQuarantineObject, QuarantineItemSummary, QuarantineKind, QuarantineScanFinding } from "./types";
-import { formatBytes } from "./format";
-import { actionLabel } from "./reviewText";
+import { formatBytes, plural } from "./format";
+import { actionLabel, findingText } from "./reviewText";
 
 // Pure helpers that turn a decrypted object into reviewer-facing parts.
 // Everything returned is plain text; the view renders it as text nodes only.
@@ -21,7 +21,10 @@ export interface TranscriptLine {
 export interface ContentCard {
   // RFC 6901 pointer of the text inside payload; scan findings match on it.
   readonly path: string;
-  readonly title: string;
+  // null for the only item of a write: the Content section is its heading.
+  readonly title: string | null;
+  // Kind and size, for example "conversation · 624 messages · 171.0 KiB". null when nothing is worth a badge.
+  readonly badge: string | null;
   readonly text: string;
   readonly transcript: readonly TranscriptLine[] | null;
   readonly fields: readonly Field[];
@@ -57,6 +60,7 @@ function field(label: string, value: unknown): Field | null {
 
 const present = (fields: Array<Field | null>): Field[] => fields.filter((entry): entry is Field => entry !== null);
 const unique = (values: string[]): string[] => [...new Set(values)];
+const byteLength = (value: string): number => new TextEncoder().encode(value).length;
 
 const METADATA_KEYS = ["quarantine_id", "created_at", "reason", "writer_id", "source"] as const;
 
@@ -111,7 +115,7 @@ function sharedItemFields(items: readonly JsonObject[]): Field[] {
 function retainSummary(body: JsonObject): Field[] {
   const items = retainItems(body);
   const contents = items.map((item) => text(item.content) ?? "");
-  const size = contents.reduce((total, content) => total + new TextEncoder().encode(content).length, 0);
+  const size = contents.reduce((total, content) => total + byteLength(content), 0);
   return [
     ...present([field("Async", body.async), field("Document tags", strings(body.document_tags).join(", "))]),
     ...sharedItemFields(items),
@@ -236,8 +240,12 @@ export function groupTranscript(lines: readonly TranscriptLine[]): TranscriptGro
   return groups;
 }
 
-function card(path: string, title: string, value: string, fields: Field[]): ContentCard {
-  return { path, title, text: value, transcript: parseTranscript(value), fields };
+function card(path: string, title: string | null, value: string, fields: Field[], sized = false): ContentCard {
+  const transcript = parseTranscript(value);
+  const parts = transcript ? ["conversation", plural(transcript.length, "message")] : [];
+  if (sized && !transcript) parts.push("text");
+  if (sized) parts.push(formatBytes(byteLength(value)));
+  return { path, title, badge: parts.length > 0 ? parts.join(" · ") : null, text: value, transcript, fields };
 }
 
 // One card per piece of content under review.
@@ -245,13 +253,17 @@ export function contentCards(payload: unknown): ContentCard[] {
   if (!isObject(payload)) return [];
   const body = isObject(payload.body) ? payload.body : null;
   const cards: ContentCard[] = [];
-  const items = body && Array.isArray(body.items) ? body.items : [];
+  const items = (body && Array.isArray(body.items) ? body.items : [])
+    .map((item: unknown, index) => ({ item, index }))
+    .filter((entry): entry is { item: JsonObject & { content: string }; index: number } =>
+      isObject(entry.item) && typeof entry.item.content === "string",
+    );
   // The request summary shows the fields that all items share; a card shows only what differs.
   const shared = body ? sharedItemFields(retainItems(body)) : [];
-  items.forEach((item, index) => {
-    if (!isObject(item) || typeof item.content !== "string") return;
+  items.forEach(({ item, index }, position) => {
     const own = itemFields(item).filter((entry) => !shared.some((other) => sameField(entry, other)));
-    cards.push(card(`/body/items/${index}/content`, `Item ${index + 1}`, item.content, own));
+    const title = items.length === 1 ? null : `Item ${position + 1} of ${items.length}`;
+    cards.push(card(`/body/items/${index}/content`, title, item.content, own, true));
   });
   const bodyQuery = text(body?.query);
   const query = bodyQuery ?? text(payload.query);
@@ -285,10 +297,22 @@ export function findingNeedles(findings: readonly QuarantineScanFinding[], path:
     );
 }
 
-// Titles of the content cards a finding points at. Empty for a finding without a path.
-export function findingLocation(finding: QuarantineScanFinding, cards: readonly ContentCard[]): string[] {
+// One line per reason and place: findings with the same text and path merge, with their excerpts.
+export function distinctFindings(findings: readonly QuarantineScanFinding[]): QuarantineScanFinding[] {
+  const merged = new Map<string, QuarantineScanFinding>();
+  for (const finding of findings) {
+    const key = `${findingText(finding)}\u0000${finding.path ?? ""}`;
+    const same = merged.get(key);
+    merged.set(key, same ? { ...same, excerpts: unique([...same.excerpts, ...finding.excerpts]) } : finding);
+  }
+  return [...merged.values()];
+}
+
+// The titled content cards a finding points at. Empty for a finding without a path,
+// and for the only item of a write: there is no other place it can be.
+export function findingCards(finding: QuarantineScanFinding, cards: readonly ContentCard[]): ContentCard[] {
   if (finding.path === undefined) return [];
-  return cards.filter((entry) => appliesTo(finding, entry.path)).map((entry) => entry.title);
+  return cards.filter((entry) => entry.title !== null && appliesTo(finding, entry.path));
 }
 
 // Excerpts not found literally in any card: the scanner matched them after normalization.

@@ -12,7 +12,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -39,6 +39,7 @@ from memory_router.principals import (
     load_principal_registry,
 )
 from memory_router.rate_limit import ConcurrencyLeaseLost, InMemoryConcurrencyLimiter
+from tests.fakes import NoExceptionsDatabase
 from tests.request_helpers import request
 
 ALPHA_SECRET = "a" * 64
@@ -1435,22 +1436,25 @@ async def test_policy_bank_paths_use_principal_identity() -> None:
     policy = RouterPolicy(
         SimpleNamespace(writers={}),
         SimpleNamespace(
-            retain=AsyncMock(return_value={"success": True}),
+            retain=AsyncMock(return_value={"success": True, "async": False}),
             recall=AsyncMock(return_value={"results": []}),
         ),
         SimpleNamespace(consume_retain=AsyncMock(), consume_recall=AsyncMock()),
         SimpleNamespace(put=AsyncMock(return_value={"quarantine_id": "q1"})),
-        SimpleNamespace(),
+        SimpleNamespace(supersede_stored=AsyncMock(), db=NoExceptionsDatabase()),
     )
     retained = await policy.retain_bank(
         "agent-alpha", "shared", {"items": [{"content": "note"}]}, source="coding-agent"
     )
-    assert retained == {"success": True}
+    assert retained == {"success": True, "async": False}
     bank, body = policy.hindsight.retain.await_args.args
     assert bank == "shared"
     assert body["items"][0]["metadata"]["router_writer_id"] == "agent-alpha"
     assert body["items"][0]["metadata"]["router_target_bank"] == "shared"
     assert body["items"][0]["metadata"]["router_source"] == "coding-agent"
+    policy.repository.supersede_stored.assert_awaited_once_with(
+        "agent-alpha", "shared", "principal", {"items": [{"content": "note"}]}, ANY
+    )
     assert await policy.recall_bank(
         "agent-alpha", "shared", {"query": "note"}, source="coding-agent"
     ) == {"results": []}

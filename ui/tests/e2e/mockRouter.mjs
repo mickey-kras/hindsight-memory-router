@@ -111,6 +111,7 @@ export function startMockRouter(port = 8899) {
       ).length,
       reviewed_allowed_items: all.filter((i) => i.record.status === "reviewed_allowed").length,
       reviewed_blocked_items: all.filter((i) => i.record.status === "reviewed_blocked").length,
+      superseded_items: all.filter((i) => i.record.status === "superseded").length,
       encrypted_bytes: all.reduce((sum, i) => sum + (i.record.encrypted_bytes ?? 0), 0),
       event_count: eventCount,
       banks: [],
@@ -206,14 +207,15 @@ export function startMockRouter(port = 8899) {
       });
       return finish(200, { seeded: "blocked_content" });
     }
-    if (url.pathname === "/__seed-conversation" && req.method === "POST") {
-      const entry = index.conversation;
+    const seeded = { "/__seed-conversation": "conversation", "/__seed-multi-item": "multi_item" }[url.pathname];
+    if (seeded !== undefined && req.method === "POST") {
+      const entry = index[seeded];
       items.set(entry.record.quarantine_id, {
         record: { ...entry.record },
         encrypted: JSON.parse(readFileSync(path.join(FIXTURES, entry.envelope_file), "utf8")),
         decrypted: JSON.parse(readFileSync(path.join(FIXTURES, entry.decrypted_file), "utf8")),
       });
-      return finish(200, { seeded: "conversation" });
+      return finish(200, { seeded });
     }
     if (url.pathname === "/__seed-warnings" && req.method === "POST") {
       warnings = {

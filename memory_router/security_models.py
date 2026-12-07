@@ -12,6 +12,8 @@ class SafetyFinding:
     hits: tuple[str, ...] = field(default=(), compare=False, repr=False)
     # Scan field key of the single value that produced the hits; None when unknown.
     origin: str | None = field(default=None, compare=False, repr=False)
+    # Redacted excerpts for the reviewer when the hits do not hold the matched text.
+    excerpts: tuple[str, ...] = field(default=(), compare=False, repr=False)
 
     def public(self) -> dict[str, str]:
         return {"matched": self.matched, "reason": self.reason}
@@ -25,6 +27,8 @@ _ENCODED_LIMITS = frozenset({"span_limit", "decoded_size_limit"})
 class SafetyResult:
     findings: list[SafetyFinding] = field(default_factory=list)
     transformations: set[str] = field(default_factory=set)
+    # Ids of the scoped exceptions that waived a finding of this scan (#1023).
+    waived: set[str] = field(default_factory=set)
 
     @property
     def safe(self) -> bool:
@@ -83,6 +87,10 @@ class _WindowScanContext:
     scan_cache: dict[tuple[str, str, bool], tuple[list[SafetyFinding], list[SafetyFinding]]] = (
         field(default_factory=dict)
     )
+    mention_rule_matches: set[str] = field(default_factory=set)
+    mention_detector_matches: set[str] = field(default_factory=set)
+    # Every hit of a window, scanned once to confirm a mention before it is dropped.
+    mention_rescans: dict[tuple[str, str], list[SafetyFinding]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,3 +117,6 @@ class _DirectScanOptions:
     reviewed_fields: frozenset[str]
     # Only for isolated encoded state: a shared state makes the result order-dependent.
     direct_memo: _DirectScanMemo | None = None
+    # Output: rules and detectors that a field only mentions, for the window scan.
+    mention_rule_matches: set[str] = field(default_factory=set)
+    mention_detector_matches: set[str] = field(default_factory=set)

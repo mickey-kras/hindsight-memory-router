@@ -650,7 +650,8 @@ async def test_retain_at_a_scan_limit_without_a_rule_match_is_held_as_incomplete
     hindsight = FakeHindsight()
     router, _, store, _ = policy(hindsight)
     monkeypatch.setattr(
-        "memory_router.policy.scan_request", AsyncMock(return_value=SafetyResult(findings))
+        "memory_router.finding_exceptions.scan_request",
+        AsyncMock(return_value=SafetyResult(findings)),
     )
     result = await router.retain("main", {"items": [{"content": "note"}]})
     assert (result["queued"], result["reason"]) == (True, reason)

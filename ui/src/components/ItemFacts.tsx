@@ -1,12 +1,14 @@
 import { useState } from "react";
-import { ChevronRight, CircleCheck, CircleHelp, Clock, Repeat, ScanSearch, ShieldAlert, TriangleAlert } from "lucide-react";
+import { ChevronRight, CircleCheck, CircleHelp, Clock, Repeat, ScanSearch, ShieldAlert, ShieldOff, TriangleAlert } from "lucide-react";
+import { WAIVABLE_CATEGORIES } from "../lib/hardwareKey";
 import type { DecryptedQuarantineObject, QuarantineItemSummary, QuarantineScanFinding } from "../lib/types";
 import { formatBytes, formatTime, REASON_LABEL, REASON_TONE, sentence, STATUS_LABEL, STATUS_TONE, timeAgo, writerLabel } from "../lib/format";
 import { expiresInDays, repeatText } from "../lib/itemSummary";
 import {
   cardAnchor,
   contentCards,
-  findingLocation,
+  distinctFindings,
+  findingCards,
   normalizedOnly,
   requestSummary,
   technicalFields,
@@ -46,15 +48,17 @@ interface FindingListProps {
   readonly testId: string;
   readonly findings: readonly QuarantineScanFinding[];
   readonly decrypted: DecryptedQuarantineObject | null;
+  // Opens the form for a scoped exception of one excerpt; absent when the item takes none.
+  readonly onAllow?: (finding: QuarantineScanFinding, excerpt: string) => void;
 }
 
-function FindingList({ testId, findings, decrypted }: FindingListProps) {
+function FindingList({ testId, findings, decrypted, onAllow }: FindingListProps) {
   const cards = decrypted ? contentCards(decrypted.payload) : [];
   return (
     <ul data-testid={testId} className="flex flex-col gap-1.5">
-      {findings.map((finding) => {
+      {distinctFindings(findings).map((finding) => {
         const hidden = normalizedOnly(finding, cards);
-        const where = finding.path === undefined ? [] : cards.filter((entry) => findingLocation(finding, [entry]).length > 0);
+        const where = findingCards(finding, cards);
         return (
           <li key={`${findingCode(finding)}:${finding.excerpts.join("\u0000")}`} className="flex items-start gap-2">
             <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warn-fg" />
@@ -78,6 +82,22 @@ function FindingList({ testId, findings, decrypted }: FindingListProps) {
                   Matched after normalization: <span className="mono text-fg">{hidden.join(" | ")}</span>
                 </span>
               )}
+              {onAllow && WAIVABLE_CATEGORIES.has(finding.category) && (
+                <span className="mt-1 flex flex-wrap gap-1.5">
+                  {finding.excerpts.map((excerpt) => (
+                    <Button
+                      key={excerpt}
+                      size="sm"
+                      icon={ShieldOff}
+                      onClick={() => onAllow(finding, excerpt)}
+                      data-testid="allow-excerpt"
+                      title="Create a scoped exception for this excerpt"
+                    >
+                      Allow <span className="mono">{excerpt}</span>
+                    </Button>
+                  ))}
+                </span>
+              )}
             </span>
           </li>
         );
@@ -99,11 +119,13 @@ interface WhyHeldProps {
   readonly help: string;
   // A security event that names a separate item with the blocked content.
   readonly onOpenBlocked?: () => void;
+  // Opens the form for a scoped exception of one stored finding excerpt.
+  readonly onAllow?: (finding: QuarantineScanFinding, excerpt: string) => void;
 }
 
 // The reason, the findings, and the result of a scan with the current rules.
 // A scan releases nothing: the item stays held until a reviewer approves it.
-export function WhyHeld({ record, decrypted, rescanFindings, onScan, scanning, help, onOpenBlocked }: WhyHeldProps) {
+export function WhyHeld({ record, decrypted, rescanFindings, onScan, scanning, help, onOpenBlocked, onAllow }: WhyHeldProps) {
   const [showHelp, setShowHelp] = useState(false);
   const findings = decrypted?.scan_findings;
   const result = record.reevaluation;
@@ -139,7 +161,7 @@ export function WhyHeld({ record, decrypted, rescanFindings, onScan, scanning, h
           This item has no stored scan findings. Items quarantined before findings were stored show none.
         </p>
       )}
-      {findings !== undefined && findings.length > 0 && <FindingList testId="findings" findings={findings} decrypted={decrypted} />}
+      {findings !== undefined && findings.length > 0 && <FindingList testId="findings" findings={findings} decrypted={decrypted} onAllow={onAllow} />}
       {onOpenBlocked && (
         <p data-testid="blocked-content-link" className="flex flex-wrap items-center gap-2 text-muted">
           <ShieldAlert aria-hidden="true" className="size-4" />

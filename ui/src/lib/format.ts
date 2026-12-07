@@ -9,6 +9,10 @@ import type {
 // Colour tone of a chip or a status (see components/ui.tsx).
 export type Tone = "neutral" | "brand" | "ok" | "danger" | "warn";
 
+export function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
 export function formatBytes(value: number | undefined): string {
   if (value === undefined) return "-";
   if (value < 1024) return `${value} B`;
@@ -79,6 +83,7 @@ export const STATUS_TONE: Record<QuarantineStatus, Tone> = {
   review_side_effect_started: "warn",
   reviewed_allowed: "ok",
   reviewed_blocked: "danger",
+  superseded: "neutral",
 };
 
 export const KIND_LABEL: Record<QuarantineKind, string> = {
@@ -115,6 +120,7 @@ export const STATUS_LABEL: Record<QuarantineStatus, string> = {
   review_side_effect_completed: "needs finalize",
   reviewed_allowed: "reviewed: kept",
   reviewed_blocked: "reviewed: dropped",
+  superseded: "superseded",
 };
 
 export const BUCKETS: readonly CapacityBucket[] = ["write", "read", "security"];

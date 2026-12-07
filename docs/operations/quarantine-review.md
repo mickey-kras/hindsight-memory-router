@@ -63,6 +63,8 @@ For a difference in any other field, the console shows a warning.
 The statistics line shows reviewed items as **kept** and **dropped**.
 **Kept** counts items with the status `reviewed_allowed`.
 **Dropped** counts items with the status `reviewed_blocked`.
+The **Held** tile also shows the count of `superseded` holds.
+A newer full-document retain of the same document replaced these holds, so they need no review.
 
 The console shows plain messages for known router error codes.
 Point to a message to see the code.
@@ -108,6 +110,20 @@ The scan releases nothing.
 The router holds the item until you approve it.
 In hardware-key console mode, the scan needs no touch.
 Refer to [Scan a held item again](#scan-a-held-item-again).
+
+### Allow an excerpt for a writer
+
+A decrypted retain shows an **Allow** button for each excerpt of a `prompt_injection` or `permission_rewrite` finding.
+Use it when a writer sends the same harmless text again and again, for example a path such as `~/.local/state/<tool>`.
+Select the bank option, the expiry, and the use limit, then select **Create exception**.
+In hardware-key console mode, touch the security key.
+
+Later retains of this writer then pass this excerpt.
+A different excerpt of the same rule stays held.
+The exception does not release the current item: approve or reject it as usual.
+
+The **Security keys** page lists each exception with its uses, and **Revoke** stops it.
+Refer to [Scoped exceptions](../security/quarantine.md#scoped-exceptions).
 
 ### Review a set of items in the console
 

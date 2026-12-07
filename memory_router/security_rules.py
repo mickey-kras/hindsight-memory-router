@@ -565,26 +565,96 @@ def _amg_scan(  # NOSONAR
                 continue
             if all_hits and name == "sensitive_data":
                 hits = _sensitive_context_hits(candidate, matches)
-            finding = SafetyFinding(
-                string_hits[0] if string_hits else name,
-                _REASON_MAP.get(name, name),
-                name,
-                str(severity) if severity is not None else None,
-                hits,
+            severity_text = str(severity) if severity is not None else None
+            if isinstance(detector, PromptInjectionDetector):
+                # One finding per pattern: each finding names its own match and holds
+                # only the hits of that pattern, so no hit appears under another rule.
+                for pattern_hits in _pattern_hits(detector, candidate, all_hits=all_hits):
+                    _add_detector_finding(
+                        findings,
+                        SafetyFinding(
+                            pattern_hits[0],
+                            _REASON_MAP[name],
+                            name,
+                            severity_text,
+                            pattern_hits,
+                        ),
+                        all_hits=all_hits,
+                    )
+                continue
+            excerpts = _redacted_values(detector, candidate) if name == "sensitive_data" else ()
+            _add_detector_finding(
+                findings,
+                SafetyFinding(
+                    string_hits[0] if string_hits else name,
+                    _REASON_MAP.get(name, name),
+                    name,
+                    severity_text,
+                    hits,
+                    excerpts=excerpts,
+                ),
+                all_hits=all_hits,
             )
-            if finding not in findings:
-                findings.append(finding)
-            elif all_hits:
-                index = findings.index(finding)
-                previous = findings[index]
-                findings[index] = SafetyFinding(
-                    finding.matched,
-                    finding.reason,
-                    finding.detector,
-                    finding.severity,
-                    tuple(dict.fromkeys((*previous.hits, *finding.hits))),
-                )
     return findings
+
+
+def _pattern_hits(
+    detector: PromptInjectionDetector, candidate: str, *, all_hits: bool
+) -> list[tuple[str, ...]]:
+    """The matches of each detector pattern that matches: the first one, or all of them."""
+    grouped: list[tuple[str, ...]] = []
+    for pattern in getattr(detector, "_patterns", ()):
+        if not isinstance(pattern, re.Pattern):
+            continue
+        matches = (
+            tuple(dict.fromkeys(match.group(0) for match in pattern.finditer(candidate)))
+            if all_hits
+            else tuple(match.group(0) for match in (pattern.search(candidate),) if match)
+        )
+        if matches:
+            grouped.append(matches)
+    return grouped
+
+
+def _add_detector_finding(
+    findings: list[SafetyFinding], finding: SafetyFinding, *, all_hits: bool
+) -> None:
+    if finding not in findings:
+        findings.append(finding)
+    elif all_hits:
+        index = findings.index(finding)
+        previous = findings[index]
+        findings[index] = SafetyFinding(
+            finding.matched,
+            finding.reason,
+            finding.detector,
+            finding.severity,
+            tuple(dict.fromkeys((*previous.hits, *finding.hits))),
+            excerpts=previous.excerpts,
+        )
+
+
+# Characters of a sensitive value that a redacted excerpt keeps.
+_REDACTED_PREFIX_CHARS = 4
+
+
+def _redacted_values(detector: object, candidate: str) -> tuple[str, ...]:
+    """Redacted excerpts of the values that a sensitive-data detector matched.
+
+    The detector reports categories only. The reviewer sees which value was held
+    without the full value: its first characters and its length.
+    """
+    patterns = getattr(detector, "_patterns", {})
+    values = patterns.values() if isinstance(patterns, Mapping) else ()
+    return tuple(
+        dict.fromkeys(
+            f"{match.group(0)[:_REDACTED_PREFIX_CHARS]}… ({len(match.group(0))} characters)"
+            for pattern in values
+            if isinstance(pattern, re.Pattern)
+            for match in pattern.finditer(candidate)
+            if match.group(0)
+        )
+    )
 
 
 def _sensitive_context_hits(value: str, matches: Iterable[re.Match[str]]) -> tuple[str, ...]:

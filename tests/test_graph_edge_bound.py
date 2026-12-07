@@ -1,0 +1,311 @@
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from memory_router import openclaw as openclaw_module
+from memory_router import security
+from memory_router.facade_response_structure import RESPONSE_SHAPES
+from memory_router.facade_routes import (
+    GRAPH_UPSTREAM_RESPONSE_BYTES,
+    LIST_FACADE_RESPONSE_BYTES,
+    MAX_GRAPH_EDGES,
+    MAX_GRAPH_LIMIT,
+    facade_route,
+)
+from memory_router.hindsight import HindsightGateway, HindsightGatewayError, hindsight_log_fields
+from memory_router.logging_contract import sanitize_fields
+from memory_router.openclaw import OpenClawFacade, bound_graph_edges
+from memory_router.security import MAX_FACADE_SCAN_FIELDS, SafetyFinding, SafetyResult
+from tests.test_facade_extended_routes import _policy
+
+
+def _uuid(index: int) -> str:
+    return f"00000000-0000-4000-8000-{index:012x}"
+
+
+def _edge(source: int, target: int, weight: float, kind: str = "semantic") -> dict[str, Any]:
+    return {
+        "data": {
+            "id": f"{_uuid(source)}-{_uuid(target)}-{kind}",
+            "source": _uuid(source),
+            "target": _uuid(target),
+            "linkType": kind,
+            "weight": weight,
+            "entityName": "",
+            "color": "#ff69b4",
+            "lineStyle": "solid",
+        }
+    }
+
+
+def dense_graph(nodes: int, edges_per_node: int) -> dict[str, Any]:
+    """A graph like a real bank: each memory links to the next memories by several kinds."""
+    kinds = ("semantic", "temporal", "entity")
+    return {
+        "nodes": [
+            {
+                "data": {
+                    "id": _uuid(index),
+                    "label": "m",
+                    "text": f"memory {index}",
+                    "color": "#90caf9",
+                }
+            }
+            for index in range(nodes)
+        ],
+        "edges": [
+            _edge(
+                index,
+                (index + 1 + step // len(kinds)) % nodes,
+                round(1 - step / edges_per_node, 3),
+                kinds[step % len(kinds)],
+            )
+            for index in range(nodes)
+            for step in range(edges_per_node)
+        ],
+        "table_rows": [{"id": _uuid(index), "text": f"memory {index}"} for index in range(nodes)],
+        "total_units": nodes,
+        "limit": nodes,
+    }
+
+
+def _scan_fields(value: Any) -> int:
+    walked = security._walk_strings(  # noqa: SLF001
+        value,
+        "facade_response",
+        include_numbers=False,
+        isolated_numbers=True,
+        shape=RESPONSE_SHAPES["graph"],
+    )
+    return sum(1 for _ in walked)
+
+
+def test_a_small_graph_passes_unchanged() -> None:
+    graph = dense_graph(3, 2)
+
+    assert bound_graph_edges(graph, 6) is graph
+
+
+def test_every_node_keeps_its_strongest_edges_first() -> None:
+    edges = [
+        _edge(0, 1, 0.9),
+        _edge(0, 2, 0.8),
+        _edge(0, 3, 0.7),
+        _edge(4, 5, 0.1),
+        _edge(4, 6, 0.2),
+    ]
+
+    graph = {"nodes": [], "edges": edges}
+    bounded = bound_graph_edges(graph, 4)
+
+    # Round 1 takes the strongest edge of each node, nodes with stronger edges first:
+    # nodes 0 to 3 take three edges of node 0, then node 4 takes its 0.2 edge, not its 0.1 edge.
+    assert bounded["edges"] == [edges[0], edges[1], edges[2], edges[4]]
+    assert bounded["total_edges"] == 5
+    assert graph == {"nodes": [], "edges": edges}
+
+
+def test_equal_weights_keep_the_upstream_order() -> None:
+    edges = [_edge(0, 1, 0.5), _edge(2, 3, 0.5), _edge(4, 5, 0.5)]
+
+    assert bound_graph_edges({"edges": edges}, 2)["edges"] == edges[:2]
+
+
+def test_edges_without_nodes_or_weights_are_handled() -> None:
+    edges: list[Any] = ["text", {"data": "x"}, {"data": {"source": _uuid(1)}}, _edge(2, 3, True)]
+
+    bounded = bound_graph_edges({"edges": edges}, 1)
+
+    # A boolean weight counts as no weight; edges without a node are dropped.
+    assert bounded["edges"] == [edges[2]]
+    assert bounded["total_edges"] == 4
+
+
+@pytest.mark.parametrize("value", [None, [], {"nodes": []}, {"edges": "x"}])
+def test_other_values_pass_unchanged(value: Any) -> None:
+    assert bound_graph_edges(value, 1) is value
+
+
+def test_a_dense_graph_at_the_node_limit_stays_within_the_scan_field_budget() -> None:
+    graph = dense_graph(MAX_GRAPH_LIMIT, 40)
+
+    bounded = bound_graph_edges(graph, MAX_GRAPH_EDGES)
+
+    assert _scan_fields(graph) > MAX_FACADE_SCAN_FIELDS
+    assert len(bounded["edges"]) == MAX_GRAPH_EDGES
+    assert bounded["total_edges"] == MAX_GRAPH_LIMIT * 40
+    assert _scan_fields(bounded) < MAX_FACADE_SCAN_FIELDS * 3 // 4
+    assert {edge["data"]["source"] for edge in bounded["edges"]} == {
+        node["data"]["id"] for node in graph["nodes"]
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_facade_scans_and_returns_the_bounded_graph(monkeypatch) -> None:
+    graph = dense_graph(25, 20)
+    policy = _policy(graph)
+    scan = AsyncMock(return_value=SafetyResult())
+    monkeypatch.setattr(openclaw_module, "scan_facade_response", scan)
+    route = facade_route("GET", "graph")
+
+    value = await OpenClawFacade(policy).forward(
+        route=route, writer_id="openclaw", params={}, query=[("limit", "120")]
+    )
+
+    assert len(value["edges"]) == MAX_GRAPH_EDGES
+    assert value["total_edges"] == 500
+    assert scan.await_args.args[0] is value
+    request = policy.hindsight.openclaw_request.await_args
+    assert request.args[2].endswith(f"/graph?limit={MAX_GRAPH_LIMIT}")
+    assert request.kwargs["response_limit"] == GRAPH_UPSTREAM_RESPONSE_BYTES
+
+
+@pytest.mark.asyncio
+async def test_a_graph_over_the_response_limit_after_the_bound_is_a_client_error(
+    monkeypatch,
+) -> None:
+    graph = dense_graph(2, 1)
+    graph["table_rows"][0]["text"] = "x" * LIST_FACADE_RESPONSE_BYTES
+    scan = AsyncMock(return_value=SafetyResult())
+    monkeypatch.setattr(openclaw_module, "scan_facade_response", scan)
+
+    with pytest.raises(HindsightGatewayError) as blocked:
+        await OpenClawFacade(_policy(graph)).forward(
+            route=facade_route("GET", "graph"), writer_id="openclaw", params={}
+        )
+
+    assert blocked.value.status == 422
+    assert "Retry-After" not in (blocked.value.headers or {})
+    assert f"limit of {LIST_FACADE_RESPONSE_BYTES} bytes" in blocked.value.message
+    assert blocked.value.limit_check == "bounded-graph"
+    assert blocked.value.response_bytes is not None
+    assert blocked.value.response_bytes > LIST_FACADE_RESPONSE_BYTES
+    scan.assert_not_awaited()
+
+
+def test_only_the_graph_reads_more_upstream_bytes_than_it_returns() -> None:
+    assert facade_route("GET", "graph").response_limit_bytes == LIST_FACADE_RESPONSE_BYTES
+    assert facade_route("GET", "graph").upstream_limit_bytes == GRAPH_UPSTREAM_RESPONSE_BYTES
+    route = facade_route("GET", "memories/list")
+    assert route.upstream_limit_bytes == route.response_limit_bytes
+
+
+@pytest.mark.asyncio
+async def test_a_scan_budget_422_names_the_bound(monkeypatch) -> None:
+    findings = [SafetyFinding("facade_field_limit", "span_limit")]
+    monkeypatch.setattr(
+        openclaw_module, "scan_facade_response", AsyncMock(return_value=SafetyResult(findings))
+    )
+
+    with pytest.raises(HindsightGatewayError) as blocked:
+        await OpenClawFacade(_policy({"nodes": []})).forward(
+            route=facade_route("GET", "graph"), writer_id="openclaw", params={}
+        )
+
+    assert blocked.value.status == 422
+    assert f"safety scan budget of {MAX_FACADE_SCAN_FIELDS} fields" in blocked.value.message
+    assert (blocked.value.limit_check, blocked.value.response_limit) == (
+        "scan-fields",
+        MAX_FACADE_SCAN_FIELDS,
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_upstream_size_422_names_the_bound() -> None:
+    policy = _policy()
+    policy.hindsight.openclaw_request.side_effect = HindsightGatewayError(
+        "response-too-large",
+        upstream_status=200,
+        limit_check="response-body",
+        response_bytes=4_200_000,
+        response_limit=GRAPH_UPSTREAM_RESPONSE_BYTES,
+    )
+
+    with pytest.raises(HindsightGatewayError) as blocked:
+        await OpenClawFacade(policy).forward(
+            route=facade_route("GET", "graph"), writer_id="openclaw", params={}
+        )
+
+    assert blocked.value.status == 422
+    assert f"limit of {GRAPH_UPSTREAM_RESPONSE_BYTES} bytes" in blocked.value.message
+    assert blocked.value.response_bytes == 4_200_000
+    fields = sanitize_fields({**hindsight_log_fields(blocked.value), "route_class": "openclaw"})
+    assert fields["limit_check"] == "response-body"
+    assert fields["response_bytes"] == 4_200_000
+    assert fields["response_limit"] == GRAPH_UPSTREAM_RESPONSE_BYTES
+
+
+def test_the_log_contract_drops_unknown_limit_checks() -> None:
+    fields = sanitize_fields({"limit_check": "other", "response_bytes": -1, "response_limit": True})
+
+    assert "limit_check" not in fields
+    assert "response_bytes" not in fields
+    assert "response_limit" not in fields
+
+
+async def _gateway_error(response: httpx.Response, limit: int) -> HindsightGatewayError:
+    gateway = HindsightGateway("http://hindsight", None)
+    await gateway.client.aclose()
+    gateway.client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: response)  # noqa: ARG005
+    )
+    try:
+        with pytest.raises(HindsightGatewayError) as raised:
+            await gateway.openclaw_request("openclaw_graph", "GET", "/graph", response_limit=limit)
+    finally:
+        await gateway.close()
+    return raised.value
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_records_a_declared_length_over_the_limit() -> None:
+    response = httpx.Response(200, headers={"content-length": "2048"}, content=b"{}")
+
+    error = await _gateway_error(response, 1024)
+
+    assert (error.limit_check, error.response_bytes, error.response_limit) == (
+        "content-length",
+        2048,
+        1024,
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_treats_a_very_long_declared_length_as_over_the_limit() -> None:
+    response = httpx.Response(200, headers={"content-length": "9" * 5000}, content=b"{}")
+
+    error = await _gateway_error(response, 1024)
+
+    assert error.limit_check == "content-length"
+    assert error.response_bytes is not None and error.response_bytes > 1024
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_records_the_bytes_read_over_the_limit() -> None:
+    response = httpx.Response(200, content=b'{"value":"' + b"x" * 4096 + b'"}')
+    response.headers.pop("content-length")
+
+    error = await _gateway_error(response, 1024)
+
+    assert error.limit_check == "response-body"
+    assert error.response_bytes is not None and error.response_bytes > 1024
+    assert error.response_limit == 1024
+
+
+def test_the_log_fields_of_a_422_name_the_bound() -> None:
+    error = HindsightGatewayError(
+        "response-too-large",
+        client_status=422,
+        limit_check="scan-fields",
+        response_limit=MAX_FACADE_SCAN_FIELDS,
+    )
+
+    fields = hindsight_log_fields(error)
+
+    assert fields["limit_check"] == "scan-fields"
+    assert fields["response_limit"] == MAX_FACADE_SCAN_FIELDS
+    assert fields["response_bytes"] is None

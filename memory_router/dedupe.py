@@ -103,3 +103,28 @@ def _shape(value: Any, key: str | None = None) -> Any:
     if isinstance(value, (int, float)):
         return "number"
     return type(value).__name__
+
+
+def document_fields(
+    writer_id: str, bank: str | None, identity_mode: str, items: Sequence[Mapping[str, object]]
+) -> dict[str, object]:
+    """The document that a retain writes, for a hold to record.
+
+    A retain with one document across its items names it with a document key. A
+    retain that replaces the whole document also supersedes older holds of it.
+    """
+    document_id = items[0].get("document_id") if items else None
+    if (
+        bank is None
+        or not isinstance(document_id, str)
+        or not document_id
+        or any(item.get("document_id") != document_id for item in items)
+    ):
+        return {}
+    key = request_dedupe_key(
+        "retain_document",
+        writer_id,
+        bank,
+        {"document_id": document_id, "identity_mode": identity_mode},
+    )
+    return {"documentKey": key, "fullDocument": replacement_document_id(items) is not None}

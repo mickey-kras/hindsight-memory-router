@@ -3,7 +3,8 @@ import {
   blockedContentId,
   contentCards,
   contextText,
-  findingLocation,
+  distinctFindings,
+  findingCards,
   findingNeedles,
   groupTranscript,
   highlight,
@@ -195,6 +196,29 @@ describe("contentCards", () => {
     expect(cards[1]?.transcript).toBeNull();
   });
 
+  it("numbers several items as N of M, with their kind and size", () => {
+    const cards = contentCards(retain);
+    expect(cards.map((entry) => entry.title)).toEqual(["Item 1 of 2", "Item 2 of 2"]);
+    expect(cards[0]?.badge).toMatch(/^conversation · 2 messages · \d+ B$/);
+    expect(cards[1]?.badge).toMatch(/^text · \d+ B$/);
+  });
+
+  it("counts only items with text content", () => {
+    const payload = { action: "retain", body: { items: [{ content: 1 }, { content: "a" }, { content: "bb" }] } };
+    expect(contentCards(payload).map((entry) => [entry.path, entry.title])).toEqual([
+      ["/body/items/1/content", "Item 1 of 2"],
+      ["/body/items/2/content", "Item 2 of 2"],
+    ]);
+  });
+
+  it("gives the only item of a write no title", () => {
+    const content = "x".repeat(2048);
+    const cards = contentCards({ action: "retain", body: { items: [{ content }] } });
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.title).toBeNull();
+    expect(cards[0]?.badge).toBe("text · 2.0 KiB");
+  });
+
   it("leaves the standard context out of the cards and the summary", () => {
     const context =
       "conversation between the user and you (the coding agent): user turns are the user's words and decisions, assistant turns are yours.";
@@ -266,8 +290,28 @@ describe("findings", () => {
 
   it("names the cards a finding points at", () => {
     const cards = contentCards(retain);
-    expect(findingLocation(findings[0] as QuarantineScanFinding, cards)).toEqual(["Item 2"]);
-    expect(findingLocation(findings[1] as QuarantineScanFinding, cards)).toEqual([]);
+    expect(findingCards(findings[0] as QuarantineScanFinding, cards).map((entry) => entry.title)).toEqual(["Item 2 of 2"]);
+    expect(findingCards(findings[1] as QuarantineScanFinding, cards)).toEqual([]);
+  });
+
+  it("names no card for the only item of a write", () => {
+    const cards = contentCards({ action: "retain", body: { items: [{ content: "plain" }] } });
+    const finding: QuarantineScanFinding = { rule: "r", category: "c", path: "/body/items/0/content", excerpts: ["plain"] };
+    expect(findingCards(finding, cards)).toEqual([]);
+  });
+
+  it("merges findings that read the same at the same path", () => {
+    const merged = distinctFindings([
+      { rule: "api key", category: "secret_like", path: "/body/items/0/content", excerpts: ["API key"] },
+      { rule: "exfiltrate", category: "secret_like", path: "/body/items/0/content", excerpts: ["exfiltrate", "API key"] },
+      { rule: "api key", category: "secret_like", path: "/body/items/1/content", excerpts: ["api key"] },
+      { rule: "<tool>", category: "prompt_injection", path: "/body/items/0/content", excerpts: ["<tool>"] },
+    ]);
+    expect(merged).toEqual([
+      { rule: "api key", category: "secret_like", path: "/body/items/0/content", excerpts: ["API key", "exfiltrate"] },
+      { rule: "api key", category: "secret_like", path: "/body/items/1/content", excerpts: ["api key"] },
+      { rule: "<tool>", category: "prompt_injection", path: "/body/items/0/content", excerpts: ["<tool>"] },
+    ]);
   });
 
   it("lists excerpts that only matched after normalization", () => {

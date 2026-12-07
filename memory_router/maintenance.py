@@ -32,7 +32,7 @@ _CLEANUP_TIME = re.compile(
 _SWEEP_SQL = """
 SELECT quarantine_id, expires_at
 FROM quarantine_items
-WHERE (status IN ('pending','postponed') OR (kind='blocked_content' AND status='reviewed_allowed'))
+WHERE (status IN ('pending','postponed','superseded') OR (kind='blocked_content' AND status='reviewed_allowed'))
   AND expires_at IS NOT NULL
   AND expires_at <= ?
 ORDER BY expires_at

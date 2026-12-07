@@ -6,13 +6,11 @@ from collections import Counter
 from typing import Any, Literal, get_args, get_origin
 
 from . import blocked_content_review as blocked_review
+from . import finding_exceptions
 from .audit_summary import denied_endpoint_group, normalized_method, normalized_route
-from .blocked_exceptions import (
-    ordered_content_digest,
-    scanner_policy_digest,
-)
+from .blocked_exceptions import ordered_content_digest, scanner_policy_digest
 from .canonical import sha256_hex
-from .dedupe import replacement_document_id, request_dedupe_key
+from .dedupe import document_fields, replacement_document_id, request_dedupe_key
 from .errors import QUARANTINE_ERRORS, HttpError
 from .hindsight import HindsightGateway, HindsightGatewayError, recall_score_certification
 from .limits import HindsightLimits
@@ -120,16 +118,18 @@ class RouterPolicy:
         identity_mode: Literal["legacy", "principal"] = "legacy",
     ) -> Any:
         await self.limits.consume_retain(identity)
-        scan = await scan_request(body, operation="retain", writer_id=identity)
+        scan = await finding_exceptions.scan_retain(self.repository, body, identity, target_bank)
         if not scan.safe:
             reason = "scan_incomplete" if scan.incomplete else "suspicious_content"
             return await self._quarantine_retain(
                 identity, source, reason, body, target_bank, scan, identity_mode
             )
         rewritten = prepare_retain_body(body, identity, source, target_bank)
+        at = iso_now()  # a hold admitted during the write is not in it
         value = await self.hindsight.retain(target_bank, rewritten)
-        # This check runs after the write. Never queue a replay or advise a retry
-        # when its acknowledgment cannot safely be returned.
+        if isinstance(value, dict) and value.get("success") is True and value.get("async") is False:
+            await self.repository.supersede_stored(identity, target_bank, identity_mode, body, at)
+        # After the write: never queue a replay or advise a retry when the ack cannot return.
         try:
             response_scan = await scan_facade_response(
                 value, writer_id=identity, include_numbers=True, native_retain=True
@@ -851,6 +851,7 @@ class RouterPolicy:
                 "reason": reason,
                 "bankId": target_bank,
                 **identity,
+                **document_fields(writer_id, target_bank, identity_mode, body["items"]),
                 "payload": payload,
                 "scanFindings": ScanLocation("retain", "/body", body).findings(scan),
             }

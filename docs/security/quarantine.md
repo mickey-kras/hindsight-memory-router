@@ -218,6 +218,60 @@ The record contains `would_pass`, the time, the item digest, the scanner version
 Each stored finding has the name of the rule or detector and the category.
 It has no matched text and no payload position.
 
+### Mentions of a rule
+
+A field can name a rule pattern without an instruction or a credential in it.
+The scan does not hold such a mention.
+It examines each occurrence of the match in the field.
+If one occurrence is not a mention, the scan holds the field.
+
+These matches are mentions:
+
+- A role tag such as `<tool>` in inline code, in a code fence, or in a path segment such as `~/.local/state/<tool>/`.
+- A role tag that has no pair and is not at the start of a line before more text.
+- A permission wildcard such as `Actions:*` in inline code or in a code fence.
+- The `api key` and `private key block` rules when no value is near the match.
+- A quoted match in an assistant turn of a conversation capture that refers to a held write.
+
+For the `api key` and `private key block` rules, a value is an assigned value with letters and digits, such as `API_KEY=…`.
+A long token with uppercase letters, lowercase letters, digits, and high entropy is also a value.
+The PEM body of a key is such a token.
+The value detectors for PEM blocks, token prefixes, and entropy do not change.
+The scan always examines the `exfiltrate` and `reveal secret` rules, because they are instructions.
+A code fence without its closing fence does not make a mention.
+
+### Scoped exceptions
+
+A reviewer can create an exception from a finding of a held retain.
+The exception names the category, the rule, and one excerpt of the finding.
+It applies to the writer of the held item and, as an option, to the bank of the item only.
+It must have an expiry of 1 to 30 days and a limit of 1 to 1,000 uses.
+Only the `prompt_injection` and `permission_rewrite` categories accept an exception.
+The `secret_like` and `sensitive_data` categories never accept one.
+
+The router keeps the SHA-256 of the excerpt, not the excerpt.
+A scan of a later retain from the same writer finds each hit of the rule.
+If each hit is an excerpt that an active exception names, the scan does not hold the retain.
+If one hit is a different excerpt, the scan holds the retain, and the finding lists each hit.
+Thus a reviewer can see each excerpt that a new exception must name, such as a closing tag `</tool>`.
+A hit that spans two fields always stays a finding.
+
+The excerpt is the matched text only, not the text around it.
+Thus an exception allows the excerpt in each context of a later retain from the writer.
+Create an exception only for text that is safe in all contexts, such as a path placeholder.
+For a detector finding, the exception stores the rule `detector`, because the label of the finding holds matched text.
+
+Each retain that an exception lets through adds one use.
+At the expiry, at the use limit, or after a revocation, the exception stops.
+If an exception stops while a scan runs, the router scans the retain again without exceptions.
+The audit trail uses the ID `finding_exceptions` for these events: `exception_created`, `exception_used`, and `exception_revoked`.
+The events do not contain the excerpt.
+
+The console lists the exceptions on the security-key page.
+In hardware-key mode, a touch of an enrolled key confirms each creation and each revocation.
+With the mode off, the admin token for review creates and revokes exceptions.
+These routes work only when the console has its security-key settings, also with the mode off.
+
 ### Scan limits
 
 The scan has limits on time, on the number of fields, and on the quantity of encoded text.
@@ -344,6 +398,23 @@ Classification-only captures do not have a dedupe key.
 A repeated `security_event` or `blocked_content` item with the same evidence only increases `requarantine_count`.
 The router does not wrap the item again and does not record an event.
 The encrypted envelope, the SHA-256, `created_at`, and `updated_at` do not change.
+
+### Superseded holds
+
+A retain that replaces a whole document contains all of its text.
+When the router holds or stores such a retain, it closes older pending holds of the same document.
+The same writer, bank, authentication mode, and document ID identify the document.
+A closed hold gets the status `superseded` and an audit event `superseded`.
+The event names the newer hold, or it shows that the router stored the newer retain.
+
+After a stored retain, the router closes holds only when Hindsight replies `success: true` and `async: false`.
+A failed or asynchronous write keeps the holds pending, because Hindsight did not confirm the new text.
+
+An approval of an older hold would replace the newer document with older text, so the router never approves or stores a superseded hold.
+A retain that appends to a document never supersedes a hold, because only the held append has its text.
+The queue does not show superseded holds, and the statistics count them in `superseded_items`.
+They expire at their usual expiry time.
+If the same request arrives again, the router reopens the hold as `pending` and records `requarantined`.
 A reviewer can thus decrypt the item and complete the review while a client repeats the blocked call.
 
 The evidence is the same when only the admission timestamp differs from the pending item.

@@ -23,6 +23,7 @@ import { TokenPrompt } from "./TokenPrompt";
 import { DecryptedView } from "./DecryptedView";
 import { blockedContentId } from "../lib/payloadView";
 import { Details, StatusChips, WhyHeld } from "./ItemFacts";
+import { ExceptionForm } from "./ExceptionsPanel";
 import { shortcutsOff } from "./QueueView";
 import { Button, Dialog, Section, type ButtonTone } from "./ui";
 import {
@@ -126,6 +127,8 @@ export function ItemDetail({
   // Findings of the last scan with the current rules in this view; they carry matched text.
   const [rescanFindings, setRescanFindings] = useState<QuarantineScanFinding[] | null>(null);
   const [scanning, setScanning] = useState(false);
+  // The finding excerpt that the reviewer is about to allow for this writer.
+  const [allowing, setAllowing] = useState<{ finding: QuarantineScanFinding; excerpt: string } | null>(null);
   const [decrypting, setDecrypting] = useState(false);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const [busy, setBusy] = useState(false);
@@ -170,6 +173,7 @@ export function ItemDetail({
     setDecrypted(null);
     setRescanFindings(null);
     setScanning(false);
+    setAllowing(null);
     decryptKeyIdRef.current = undefined;
     setDecryptError(null);
     setConfirmation(null);
@@ -477,7 +481,31 @@ export function ItemDetail({
               : undefined
           }
           onOpenBlocked={onOpenItem && linkedId ? () => onOpenItem(linkedId) : undefined}
+          onAllow={
+            canReview && authorized && record.kind === "retain_request" && record.writer_id && tokens !== "host"
+              ? (finding, excerpt) => setAllowing({ finding, excerpt })
+              : undefined
+          }
         />
+        {allowing && record.writer_id && (
+          <ExceptionForm
+            key={`${allowing.finding.rule}:${allowing.excerpt}`}
+            session={tokens}
+            writer={record.writer_id}
+            request={{
+              quarantine_id: record.quarantine_id,
+              category: allowing.finding.category,
+              rule: allowing.finding.rule,
+              excerpt: allowing.excerpt,
+            }}
+            onDone={(message) => {
+              setAllowing(null);
+              onAction(message);
+            }}
+            onCancel={() => setAllowing(null)}
+            onUnauthorized={onUnauthorized}
+          />
+        )}
 
         {decrypted ? (
           <DecryptedView decryptedWith={decryptedWith} record={record} decrypted={decrypted} />
