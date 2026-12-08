@@ -48,6 +48,7 @@ Transcript escape decoding retains UTF-16 surrogate behavior.
 Package declarations classify dependencies. Bundling does not make declared runtime dependencies development-only.
 Direct runtime dependencies are `@modelcontextprotocol/sdk`, `@napi-rs/keyring`, `jsonc-parser`, `smol-toml` and `zod`.
 Development dependencies are `@opencode-ai/plugin`, `@opencode-ai/sdk`, `@opencode/plugin`, `@types/node`, `tsup`, `typescript`, `typescript7` and `vitest`.
+
 `npm run build` does the type check with the TypeScript 7 compiler from the `typescript7` package.
 The script gives the path of that compiler, because a TypeScript 6 package also installs a `tsc` command.
 TypeScript 7.0 has no programmatic API, and `tsup` and the tests need that API.
