@@ -14,6 +14,16 @@ services:
       - "127.0.0.1:${MEMORY_ROUTER_PORT:-8890}:${MEMORY_ROUTER_PORT:-8890}"
     volumes:
       - memory-router-data:/app/data
+    # Container lockdown: see docs/security/host-hardening.md.
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: ${MEMORY_ROUTER_PIDS_LIMIT:-256}
+    mem_limit: ${MEMORY_ROUTER_MEM_LIMIT:-2g}
 
 volumes:
   memory-router-data:

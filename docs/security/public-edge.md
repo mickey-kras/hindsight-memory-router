@@ -10,6 +10,8 @@ The edge is a second HTTP server in the router process.
 It listens on its own port, and Funnel maps only this port to the internet.
 The router port, the admin routes, the console, and the facade routes stay on the tailnet.
 
+Before you enable the edge, do the steps in [router host hardening](host-hardening.md).
+
 ## What the edge serves
 
 The edge serves only these routes:
