@@ -698,12 +698,7 @@ async def _admin_step_up(
     if method != "POST":
         return None
     if pathname == "/admin/quarantine/cleanup":
-        body = await _object_body(request, deps)
-        if body.get("dry_run") is not False:
-            return None
-        binding = StepUpBinding("cleanup", detail=_cleanup_detail(body))
-        reference = await _confirm(session, body, binding, CLEANUP_AUDIT_ID, deps)
-        return AdminActor(credential_ref=reference, step_up=True)
+        return await _cleanup_step_up(request, session, deps)
     if pathname.startswith(BULK_PATH_PREFIX):
         bulk_action = pathname.removeprefix(BULK_PATH_PREFIX)
         if bulk_action not in BULK_ACTIONS or not deps.service.needs_step_up(bulk_action):
@@ -725,6 +720,17 @@ async def _admin_step_up(
         reference = await _confirm(session, body, binding, document_id, deps)
         return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=binding.sha256)
     return await _item_step_up(request, pathname, session, deps)
+
+
+async def _cleanup_step_up(
+    request: Request, session: ConsoleSession, deps: ConsoleDeps
+) -> AdminActor | None:
+    body = await _object_body(request, deps)
+    if body.get("dry_run") is not False:
+        return None
+    binding = StepUpBinding("cleanup", detail=_cleanup_detail(body))
+    reference = await _confirm(session, body, binding, CLEANUP_AUDIT_ID, deps)
+    return AdminActor(credential_ref=reference, step_up=True)
 
 
 async def _item_step_up(
