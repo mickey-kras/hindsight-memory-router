@@ -385,3 +385,34 @@ test("unified cleanup scopes deletions to the candidate instead of the main work
   assert.match(state.summary, new RegExp(`at ${sha} for recovery`));
   assert.throws(() => cleanup.targets({ ...context, workflow: "main" }, target), cleanup.CleanupError);
 });
+
+test("registry cleanup targets the router version and never touches a reused image", async () => {
+  const missing = async () => { throw Object.assign(new Error("not found"), { status: 404 }); };
+  const github = { rest: {
+    git: { getRef: async ({ ref }) => ref.startsWith("tags/") ? missing() : { data: { object: { sha } } } },
+    repos: { getReleaseByTag: missing },
+  } };
+  const reused = JSON.stringify({ router: { version: "0.1.31", reuse: { release: "v0.3.0" } } });
+  await withEnv({ ...registryEnv, CLEANUP_DIGEST: digest }, async () => {
+    const { core, state } = fakeCore();
+    await cleanup.registries({ github, context: fakeContext(), core, read: () => reused,
+      fetchImpl: async () => assert.fail("a reused image belongs to an earlier release") });
+    assert.match(state.summary, /belongs to v0\.3\.0; keeping every registry tag/);
+  });
+  const versions = [{ id: 1, name: digest, metadata: { container: { tags: ["0.1.31", sha] } } },
+    { id: 2, name: otherDigest, metadata: { container: { tags: ["0.1.0"] } } }];
+  const deleted = [];
+  const fetchImpl = async (url, options = {}) => {
+    if (url.startsWith("https://ghcr.io/token")) return response(200, { token: "registry-token" });
+    if (url === "https://hub.docker.com/v2/users/login") return response(200, { token: "jwt" });
+    if (options.method === "DELETE") return response(404);
+    return response(404, { manifests: [] });
+  };
+  await withEnv({ ...registryEnv, CLEANUP_DIGEST: digest }, async () => {
+    const { core } = fakeCore();
+    const ghcr = ghcrGithub(versions, deleted);
+    await cleanup.registries({ github: { paginate: ghcr.paginate, rest: { ...github.rest, packages: ghcr.rest.packages } },
+      context: fakeContext(), core, read: () => JSON.stringify({ router: { version: "0.1.31" } }), fetchImpl });
+    assert.deepEqual(deleted, [1], "only the router-version tag of this run is removed");
+  });
+});

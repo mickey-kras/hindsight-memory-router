@@ -53,7 +53,7 @@ Pack both packages with the npm version pinned in `.github/workflows/ci.yml`. Re
 in `PACKAGE_SHA256` and the OpenClaw source hash in `PACKAGE_NIX_HASHES`. Recompute `npm_deps` with the
 CI Nix command only if root `npm-shrinkwrap.json` changed. CI rebuilds and byte-compares the packages.
 
-Merge after PR checks pass. Follow [Releasing](RELEASING.md) for the release checkbox and frozen inputs.
+Merge after PR checks pass. Follow [Releasing](../../docs/RELEASING.md) for frozen inputs.
 
 ## Retiring the standalone MCP package
 

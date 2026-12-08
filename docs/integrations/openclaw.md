@@ -2,7 +2,7 @@
 
 [Documentation](../README.md) | [Repository](../../README.md)
 
-Use the [integrations package](https://github.com/mickey-kras/hindsight-memory-router-integrations) for per-agent credentials, assigned write and read banks, and HTTPS transport. Follow its [OpenClaw setup](https://github.com/mickey-kras/hindsight-memory-router-integrations/blob/main/docs/OPENCLAW.md) after creating matching [principal grants](../security/authentication.md).
+Use the [integrations package](../../integrations/README.md) for per-agent credentials, assigned write and read banks, and HTTPS transport. Follow its [OpenClaw setup](../../integrations/docs/OPENCLAW.md) after creating matching [principal grants](../security/authentication.md).
 
 ## Hindsight 1.3.1 compatibility
 

@@ -110,7 +110,7 @@ Before the existing PR checks run, it regenerates the package shrinkwrap, proven
 
 Coding-agent provenance and deviations live in [`UPSTREAM.json`](../integrations/coding-agents/UPSTREAM.json), [`LOCAL_CHANGES.json`](../integrations/coding-agents/LOCAL_CHANGES.json), [`router.patch`](../integrations/coding-agents/router.patch) and [vendored deviations](../src/upstream/coding-agents/DEVIATIONS.md). After intentional vendored edits, run `npm run upstream:accept`. CI rejects unrecorded drift. During re-vendoring, vendored dependencies move with upstream's tested lockfile. Dependabot excludes these dependencies.
 
-See [upstream upgrades](UPGRADING.md), [deviations](DEVIATIONS.md), [dependency updates](dependabot.md) and [releasing](RELEASING.md).
+See [upstream upgrades](UPGRADING.md), [deviations](DEVIATIONS.md), [dependency updates](dependabot.md) and [releasing](../../docs/RELEASING.md).
 
 ## Dependency inventory
 

@@ -16,17 +16,17 @@ Dynamic views cover principal authorization, client coordination, routing, polic
 
 ## README overview
 
-Each README uses the same topology and highlights its own repository.
+Each README uses the same topology and highlights its own part.
 Each has separate SVG assets for the light and dark themes.
 Generate this repository's pair with `python3 scripts/architecture-overview.py`.
 `make architecture` also runs that command.
-Export the integrations pair directly into that repository:
+Generate the integrations pair:
 
 ```sh
-python3 scripts/architecture-overview.py --repository integrations --output-dir ../hindsight-memory-router-integrations/docs/architecture
+python3 scripts/architecture-overview.py --repository integrations --output-dir integrations/docs/architecture
 ```
 
-Each repository commits only its own pair there. The diagrams deliberately omit deployment details. README `<picture>` elements select the theme and give a light fallback.
+The diagrams deliberately omit deployment details. README `<picture>` elements select the theme and give a light fallback.
 
 ## Overview and detailed views
 

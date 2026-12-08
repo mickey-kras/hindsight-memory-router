@@ -603,7 +603,9 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
         self.assertIsNone(events["workflow_dispatch"])
         self.assertNotIn("prepare-release", main["jobs"])
         release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
-        self.assertEqual(release.get("on", release.get(True)), {"workflow_dispatch": None})
+        self.assertEqual(release.get("on", release.get(True)), {"workflow_dispatch": {"inputs": {"dry_run": {
+            "description": "Freeze a candidate and run every release gate without publishing; the candidate branch is deleted afterwards.",
+            "type": "boolean", "default": False}}}})
         baseline = release["jobs"]["baseline"]
         self.assertEqual(baseline["uses"], "./.github/workflows/publish.yml")
         self.assertEqual(baseline["needs"], "entry")
@@ -627,13 +629,21 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
         self.assertEqual(candidate["with"], {
             "candidate_sha": "${{ needs.prepare-release.outputs.sha }}",
             "candidate_ref": "${{ needs.prepare-release.outputs.ref }}",
+            "dry_run": "${{ inputs.dry_run }}",
         })
+        dry = release["jobs"]["delete-dry-run"]
+        self.assertEqual(dry["needs"], ["prepare-release", "release"])
+        self.assertIn("inputs.dry_run", dry["if"])
+        self.assertIn("deleteDryRunBranch", dry["steps"][-1]["with"]["script"])
         publish = main["jobs"]["publish"]
         self.assertTrue({"quality", "aislop", "codeql", "architecture"} <= set(publish["needs"]))
         self.assertNotIn("sonar", publish["needs"])
         steps = {step.get("name"): step for step in publish["steps"]}
-        for name in ["Log in to GHCR", "Log in to Docker Hub", "Push the scanned image", "Release App token"]:
-            self.assertEqual(steps[name]["if"], "inputs.candidate_sha != ''")
+        for name in ["Log in to GHCR", "Log in to Docker Hub", "Push the scanned image"]:
+            self.assertEqual(steps[name]["if"], "inputs.candidate_sha != '' && !inputs.dry_run")
+        self.assertEqual(steps["Release App token"]["if"], "steps.push.outputs.published == 'true'")
+        self.assertEqual(steps["Push the scanned image"]["env"]["VERSION"], "${{ steps.release.outputs.router_version }}")
+        self.assertEqual(steps["Packaged clients against this router and Hindsight"]["run"], "bash scripts/combination-smoke.sh")
         for name in ["sonar", "pages", "update-pr-branches"]:
             self.assertIn("inputs.candidate_sha == ''", main["jobs"][name]["if"])
         sonar_steps = {step.get("name"): step for step in main["jobs"]["sonar"]["steps"]}
@@ -776,7 +786,8 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
             self.skipTest("router publish workflow required")
         publish = yaml.safe_load((ROOT / MAIN).read_text())["jobs"]["publish"]
         steps = {step.get("name"): step for step in publish["steps"]}
-        gate = "steps.push.outputs.published == 'true'"
+        # A reused router image keeps the SBOM and attestations of the release that built it.
+        gate = "steps.push.outputs.built == 'true'"
         for name in ["Generate CycloneDX SBOM", "Attest GHCR SBOM", "Attest Docker Hub SBOM"]:
             expected = gate + " && steps.candidate.outputs.release_assets == ''" if name == "Generate CycloneDX SBOM" else gate
             self.assertEqual(steps[name]["if"], expected)
@@ -817,10 +828,9 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
             self.skipTest("router publish workflow required")
         publish = yaml.safe_load((ROOT / MAIN).read_text())["jobs"]["publish"]
         steps = {step.get("name"): step for step in publish["steps"]}
-        gate = "steps.push.outputs.published == 'true'"
-        for name in ["Build and pack the UI package", "Sign the UI package"]:
-            expected = gate + " && steps.candidate.outputs.release_assets == ''" if name == "Sign the UI package" else gate
-            self.assertEqual(steps[name]["if"], expected)
+        self.assertEqual(steps["Build and pack the UI package"]["if"], "inputs.candidate_sha != ''")
+        self.assertEqual(steps["Sign the UI package"]["if"],
+                         "steps.push.outputs.published == 'true' && steps.candidate.outputs.release_assets == ''")
         build = steps["Build and pack the UI package"]["run"]
         self.assertIn("npm ci --prefix ui", build)
         self.assertIn("npm pack ./ui", build)
@@ -839,12 +849,12 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
         names = [step.get("name") for step in steps]
         ordered = ["Sign the UI package", "Upload image digests", "Check npm package availability",
                    "Publish immutable release",
-                   "Verify signed UI package", "Publish verified UI tarball to public npm",
+                   "Verify signed UI package", "Publish verified tarballs to public npm",
                    "Promote latest released image"]
         self.assertEqual(sorted(names.index(name) for name in ordered),
                          [names.index(name) for name in ordered])
         preflight = next(step for step in steps if step.get("name") == "Check npm package availability")
-        self.assertEqual(preflight["if"], "steps.push.outputs.published == 'true'")
+        self.assertEqual(preflight["if"], "inputs.candidate_sha != ''")
         self.assertEqual(preflight["run"], "node .github/scripts/publish-npm.cjs --check")
         npm = next(step for step in steps if step.get("name") == ordered[-2])
         self.assertEqual(npm["if"], "steps.push.outputs.published == 'true'")
@@ -859,12 +869,13 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
         main = yaml.safe_load((ROOT / MAIN).read_text())
         publish = main["jobs"]["publish"]
         self.assertEqual(publish["outputs"]["released"], "${{ steps.finalized.outputs.latest }}")
-        self.assertEqual(publish["outputs"]["ghcr_digest"], "${{ steps.push.outputs.ghcr_digest }}")
+        self.assertEqual(publish["outputs"]["ghcr_digest"],
+                         "${{ steps.push.outputs.built == 'true' && steps.push.outputs.ghcr_digest || '' }}")
         cleanup = main["jobs"]["cleanup"]
         self.assertEqual(set(cleanup["needs"]), {"quality", "aislop", "codeql", "architecture", "publish"})
         self.assertIs(cleanup["continue-on-error"], True)
         condition = cleanup["if"]
-        for guard in ["!cancelled()", "inputs.candidate_sha != ''", "needs.publish.outputs.released == ''"]:
+        for guard in ["!cancelled()", "inputs.candidate_sha != ''", "!inputs.dry_run", "needs.publish.outputs.released == ''"]:
             self.assertIn(guard, condition)
         for need in cleanup["needs"]:
             self.assertIn(f"needs.{need}.result == 'failure'", condition)

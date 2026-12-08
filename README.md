@@ -12,7 +12,7 @@ Memory Router controls access to [Hindsight](https://github.com/vectorize-io/hin
 
 Hindsight is the only supported backend.
 
-Use Memory Router with your own compatible client or the optional [agent integrations](https://github.com/mickey-kras/hindsight-memory-router-integrations). GPU Workload Supervisor is not necessary.
+Use Memory Router with your own compatible client or the optional [agent integrations](integrations/README.md). GPU Workload Supervisor is not necessary.
 
 ## How it fits together
 
@@ -24,7 +24,7 @@ Use Memory Router with your own compatible client or the optional [agent integra
   </picture>
 </a>
 
-[Explore the architecture and request flows](https://mickey-kras.github.io/hindsight-memory-router/) | [Integrations repository](https://github.com/mickey-kras/hindsight-memory-router-integrations)
+[Explore the architecture and request flows](https://mickey-kras.github.io/hindsight-memory-router/) | [Integrations](integrations/README.md)
 
 ## Install and start
 
