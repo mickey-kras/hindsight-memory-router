@@ -49,6 +49,8 @@ EXPECTED_ROUTES = {
     "/admin/intake/documents/{document_id}/approve": {"post"},
     "/admin/intake/documents/{document_id}/reject": {"post"},
     "/admin/intake/documents/{document_id}/remove": {"post"},
+    "/admin/intake/sources": {"get"},
+    "/admin/intake/sources/{source_id}/sync": {"post"},
 }
 
 
@@ -190,6 +192,8 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
         "/admin/intake/documents/{document_id}/approve": '"approve": "approved"',
         "/admin/intake/documents/{document_id}/reject": '"reject": "rejected"',
         "/admin/intake/documents/{document_id}/remove": '"remove": "removed"',
+        "/admin/intake/sources": 'pathname == "/admin/intake/sources"',
+        "/admin/intake/sources/{source_id}/sync": "_SYNC_PATH.fullmatch(pathname)",
     }
     assert set(markers) == set(EXPECTED_ROUTES)
     for path, marker in markers.items():

@@ -316,10 +316,11 @@ export interface IntakeFinding {
 export interface IntakeDocument {
   document_id: string;
   source_id: string;
-  // The key ID of the contributor.
+  // The key ID of the contributor, or "librarian" for a pulled document.
   contributor: string;
   file_sha256: string;
-  format: "txt" | "md" | "pdf" | "epub";
+  // A pull source can bring HTML pages.
+  format: "txt" | "md" | "pdf" | "epub" | "html";
   title: string;
   size: number;
   edition_of: string | null;
@@ -349,4 +350,42 @@ export interface IntakeDocumentDetail extends IntakeDocument {
 export interface IntakeActionResult {
   document_id: string;
   status: "approved" | "rejected" | "removed";
+}
+
+// Pull sources (#1028): the librarian fetches web pages or a git tree on a schedule.
+export type IntakeSyncOutcome = "ok" | "partial" | "failed";
+
+export interface IntakeSyncCounts {
+  listed: number;
+  added: number;
+  updated: number;
+  unchanged: number;
+  removed: number;
+  failed: number;
+}
+
+export interface IntakePullSource {
+  source_id: string;
+  adapter: "web" | "git";
+  bank: string;
+  // A five-field cron expression in UTC.
+  schedule: string;
+  running: boolean;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  // Null until the first run ends.
+  last_outcome: IntakeSyncOutcome | null;
+  last_error: string | null;
+  last_counts: IntakeSyncCounts | null;
+  // Pulled documents that wait for review.
+  held: number;
+}
+
+export interface IntakePullSourceList {
+  items: IntakePullSource[];
+}
+
+export interface IntakeSyncResult {
+  source_id: string;
+  status: "scheduled";
 }

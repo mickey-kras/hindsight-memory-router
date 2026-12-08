@@ -14,6 +14,8 @@ SWEEPER_FAILURES_TOTAL = "memory_router_sweeper_failures_total"
 REVIEW_SIDE_EFFECT_STARTED_ITEMS = "memory_router_review_side_effect_started_items"
 PRINCIPALS_NEAR_PENDING_CAP = "memory_router_quarantine_principals_near_pending_cap"
 ITEMS_EXPIRING_SOON = "memory_router_quarantine_items_expiring_soon"
+INTAKE_SYNC_RUNS_TOTAL = "memory_router_intake_sync_runs_total"
+INTAKE_SYNC_ITEMS_TOTAL = "memory_router_intake_sync_items_total"
 
 _DEFINITIONS = (
     (AUTH_FAILURES_TOTAL, "counter", "Authentication failures by route class."),
@@ -48,6 +50,12 @@ _DEFINITIONS = (
         ITEMS_EXPIRING_SOON,
         "gauge",
         "Pending quarantine items that expire in the warning period by capacity bucket.",
+    ),
+    (INTAKE_SYNC_RUNS_TOTAL, "counter", "Pull source sync runs by source and outcome."),
+    (
+        INTAKE_SYNC_ITEMS_TOTAL,
+        "counter",
+        "Pull source items by source and change: added, updated, unchanged, removed, failed.",
     ),
 )
 
@@ -91,6 +99,16 @@ def set_quarantine_warnings(near_cap: Mapping[str, int], expiring: Mapping[str, 
             _values[(PRINCIPALS_NEAR_PENDING_CAP, (("bucket", bucket),))] = count
         for bucket, count in expiring.items():
             _values[(ITEMS_EXPIRING_SOON, (("bucket", bucket),))] = count
+
+
+def record_intake_sync(source: str, outcome: str, counts: Mapping[str, int]) -> None:
+    """Source ids come from the intake config, so the label set is bounded."""
+    _increment(INTAKE_SYNC_RUNS_TOTAL, (("outcome", outcome), ("source", source)))
+    with _lock:
+        for change, count in counts.items():
+            if change != "listed" and count:
+                key = (INTAKE_SYNC_ITEMS_TOTAL, (("change", change), ("source", source)))
+                _values[key] = _values.get(key, 0) + count
 
 
 def render() -> str:

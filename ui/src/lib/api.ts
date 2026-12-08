@@ -7,7 +7,7 @@
 import { apiUrl, resolveUiConfig } from "./config";
 import { confirmWithKey, isHardwareSession, type HardwareSession, type StepUpRequest } from "./hardwareKey";
 import { ApiError, sendJson } from "./http";
-import { intakeDocumentPath } from "./intake";
+import { intakeDocumentPath, intakeSourceSyncPath } from "./intake";
 
 import type {
   BulkApproveItem,
@@ -21,7 +21,9 @@ import type {
   IntakeActionResult,
   IntakeDocumentDetail,
   IntakeDocumentList,
+  IntakePullSourceList,
   IntakeStatus,
+  IntakeSyncResult,
   QuarantineItemResponse,
   QuarantineQueueResponse,
   QuarantineStatus,
@@ -259,4 +261,14 @@ export async function reviewIntakeDocument(
     method: "POST",
     body: await withStepUp(tokens, confirm, { expected_sha256: expectedSha256 }),
   });
+}
+
+// The pull sources with the schedule and the result of the last run.
+export function listIntakeSources(tokens: AdminSession): Promise<IntakePullSourceList> {
+  return request("/admin/intake/sources", "read", tokens);
+}
+
+// Makes the source due at once. It changes no document, so a hardware-key session needs no step-up.
+export function syncIntakeSource(tokens: AdminSession, sourceId: string): Promise<IntakeSyncResult> {
+  return request(intakeSourceSyncPath(sourceId), "review", tokens, { method: "POST", body: "{}" });
 }

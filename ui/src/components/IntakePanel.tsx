@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, FileText, Inbox, KeyRound, RefreshCw, ShieldAlert, Trash2, X } from "lucide-react";
 import {
-  ApiError,
   fetchIntakeDocument,
   hasScope,
   listIntakeDocuments,
@@ -16,6 +15,7 @@ import {
   INTAKE_FILTERS,
   INTAKE_STATUS_LABEL,
   INTAKE_STATUS_TONE,
+  intakeNotConfigured,
   needsConfirm,
   type IntakeFilter,
 } from "../lib/intake";
@@ -24,6 +24,7 @@ import { isHardwareSession } from "../lib/hardwareKey";
 import { describeError, type ErrorText } from "../lib/reviewText";
 import type { IntakeActionName, IntakeDocument, IntakeDocumentDetail, IntakeFinding } from "../lib/types";
 import { Banner } from "./Banner";
+import { PullSourcesSection } from "./IntakeSources";
 import { Button, Chip, Section } from "./ui";
 
 // The Intake page: documents that contributors uploaded for a source bank.
@@ -38,10 +39,6 @@ interface Props {
 
 const FIELD_CLASS = "rounded-lg border border-line bg-page px-2.5 py-1.5 text-sm outline-none focus:border-brand";
 const TEXT_BLOCK = "max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-page px-3 py-2 font-mono text-xs";
-
-function notConfigured(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 404 && err.code === "admin_endpoint_not_found";
-}
 
 function StatusChip({ document }: Readonly<{ document: IntakeDocument }>) {
   return <Chip tone={INTAKE_STATUS_TONE[document.status]}>{INTAKE_STATUS_LABEL[document.status]}</Chip>;
@@ -348,7 +345,7 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
       },
       (err: unknown) => {
         if (!current) return;
-        if (notConfigured(err)) setMissing(true);
+        if (intakeNotConfigured(err)) setMissing(true);
         else fail(err, "could not list intake documents");
       },
     );
@@ -358,6 +355,18 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
   }, [session, filter, listVersion, fail]);
 
   const reloadList = () => setListVersion((version) => version + 1);
+
+  // The same filter loads nothing again, so it keeps the list.
+  const changeFilter = (next: IntakeFilter) => {
+    if (next === filter) return;
+    setDocuments(null);
+    setFilter(next);
+  };
+
+  const clearMessages = useCallback(() => {
+    setError(null);
+    setNotice(null);
+  }, []);
 
   const loadDetail = useCallback(
     async (documentId: string) => {
@@ -419,13 +428,17 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
     <div data-testid="intake" className="flex flex-col gap-4">
       {error && <Banner kind="error" text={error.text} title={error.code} onDismiss={() => setError(null)} />}
       {notice && <Banner kind="ok" text={notice} onDismiss={() => setNotice(null)} />}
+      <PullSourcesSection
+        session={session}
+        onStart={clearMessages}
+        onError={fail}
+        onNotice={setNotice}
+        onShowHeld={() => changeFilter("pending_review")}
+      />
       <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-start">
         <DocumentsSection
           filter={filter}
-          onFilter={(next) => {
-            setDocuments(null);
-            setFilter(next);
-          }}
+          onFilter={changeFilter}
           documents={documents}
           selectedId={selectedId}
           onSelect={select}

@@ -950,7 +950,7 @@ async def _dispatch_admin(request: Request, pathname: str, method: str) -> Respo
         return actor
     admin = _require_runtime(runtime.admin, "admin service")
     response = await intake_admin(
-        request, pathname, method, actor, runtime.intake, _json_body
+        request, pathname, actor, runtime.intake, _json_body
     ) or await _authorized_admin_response(request, admin, pathname, method, actor)
     if actor.token_scope == "legacy":  # noqa: S105  # nosec B105 - token scope label, not a credential
         response.headers["Deprecation"] = "true"

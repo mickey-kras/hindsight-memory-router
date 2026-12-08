@@ -1,7 +1,8 @@
 """The console's Intake list (#1026): review, approve, reject and remove documents.
 
 In hardware-key mode, approve, reject and remove each need a fresh assertion
-bound to the action, the document ID and the file digest.
+bound to the action, the document ID and the file digest. The pull sources
+(#1028) show their sync status, and "sync now" makes a source due at once.
 """
 
 from __future__ import annotations
@@ -9,7 +10,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import unquote
 
@@ -19,9 +19,15 @@ from starlette.responses import JSONResponse, Response
 from .admin import AdminActor
 from .errors import HttpError
 from .intake_convert import ConversionError
-from .intake_pipeline import CLAIM_LEASE, INTAKE_AUDIT_ID, IntakePipeline, utc_now
+from .intake_pipeline import (
+    INTAKE_AUDIT_ID,
+    IntakePipeline,
+    RemovalConflict,
+    RetainInProgress,
+    utc_now,
+)
+from .intake_scheduler import PullScheduler
 from .repository import insert_event
-from .timestamps import iso_format
 
 # The router's bounded body reader, which also returns a body the step-up gate already read.
 JsonBody = Callable[[Request], Awaitable[Any]]
@@ -29,6 +35,7 @@ PREFIX = "/admin/intake/"
 ACTIONS = ("approve", "reject", "remove")
 ACTION_PATH = re.compile(r"/admin/intake/documents/([^/]+)/(approve|reject|remove)")
 _DOCUMENT_PATH = re.compile(r"/admin/intake/documents/([^/]+)")
+_SYNC_PATH = re.compile(r"/admin/intake/sources/([^/]+)/sync")
 _STATUSES = frozenset(
     {
         "received",
@@ -142,51 +149,6 @@ async def _detail(pipeline: IntakePipeline, document_id: str) -> Response:
     return JSONResponse({**view, **preview}, headers={"Cache-Control": "no-store"})
 
 
-async def _remove_from_bank(pipeline: IntakePipeline, row: dict[str, Any]) -> str:
-    """Claim the document for removal, then delete what Hindsight holds of it.
-
-    The claim keeps the worker from publishing the document while the bank delete runs.
-    If the delete cannot run, the document goes back to its earlier state.
-    """
-    document_id = row["document_id"]
-    expired = iso_format(datetime.now(UTC) - CLAIM_LEASE)
-    async with pipeline.db.transaction() as tx:
-        before = await tx.fetchone(
-            "SELECT updated_at FROM intake_documents WHERE document_id=? AND status=?",
-            (document_id, row["status"]),
-        )
-        if before is None:
-            raise HttpError(409, "intake_state_conflict", "the document changed meanwhile")
-        if row["status"] == "removing" and before["updated_at"] >= expired:
-            raise HttpError(409, "intake_state_conflict", "another removal is in progress")
-        await tx.execute(
-            "UPDATE intake_documents SET status='removing', updated_at=? "
-            "WHERE document_id=? AND status=?",
-            (utc_now(), document_id, row["status"]),
-        )
-    try:
-        # A failed publish can leave accepted batches in the bank, so remove checks them too.
-        if row["status"] in ("published", "removing") or await pipeline.retained(document_id):
-            source = next(s for s in pipeline.config.sources if s.id == row["source_id"])
-            # A queued retain would write the document again after the delete.
-            if await pipeline.retains_pending(source.bank, document_id):
-                raise HttpError(
-                    409,
-                    "intake_retain_in_progress",
-                    "Hindsight has not finished the retain. Try again later.",
-                )
-            await pipeline.remove_from_bank(source.bank, document_id)
-    except BaseException:
-        async with pipeline.db.transaction() as tx:
-            await tx.execute(
-                "UPDATE intake_documents SET status=?, updated_at=? "
-                "WHERE document_id=? AND status='removing'",
-                (row["status"], before["updated_at"], document_id),
-            )
-        raise
-    return "removing"
-
-
 async def _act(
     pipeline: IntakePipeline, body: Any, document_id: str, action: str, actor: AdminActor
 ) -> Response:
@@ -201,7 +163,18 @@ async def _act(
         raise HttpError(409, "intake_state_conflict", f"cannot {action} a {row['status']} document")
     claimed = row["status"]
     if action == "remove":
-        claimed = await _remove_from_bank(pipeline, row)
+        source = next(s for s in pipeline.config.sources if s.id == row["source_id"])
+        try:
+            await pipeline.remove(source.bank, document_id, row["status"])
+        except RemovalConflict as exc:
+            raise HttpError(409, "intake_state_conflict", str(exc)) from exc
+        except RetainInProgress as exc:
+            raise HttpError(
+                409,
+                "intake_retain_in_progress",
+                "Hindsight has not finished the retain. Try again later.",
+            ) from exc
+        claimed = "removing"
     status = {"approve": "approved", "reject": "rejected", "remove": "removed"}[action]
     at = utc_now()
     async with pipeline.db.transaction() as tx:
@@ -221,18 +194,35 @@ async def _act(
     return JSONResponse({"document_id": document_id, "status": status})
 
 
+async def _sync(scheduler: PullScheduler | None, source_id: str, actor: AdminActor) -> Response:
+    if scheduler is None or not await scheduler.sync_now(source_id):
+        raise HttpError(404, "intake_source_not_found", "pull source not found")
+    async with scheduler.db.transaction() as tx:
+        details = {"source_id": source_id}
+        await insert_event(
+            tx, INTAKE_AUDIT_ID, "intake_sync_requested", utc_now(), details, actor=actor.label
+        )
+    return JSONResponse({"source_id": source_id, "status": "scheduled"}, status_code=202)
+
+
 async def intake_admin_response(
     request: Request,
     pathname: str,
-    method: str,
     actor: AdminActor,
     pipeline: IntakePipeline | None,
+    scheduler: PullScheduler | None,
     json_body: JsonBody,
 ) -> Response | None:
     if not pathname.startswith(PREFIX):
         return None
+    method = request.method
     if pipeline is None:
         raise HttpError(404, "admin_endpoint_not_found", "knowledge intake is not configured")
+    if method == "GET" and pathname == "/admin/intake/sources":
+        items = [] if scheduler is None else await scheduler.status()
+        return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
+    if method == "POST" and (match := _SYNC_PATH.fullmatch(pathname)):
+        return await _sync(scheduler, _document_id(match.group(1)), actor)
     if method == "GET" and pathname == "/admin/intake/documents":
         return await _documents(pipeline, request)
     if method == "GET" and (match := _DOCUMENT_PATH.fullmatch(pathname)):

@@ -3028,6 +3028,95 @@
           }
         }
       }
+    },
+    "/admin/intake/sources": {
+      "get": {
+        "operationId": "listIntakePullSources",
+        "summary": "List the pull sources and their sync status",
+        "description": "For each pull source, the response gives the schedule, the next run, and the last run with its outcome and item counts. It also gives the last error and the number of documents that wait for review. The response never contains a credential. Cache-Control: no-store.",
+        "tags": [
+          "Knowledge intake"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pull sources.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakePullSourceList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/intake/sources/{source_id}/sync": {
+      "post": {
+        "operationId": "syncIntakePullSource",
+        "summary": "Sync a pull source now",
+        "description": "Makes the source due at once. The scheduler starts the run on its next tick unless a run of the source is in progress. An unknown or upload source returns 404 intake_source_not_found.",
+        "tags": [
+          "Knowledge intake"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The scheduler starts the run soon.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeSyncResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5723,7 +5812,7 @@
       "IntakeDocumentId": {
         "type": "string",
         "minLength": 1,
-        "description": "upload:<source>:<file SHA-256>"
+        "description": "upload:<source>:<file SHA-256> for an upload, pull:<source>:<page URL or file path> for a pull source."
       },
       "IntakeFinding": {
         "type": "object",
@@ -5787,7 +5876,7 @@
           },
           "contributor": {
             "type": "string",
-            "description": "The key ID of the contributor."
+            "description": "The key ID of the contributor, or librarian for a pulled document."
           },
           "file_sha256": {
             "type": "string",
@@ -5799,7 +5888,8 @@
               "txt",
               "md",
               "pdf",
-              "epub"
+              "epub",
+              "html"
             ]
           },
           "title": {
@@ -5961,6 +6051,166 @@
               "approved",
               "rejected",
               "removed"
+            ]
+          }
+        }
+      },
+      "IntakePullSource": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "adapter",
+          "bank",
+          "schedule",
+          "running",
+          "next_run_at",
+          "last_run_at",
+          "last_outcome",
+          "last_error",
+          "last_counts",
+          "held"
+        ],
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "adapter": {
+            "type": "string",
+            "enum": [
+              "web",
+              "git"
+            ]
+          },
+          "bank": {
+            "type": "string"
+          },
+          "schedule": {
+            "type": "string",
+            "description": "A five-field cron expression in UTC."
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "next_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_run_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "ok",
+              "partial",
+              "failed",
+              null
+            ],
+            "description": "partial: some items failed, or the listing shrank by more than max_shrink_percent and the run removed nothing."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200
+          },
+          "last_counts": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IntakeSyncCounts"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "held": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Pulled documents that wait for review."
+          }
+        }
+      },
+      "IntakePullSourceList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IntakePullSource"
+            }
+          }
+        }
+      },
+      "IntakeSyncCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "listed",
+          "added",
+          "updated",
+          "unchanged",
+          "removed",
+          "failed"
+        ],
+        "properties": {
+          "listed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "added": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unchanged": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "removed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "IntakeSyncResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "status"
+        ],
+        "properties": {
+          "source_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "scheduled"
             ]
           }
         }
