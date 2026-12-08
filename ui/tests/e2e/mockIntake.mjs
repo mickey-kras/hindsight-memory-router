@@ -1,12 +1,14 @@
 // Knowledge intake routes of the e2e mock router. Mirrors
 // memory_router/intake_admin.py: the list, one document with a text preview,
 // and approve, reject, and remove with the file digest the reviewer saw. Like
-// the router, it decodes the document ID segment of the path.
+// the router, it decodes the document ID segment of the path. It also lists a
+// web and a git pull source and makes one due ("Sync now").
 
 import { createHash } from "node:crypto";
 
 const DOCUMENT_PATH = /^\/admin\/intake\/documents\/([^/]+)$/;
 const ACTION_PATH = /^\/admin\/intake\/documents\/([^/]+)\/(approve|reject|remove)$/;
+const SYNC_PATH = /^\/admin\/intake\/sources\/([^/]+)\/sync$/;
 const STATUSES = new Set([
   "received", "converting", "pending_review", "approved", "publishing",
   "published", "failed", "rejected", "removed", "superseded",
@@ -26,7 +28,37 @@ export const INTAKE_FIXTURES = {
   pending: `upload:books:${sha("field guide")}`,
   failed: `upload:books:${sha("scanned atlas")}`,
   published: `upload:manuals:${sha("pump manual")}`,
+  pulled: "pull:docs-site:https://docs.example.org/guide/start",
 };
+
+function seedSources() {
+  return [
+    {
+      source_id: "docs-site",
+      adapter: "web",
+      bank: "docs",
+      schedule: "0 3 * * *",
+      running: false,
+      next_run_at: "2026-12-08T03:00:00.000Z",
+      last_run_at: "2026-12-06T03:00:00.000Z",
+      last_outcome: "partial",
+      last_error: "1 page failed: HTTP 503 <b>retry later</b>",
+      last_counts: { listed: 5, added: 1, updated: 2, unchanged: 1, removed: 0, failed: 1 },
+    },
+    {
+      source_id: "handbook",
+      adapter: "git",
+      bank: "handbook",
+      schedule: "30 */6 * * *",
+      running: false,
+      next_run_at: "2026-12-07T12:30:00.000Z",
+      last_run_at: null,
+      last_outcome: null,
+      last_error: null,
+      last_counts: null,
+    },
+  ];
+}
 
 function seed() {
   const base = (id, fields) => {
@@ -88,20 +120,44 @@ function seed() {
       }),
       text: { preview: "Pump manual\nStep 1: prime the pump.", excerpts: [] },
     },
+    {
+      ...base(INTAKE_FIXTURES.pulled, {
+        contributor: "librarian",
+        file_sha256: sha("getting started"),
+        format: "html",
+        title: "Getting started",
+        size: 7_168,
+        status: "pending_review",
+        received_at: "2026-12-06T03:00:05.000Z",
+        updated_at: "2026-12-06T03:00:09.000Z",
+        chunks: 3,
+      }),
+      text: { preview: "Getting started\nInstall the router.", excerpts: [] },
+    },
   ];
 }
 
 export function createIntakeMock() {
   let documents;
+  let sources;
   let configured;
   const reset = () => {
     documents = new Map(seed().map((entry) => [entry.document_id, entry]));
+    sources = new Map(seedSources().map((entry) => [entry.source_id, entry]));
     configured = true;
   };
   reset();
 
   const fail = (status, error, message = error) => ({ status, body: { error, message } });
   const view = ({ text: _text, ...document }) => ({ ...document, blocking: document.findings.some((finding) => finding.blocking) });
+
+  // Held: the pulled documents of the source that wait for review.
+  const viewSource = (source) => ({
+    ...source,
+    held: [...documents.values()].filter(
+      (entry) => entry.document_id.startsWith(`pull:${source.source_id}:`) && entry.status === "pending_review",
+    ).length,
+  });
 
   // The file digest that a step-up for this document binds; null for an unknown document.
   const digest = (documentId) => documents.get(documentId)?.file_sha256 ?? null;
@@ -118,6 +174,18 @@ export function createIntakeMock() {
         .sort((a, b) => b.received_at.localeCompare(a.received_at))
         .map(view);
       return { status: 200, body: { items, total: items.length } };
+    }
+    if (method === "GET" && pathname === "/admin/intake/sources") {
+      return { status: 200, body: { items: [...sources.values()].map(viewSource) } };
+    }
+    const sync = SYNC_PATH.exec(pathname);
+    if (method === "POST" && sync) {
+      const source = sources.get(decodeURIComponent(sync[1]));
+      if (!source) return fail(404, "intake_source_not_found", "intake source not found");
+      // The mock scheduler starts the run at once.
+      source.running = true;
+      actions.push({ action: "intake_sync", source_id: source.source_id, body });
+      return { status: 202, body: { source_id: source.source_id, status: "scheduled" } };
     }
     const single = DOCUMENT_PATH.exec(pathname);
     if (method === "GET" && single) {
@@ -149,6 +217,7 @@ export function createIntakeMock() {
     digest,
     configure: (options) => {
       configured = options.configured !== false;
+      if (options.sources === false) sources.clear();
     },
   };
 }

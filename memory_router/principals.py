@@ -61,6 +61,9 @@ KEY_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 SECRET_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 DIGEST_PATTERN = SECRET_PATTERN
 _BEARER_PREFIX = "Bearer "
+# Sources whose principals have no keys: people who sign in, and public edge connectors.
+HUMAN_SOURCE = "human"
+CONNECTOR_SOURCE = "connector"
 
 # Compared against tokens with an unknown key ID so the verification path does
 # not short-circuit before the digest comparison.
@@ -158,7 +161,7 @@ class Principal(BaseModel):
 
     @model_validator(mode="after")
     def validate_credential_kind(self) -> Principal:
-        if self.source == "human":
+        if self.source in (HUMAN_SOURCE, CONNECTOR_SOURCE):
             allowed = {
                 SCOPE_BANK_LIST,
                 SCOPE_MEMORY_RECALL,
@@ -167,7 +170,7 @@ class Principal(BaseModel):
                 SCOPE_BANK_CONFIG_READ,
             }
             if self.keys or any(set(grant.scopes) - allowed for grant in self.grants):
-                raise ValueError("human principals require no keys and only human scopes")
+                raise ValueError(f"{self.source} principals require no keys and only human scopes")
         elif not self.keys:
             raise ValueError("application principals require at least one key")
         return self
@@ -411,6 +414,19 @@ class PrincipalResolver:
                 self._limits_for(principal),
                 principal.source,
             ),
+        )
+
+    def connector_session(self, principal_id: str, key_id: str) -> PrincipalSession | None:
+        """The session of a public edge connector; the edge has checked its OAuth token."""
+        principal = self.registry.principals.get(principal_id)
+        if principal is None or principal.source != CONNECTOR_SOURCE:
+            return None
+        return PrincipalSession(
+            principal_id,
+            key_id,
+            tuple(principal.grants),
+            self._limits_for(principal),
+            principal.source,
         )
 
     def authorize(self, session: PrincipalSession, scope: str, bank: str) -> bool:

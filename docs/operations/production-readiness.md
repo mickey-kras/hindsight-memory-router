@@ -107,6 +107,8 @@ It must have admin read scope or a principal with a `quarantine.review` grant.
 - Review items in `review_side_effect_started` (a gauge that the router refreshes at scrape time).
 - Principals at or above 80 percent of their pending limit, by capacity bucket (`memory_router_quarantine_principals_near_pending_cap`, a gauge).
 - Pending items that expire in the warning period, by capacity bucket (`memory_router_quarantine_items_expiring_soon`, a gauge).
+- Sync runs of the pull sources, by source and outcome (`memory_router_intake_sync_runs_total`).
+- Items of the pull sources, by source and change (`memory_router_intake_sync_items_total`).
 
 The two warning gauges have a `bucket` label only. They do not have a writer or principal label, because the number of principals has no fixed limit.
 To find the principals, read `warnings` in `GET /admin/quarantine/stats`.

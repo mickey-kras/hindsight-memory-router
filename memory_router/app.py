@@ -33,6 +33,7 @@ from .config import (
     validate_settings,
     webauthn_settings,
 )
+from .connectors_admin import connectors_admin
 from .db import Database, PostgresDatabase, create_backend, validate_storage
 from .errors import HttpError, payload_too_large_error, rate_limit_error
 from .hardware_key import HardwareKeyService, decrypt_recipient_source, start_hardware_key_mode
@@ -47,6 +48,8 @@ from .limits import HindsightLimitConfig, HindsightLimits
 from .logging import configure_logging, log_event
 from .logging_contract import MaintenancePhase
 from .maintenance import prune_events_before, sweep_expired
+from .oauth_http import consent_response, start_oauth
+from .oauth_server import CONSENT_PATH, OAuthServer
 from .observability import current_request_id
 from .paths import _decode_path_segment, _raw_pathname, _route_class
 from .policy import RouterPolicy
@@ -136,6 +139,7 @@ class Runtime:
         self.principal_resolver: PrincipalResolver | None = None
         self.human_auth: HumanAuth | None = None
         self.hardware_key: HardwareKeyService | None = None
+        self.oauth: OAuthServer | None = None
         self._lifecycle_lock = asyncio.Lock()
         if settings is None:
             self._apply_request_settings(RouterSettings.model_construct())
@@ -197,7 +201,10 @@ class Runtime:
         await validate_storage(self.database, database_url)
         await recover_interrupted(self.repository, iso_now(), self.review_stale_seconds)
         self.hardware_key = await start_hardware_key_mode(
-            self.database, webauthn_settings(settings)
+            self.database, webauthn_settings(settings), settings.public_edge_enabled
+        )
+        self.oauth = await start_oauth(
+            self.database, settings, self.hardware_key, self.principal_resolver
         )
         self.quarantine_limiter = backend.rate_limiter
         self.admin_limiter = backend.create_limiter()
@@ -319,18 +326,9 @@ class Runtime:
         try:
             await finish_before_cancelling(resources.aclose())
         finally:
-            self.sweeper = None
-            self.intake = None
-            self.hindsight = None
-            self.wrap_provider = None
-            self.rate_limit_database = None
-            self.database = None
-            self.repository = None
-            self.policy = None
-            self.admin = None
-            self.auditor = None
-            self.human_auth = None
-            self.hardware_key = None
+            self.sweeper = self.intake = self.hindsight = self.wrap_provider = None
+            self.rate_limit_database = self.database = self.repository = self.policy = None
+            self.admin = self.auditor = self.human_auth = self.hardware_key = self.oauth = None
 
     async def _sweep_loop(
         self, interval: int, retention_days: int, export_path: str | None = None
@@ -949,9 +947,9 @@ async def _dispatch_admin(request: Request, pathname: str, method: str) -> Respo
     if isinstance(actor, Response):
         return actor
     admin = _require_runtime(runtime.admin, "admin service")
-    response = await intake_admin(
-        request, pathname, method, actor, runtime.intake, _json_body
-    ) or await _authorized_admin_response(request, admin, pathname, method, actor)
+    response = await intake_admin(request, pathname, actor, runtime.intake, _json_body)
+    response = response or await connectors_admin(request, pathname, actor, runtime.oauth)
+    response = response or await _authorized_admin_response(request, admin, pathname, method, actor)
     if actor.token_scope == "legacy":  # noqa: S105  # nosec B105 - token scope label, not a credential
         response.headers["Deprecation"] = "true"
     return response
@@ -983,6 +981,8 @@ async def _dispatch_human_or_console(request: Request, pathname: str) -> Respons
                 {"error": "not_found"}, status_code=404, headers={"Cache-Control": "no-store"}
             )
         return await runtime.human_auth.dispatch(request, pathname[len("/auth/human/") :])
+    if pathname.startswith(CONSENT_PATH) and runtime.oauth is not None:
+        return await consent_response(request, pathname, runtime.oauth)
     if pathname.startswith(hardware_key_http.CONSOLE_PREFIX) and runtime.hardware_key is not None:
         return await hardware_key_http.console_response(
             request,

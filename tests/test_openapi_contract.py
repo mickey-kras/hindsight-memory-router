@@ -49,6 +49,11 @@ EXPECTED_ROUTES = {
     "/admin/intake/documents/{document_id}/approve": {"post"},
     "/admin/intake/documents/{document_id}/reject": {"post"},
     "/admin/intake/documents/{document_id}/remove": {"post"},
+    "/admin/intake/sources": {"get"},
+    "/admin/intake/sources/{source_id}/sync": {"post"},
+    "/admin/connectors": {"get"},
+    "/admin/connectors/families/{family_id}/revoke": {"post"},
+    "/admin/connectors/revoke-all": {"post"},
 }
 
 
@@ -143,6 +148,7 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
             "memory_router/hardware_key_http.py",
             "memory_router/intake_http.py",
             "memory_router/intake_admin.py",
+            "memory_router/connectors_admin.py",
         )
     )
     markers = {
@@ -190,6 +196,11 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
         "/admin/intake/documents/{document_id}/approve": '"approve": "approved"',
         "/admin/intake/documents/{document_id}/reject": '"reject": "rejected"',
         "/admin/intake/documents/{document_id}/remove": '"remove": "removed"',
+        "/admin/intake/sources": 'pathname == "/admin/intake/sources"',
+        "/admin/intake/sources/{source_id}/sync": "_SYNC_PATH.fullmatch(pathname)",
+        "/admin/connectors": 'method == "GET" and pathname == PREFIX',
+        "/admin/connectors/families/{family_id}/revoke": "REVOKE_PATH.fullmatch(pathname)",
+        "/admin/connectors/revoke-all": "pathname == REVOKE_ALL_PATH",
     }
     assert set(markers) == set(EXPECTED_ROUTES)
     for path, marker in markers.items():

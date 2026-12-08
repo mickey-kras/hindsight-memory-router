@@ -5,10 +5,13 @@ from pathlib import Path
 
 ALLOWED_URL_LITERALS = {
     ("memory_router/config.py", "http://hindsight:8888"),
+    # Base URL of in-process calls from the public edge to the router app; never resolved.
+    ("memory_router/edge_mcp.py", "http://router.internal"),
     # Fixed loopback redirect regex; escaped dots end this match.
     ("memory_router/human_auth.py", "http://127"),
     # EPUB package XML namespace name; it is never fetched.
     ("memory_router/intake_convert.py", "http://www.idpf.org/2007/opf}"),
+    ("memory_router/intake_web.py", "http://www.sitemaps.org/schemas/sitemap/0.9}"),
 }
 URL_PATTERN = re.compile(r"https?://[^\"'`\s\\]+")
 

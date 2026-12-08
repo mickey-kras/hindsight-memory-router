@@ -23,7 +23,7 @@ from io import BytesIO
 from typing import Any
 from xml.etree import ElementTree  # nosec B405 - expat 2.4+ limits entity expansion
 
-FORMATS = ("txt", "md", "pdf", "epub")
+FORMATS = ("txt", "md", "pdf", "epub", "html")
 MAX_TEXT_CHARS = 8 * 1024 * 1024
 MAX_PDF_PAGES = 5_000
 MAX_EPUB_ENTRIES = 5_000
@@ -59,7 +59,9 @@ _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 _BLOCK_TAGS = frozenset(
     {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre"}
 )
-_SKIPPED_TAGS = frozenset({"script", "style", "head", "title", "svg", "math"})
+_SKIPPED_TAGS = frozenset(
+    {"script", "style", "head", "title", "svg", "math", "noscript", "template", "nav"}
+)
 _OPF_NS = "{http://www.idpf.org/2007/opf}"
 _CONTAINER_NS = "{urn:oasis:names:tc:opendocument:xmlns:container}"
 
@@ -229,7 +231,15 @@ def _epub(file: bytes) -> Converted:
     return Converted("".join(parser.parts), parser.hidden)
 
 
-_CONVERTERS = {"txt": _text, "md": _text, "pdf": _pdf, "epub": _epub}
+def _html(file: bytes) -> Converted:
+    """A fetched web page (#1028); the fetcher stores it as UTF-8."""
+    parser = _XhtmlText()
+    parser.feed(file.decode("utf-8", errors="replace"))
+    parser.close()
+    return Converted("".join(parser.parts), parser.hidden)
+
+
+_CONVERTERS = {"txt": _text, "md": _text, "pdf": _pdf, "epub": _epub, "html": _html}
 
 
 def main() -> None:

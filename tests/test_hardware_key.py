@@ -587,6 +587,14 @@ async def test_removal_never_goes_below_two_and_ends_sessions(
     )
 
 
+async def test_public_edge_fails_closed_without_an_owner_key(database: Database) -> None:
+    for webauthn in (None, settings(mode=False)):
+        with pytest.raises(RuntimeError, match="PUBLIC_EDGE_ENABLED=true requires an enrolled"):
+            await start_hardware_key_mode(database, webauthn, public_edge=True)
+    await enroll(HardwareKeyService(settings(mode=False), HardwareKeyStore(database)), SoftKey())
+    assert await start_hardware_key_mode(database, settings(mode=False), public_edge=True)
+
+
 async def test_startup_fails_closed_with_fewer_than_two_keys(database: Database) -> None:
     with pytest.raises(RuntimeError, match="at least 2 enrolled security keys; 0 enrolled"):
         await start_hardware_key_mode(database, settings())

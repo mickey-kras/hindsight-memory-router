@@ -28,6 +28,30 @@ Memory Router depends on `pypdf` to extract the text of PDF files for knowledge 
 
 Source: https://github.com/py-pdf/pypdf
 
+## croniter
+
+Memory Router depends on `croniter` to read the schedules of knowledge intake pull sources.
+
+`croniter` is licensed under the MIT License. Its license and source notices remain those of the upstream distribution.
+
+Source: https://github.com/pallets-eco/croniter
+
+## Dulwich
+
+Memory Router depends on `dulwich` to fetch the repositories of knowledge intake pull sources.
+
+`dulwich` is dual-licensed under the Apache License 2.0 or the GNU General Public License 2.0 or later. Memory Router uses it under the Apache License 2.0. Its license and source notices remain those of the upstream distribution.
+
+Source: https://github.com/dulwich/dulwich
+
+## MCP Python SDK
+
+Memory Router depends on `mcp`, the Model Context Protocol Python SDK, for the MCP endpoint of the public OAuth edge.
+
+`mcp` is licensed under the MIT License. Its license and source notices remain those of the upstream distribution.
+
+Source: https://github.com/modelcontextprotocol/python-sdk
+
 ## Unicode Security Mechanisms
 
 The generated ASCII-confusable map uses Unicode UTS #39 data version 17.0.0.

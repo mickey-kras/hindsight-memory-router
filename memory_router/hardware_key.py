@@ -39,6 +39,7 @@ from .hardware_key_store import (
     CREDENTIAL_AUDIT_ID,
     LOGIN_PURPOSE,
     MIN_ENROLLED_KEYS,
+    OAUTH_CONSENT_PURPOSE,
     AuditRecord,
     ConsoleSession,
     HardwareKeyStore,
@@ -60,6 +61,7 @@ RP_NAME = "Memory Router"
 PURPOSE_LOGIN = LOGIN_PURPOSE
 PURPOSE_STEP_UP = "step_up"
 PURPOSE_REGISTER = "register"
+PURPOSE_OAUTH_CONSENT = OAUTH_CONSENT_PURPOSE
 STEP_UP_EVENT = "hardware_key_confirmed"
 # Step-up action that lets one security key decrypt new items (WebAuthn PRF).
 ENABLE_DECRYPT = "enable_decrypt"
@@ -266,6 +268,21 @@ class HardwareKeyService:
         )
         return reference
 
+    async def consent_options(self, binding: str) -> dict[str, Any]:
+        """Options for an OAuth consent; the binding is the canonical authorization request."""
+        return dict(await self._assertion_options(PURPOSE_OAUTH_CONSENT, binding, None))
+
+    async def verify_consent(self, proof: StepUpProof, binding: str) -> str:
+        stored = await self.store.consume_challenge(proof.challenge_id, PURPOSE_OAUTH_CONSENT, None)
+        if not hmac.compare_digest(stored.binding.encode(), binding.encode()):
+            _log_rejection("hardware-key-binding-mismatch")
+            raise HttpError(
+                409,
+                "hardware_key_binding_mismatch",
+                "the security key confirmation was made for another authorization request",
+            )
+        return await self._verify_assertion(stored.challenge, proof.credential)
+
     async def _verify_assertion(self, challenge: str, credential: dict[str, Any]) -> str:
         try:
             parsed = parse_authentication_credential_json(credential)
@@ -390,9 +407,12 @@ def decrypt_recipient_source(
 
 
 async def start_hardware_key_mode(
-    database: Database, settings: WebAuthnSettings | None
+    database: Database, settings: WebAuthnSettings | None, public_edge: bool = False
 ) -> HardwareKeyService | None:
-    """Fail closed when the mode lacks two keys; flag a disabled mode with keys still enrolled."""
+    """Fail closed when the mode lacks two keys or the public edge lacks an owner key.
+
+    Flags a disabled mode with keys still enrolled.
+    """
     service: HardwareKeyService | None = None
     if settings is None:
         count = await enrolled_credential_count(database) or 0
@@ -414,6 +434,11 @@ async def start_hardware_key_mode(
                     f"exceed {MAX_QUARANTINE_RECIPIENTS}; {total} found. Remove a recipient, "
                     "or start with the mode off and remove a security key"
                 )
+    if public_edge and count < 1:
+        raise RuntimeError(
+            "MEMORY_ROUTER_PUBLIC_EDGE_ENABLED=true requires an enrolled security key. "
+            "Enroll one in the console with the public edge off first"
+        )
     if (service is None or not service.mode) and count:
         await _record_mode_disabled(database, count)
     return service

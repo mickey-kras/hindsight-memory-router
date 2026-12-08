@@ -41,6 +41,9 @@ from memory_router.intake_config import IntakeConfig
 from memory_router.intake_pipeline import IntakePipeline
 from memory_router.key_wrap import SidecarWrapProvider
 from memory_router.limits import HindsightLimitConfig
+from memory_router.oauth_server import OAuthServer
+from memory_router.oauth_store import OAuthStore, PendingRequest
+from memory_router.public_edge import PublicEdgeSettings
 from tests.key_material import rsa_keypair
 from tests.piv_attestation import device
 from tests.webauthn_soft_key import SoftKey
@@ -997,3 +1000,115 @@ async def test_intake_actions_need_a_step_up_bound_to_the_document(
             e for e in await console.events("knowledge_intake") if e["type"] == "intake_approved"
         ]
         assert audit["actor"] == f"hardware_key:{second_ref}"
+
+
+async def _connector(store: OAuthStore) -> tuple[str, str]:
+    redirect = "https://claude.example/api/callback"
+    client_id = await store.register_client("Claude", (redirect,))
+    request = PendingRequest(client_id, redirect, "challenge", "memory.read", None)
+    code = await store.approve(request, "ref", "claude-ai")
+    grant = await store.redeem_code(code, client_id, redirect, "challenge")
+    assert grant is not None
+    return grant.family_id, (await store.issue(grant)).access_token
+
+
+async def test_connector_revocations_need_a_bound_step_up(
+    start: StartConsole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = SoftKey(), SoftKey()
+    await _bootstrap(start, first, second)
+    async with start(mode=True) as console:
+        session = await console.login(first)
+        off = await console.call("GET", "/admin/connectors", session)
+        assert off.status_code == 404 and off.json()["error"] == "admin_endpoint_not_found"
+
+        assert console.runtime.database is not None and console.runtime.hardware_key is not None
+        store = OAuthStore(console.runtime.database)
+        await store.initialize()
+        edge = PublicEdgeSettings(
+            "https://edge.example", "127.0.0.1", 8891, ORIGIN, (("claude.example", "claude-ai"),)
+        )
+        server = OAuthServer(edge, store, console.runtime.hardware_key)
+        monkeypatch.setattr(console.runtime, "oauth", server)
+        (family, token), (other, other_token) = await _connector(store), await _connector(store)
+
+        listed = await console.call("GET", "/admin/connectors", session)
+        assert listed.status_code == 200 and listed.headers["cache-control"] == "no-store"
+        assert {item["family_id"] for item in listed.json()["items"]} == {family, other}
+        item = listed.json()["items"][0]
+        assert item["client_name"] == "Claude" and item["principal"] == "claude-ai"
+        assert item["scopes"] == ["memory.read"] and item["first_used_at_ms"] is None
+
+        path = f"/admin/connectors/families/{family}/revoke"
+        missing = await console.call("POST", path, session, {})
+        assert missing.json()["error"] == "hardware_key_step_up_required"
+        invalid = await console.call(
+            "POST",
+            "/auth/console/step-up/options",
+            session,
+            {"action": "connector_revoke", "family_id": "../x"},
+        )
+        assert invalid.status_code == 400
+        for request_body in (
+            {"action": "connector_revoke", "family_id": other},
+            {"action": "connector_revoke_all"},
+        ):
+            wrong = await console.step_up(session, second, request_body)
+            mismatch = await console.call("POST", path, session, {"step_up": wrong})
+            assert mismatch.json()["error"] == "hardware_key_binding_mismatch"
+
+        proof = await console.step_up(
+            session, second, {"action": "connector_revoke", "family_id": family}
+        )
+        revoked = await console.call("POST", path, session, {"step_up": proof})
+        assert revoked.status_code == 200, revoked.text
+        assert revoked.json() == {"family_id": family, "status": "revoked"}
+        assert await store.access(token) is None
+        again = await console.step_up(
+            session, second, {"action": "connector_revoke", "family_id": family}
+        )
+        gone = await console.call("POST", path, session, {"step_up": again})
+        assert gone.status_code == 404 and gone.json()["error"] == "connector_not_found"
+
+        kill = await console.step_up(session, second, {"action": "connector_revoke_all"})
+        all_path = "/admin/connectors/revoke-all"
+        unconfirmed = await console.call("POST", all_path, session, {})
+        assert unconfirmed.json()["error"] == "hardware_key_step_up_required"
+        killed = await console.call("POST", all_path, session, {"step_up": kill})
+        assert killed.status_code == 200 and killed.json() == {"revoked": 1}
+        assert await store.access(other_token) is None
+        unknown = await console.call("POST", "/admin/connectors/elsewhere", session, {})
+        assert unknown.status_code == 404
+
+        second_ref = hashlib.sha256(second.credential_id).hexdigest()
+        confirmed = [
+            e for e in await console.events(family) if e["type"] == "hardware_key_confirmed"
+        ]
+        assert [event["action"] for event in confirmed] == ["connector_revoke"] * 2
+        audits = await console.events("oauth_clients")
+        assert [(e["type"], e.get("reason"), e["actor"]) for e in audits] == [
+            ("oauth_client_approved", None, "oauth"),
+            ("oauth_client_approved", None, "oauth"),
+            ("oauth_family_revoked", "owner_revoked", f"hardware_key:{second_ref}"),
+            ("oauth_tokens_revoked", "kill_switch", f"hardware_key:{second_ref}"),
+        ]
+
+
+async def test_connectors_take_admin_tokens_with_the_mode_off(
+    start: StartConsole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with start(mode=False) as console:
+        assert console.runtime.database is not None and console.runtime.hardware_key is not None
+        store = OAuthStore(console.runtime.database)
+        await store.initialize()
+        edge = PublicEdgeSettings("https://edge.example", "127.0.0.1", 8891, ORIGIN, ())
+        monkeypatch.setattr(
+            console.runtime, "oauth", OAuthServer(edge, store, console.runtime.hardware_key)
+        )
+        family, _ = await _connector(store)
+        path = f"/admin/connectors/families/{family}/revoke"
+        assert (await console.call("POST", path)).status_code == 401
+        revoked = await console.call("POST", path, REVIEW_TOKEN, {})
+        assert revoked.status_code == 200, revoked.text
+        killed = await console.call("POST", "/admin/connectors/revoke-all", REVIEW_TOKEN, {})
+        assert killed.json() == {"revoked": 0}

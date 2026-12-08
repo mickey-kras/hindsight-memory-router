@@ -22,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 from .db import Database
 from .errors import HttpError
-from .intake_config import IntakeConfig, IntakeSource
+from .intake_config import IntakeConfig, UploadSource
 from .intake_envelope import (
     MAX_HEADER_BYTES,
     EnvelopeError,
@@ -44,7 +44,7 @@ def too_large() -> HttpError:
     return HttpError(413, "intake_upload_too_large", "the upload exceeds the source limit")
 
 
-def envelope_limit(source: IntakeSource) -> int:
+def envelope_limit(source: UploadSource) -> int:
     """The file limit plus the framing, the header and the AEAD tag of the envelope."""
     return source.max_bytes + MAX_HEADER_BYTES + 1024
 
@@ -110,9 +110,9 @@ class IntakeUploads:
         self.limiter = limiter
         self.private_key = private_key
 
-    def upload_source(self, source_id: str) -> IntakeSource:
+    def upload_source(self, source_id: str) -> UploadSource:
         source = self.config.source(source_id)
-        if source is None or source.kind != "upload":
+        if not isinstance(source, UploadSource):
             raise HttpError(404, "intake_source_not_found", "no upload source with this id")
         return source
 
@@ -152,7 +152,7 @@ class IntakeUploads:
         return await self._register(source, contributor.key_id, header, data, iso_format(at))
 
     async def _register(
-        self, source: IntakeSource, key_id: str, header: UploadHeader, data: bytes, at: str
+        self, source: UploadSource, key_id: str, header: UploadHeader, data: bytes, at: str
     ) -> dict[str, Any]:
         work, edition = identity_keys(header)
         document_id = f"upload:{source.id}:{header.file_sha256}"
@@ -213,7 +213,7 @@ class IntakeUploads:
 def load_intake_key(path: str | None) -> X25519PrivateKey:
     """The intake's X25519 private key from a PKCS#8 PEM file; never from the environment."""
     if not path:
-        raise RuntimeError("an upload source needs MEMORY_ROUTER_INTAKE_KEY_FILE")
+        raise RuntimeError("an intake source needs MEMORY_ROUTER_INTAKE_KEY_FILE")
     try:
         key = serialization.load_pem_private_key(Path(path).read_bytes(), password=None)
     except (OSError, ValueError, TypeError) as exc:
@@ -224,8 +224,8 @@ def load_intake_key(path: str | None) -> X25519PrivateKey:
 
 
 def configured_uploads(
-    config: IntakeConfig | None, key_file: str | None, db: Database, limiter: RateLimiter
+    config: IntakeConfig, key: X25519PrivateKey, db: Database, limiter: RateLimiter
 ) -> IntakeUploads | None:
-    if config is None or not any(source.kind == "upload" for source in config.sources):
+    if not any(source.kind == "upload" for source in config.sources):
         return None
-    return IntakeUploads(config, db, limiter, load_intake_key(key_file))
+    return IntakeUploads(config, db, limiter, key)

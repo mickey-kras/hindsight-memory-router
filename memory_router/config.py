@@ -46,6 +46,13 @@ from .logging import log_event
 from .logging_contract import WRITER_ID_PATTERN
 from .models import WriterRegistry
 from .principals import PrincipalRegistry, load_principal_registry, parse_principal_registry
+from .public_edge import (
+    PublicEdgeSettings,
+    connector_principals,
+    consent_origin,
+    issuer_origin,
+    metadata_hosts,
+)
 from .recipient_attestation import (
     ATTESTATIONS_SETTING,
     RecipientCheck,
@@ -285,6 +292,22 @@ class RouterSettings(BaseSettings):
     )
     webauthn_rp_id: str = Field("", validation_alias="WEBAUTHN_RP_ID")
     webauthn_origins: str = Field("", validation_alias="WEBAUTHN_ORIGINS")
+    public_edge_enabled: ExactBool = Field(
+        False, validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_ENABLED"
+    )
+    public_edge_url: str = Field("", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_URL")
+    public_edge_host: Annotated[str, BeforeValidator(_bind_host)] = Field(
+        "127.0.0.1", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_HOST"
+    )
+    public_edge_port: PositiveInt = Field(8891, validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_PORT")
+    public_edge_consent_origin: str = Field(
+        "", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN"
+    )
+    public_edge_cimd_hosts: str = Field("", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS")
+    public_edge_principals: str = Field("", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS")
+    public_edge_webhook_url: str = Field(
+        "", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL"
+    )
 
     hindsight_base_url: str = Field("http://hindsight:8888", validation_alias="HINDSIGHT_BASE_URL")
     hindsight_api_key: SecretStr | None = Field(None, validation_alias="HINDSIGHT_API_KEY")
@@ -365,6 +388,7 @@ class RouterSettings(BaseSettings):
                 "cluster deployment requires MEMORY_ROUTER_EXTERNAL_ADMIN_RATE_LIMIT=true"
             )
         _validate_hardware_key_settings(self)
+        public_edge_settings(self)
         if self.quarantine_wrap_provider == "https-sidecar":
             _validate_sidecar_settings(self)
         else:
@@ -382,6 +406,43 @@ def _validate_hardware_key_settings(settings: RouterSettings) -> None:
         raise ValueError("WEBAUTHN_RP_ID and WEBAUTHN_ORIGINS must be set together")
     if rp_id:
         parse_webauthn_origins(validate_rp_id(rp_id), origins)
+
+
+def public_edge_settings(settings: RouterSettings) -> PublicEdgeSettings | None:
+    """Public OAuth edge settings; None keeps the edge server absent."""
+    if not settings.public_edge_enabled:
+        return None
+    if not settings.webauthn_rp_id:
+        raise ValueError(
+            "MEMORY_ROUTER_PUBLIC_EDGE_ENABLED=true requires WEBAUTHN_RP_ID and WEBAUTHN_ORIGINS"
+        )
+    if settings.memory_router_allow_anonymous:
+        raise ValueError(
+            "MEMORY_ROUTER_PUBLIC_EDGE_ENABLED=true requires MEMORY_ROUTER_ALLOW_ANONYMOUS=false"
+        )
+    if settings.public_edge_port == settings.memory_router_port:
+        raise ValueError("MEMORY_ROUTER_PUBLIC_EDGE_PORT must differ from MEMORY_ROUTER_PORT")
+    rp_id = settings.webauthn_rp_id
+    issuer = issuer_origin(settings.public_edge_url)
+    consent = consent_origin(
+        rp_id,
+        settings.public_edge_consent_origin,
+        parse_webauthn_origins(rp_id, settings.webauthn_origins),
+    )
+    if consent == issuer:
+        raise ValueError(
+            "MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN must be a tailnet-only origin, "
+            "not MEMORY_ROUTER_PUBLIC_EDGE_URL"
+        )
+    return PublicEdgeSettings(
+        issuer,
+        settings.public_edge_host,
+        settings.public_edge_port,
+        consent,
+        connector_principals(settings.public_edge_principals),
+        metadata_hosts(settings.public_edge_cimd_hosts),
+        _webhook_url(settings.public_edge_webhook_url, "MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL"),
+    )
 
 
 def webauthn_settings(settings: RouterSettings) -> WebAuthnSettings | None:
@@ -601,10 +662,10 @@ def _warn_configuration(conditions: Iterable[tuple[bool, str]]) -> None:
             )
 
 
-def _assert_warning_webhook(settings: RouterSettings) -> None:
-    url = settings.quarantine_warning_webhook_url
+def _webhook_url(url: str, name: str) -> str:
+    """An empty URL, or an absolute one without credentials that is https off private networks."""
     if not url:
-        return
+        return url
     try:
         httpx.URL(url)
         parts = urlsplit(url)
@@ -619,10 +680,18 @@ def _assert_warning_webhook(settings: RouterSettings) -> None:
     except (ValueError, httpx.InvalidURL):
         valid = False
     if not valid:
-        raise RuntimeError(
-            "QUARANTINE_WARNING_WEBHOOK_URL must be an absolute URL without credentials,"
+        raise ValueError(
+            f"{name} must be an absolute URL without credentials,"
             " and must use https outside private networks"
         )
+    return url
+
+
+def _assert_warning_webhook(settings: RouterSettings) -> None:
+    try:
+        _webhook_url(settings.quarantine_warning_webhook_url, "QUARANTINE_WARNING_WEBHOOK_URL")
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
 
 
 def _assert_hindsight_transport(settings: RouterSettings) -> None:

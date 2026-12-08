@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  ApiError,
   fetchIntakeDocument,
+  listConnectors,
   listIntakeDocuments,
+  revokeAllConnectors,
+  revokeConnector,
+  listIntakeSources,
   reviewIntakeDocument,
+  syncIntakeSource,
   type AdminTokens,
 } from "../../src/lib/api";
 import { bytesToBase64url, type HardwareSession } from "../../src/lib/hardwareKey";
@@ -11,7 +17,12 @@ import {
   filterLabel,
   INTAKE_FILTERS,
   intakeDocumentPath,
+  intakeNotConfigured,
+  intakeSourceSyncPath,
   needsConfirm,
+  syncCountsSummary,
+  syncOutcomeLabel,
+  syncOutcomeTone,
 } from "../../src/lib/intake";
 import { INTAKE_STATUSES } from "../../src/lib/types";
 
@@ -109,6 +120,36 @@ describe("intake rules", () => {
   });
 });
 
+describe("pull source rules", () => {
+  it("labels and colours each outcome, and a source that never ran", () => {
+    const table = (["ok", "partial", "failed", null] as const).map((outcome) => [syncOutcomeLabel(outcome), syncOutcomeTone(outcome)]);
+    expect(table).toEqual([
+      ["ok", "ok"],
+      ["partial", "warn"],
+      ["failed", "danger"],
+      ["never run", "neutral"],
+    ]);
+  });
+
+  it("summarises the counts of the last run", () => {
+    expect(syncCountsSummary({ listed: 9, added: 3, updated: 1, unchanged: 5, removed: 0, failed: 2 })).toBe(
+      "3 added, 1 updated, 0 removed, 2 failed",
+    );
+    expect(syncCountsSummary(null)).toBeNull();
+  });
+
+  it("encodes the source ID segment of the sync path", () => {
+    expect(intakeSourceSyncPath("docs-site")).toBe("/admin/intake/sources/docs-site/sync");
+    expect(intakeSourceSyncPath("a/../b?c")).toBe("/admin/intake/sources/a%2F..%2Fb%3Fc/sync");
+  });
+
+  it("tells a router without intake from other errors", () => {
+    expect(intakeNotConfigured(new ApiError(404, "admin_endpoint_not_found", "x"))).toBe(true);
+    expect(intakeNotConfigured(new ApiError(404, "intake_source_not_found", "x"))).toBe(false);
+    expect(intakeNotConfigured(new Error("x"))).toBe(false);
+  });
+});
+
 describe("intake API", () => {
   it("lists with the read token and an optional status", async () => {
     fetchMock.mockResolvedValueOnce(json({ items: [], total: 0 })).mockResolvedValueOnce(json({ items: [], total: 0 }));
@@ -150,5 +191,64 @@ describe("intake API", () => {
     });
     expect(action?.url).toBe(`/admin/intake/documents/${encodeURIComponent(DOCUMENT_ID)}/approve`);
     expect(action?.body).toMatchObject({ expected_sha256: SHA, step_up: { challenge_id: "challenge-1" } });
+  });
+
+  it("lists the pull sources with the read token", async () => {
+    fetchMock.mockResolvedValueOnce(json({ items: [] }));
+    expect(await listIntakeSources(TOKENS)).toEqual({ items: [] });
+    expect(calls()).toEqual([{ url: "/admin/intake/sources", body: null, authorization: "Bearer r" }]);
+  });
+
+  it("syncs a source with the review token and an empty body", async () => {
+    fetchMock.mockResolvedValueOnce(json({ source_id: "docs-site", status: "scheduled" }, 202));
+    expect(await syncIntakeSource(TOKENS, "docs-site")).toEqual({ source_id: "docs-site", status: "scheduled" });
+    expect(calls()).toEqual([{ url: "/admin/intake/sources/docs-site/sync", body: {}, authorization: "Bearer rv" }]);
+  });
+
+  it("syncs with the console session alone in hardware-key mode", async () => {
+    fetchMock.mockResolvedValueOnce(json({ source_id: "docs-site", status: "scheduled" }, 202));
+    await syncIntakeSource(SESSION, "docs-site");
+    expect(calls()).toEqual([
+      { url: "/admin/intake/sources/docs-site/sync", body: {}, authorization: `Bearer ${SESSION.token}` },
+    ]);
+  });
+});
+
+// The connector calls share the admin transport and the step-up helper with the intake calls.
+describe("connector api", () => {
+  const FAMILY = "F".repeat(22);
+  const OPTIONS = {
+    challenge_id: "challenge-2",
+    public_key: { challenge: bytesToBase64url(new Uint8Array([1])), rpId: "localhost", allowCredentials: [] },
+  };
+
+  it("lists with the read token and revokes with the review token in token mode", async () => {
+    fetchMock.mockResolvedValueOnce(json({ items: [] })).mockResolvedValueOnce(json({ family_id: FAMILY, status: "revoked" }));
+    expect(await listConnectors(TOKENS)).toEqual({ items: [] });
+    await revokeConnector(TOKENS, FAMILY);
+    expect(calls()).toEqual([
+      { url: "/admin/connectors", body: null, authorization: "Bearer r" },
+      { url: `/admin/connectors/families/${FAMILY}/revoke`, body: {}, authorization: "Bearer rv" },
+    ]);
+  });
+
+  it("binds the step-up to the family or to the kill switch", async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(OPTIONS))
+      .mockResolvedValueOnce(json({ family_id: FAMILY, status: "revoked" }))
+      .mockResolvedValueOnce(json(OPTIONS))
+      .mockResolvedValueOnce(json({ revoked: 3 }));
+    await revokeConnector(SESSION, FAMILY);
+    expect(await revokeAllConnectors(SESSION)).toEqual({ revoked: 3 });
+    const [one, revoked, all, killed] = calls();
+    expect(one?.body).toEqual({ action: "connector_revoke", family_id: FAMILY });
+    expect(revoked?.body).toMatchObject({ step_up: { challenge_id: "challenge-2" } });
+    expect(all?.body).toEqual({ action: "connector_revoke_all" });
+    expect(killed?.url).toBe("/admin/connectors/revoke-all");
+  });
+
+  it("refuses a family id that is not one", async () => {
+    await expect(revokeConnector(TOKENS, "../x")).rejects.toMatchObject({ code: "invalid_family_id" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });
