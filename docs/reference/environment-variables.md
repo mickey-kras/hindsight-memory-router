@@ -84,6 +84,11 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP` |                       `false` | When `true`, postpone also needs a new security key touch       |
 | `WEBAUTHN_RP_ID`                           |                       unset | WebAuthn relying party ID: the console host name, without a port |
 | `WEBAUTHN_ORIGINS`                         |                       unset | Comma-separated exact console origins, with the port            |
+| `MEMORY_ROUTER_PUBLIC_EDGE_ENABLED`        |                       `false` | When `true`, the router starts the public OAuth edge. See [public OAuth edge](../security/public-edge.md) |
+| `MEMORY_ROUTER_PUBLIC_EDGE_URL`            |                       unset | Public HTTPS origin of the edge. It is also the OAuth issuer    |
+| `MEMORY_ROUTER_PUBLIC_EDGE_HOST`           |                   `127.0.0.1` | Bind address of the edge                                         |
+| `MEMORY_ROUTER_PUBLIC_EDGE_PORT`           |                        `8891` | Bind port of the edge. It must not be `MEMORY_ROUTER_PORT`       |
+| `MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN` |                       unset | Tailnet origin of the consent page. It must be in `WEBAUTHN_ORIGINS` |
 
 The router binds `127.0.0.1` by default.
 Set `MEMORY_ROUTER_HOST` to expose it on other interfaces. `MEMORY_ROUTER_ALLOW_ANONYMOUS=true` fails startup when the bind address is not loopback.
@@ -120,6 +125,11 @@ Startup fails when you use the setting with `QUARANTINE_WRAP_PROVIDER=https-side
 
 With the mode on, startup fails when the router has fewer than 2 enrolled security keys.
 See [hardware-key console mode](../security/hardware-key-console.md) for enrollment and recovery.
+
+The public OAuth edge is off by default.
+With `MEMORY_ROUTER_PUBLIC_EDGE_ENABLED=true`, startup needs `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS`, `MEMORY_ROUTER_PUBLIC_EDGE_URL`, and `MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN`.
+Startup also fails when the router has no enrolled security key, or when `MEMORY_ROUTER_ALLOW_ANONYMOUS=true`.
+See [public OAuth edge](../security/public-edge.md).
 
 Any environment variable beginning with `QUARANTINE_PRIVATE_KEY` causes router startup to fail.
 Any `QUARANTINE*` variable containing `UNWRAP` also causes startup to fail.
