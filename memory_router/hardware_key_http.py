@@ -593,13 +593,7 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
         reference = _string(body.get("credential"), "credential")
         return StepUpBinding(action, detail={"credential": reference})
     if action == ENABLE_DECRYPT:
-        key_id = _string(body.get("key_id"), "key_id")
-        if not RECIPIENT_KEY_ID_RE.fullmatch(key_id):
-            raise HttpError(
-                400, "invalid_recipient_key_id", "key_id must be a lowercase SHA-256 hex"
-            )
-        reference = _string(body.get("credential"), "credential")
-        return StepUpBinding(action, detail={"credential": reference, "key_id": key_id})
+        return _enable_decrypt_binding(body)
     if action in _BULK_STEP_UP_ACTIONS:
         return (await _bulk_binding(deps, _BULK_STEP_UP_ACTIONS[action], body))[0]
     if action == "create_exception":
@@ -617,6 +611,20 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
                 409, "intake_document_changed", "the document changed before confirmation"
             )
         return binding
+    return await _requested_item_binding(action, body, deps)
+
+
+def _enable_decrypt_binding(body: dict[str, Any]) -> StepUpBinding:
+    key_id = _string(body.get("key_id"), "key_id")
+    if not RECIPIENT_KEY_ID_RE.fullmatch(key_id):
+        raise HttpError(400, "invalid_recipient_key_id", "key_id must be a lowercase SHA-256 hex")
+    reference = _string(body.get("credential"), "credential")
+    return StepUpBinding(ENABLE_DECRYPT, detail={"credential": reference, "key_id": key_id})
+
+
+async def _requested_item_binding(
+    action: str, body: dict[str, Any], deps: ConsoleDeps
+) -> StepUpBinding:
     quarantine_id = _string(body.get("quarantine_id"), "quarantine_id")
     expected = _string(body.get("expected_sha256"), "expected_sha256")
     detail = (
@@ -716,6 +724,12 @@ async def _admin_step_up(
         body = await _object_body(request, deps)
         reference = await _confirm(session, body, binding, document_id, deps)
         return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=binding.sha256)
+    return await _item_step_up(request, pathname, session, deps)
+
+
+async def _item_step_up(
+    request: Request, pathname: str, session: ConsoleSession, deps: ConsoleDeps
+) -> AdminActor | None:
     match = _ITEM_ACTION_PATH.fullmatch(pathname)
     if match is None or not deps.service.needs_step_up(match.group(2)):
         return None

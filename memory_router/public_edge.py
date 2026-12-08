@@ -158,22 +158,22 @@ def _protected_resource(settings: PublicEdgeSettings) -> dict[str, object]:
 def _authorization_server(settings: PublicEdgeSettings) -> dict[str, object]:
     """RFC 8414 authorization server metadata."""
     issuer = settings.issuer
-    return dict(
-        issuer=issuer,
-        authorization_endpoint=f"{issuer}/oauth/authorize",
-        token_endpoint=f"{issuer}/oauth/token",
-        registration_endpoint=f"{issuer}/oauth/register",
-        revocation_endpoint=f"{issuer}/oauth/revoke",
-        scopes_supported=list(SCOPES),
-        response_types_supported=["code"],
-        response_modes_supported=["query"],
-        grant_types_supported=["authorization_code", "refresh_token"],
-        code_challenge_methods_supported=["S256"],
-        token_endpoint_auth_methods_supported=["none"],
-        revocation_endpoint_auth_methods_supported=["none"],
-        client_id_metadata_document_supported=bool(settings.cimd_hosts),
-        authorization_response_iss_parameter_supported=True,
-    )
+    return {
+        "issuer": issuer,
+        "authorization_endpoint": f"{issuer}/oauth/authorize",
+        "token_endpoint": f"{issuer}/oauth/token",
+        "registration_endpoint": f"{issuer}/oauth/register",
+        "revocation_endpoint": f"{issuer}/oauth/revoke",
+        "scopes_supported": list(SCOPES),
+        "response_types_supported": ["code"],
+        "response_modes_supported": ["query"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["none"],
+        "revocation_endpoint_auth_methods_supported": ["none"],
+        "client_id_metadata_document_supported": bool(settings.cimd_hosts),
+        "authorization_response_iss_parameter_supported": True,
+    }
 
 
 class _SecurityHeaders:
@@ -197,7 +197,7 @@ class _SecurityHeaders:
         await self.app(scope, receive, send_with_headers)
 
 
-async def _http_error(_: Request, exc: Exception) -> JSONResponse:
+def _http_error(_: Request, exc: Exception) -> JSONResponse:
     status = exc.status_code if isinstance(exc, HTTPException) else 500
     error = {404: "not_found", 405: "method_not_allowed"}.get(status, "server_error")
     return JSONResponse({"error": error}, status_code=status)
@@ -212,10 +212,10 @@ def edge_app(
     resource = _protected_resource(settings)
     server = _authorization_server(settings)
 
-    async def protected_resource(_: Request) -> JSONResponse:
+    def protected_resource(_: Request) -> JSONResponse:
         return JSONResponse(resource)
 
-    async def authorization_server(_: Request) -> JSONResponse:
+    def authorization_server(_: Request) -> JSONResponse:
         return JSONResponse(server)
 
     routes = [

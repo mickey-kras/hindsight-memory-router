@@ -426,14 +426,7 @@ async def start_hardware_key_mode(
                 f"enrolled security keys; {count} enrolled. Enroll keys with the mode off first"
             )
         service = HardwareKeyService(settings, store)
-        if service.decrypt_keys_available:
-            total = len(settings.recipients) + len(await store.decrypt_keys())
-            if total > MAX_QUARANTINE_RECIPIENTS:
-                raise RuntimeError(
-                    f"quarantine recipients and security-key decrypt keys together must not "
-                    f"exceed {MAX_QUARANTINE_RECIPIENTS}; {total} found. Remove a recipient, "
-                    "or start with the mode off and remove a security key"
-                )
+        await _check_recipient_limit(service)
     if public_edge and count < 1:
         raise RuntimeError(
             "MEMORY_ROUTER_PUBLIC_EDGE_ENABLED=true requires an enrolled security key. "
@@ -442,6 +435,17 @@ async def start_hardware_key_mode(
     if (service is None or not service.mode) and count:
         await _record_mode_disabled(database, count)
     return service
+
+
+async def _check_recipient_limit(service: HardwareKeyService) -> None:
+    if service.decrypt_keys_available:
+        total = len(service.settings.recipients) + len(await service.store.decrypt_keys())
+        if total > MAX_QUARANTINE_RECIPIENTS:
+            raise RuntimeError(
+                f"quarantine recipients and security-key decrypt keys together must not "
+                f"exceed {MAX_QUARANTINE_RECIPIENTS}; {total} found. Remove a recipient, "
+                "or start with the mode off and remove a security key"
+            )
 
 
 async def _record_mode_disabled(database: Database, count: int) -> None:

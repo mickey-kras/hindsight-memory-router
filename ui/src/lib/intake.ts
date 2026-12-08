@@ -92,7 +92,8 @@ export const INTAKE_ACTION_LABEL: Record<IntakeActionName, string> = {
 // The router decodes the segment, so an ID can never add a path segment or a query.
 export function intakeDocumentPath(documentId: string, action?: IntakeActionName): string {
   const segment = encodeURIComponent(documentId);
-  return `/admin/intake/documents/${segment}${action === undefined ? "" : `/${action}`}`;
+  const path = `/admin/intake/documents/${segment}`;
+  return action === undefined ? path : `${path}/${action}`;
 }
 
 // A router without knowledge intake, or without this intake route, answers with this 404.
