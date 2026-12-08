@@ -64,6 +64,8 @@ from .scan_executor import DEFAULT_SCAN_CONCURRENCY, MAX_SCAN_CONCURRENCY
 
 logger = logging.getLogger(__name__)
 DEFAULT_DATABASE_URL = "sqlite:./data/quarantine.db"
+# Docker and Compose mount secrets here; each file is named after its setting.
+SECRETS_DIR = Path("/run/secrets")
 _INTEGER_ERROR = "must be an integer"
 
 DEFAULT_REGISTRY = WriterRegistry.model_validate(
@@ -567,7 +569,17 @@ def load_settings(*, quarantine_database_url: str | None = None) -> RouterSettin
     values: dict[str, Any] = {}
     if quarantine_database_url is not None:
         values["QUARANTINE_DATABASE_URL"] = quarantine_database_url
+    if SECRETS_DIR.is_dir():
+        _refuse_duplicate_secrets(SECRETS_DIR)
+        values["_secrets_dir"] = SECRETS_DIR
     return _validated_settings(values)
+
+
+def _refuse_duplicate_secrets(directory: Path) -> None:
+    for field in RouterSettings.model_fields.values():
+        name = field.validation_alias
+        if isinstance(name, str) and name in os.environ and (directory / name).exists():
+            raise RuntimeError(f"set {name} as an environment variable or a secret file, not both")
 
 
 def validate_settings(settings: RouterSettings) -> RouterSettings:

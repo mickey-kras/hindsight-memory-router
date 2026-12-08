@@ -5,6 +5,7 @@
 All tuning and deployment values below have built-in defaults.
 Authentication credentials are optional. If you do not set them, authentication fails closed.
 Startup validation rejects explicit invalid values.
+You can also set each variable as a file in `/run/secrets`. See [secrets as files](../security/host-hardening.md#secrets-as-files).
 
 `QUARANTINE_PUBLIC_KEY` has no default.
 Only the default wrap provider, `rsa-oaep`, uses it.

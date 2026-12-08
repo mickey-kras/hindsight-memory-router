@@ -95,6 +95,27 @@ async def test_auth_failure_auditor_records_and_survives_store_failure(
     assert caplog.text.count("authentication_audit_failed") == 1
 
 
+ADMIN_SECRET = "a" * 40
+
+
+def test_settings_read_secret_files(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv("MEMORY_ROUTER_ADMIN_TOKEN", raising=False)
+    monkeypatch.delenv("MEMORY_ROUTER_PORT", raising=False)
+    monkeypatch.setattr(config, "SECRETS_DIR", tmp_path / "missing")
+    assert config.load_settings().memory_router_admin_token is None
+
+    monkeypatch.setattr(config, "SECRETS_DIR", tmp_path)
+    (tmp_path / "MEMORY_ROUTER_ADMIN_TOKEN").write_text(ADMIN_SECRET + "\n", encoding="utf-8")
+    (tmp_path / "MEMORY_ROUTER_PORT").write_text("9001", encoding="utf-8")
+    settings = config.load_settings()
+    assert config.secret_value(settings.memory_router_admin_token) == ADMIN_SECRET
+    assert settings.memory_router_port == 9001
+
+    monkeypatch.setenv("MEMORY_ROUTER_ADMIN_TOKEN", "from-env")
+    with pytest.raises(RuntimeError, match="MEMORY_ROUTER_ADMIN_TOKEN as an environment"):
+        config.load_settings()
+
+
 def test_typed_settings_preserve_strict_environment_parsing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
