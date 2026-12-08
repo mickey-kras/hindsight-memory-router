@@ -21,6 +21,9 @@ if [[ -n "${REUSE_GHCR:-}" ]]; then
   [[ "$reused" =~ ^sha256:[a-f0-9]{64}$ && "${REUSE_DOCKERHUB:-}" == "$IMAGE_DOCKERHUB@$reused" ]]
   test "$(digest_of "$IMAGE_GHCR:$VERSION")" = "$reused"
   test "$(digest_of "$IMAGE_DOCKERHUB:$VERSION")" = "$reused"
+  # The candidate gates ran against this image: it must be the reused digest, not a rebuild.
+  docker manifest inspect "$REUSE_GHCR" > "$RUNNER_TEMP/reuse-manifest.json"
+  test "$(jq -er '.config.digest' "$RUNNER_TEMP/reuse-manifest.json")" = "$(docker image inspect "$SOURCE_IMAGE" --format '{{.Id}}')"
   {
     echo 'published=true'
     echo 'built=false'

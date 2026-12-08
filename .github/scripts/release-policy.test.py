@@ -644,6 +644,10 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
         self.assertEqual(steps["Release App token"]["if"], "steps.push.outputs.published == 'true'")
         self.assertEqual(steps["Push the scanned image"]["env"]["VERSION"], "${{ steps.release.outputs.router_version }}")
         self.assertEqual(steps["Packaged clients against this router and Hindsight"]["run"], "bash scripts/combination-smoke.sh")
+        names = [step.get("name") for step in publish["steps"]]
+        self.assertLess(names.index("Pull reused router image"), names.index("Default Compose smoke"))
+        self.assertIn("steps.release.outputs.router_ghcr != ''", steps["Pull reused router image"]["if"])
+        self.assertIn("steps.release.outputs.router_ghcr == ''", steps["Build image once"]["if"])
         for name in ["sonar", "pages", "update-pr-branches"]:
             self.assertIn("inputs.candidate_sha == ''", main["jobs"][name]["if"])
         sonar_steps = {step.get("name"): step for step in main["jobs"]["sonar"]["steps"]}

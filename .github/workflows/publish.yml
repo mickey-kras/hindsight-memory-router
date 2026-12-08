@@ -341,8 +341,17 @@ jobs:
           docker load --input "$RUNNER_TEMP/candidate/router-image.tar"
           docker tag "$SOURCE_IMAGE" hindsight-memory-router:ci
 
+      - name: Pull reused router image
+        if: steps.candidate.outputs.artifact == '' && steps.release.outputs.router_ghcr != ''
+        env:
+          REUSE_GHCR: ${{ steps.release.outputs.router_ghcr }}
+        run: |
+          docker pull "$REUSE_GHCR"
+          docker tag "$REUSE_GHCR" "$SOURCE_IMAGE"
+          docker tag "$REUSE_GHCR" hindsight-memory-router:ci
+
       - name: Build image once
-        if: steps.candidate.outputs.artifact == ''
+        if: steps.candidate.outputs.artifact == '' && steps.release.outputs.router_ghcr == ''
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .

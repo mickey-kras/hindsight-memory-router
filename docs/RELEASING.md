@@ -117,7 +117,7 @@ Preparation computes a fingerprint of the image inputs: `Dockerfile`, `.dockerig
   The release notes name the release that built the image.
 - If the fingerprint differs, preparation fails. Increase the version in `pyproject.toml`.
 
-The candidate still builds and tests the image in all cases.
+On reuse, the candidate pulls the recorded digest and runs every gate against it. Publication checks that the tested image is that digest.
 
 A created release branch reserves its version, including after failure or cancellation.
 Failure before branch creation does not reserve a version.

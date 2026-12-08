@@ -122,9 +122,12 @@ test('main dispatch publishes candidate tags and rejects an image built from the
   assert.deepEqual(get().pushes, []);
 }));
 
-test('a reused router version verifies both registry tags and pushes nothing', () => fixture(({ run, get, env }) => {
+test('a reused router version verifies both registry tags and pushes nothing', () => fixture(({ run, put, get, env }) => {
   const reused = 'sha256:' + 'd'.repeat(64);
   Object.assign(env, { REUSE_GHCR: `ghcr.io/example/router@${reused}`, REUSE_DOCKERHUB: `docker.io/example/router@${reused}` });
+  put({ existing: [], pushes: [], different: true });
+  assert.notEqual(run().status, 0, 'the tested image must be the reused digest');
+  put({ existing: [env.REUSE_GHCR], pushes: [] });
   const result = run();
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(get().pushes, []);
