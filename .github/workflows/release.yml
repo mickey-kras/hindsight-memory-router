@@ -51,9 +51,46 @@ jobs:
       SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
 
+  # Packs the UI package without any token, using the candidate's Node, npm and commands, so
+  # preparation can compare the bytes npm would receive with the published version.
+  ui-package:
+    name: pack UI package
+    needs: entry
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      integrity: ${{ steps.pack.outputs.integrity }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22.23.3
+          package-manager-cache: false
+      - name: Pack the UI package
+        id: pack
+        run: |
+          npm install --global npm@11.19.1 --ignore-scripts --no-audit --no-fund
+          test "$(npm --version)" = 11.19.1
+          npm ci --prefix ui
+          mkdir "$RUNNER_TEMP/ui"
+          npm pack ./ui --pack-destination "$RUNNER_TEMP/ui"
+          version="$(node -p "require('./ui/package.json').version")"
+          tarball="$(node -p "const p = require('./ui/package.json'); p.name.replace(/^@/, '').replace('/', '-') + '-' + p.version + '.tgz'")"
+          test -s "$RUNNER_TEMP/ui/$tarball"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "integrity=sha512-$(openssl dgst -sha512 -binary "$RUNNER_TEMP/ui/$tarball" | base64 -w0)" >> "$GITHUB_OUTPUT"
+
   prepare-release:
     name: prepare candidate
-    needs: baseline
+    needs: [baseline, ui-package]
     runs-on: ubuntu-latest
     environment: release-automation
     outputs:
@@ -112,10 +149,15 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
         env:
           RELEASE_DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_UI_VERSION: ${{ needs.ui-package.outputs.version }}
+          RELEASE_UI_INTEGRITY: ${{ needs.ui-package.outputs.integrity }}
         with:
           github-token: ${{ steps.app.outputs.token }}
           script: |
-            await require('./.github/scripts/release.cjs').prepare({ github, context, core, dryRun: process.env.RELEASE_DRY_RUN === 'true' });
+            await require('./.github/scripts/release.cjs').prepare({
+              github, context, core, dryRun: process.env.RELEASE_DRY_RUN === 'true',
+              uiPack: { version: process.env.RELEASE_UI_VERSION, integrity: process.env.RELEASE_UI_INTEGRITY },
+            });
       - name: Resume the prepared release
         if: steps.prepared.outputs.resume_sha != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3

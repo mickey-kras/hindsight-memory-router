@@ -619,8 +619,13 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
         self.assertIn("throw new Error", script)
         self.assertNotIn("actions/checkout", str(entry))
         prepare = release["jobs"]["prepare-release"]
-        self.assertEqual(prepare["needs"], "baseline")
+        self.assertEqual(prepare["needs"], ["baseline", "ui-package"])
         self.assertEqual(prepare["environment"], "release-automation")
+        ui_package = release["jobs"]["ui-package"]
+        self.assertEqual(ui_package["permissions"], {"contents": "read"})
+        self.assertNotIn("environment", ui_package)
+        self.assertNotIn("secrets", str(ui_package))
+        self.assertIn("uiPack", prepare["steps"][-2]["with"]["script"])
         candidate = release["jobs"]["release"]
         self.assertEqual(candidate["needs"], "prepare-release")
         self.assertEqual(candidate["uses"], baseline["uses"])
@@ -708,7 +713,7 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
     def test_baseline_failures_block_preparation_and_remain_reportable(self):
         release = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
         prepare = release["prepare-release"]
-        self.assertEqual(prepare["needs"], "baseline")
+        self.assertEqual(prepare["needs"], ["baseline", "ui-package"])
         self.assertNotIn("continue-on-error", release["baseline"])
         self.assertNotIn("if", prepare)
         main = yaml.safe_load((ROOT / MAIN).read_text())["jobs"]
@@ -735,7 +740,7 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
         architecture = (ROOT / architecture_path).read_text()
         mutations = [
             (release_path, release.replace("validation_only: true", "validation_only: false")),
-            (release_path, release.replace("needs: baseline", "needs: entry")),
+            (release_path, release.replace("needs: [baseline, ui-package]", "needs: [entry, ui-package]")),
             (MAIN, main.replace(" && !inputs.validation_only", "")),
             (MAIN, main.replace(f"    if: {sonar_condition}\n",
                                 f"    if: {sonar_condition} && !inputs.validation_only\n")),

@@ -222,9 +222,23 @@ function routerVersion(pyproject) {
   return project[1];
 }
 
-function routerSource(listTree = () => execFileSync("git", ["ls-tree", "-r", "--full-tree", "HEAD", "--", ...routerInputs], { encoding: "utf8" })) {
-  const tree = listTree();
+// pyproject.toml with its [project] version replaced.
+function withRouterVersion(pyproject, version) {
+  routerVersion(pyproject);
+  requireValue(releaseTag.test(`v${version}`), "Invalid router version");
+  return pyproject.replace(/^(\[project\]\n(?:(?!\[)[^\n]*\n)*?version = ")[^"]+(")$/m, `$1${version}$2`);
+}
+
+// Fingerprint of the image inputs. A given pyproject.toml replaces the committed one, so
+// preparation can fingerprint the version it assigns before the candidate exists.
+function routerSource(listTree = () => execFileSync("git", ["ls-tree", "-r", "--full-tree", "HEAD", "--", ...routerInputs], { encoding: "utf8" }), pyproject) {
+  let tree = listTree();
   requireValue(routerInputs.every((path) => tree.includes(`\t${path}`)), "Router image inputs are missing");
+  if (pyproject !== undefined) {
+    const blob = execFileSync("git", ["hash-object", "--stdin"], { input: pyproject, encoding: "utf8" }).trim();
+    tree = tree.replace(/^(100644 blob )[0-9a-f]+(\tpyproject\.toml)$/m, `$1${blob}$2`);
+    requireValue(tree.includes(` ${blob}\tpyproject.toml\n`), "Cannot fingerprint pyproject.toml");
+  }
   return `sha256:${createHash("sha256").update(tree).digest("hex")}`;
 }
 
@@ -232,9 +246,29 @@ function digestLines(bytes) {
   return Object.fromEntries(bytes.toString("utf8").trim().split("\n").map((line) => line.split("=")));
 }
 
-// Returns the published images when an earlier release already shipped this router version.
-async function releasedRouter(github, repository, router, excludeTag) {
+async function reusedImages(github, repository, release) {
+  requireValue(release.immutable, `${release.tag_name} is not immutable`);
+  const assets = await github.paginate(github.rest.repos.listReleaseAssets, { ...repository, release_id: release.id, per_page: 100 });
+  const asset = assets.find((item) => item.name === "image-digests.txt");
+  requireValue(asset && imageDigest.test(asset.digest), `${release.tag_name} image digest asset is missing or unverifiable`);
+  const { data } = await github.rest.repos.getReleaseAsset({ ...repository, asset_id: asset.id, headers: { accept: "application/octet-stream" } });
+  const bytes = Buffer.from(data);
+  requireValue(`sha256:${createHash("sha256").update(bytes).digest("hex")}` === asset.digest, `${release.tag_name} image digest asset checksum differs`);
+  const images = digestLines(bytes);
+  const reuse = { release: release.tag_name, image: images.ghcr, dockerhub_image: images.dockerhub };
+  validateRouter(reuse);
+  return reuse;
+}
+
+// The router version is assigned, never hand-maintained. An earlier release whose image inputs
+// match (apart from the version line) is reused under its version. Otherwise the committed
+// version is kept while no release shipped it or anything newer; else the next free patch is used.
+async function routerArtifact(github, repository, read, excludeTag) {
+  const pyproject = await read("pyproject.toml");
+  const current = routerVersion(pyproject);
+  const sourceAt = (version) => routerSource(undefined, withRouterVersion(pyproject, version));
   const releases = await github.paginate(github.rest.repos.listReleases, { ...repository, per_page: 100 });
+  const taken = [];
   for (const release of releases) {
     if (release.draft || release.prerelease || !releaseTag.test(release.tag_name) || release.tag_name === excludeTag) continue;
     const { data: tag } = await github.rest.git.getRef({ ...repository, ref: `tags/${release.tag_name}` });
@@ -242,25 +276,19 @@ async function releasedRouter(github, repository, router, excludeTag) {
     const file = await optional(() => github.rest.repos.getContent({ ...repository, path: "release.json", ref: tag.object.sha }));
     const manifest = file ? JSON.parse(Buffer.from(file.content, "base64").toString("utf8")) : null;
     if (manifest?.schema !== 3) {
-      requireValue(release.tag_name !== `v${router.version}`, `${release.tag_name} already shipped router ${router.version}; bump pyproject.toml`);
+      // Before schema 3 the release tag was the router version.
+      taken.push(release.tag_name.slice(1));
       continue;
     }
-    if (manifest.router.version !== router.version) continue;
-    requireValue(manifest.router.source === router.source,
-      `Router image inputs changed since ${release.tag_name} shipped router ${router.version}; bump pyproject.toml`);
-    requireValue(release.immutable, `${release.tag_name} is not immutable`);
-    const assets = await github.paginate(github.rest.repos.listReleaseAssets, { ...repository, release_id: release.id, per_page: 100 });
-    const asset = assets.find((item) => item.name === "image-digests.txt");
-    requireValue(asset && imageDigest.test(asset.digest), `${release.tag_name} image digest asset is missing or unverifiable`);
-    const { data } = await github.rest.repos.getReleaseAsset({ ...repository, asset_id: asset.id, headers: { accept: "application/octet-stream" } });
-    const bytes = Buffer.from(data);
-    requireValue(`sha256:${createHash("sha256").update(bytes).digest("hex")}` === asset.digest, `${release.tag_name} image digest asset checksum differs`);
-    const images = digestLines(bytes);
-    const reuse = { release: release.tag_name, image: images.ghcr, dockerhub_image: images.dockerhub };
-    validateRouter(reuse);
-    return reuse;
+    requireValue(releaseTag.test(`v${manifest.router?.version}`), `${release.tag_name} has an invalid router version`);
+    taken.push(manifest.router.version);
+    if (sourceAt(manifest.router.version) !== manifest.router.source) continue;
+    return { version: manifest.router.version, source: manifest.router.source, reuse: await reusedImages(github, repository, release) };
   }
-  return null;
+  const semver = require("semver");
+  const highest = taken.reduce((max, version) => (semver.gt(version, max) ? version : max), "0.0.0");
+  const version = semver.gt(current, highest) ? current : nextPatch(highest);
+  return { version, source: sourceAt(version) };
 }
 
 function validateRouter(pin) {
@@ -268,12 +296,6 @@ function validateRouter(pin) {
   const dockerhub = "docker.io/mickeykrasilnikov/hindsight-memory-router@";
   requireValue(typeof pin.image === "string" && pin.image.startsWith(prefix) && imageDigest.test(pin.image.slice(prefix.length)), "Router must use a released GHCR digest");
   requireValue(pin.dockerhub_image === `${dockerhub}${pin.image.slice(prefix.length)}`, "Router registry digests differ");
-}
-
-async function routerArtifact(github, repository, read, excludeTag) {
-  const router = { version: routerVersion(await read("pyproject.toml")), source: routerSource() };
-  const reuse = await releasedRouter(github, repository, router, excludeTag);
-  return reuse ? { ...router, reuse } : router;
 }
 
 async function checkPackageReuse(github, repository, packages) {
@@ -297,6 +319,49 @@ function packageAssets() {
     const asset = `integrations/packages/${filename}`;
     return { name: pkg.name, path: asset, version: pkg.version, sha256: checksum(asset) };
   });
+}
+
+// Published versions of an npm package, keyed by version, from the abbreviated packument.
+async function npmVersions(name, fetchImpl = fetch) {
+  const response = await fetchImpl(`https://registry.npmjs.org/${encodeURIComponent(name)}`, {
+    signal: AbortSignal.timeout(30_000),
+    redirect: "error",
+    headers: { accept: "application/vnd.npm.install-v1+json" },
+  });
+  if (response.status === 404) return {};
+  requireValue(response.ok, `npm metadata request failed for ${name}: HTTP ${response.status}`);
+  const { versions } = await response.json();
+  requireValue(versions && typeof versions === "object", `Invalid npm metadata for ${name}`);
+  return versions;
+}
+
+// The UI package version is assigned like the router's. A published version keeps its bytes:
+// when the packed tarball (`pack`, from the token-less UI job) differs from it, the package moves
+// past every published version.
+async function uiVersion({ pack, versions = npmVersions }) {
+  const pkg = readJson("ui/package.json");
+  requireValue(releaseTag.test(`v${pkg.version}`), "Invalid UI package version");
+  requireValue(pack?.version === pkg.version && /^sha512-[A-Za-z0-9+/]{86}==$/.test(pack.integrity ?? ""),
+    "Pack the UI package of this snapshot before preparation");
+  const published = await versions(pkg.name);
+  const existing = published[pkg.version];
+  if (!existing || existing.dist?.integrity === pack.integrity) return pkg.version;
+  const semver = require("semver");
+  return nextPatch(Object.keys(published).filter((version) => semver.valid(version) && !semver.prerelease(version))
+    .reduce((max, version) => (semver.gt(version, max) ? version : max), pkg.version));
+}
+
+function uiVersionFiles(version) {
+  const pkg = readJson("ui/package.json");
+  const lock = readJson("ui/package-lock.json");
+  requireValue(lock.version === pkg.version && lock.packages?.[""]?.version === pkg.version, "ui/package-lock.json is out of sync with ui/package.json");
+  pkg.version = version;
+  lock.version = version;
+  lock.packages[""].version = version;
+  return [
+    { path: "ui/package.json", mode: "100644", type: "blob", content: json(pkg) },
+    { path: "ui/package-lock.json", mode: "100644", type: "blob", content: json(lock) },
+  ];
 }
 
 function uiPackageAssets() {
@@ -341,19 +406,63 @@ async function requireOnMain(github, repository, sha, message) {
   requireValue(["ahead", "identical"].includes(main.status), message);
 }
 
-// The published release for a version, or null when its tag is absent.
+// The tagged release for a version, or null when its tag is absent. `complete` is false while
+// finalization has not produced the immutable GitHub release yet.
 async function publishedRelease(github, repository, version) {
   const tag = await optional(() => github.rest.git.getRef({ ...repository, ref: `tags/v${version}` }));
   if (!tag) return null;
+  requireValue(tag.object.type === "commit" && commitSha.test(tag.object.sha), `Invalid release commit: v${version}`);
   const published = await optional(() => github.rest.repos.getReleaseByTag({ ...repository, tag: `v${version}` }));
-  requireValue(tag.object.type === "commit" && commitSha.test(tag.object.sha) &&
-    published?.immutable && !published.draft && !published.prerelease,
-  "Version is reserved by an incomplete release; resume its existing release workflow");
   const { data: file } = await github.rest.repos.getContent({ ...repository, path: "release.json", ref: tag.object.sha });
   requireValue(file.type === "file" && file.encoding === "base64", "Published release manifest is missing");
   const manifest = JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
   requireValue(manifest.schema === 3 && manifest.version === version, "Invalid published release manifest");
-  return { sha: tag.object.sha, manifest };
+  return { sha: tag.object.sha, manifest, complete: Boolean(published?.immutable && !published.draft && !published.prerelease) };
+}
+
+const incompleteRelease = "Version is reserved by an incomplete release; resume its existing release workflow";
+
+const registries = [
+  { token: "https://ghcr.io/token?scope=repository:mickey-kras/hindsight-memory-router:pull",
+    manifests: "https://ghcr.io/v2/mickey-kras/hindsight-memory-router/manifests/" },
+  { token: "https://auth.docker.io/token?service=registry.docker.io&scope=repository:mickeykrasilnikov/hindsight-memory-router:pull",
+    manifests: "https://registry-1.docker.io/v2/mickeykrasilnikov/hindsight-memory-router/manifests/" },
+];
+
+// Whether either registry holds a router version tag. A failed or cancelled candidate whose
+// cleanup did not run can leave such a tag without a release; its version is not free.
+async function registryTagged(version, fetchImpl = fetch) {
+  requireValue(releaseTag.test(`v${version}`), "Invalid router version");
+  for (const registry of registries) {
+    const auth = await fetchImpl(registry.token, { signal: AbortSignal.timeout(30_000), redirect: "error" });
+    requireValue(auth.ok, `Registry token request failed: HTTP ${auth.status}`);
+    const { token } = await auth.json();
+    requireValue(typeof token === "string" && token.length > 0, "Registry token is missing");
+    const response = await fetchImpl(`${registry.manifests}${version}`, {
+      method: "HEAD",
+      signal: AbortSignal.timeout(30_000),
+      redirect: "error",
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, " +
+          "application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json",
+      },
+    });
+    if (response.status === 200) return true;
+    requireValue(response.status === 404, `Registry manifest request failed: HTTP ${response.status}`);
+  }
+  return false;
+}
+
+// npm versions are immutable: an integrations package version that npm holds with other bytes
+// (for example after a cancelled candidate) must change through a main PR before release.
+async function checkNpmPackages(packages, versions) {
+  for (const pkg of packages) {
+    const existing = (await versions(pkg.name))[pkg.version];
+    const integrity = `sha512-${createHash("sha512").update(readFileSync(pkg.path)).digest("base64")}`;
+    requireValue(!existing || existing.dist?.integrity === integrity,
+      `npm already has ${pkg.name}@${pkg.version} with other bytes; bump that package version`);
+  }
 }
 
 // A candidate without a tag or GitHub release published nothing under its version, so a
@@ -368,7 +477,7 @@ async function replaceUnpublished(github, core, repository, version, reason) {
   await core.summary.addRaw(`Replaced unpublished release/${version}: it ${reason}.\n`).write();
 }
 
-async function prepare({ github, context, core, inspect, dryRun = false }) {
+async function prepare({ github, context, core, inspect, dryRun = false, uiPack, npm = npmVersions, registry = registryTagged }) {
   dispatchContext(context);
   const repository = context.repo;
   await checkRules(github, repository, Number(process.env.RELEASE_APP_ID));
@@ -378,6 +487,7 @@ async function prepare({ github, context, core, inspect, dryRun = false }) {
   let version = releaseVersion([], []);
   let published = tags.some((tag) => tag.name === `v${version}`) ? await publishedRelease(github, repository, version) : null;
   while (published && published.manifest.base !== context.sha) {
+    requireValue(published.complete, incompleteRelease);
     version = nextPatch(version);
     published = tags.some((tag) => tag.name === `v${version}`) ? await publishedRelease(github, repository, version) : null;
   }
@@ -421,6 +531,7 @@ async function prepare({ github, context, core, inspect, dryRun = false }) {
   }
   requireValue(!dryRun || !tags.some((tag) => tag.name === `v${version}`), `A dry run needs a free version; v${version} exists`);
   if (published) {
+    requireValue(published.complete, incompleteRelease);
     if (published.manifest.publication_run === context.runId) {
       candidateOutputs(core, { ref: `refs/heads/${branch}`, sha: published.sha });
       await core.summary.addRaw(`Resuming this run after cleanup at published candidate ${published.sha}.\n`).write();
@@ -436,19 +547,31 @@ async function prepare({ github, context, core, inspect, dryRun = false }) {
   await checkPackageReuse(github, repository, packages);
   const { data: nix } = await github.rest.repos.getCommit({ owner: "openclaw", repo: "nix-openclaw", ref: "main" });
   requireValue(commitSha.test(nix.sha), "Invalid nix-openclaw commit");
+  const pyproject = readFileSync("pyproject.toml", "utf8");
+  await checkNpmPackages(packages, npm);
+  let router = await routerArtifact(github, repository, async () => pyproject, `v${version}`);
+  while (!router.reuse && await registry(router.version)) {
+    const next = nextPatch(router.version);
+    router = { version: next, source: routerSource(undefined, withRouterVersion(pyproject, next)) };
+  }
+  const ui = existsSync("ui/package.json") ? await uiVersion({ pack: uiPack, versions: npm }) : null;
   const manifest = {
     schema: 3, version, base: context.sha, preparation_run: context.runId, publication_run: context.runId,
     ...(dryRun ? { dry_run: true } : {}),
     hindsight: pin,
-    router: await routerArtifact(github, repository, async (path) => readFileSync(path, "utf8"), `v${version}`),
+    router,
     packages,
     integration_upstreams: integrationUpstreams(),
     nix_openclaw: nix.sha,
   };
+  // Assigned versions live only in the candidate; the follow-up PR syncs them to main.
   const tree = [
     { path: "release.json", mode: "100644", type: "blob", content: json(manifest) },
     { path: "compat/hindsight.json", mode: "100644", type: "blob", content: json({ channel: "release", ...pin }) },
     { path: "release-version.json", mode: "100644", type: "blob", content: json({ version }) },
+    ...(router.version === routerVersion(pyproject) ? []
+      : [{ path: "pyproject.toml", mode: "100644", type: "blob", content: withRouterVersion(pyproject, router.version) }]),
+    ...(ui && ui !== readJson("ui/package.json").version ? uiVersionFiles(ui) : []),
   ];
   const { data: base } = await github.rest.git.getCommit({ ...repository, commit_sha: context.sha });
   const { data: createdTree } = await github.rest.git.createTree({ ...repository, base_tree: base.tree.sha, tree });
@@ -464,6 +587,7 @@ async function prepare({ github, context, core, inspect, dryRun = false }) {
   await core.summary
     .addRaw(`Release branch: release/${version}\nMain snapshot: ${context.sha}\nHindsight: ${pin.version}\n` +
       `Router: ${manifest.router.version}${manifest.router.reuse ? ` (reused from ${manifest.router.reuse.release})` : ""}\n` +
+      (ui ? `UI package: ${ui}\n` : "") +
       `Commit: ${commit.sha}\n${dryRun ? "Dry run: candidate validation is pending; nothing will be published." : "Candidate validation and publication are pending."}\n`)
     .write();
 }
@@ -763,7 +887,46 @@ function mergeVersionBump({ repository, number, sha }) {
     "--auto", "--squash", "--match-head-commit", sha], { timeout: 30000, stdio: "pipe" });
 }
 
-async function queueVersionBump({ github, repository, number, branch, current, next, merge }) {
+// Pairs of changed lines between two versions of a file that differ only in place.
+function changedLines(before, after) {
+  const [from, to] = [before.split("\n"), after.split("\n")];
+  requireValue(from.length === to.length, "Version sync must replace lines in place");
+  return from.flatMap((line, index) => (line === to[index] ? [] : [[line, to[index]]]));
+}
+
+// The files the follow-up PR moves on main: release-version.json past the published version, and
+// the router and UI versions the release assigned beyond main's. `read` reads main; the checkout is the candidate.
+async function versionSync({ read, version, next }) {
+  const semver = require("semver");
+  const changes = [];
+  const change = async (path, update) => {
+    const before = await read(path);
+    const content = update(before);
+    changes.push({ path, content, lines: changedLines(before, content) });
+  };
+  const current = JSON.parse(await read("release-version.json")).version;
+  requireValue(releaseTag.test(`v${current}`), "Invalid release-version.json on main");
+  if (!semver.gt(current, version)) await change("release-version.json", () => json({ version: next }));
+  const router = routerVersion(readFileSync("pyproject.toml", "utf8"));
+  if (semver.gt(router, routerVersion(await read("pyproject.toml")))) {
+    await change("pyproject.toml", (before) => withRouterVersion(before, router));
+  }
+  if (existsSync("ui/package.json")) {
+    const ui = readJson("ui/package.json").version;
+    if (semver.gt(ui, JSON.parse(await read("ui/package.json")).version)) {
+      await change("ui/package.json", (before) => json({ ...JSON.parse(before), version: ui }));
+      await change("ui/package-lock.json", (before) => {
+        const lock = JSON.parse(before);
+        lock.version = ui;
+        lock.packages[""].version = ui;
+        return json(lock);
+      });
+    }
+  }
+  return changes;
+}
+
+async function queueVersionBump({ github, repository, number, branch, changes, merge }) {
   const params = { ...repository, pull_number: number };
   const { data: pull } = await github.rest.pulls.get(params);
   const fullName = `${repository.owner}/${repository.repo}`;
@@ -771,16 +934,15 @@ async function queueVersionBump({ github, repository, number, branch, current, n
     pull.head.repo?.full_name === fullName && pull.head.ref === branch && commitSha.test(pull.head.sha),
   `Refusing auto-merge: #${number} is not the expected bump PR`);
   // On retries, a maintainer may have edited the generated PR. Only the exact
-  // version-line replacement is eligible for unattended merging.
-  const expected = {
-    "release-version.json": [`-  "version": "${current}"`, `+  "version": "${next}"`],
-  };
+  // version-line replacements are eligible for unattended merging.
+  const expected = Object.fromEntries(changes.map((change) => [change.path, change.lines]));
   const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 });
-  requireValue(files.length === 1 &&
-    files.every(file => file.status === "modified" && file.additions === 1 && file.deletions === 1 &&
-      expected[file.filename] && isDeepStrictEqual(
-        (file.patch || "").split("\n").filter(line => /^[+-]/.test(line)), expected[file.filename])),
-  `Refusing auto-merge: #${number} contains changes beyond the next patch version`);
+  requireValue(files.length === changes.length &&
+    files.every(file => expected[file.filename] && file.status === "modified" &&
+      file.additions === expected[file.filename].length && file.deletions === expected[file.filename].length &&
+      isDeepStrictEqual((file.patch || "").split("\n").filter(line => /^[+-]/.test(line)),
+        expected[file.filename].flatMap(([from, to]) => [`-${from}`, `+${to}`]))),
+  `Refusing auto-merge: #${number} contains changes beyond the version sync`);
   if (pull.auto_merge) {
     requireValue(pull.auto_merge.merge_method === "squash", `#${number} must use squash auto-merge`);
     return;
@@ -803,11 +965,9 @@ async function bumpReleasedVersion({ github, context, core, target, merge = merg
     requireValue(file.type === "file" && file.encoding === "base64", `Cannot read ${path} on main`);
     return Buffer.from(file.content, "base64").toString("utf8");
   };
-  const current = JSON.parse(await read("release-version.json")).version;
-  requireValue(releaseTag.test(`v${current}`), "Invalid release-version.json on main");
-  // Preparation can publish past a lagging main version; only a newer main target needs no bump.
-  if (require("semver").gt(current, version)) {
-    await summary.addRaw(`Main already targets ${current}; no bump needed.\n`).write();
+  const changes = await versionSync({ read, version, next });
+  if (!changes.length) {
+    await summary.addRaw("Main already targets newer versions; no bump needed.\n").write();
     return;
   }
   const open = await github.paginate(github.rest.pulls.list, {
@@ -817,7 +977,7 @@ async function bumpReleasedVersion({ github, context, core, target, merge = merg
     per_page: 100,
   });
   if (open.length) {
-    await queueVersionBump({ github, repository, number: open[0].number, branch, current, next, merge });
+    await queueVersionBump({ github, repository, number: open[0].number, branch, changes, merge });
     await summary.addRaw(`Reused #${open[0].number}; squash auto-merge enabled.\n`).write();
     return;
   }
@@ -825,13 +985,12 @@ async function bumpReleasedVersion({ github, context, core, target, merge = merg
   const { data: tree } = await github.rest.git.createTree({
     ...repository,
     base_tree: base.tree.sha,
-    tree: [
-      { path: "release-version.json", mode: "100644", type: "blob", content: json({ version: next }) },
-    ],
+    tree: changes.map(({ path, content }) => ({ path, mode: "100644", type: "blob", content })),
   });
+  const title = `Sync versions after release v${version}`;
   const { data: commit } = await github.rest.git.createCommit({
     ...repository,
-    message: `Bump release version to ${next}`,
+    message: title,
     tree: tree.sha,
     parents: [main.object.sha],
   });
@@ -842,14 +1001,16 @@ async function bumpReleasedVersion({ github, context, core, target, merge = merg
   await github.rest.git.createRef({ ...repository, ref: `refs/${ref}`, sha: commit.sha });
   const { data: pr } = await github.rest.pulls.create({
     ...repository,
-    title: `Bump release version to ${next}`,
+    title,
     head: branch,
     base: "main",
-    body: `Release v${version} is published; reserve the next version on main.\n\n- Bump release-version.json to ${next}\n- Squash-merges automatically after required checks pass\n`,
+    body: `Release v${version} is published. Move main's versions past it.\n\n` +
+      changes.map(({ path, lines }) => `- \`${path}\`: ${lines[0][0].trim()} -> ${lines[0][1].trim()}`).join("\n") +
+      "\n- Squash-merges automatically after required checks pass\n",
     maintainer_can_modify: false,
   });
-  await queueVersionBump({ github, repository, number: pr.number, branch, current, next, merge });
-  await summary.addRaw(`Opened #${pr.number}: bump ${version} to ${next}; squash auto-merge enabled.\n`).write();
+  await queueVersionBump({ github, repository, number: pr.number, branch, changes, merge });
+  await summary.addRaw(`Opened #${pr.number}: ${title}; squash auto-merge enabled.\n`).write();
 }
 
 async function deletePublishedBranch({ github, context, core, target }) {
@@ -930,7 +1091,8 @@ module.exports = {
   checkRule,
   releaseVersion,
   integrationUpstreams,
-  releasedRouter,
+  withRouterVersion,
+  routerArtifact,
   validateRouter,
   routerVersion,
   routerSource,
@@ -951,4 +1113,7 @@ module.exports = {
   checkRules,
   packageAssets,
   uiPackageAssets,
+  uiVersion,
+  npmVersions,
+  registryTagged,
 };

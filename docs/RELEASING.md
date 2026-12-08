@@ -110,12 +110,26 @@ If the bytes change and the version stays the same, the job fails and shows the 
 The router image follows the same rule through its inputs.
 Preparation computes a fingerprint of the image inputs: `Dockerfile`, `.dockerignore`, the requirements files, `pyproject.toml`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/`, `memory_router/` and `writer_registry.example.json`.
 
-- If no release shipped the `pyproject.toml` version, the run builds, scans and pushes a new image.
-- If an earlier release shipped that version with the same fingerprint, the run uses that image again.
+Preparation assigns the router version. Do not change it by hand.
+
+- If an earlier release has the same fingerprint, apart from the version line in `pyproject.toml`, the run uses that image and its version again.
   It checks that both registries resolve the version tag to the recorded digest.
   It does not push, sign or attest the image again. `image-digests.txt` keeps the earlier digests and has no `sbom=` line.
   The release notes name the release that built the image.
-- If the fingerprint differs, preparation fails. Increase the version in `pyproject.toml`.
+- If no release shipped the `pyproject.toml` version or a newer one, the run keeps that version. It builds, scans and pushes a new image.
+- Otherwise, preparation selects the next patch version after the newest shipped router version.
+- A failed or canceled candidate can leave a version tag in a registry without a release. Preparation skips that version.
+
+Preparation also assigns the UI package version.
+It packs the UI package with the same commands as the candidate and compares the tarball with npm.
+
+- If npm does not have the version, or has it with the same integrity, the version stays.
+- If npm has the version with different bytes, preparation selects the next patch version after the newest published one.
+
+If npm already has an integrations package version with other bytes, preparation fails. Increase that package version on main.
+
+Preparation writes the assigned versions into the candidate.
+After publication, the follow-up PR copies them to main.
 
 On reuse, the candidate pulls the recorded digest and runs every gate against it. Publication checks that the tested image is that digest.
 
@@ -344,7 +358,6 @@ The retry check does not bypass provenance.
   Retries use that PR again and keep its required checks.
 - **npm visibility delay:** After npm accepts a package, the publisher checks its metadata for up to 20 minutes.
   Temporary registry failures do not stop these checks. Integrity or provenance mismatches stop publication.
-- **Router image inputs changed:** Preparation fails with an instruction to increase `pyproject.toml`. Merge that change to main and dispatch again.
 - **Bytes must change after publication began, or saved image expired:** Use a new version.
 - **Released:** Automation deletes the branch.
   The tag and the immutable release stay.

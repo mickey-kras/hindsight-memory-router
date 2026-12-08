@@ -243,7 +243,7 @@ function mock() {
     state.merge = args;
     if (state.failMerge) throw new Error("auto-merge unavailable");
   };
-  return { github, state, context, core, outputs, inspect: () => digest, merge };
+  return { github, state, context, core, outputs, inspect: () => digest, merge, npm: async () => ({}), registry: async () => false };
 }
 
 function prepared(m) {
@@ -538,9 +538,10 @@ test("validation rejects router changes made after preparation", () =>
     }
   }));
 
-test("an unchanged router version reuses its released image; changed inputs need a new version", () =>
+test("router versions are assigned: matching inputs reuse their release, changed inputs take the next patch", () =>
   fixture(async () => {
     const m = mock();
+    const read = async () => readFileSync("pyproject.toml", "utf8");
     const router = { version: "0.1.0", source: release.routerSource() };
     const bytes = Buffer.from(`commit=${sha}\nversion=0.3.0\nrouter=0.1.0\nghcr=${routerImage}\ndockerhub=${routerDockerhub}\n`);
     const published = { id: 8, tag_name: "v0.3.0", immutable: true, draft: false, prerelease: false };
@@ -550,20 +551,63 @@ test("an unchanged router version reuses its released image; changed inputs need
     m.state.assets = [{ id: 9, name: "image-digests.txt", digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}` }];
     m.github.rest.repos.getReleaseAsset = () => ({ data: bytes });
     const reuse = { release: "v0.3.0", image: routerImage, dockerhub_image: routerDockerhub };
-    assert.deepEqual(await release.releasedRouter(m.github, m.context.repo, router), reuse);
-    assert.equal(await release.releasedRouter(m.github, m.context.repo, router, "v0.3.0"), null, "a release never reuses itself");
-    assert.equal(await release.releasedRouter(m.github, m.context.repo, { ...router, version: "0.1.1" }), null);
-    await assert.rejects(release.releasedRouter(m.github, m.context.repo, { ...router, source: digest }), /inputs changed since v0.3.0.*bump pyproject.toml/);
+    assert.deepEqual(await release.routerArtifact(m.github, m.context.repo, read), { ...router, reuse });
+    assert.deepEqual(await release.routerArtifact(m.github, m.context.repo, read, "v0.3.0"), router, "a release never reuses itself");
+    writeFileSync("pyproject.toml", '[project]\nversion = "0.1.4"\n');
+    assert.deepEqual(await release.routerArtifact(m.github, m.context.repo, read), { ...router, reuse },
+      "only the version line differs, so the shipped image and version are reused");
+    m.state.prepared = { schema: 3, version: "0.3.0", router: { ...router, source: digest } };
+    assert.deepEqual(await release.routerArtifact(m.github, m.context.repo, read),
+      { version: "0.1.4", source: release.routerSource(undefined, '[project]\nversion = "0.1.4"\n') },
+      "an unshipped newer version is kept");
+    writeFileSync("pyproject.toml", '[project]\nversion = "0.1.0"\n');
+    assert.deepEqual(await release.routerArtifact(m.github, m.context.repo, read),
+      { version: "0.1.1", source: release.routerSource(undefined, '[project]\nversion = "0.1.1"\n') },
+      "changed inputs under a shipped version move to the next free patch");
+    m.state.prepared = { schema: 3, version: "0.3.0", router };
     published.immutable = false;
-    await assert.rejects(release.releasedRouter(m.github, m.context.repo, router), /not immutable/);
+    await assert.rejects(release.routerArtifact(m.github, m.context.repo, read), /not immutable/);
     published.immutable = true;
     m.state.assets[0].digest = digest;
-    await assert.rejects(release.releasedRouter(m.github, m.context.repo, router), /checksum differs/);
+    await assert.rejects(release.routerArtifact(m.github, m.context.repo, read), /checksum differs/);
     m.state.prepared = { schema: 2, version: "0.1.0", packages: [] };
     m.state.releases = [{ ...published, tag_name: "v0.1.0" }];
     m.state.refs["tags/v0.1.0"] = { object: { type: "commit", sha } };
-    await assert.rejects(release.releasedRouter(m.github, m.context.repo, router), /v0.1.0 already shipped router 0.1.0; bump pyproject.toml/);
-    assert.equal(await release.releasedRouter(m.github, m.context.repo, { ...router, version: "0.1.1" }), null);
+    assert.equal((await release.routerArtifact(m.github, m.context.repo, read)).version, "0.1.1", "legacy release tags count as shipped router versions");
+  }));
+
+test("preparation assigns the router and UI versions in the candidate", () =>
+  fixture(async () => {
+    const m = mock();
+    mkdirSync("ui");
+    put("ui/package.json", { name: "@mickey-kras/memory-router-ui", version: "0.2.0" });
+    put("ui/package-lock.json", { name: "@mickey-kras/memory-router-ui", version: "0.2.0", lockfileVersion: 3, packages: { "": { version: "0.2.0" } } });
+    const integrity = `sha512-${createHash("sha512").update("packed ui\n").digest("base64")}`;
+    m.uiPack = { version: "0.2.0", integrity };
+    m.npm = async () => ({ "0.2.0": { dist: { integrity } }, "0.1.9": { dist: { integrity: "x" } } });
+    await release.prepare(m);
+    let files = Object.fromEntries(m.state.tree.map((item) => [item.path, item.content]));
+    assert.equal(files["ui/package.json"], undefined, "a published version with the same bytes is kept");
+    assert.equal(files["pyproject.toml"], undefined, "an unshipped router version is kept");
+    assert.match(m.state.summary, /UI package: 0.2.0/);
+    m.npm = async () => ({ "0.2.0": { dist: { integrity: "sha512-other" } }, "0.2.3": { dist: { integrity: "x" } } });
+    m.state.releases = [{ id: 8, tag_name: "v0.0.9", immutable: true, draft: false, prerelease: false }];
+    m.state.refs["tags/v0.0.9"] = { object: { type: "commit", sha } };
+    m.state.prepared = { schema: 3, version: "0.0.9", router: { version: "0.1.0", source: digest } };
+    delete m.state.refs["heads/release/0.1.0"];
+    await release.prepare(m);
+    files = Object.fromEntries(m.state.tree.map((item) => [item.path, item.content]));
+    assert.equal(JSON.parse(files["ui/package.json"]).version, "0.2.4");
+    const lock = JSON.parse(files["ui/package-lock.json"]);
+    assert.deepEqual([lock.version, lock.packages[""].version], ["0.2.4", "0.2.4"]);
+    assert.equal(files["pyproject.toml"], '[project]\nversion = "0.1.1"\n');
+    const manifest = JSON.parse(files["release.json"]);
+    assert.deepEqual(manifest.router, { version: "0.1.1", source: release.routerSource(undefined, files["pyproject.toml"]) });
+    for (const uiPack of [undefined, { version: "0.1.9", integrity }, { version: "0.2.0", integrity: "sha256-x" }]) {
+      m.uiPack = uiPack;
+      delete m.state.refs["heads/release/0.1.0"];
+      await assert.rejects(release.prepare(m), /Pack the UI package/);
+    }
   }));
 
 test("router version comes from the [project] table only", () => {
@@ -657,6 +701,8 @@ function publishedFixture(m) {
   const files = {
     "release-version.json": `${JSON.stringify({ version: "0.1.0" }, null, 2)}\n`,
     "pyproject.toml": '[project]\nversion = "0.1.0"\n',
+    "ui/package.json": `${JSON.stringify({ name: "@mickey-kras/memory-router-ui", version: "0.2.0" }, null, 2)}\n`,
+    "ui/package-lock.json": `${JSON.stringify({ version: "0.2.0", packages: { "": { version: "0.2.0" } } }, null, 2)}\n`,
   };
   m.github.rest.repos.getContent = async ({ path }) => ({
     data: { type: "file", encoding: "base64", content: Buffer.from(files[path]).toString("base64") },
@@ -736,7 +782,7 @@ test("follow-up refuses modified or retargeted bump PRs on retry", () =>
         patch: '@@ -1,2 +1,2 @@\n [project]\n-version = "0.1.0"\n+version = "0.1.1"' }],
     ]) {
       m.state.bumpFiles = files;
-      await assert.rejects(release.bumpReleasedVersion(m), /beyond the next patch/);
+      await assert.rejects(release.bumpReleasedVersion(m), /beyond the version sync/);
     }
     assert.deepEqual(m.state.calls, []);
   }));
@@ -752,7 +798,35 @@ test("follow-up bump refuses unpublished versions and leaves the router version 
     m.state.refs["tags/v0.1.0"].object.sha = sha;
     files["pyproject.toml"] = '[project]\nversion = "0.9.9"\n';
     await release.bumpReleasedVersion(m);
-    assert.ok(!m.state.tree.some((item) => item.path === "pyproject.toml"), "the router version is independent");
+    assert.ok(!m.state.tree.some((item) => item.path === "pyproject.toml"), "a newer main router version is kept");
+  }));
+
+test("follow-up syncs the router and UI versions the release assigned", () =>
+  fixture(async () => {
+    const m = mock();
+    const files = publishedFixture(m);
+    files["release-version.json"] = `${JSON.stringify({ version: "0.2.0" }, null, 2)}\n`;
+    writeFileSync("pyproject.toml", '[project]\nversion = "0.1.3"\n');
+    put("ui/package.json", { name: "@mickey-kras/memory-router-ui", version: "0.2.5" });
+    m.state.bumpFiles = [
+      { filename: "pyproject.toml", status: "modified", additions: 1, deletions: 1,
+        patch: '@@ -1,2 +1,2 @@\n [project]\n-version = "0.1.0"\n+version = "0.1.3"' },
+      { filename: "ui/package.json", status: "modified", additions: 1, deletions: 1,
+        patch: '@@ -1,4 +1,4 @@\n {\n   "name": "@mickey-kras/memory-router-ui",\n-  "version": "0.2.0"\n+  "version": "0.2.5"\n }' },
+      { filename: "ui/package-lock.json", status: "modified", additions: 2, deletions: 2,
+        patch: '@@ -1,6 +1,6 @@\n {\n-  "version": "0.2.0",\n+  "version": "0.2.5",\n   "packages": {\n     "": {\n-      "version": "0.2.0"\n+      "version": "0.2.5"' },
+    ];
+    await release.bumpReleasedVersion(m);
+    const tree = Object.fromEntries(m.state.tree.map((item) => [item.path, item.content]));
+    assert.deepEqual(Object.keys(tree).sort(), ["pyproject.toml", "ui/package-lock.json", "ui/package.json"],
+      "a main release version already past the release is left alone");
+    assert.equal(tree["pyproject.toml"], '[project]\nversion = "0.1.3"\n');
+    assert.equal(JSON.parse(tree["ui/package-lock.json"]).packages[""].version, "0.2.5");
+    assert.equal(m.state.calls.at(-1), "merge:7");
+    m.state.bumpFiles[2].patch += '\n+  "extra": true';
+    m.state.pulls = [{ number: 7 }];
+    m.state.pull.auto_merge = null;
+    await assert.rejects(release.bumpReleasedVersion(m), /beyond the version sync/);
   }));
 
 test("follow-up deletes the published branch only at its tagged commit", () =>
@@ -820,10 +894,47 @@ test("fresh preparation resumes the frozen candidate without resolving newer ups
     assert.deepEqual(m.state.calls, [], "a candidate that reached publication is never replaced");
     m.state.releases = [];
     m.inspect = () => digest;
+    m.uiPack = { version: "0.2.0", integrity: `sha512-${"A".repeat(86)}==` };
+    m.npm = async () => ({});
+    put("ui/package-lock.json", { version: "0.2.0", packages: { "": { version: "0.2.0" } } });
     await release.prepare(m);
     assert.deepEqual(m.state.calls, ["delete:heads/release/0.1.0", "tree", "commit", "refs/heads/release/0.1.0"]);
     assert.match(m.state.summary, /Replaced unpublished release\/0.1.0: it was prepared from another main snapshot/);
     assert.equal(JSON.parse(m.state.tree.find((item) => item.path === "release.json").content).base, base);
+  }));
+
+test("a tagged candidate of this snapshot with an incomplete release resumes its run", () =>
+  fixture(async () => {
+    const m = mock();
+    prepared(m);
+    m.context = { ...m.context, eventName: "workflow_dispatch", workflow: "release", ref: "refs/heads/main", sha: base, runId: 6 };
+    m.state.branches = [{ name: "release/0.1.0" }];
+    m.state.tags = [{ name: "v0.1.0" }];
+    m.state.refs["tags/v0.1.0"] = { object: { type: "commit", sha } };
+    m.state.release = { immutable: false, draft: true, prerelease: false };
+    await release.prepare(m);
+    assert.equal(m.outputs.resume_sha, sha);
+    assert.deepEqual(m.state.calls, []);
+    m.state.prepared.base = "d".repeat(40);
+    m.state.branches = [];
+    await assert.rejects(release.prepare(m), /incomplete release/, "another snapshot's partial publication is never skipped");
+  }));
+
+test("preparation skips router versions left in a registry and refuses npm versions with other bytes", () =>
+  fixture(async () => {
+    const m = mock();
+    const tagged = new Set(["0.1.0", "0.1.1"]);
+    m.registry = async (version) => tagged.has(version);
+    await release.prepare(m);
+    const files = Object.fromEntries(m.state.tree.map((item) => [item.path, item.content]));
+    assert.equal(files["pyproject.toml"], '[project]\nversion = "0.1.2"\n');
+    assert.deepEqual(JSON.parse(files["release.json"]).router,
+      { version: "0.1.2", source: release.routerSource(undefined, files["pyproject.toml"]) });
+    delete m.state.refs["heads/release/0.1.0"];
+    m.state.calls.length = 0;
+    m.npm = async (name) => (name === "@example/openclaw" ? { "0.12.0": { dist: { integrity: "sha512-other" } } } : {});
+    await assert.rejects(release.prepare(m), /npm already has @example\/openclaw@0.12.0 with other bytes/);
+    assert.deepEqual(m.state.calls, []);
   }));
 
 test("preparation skips versions published from other snapshots and freezes the advanced version", () =>
@@ -1171,4 +1282,17 @@ test("non-main dispatches fail before preparation can inspect or mutate the repo
     const context = { workflow: "release", eventName: "workflow_dispatch", ref, sha: base };
     await assert.rejects(release.prepare({ github, context }), /Release dispatch is allowed only from main/);
   }
+});
+
+test("registry probe reports a tag in either registry and fails closed on errors", async () => {
+  const stub = (statuses) => async (url, options) => {
+    if (url.includes("token")) return { ok: true, status: 200, json: async () => ({ token: "t" }) };
+    assert.equal(options.method, "HEAD");
+    return { status: statuses.shift() };
+  };
+  assert.equal(await release.registryTagged("0.1.0", stub([404, 404])), false);
+  assert.equal(await release.registryTagged("0.1.0", stub([404, 200])), true);
+  assert.equal(await release.registryTagged("0.1.0", stub([200])), true);
+  await assert.rejects(release.registryTagged("0.1.0", stub([500])), /HTTP 500/);
+  await assert.rejects(release.registryTagged("latest", stub([])), /Invalid router version/);
 });
