@@ -197,7 +197,7 @@ class Runtime:
         await validate_storage(self.database, database_url)
         await recover_interrupted(self.repository, iso_now(), self.review_stale_seconds)
         self.hardware_key = await start_hardware_key_mode(
-            self.database, webauthn_settings(settings)
+            self.database, webauthn_settings(settings), settings.public_edge_enabled
         )
         self.quarantine_limiter = backend.rate_limiter
         self.admin_limiter = backend.create_limiter()

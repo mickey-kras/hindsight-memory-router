@@ -390,9 +390,12 @@ def decrypt_recipient_source(
 
 
 async def start_hardware_key_mode(
-    database: Database, settings: WebAuthnSettings | None
+    database: Database, settings: WebAuthnSettings | None, public_edge: bool = False
 ) -> HardwareKeyService | None:
-    """Fail closed when the mode lacks two keys; flag a disabled mode with keys still enrolled."""
+    """Fail closed when the mode lacks two keys or the public edge lacks an owner key.
+
+    Flags a disabled mode with keys still enrolled.
+    """
     service: HardwareKeyService | None = None
     if settings is None:
         count = await enrolled_credential_count(database) or 0
@@ -414,6 +417,11 @@ async def start_hardware_key_mode(
                     f"exceed {MAX_QUARANTINE_RECIPIENTS}; {total} found. Remove a recipient, "
                     "or start with the mode off and remove a security key"
                 )
+    if public_edge and count < 1:
+        raise RuntimeError(
+            "MEMORY_ROUTER_PUBLIC_EDGE_ENABLED=true requires an enrolled security key. "
+            "Enroll one in the console with the public edge off first"
+        )
     if (service is None or not service.mode) and count:
         await _record_mode_disabled(database, count)
     return service
