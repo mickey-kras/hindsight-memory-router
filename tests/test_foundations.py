@@ -592,6 +592,8 @@ async def test_in_memory_rate_limiter_count_distinct_expiry_and_lock() -> None:
 
 
 class FakeTx:
+    audit_outbox = False
+
     def __init__(self, rows: list[dict[str, object] | None] | None = None) -> None:
         self.rows = list(rows or [])
         self.executed: list[tuple[str, tuple[object, ...] | None]] = []

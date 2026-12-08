@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from .audit_sink import queue_audit_event
 from .blocked_exceptions import scanner_policy_digest
 from .canonical import canonical_json, sha256_hex
 from .capacity import (
@@ -360,16 +361,13 @@ async def insert_event(
     payload = dict(details) if details else {}
     if actor is not None:
         payload["actor"] = actor
+    event_id = str(uuid.uuid4())
     await tx.execute(
         "INSERT INTO quarantine_events(event_id,quarantine_id,occurred_at,event_type,details) VALUES(?,?,?,?,?)",
-        (
-            str(uuid.uuid4()),
-            quarantine_id,
-            at,
-            event_type,
-            json.dumps(payload, separators=(",", ":")),
-        ),
+        (event_id, quarantine_id, at, event_type, json.dumps(payload, separators=(",", ":"))),
     )
+    if tx.audit_outbox:
+        await queue_audit_event(tx, event_id, quarantine_id, at, event_type, payload)
 
 
 class QuarantineRepository:

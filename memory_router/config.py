@@ -260,6 +260,10 @@ class RouterSettings(BaseSettings):
         90, validation_alias="QUARANTINE_EVENT_RETENTION_DAYS"
     )
     quarantine_event_export_path: str = Field("", validation_alias="QUARANTINE_EVENT_EXPORT_PATH")
+    audit_sink_url: str = Field("", validation_alias="MEMORY_ROUTER_AUDIT_SINK_URL")
+    audit_sink_token: SecretStr | None = Field(
+        None, validation_alias="MEMORY_ROUTER_AUDIT_SINK_TOKEN", exclude=True, repr=False
+    )
     quarantine_wrap_provider: Literal["rsa-oaep", "https-sidecar"] = Field(
         "rsa-oaep", validation_alias="QUARANTINE_WRAP_PROVIDER"
     )
@@ -702,6 +706,7 @@ def _webhook_url(url: str, name: str) -> str:
 def _assert_warning_webhook(settings: RouterSettings) -> None:
     try:
         _webhook_url(settings.quarantine_warning_webhook_url, "QUARANTINE_WARNING_WEBHOOK_URL")
+        _webhook_url(settings.audit_sink_url, "MEMORY_ROUTER_AUDIT_SINK_URL")
     except ValueError as exc:
         raise RuntimeError(str(exc)) from None
 

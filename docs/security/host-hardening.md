@@ -87,6 +87,43 @@ The router keeps credentials that it issues only as SHA-256 hashes:
 
 A copy of the database or of the registry does not give working credentials.
 
+## Audit copy off the host
+
+An attacker on the router host can delete rows from the audit log.
+To keep a record that the attacker cannot change, send a copy of each audit event to a sink on a different host.
+Set `MEMORY_ROUTER_AUDIT_SINK_URL` to the URL of the sink.
+If the sink needs a bearer token, give it in the `MEMORY_ROUTER_AUDIT_SINK_TOKEN` secret file.
+
+The router keeps a copy of each new event in the `audit_outbox` table, in the same transaction as the event.
+Every 5 seconds, it sends the copies in batches of up to 100 events, oldest first, as a JSON `POST`:
+
+```json
+{
+  "events": [
+    {
+      "event_id": "0b6c...",
+      "quarantine_id": "oauth_clients",
+      "occurred_at": "2026-12-08T10:15:00.000Z",
+      "event_type": "oauth_family_revoked",
+      "details": {"family": "...", "reason": "owner_revoked", "actor": "..."}
+    }
+  ]
+}
+```
+
+After a `2xx` answer, the router deletes the copies.
+If the sink does not answer with `2xx` within 10 seconds, the router keeps the copies and tries again later.
+The wait between tries increases to a maximum of 5 minutes.
+Each failure logs `audit_sink_failed` without the URL.
+
+The router can send an event more than one time, for example after a timeout, or when two cluster replicas send the same batch.
+Thus, the sink must ignore an event with an `event_id` that it already has.
+
+The URL must use HTTPS, or HTTP on a private network. It must not contain user information.
+Use a sink that only adds data, for example storage with a retention lock.
+Do not give the router host credentials that can delete or change the stored events.
+The router starts the copy when you set the URL. It does not send events from before that time.
+
 ## Notifications and kill switch
 
 The public edge sends a notification when you approve a client, and when a client uses its tokens for the first time.
