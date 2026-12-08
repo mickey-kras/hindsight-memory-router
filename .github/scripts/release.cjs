@@ -336,11 +336,15 @@ function candidateOutputs(core, target) {
 }
 
 
+async function requireOnMain(github, repository, sha, message) {
+  const { data: main } = await github.rest.repos.compareCommitsWithBasehead({ ...repository, basehead: `${sha}...main` });
+  requireValue(["ahead", "identical"].includes(main.status), message);
+}
+
 async function prepare({ github, context, core, inspect, dryRun = false }) {
   dispatchContext(context);
   const repository = context.repo;
   await checkRules(github, repository, Number(process.env.RELEASE_APP_ID));
-  const { data: main } = await github.rest.git.getRef({ ...repository, ref: "heads/main" });
   const branches = await github.paginate(github.rest.repos.listBranches, { ...repository, per_page: 100 });
   const version = releaseVersion([], []);
   const branch = `release/${version}`;
@@ -393,7 +397,7 @@ async function prepare({ github, context, core, inspect, dryRun = false }) {
     await core.summary.addRaw(`v${version} is already published at ${tag.object.sha}; no duplicate release was started.\n`).write();
     return;
   }
-  requireValue(main.object.sha === context.sha, "Main advanced during validation; run preparation again");
+  await requireOnMain(github, repository, context.sha, "Validated snapshot is no longer on main; dispatch from current main");
   releaseVersion(tags, branches);
   const pin = await latestHindsight(github, inspect);
   const packages = packageAssets();
@@ -421,8 +425,7 @@ async function prepare({ github, context, core, inspect, dryRun = false }) {
     tree: createdTree.sha,
     parents: [context.sha],
   });
-  const { data: currentMain } = await github.rest.git.getRef({ ...repository, ref: "heads/main" });
-  requireValue(currentMain.object.sha === context.sha, "Main advanced while freezing inputs; run preparation again");
+  await requireOnMain(github, repository, context.sha, "Validated snapshot left main while freezing inputs; dispatch from current main");
   await github.rest.git.createRef({ ...repository, ref: `refs/heads/release/${version}`, sha: commit.sha });
   candidateOutputs(core, { ref: `refs/heads/release/${version}`, sha: commit.sha });
   await core.summary
@@ -486,11 +489,7 @@ async function validate({ github, context, core, target, read = (path) => readFi
   const prepared = JSON.parse(Buffer.from(original.content, "base64").toString("utf8"));
   const frozen = ({ packages: _packages, ...fields }) => fields;
   requireValue(isDeepStrictEqual(frozen(prepared), frozen(manifest)), "Prepared release inputs are immutable");
-  const { data: main } = await github.rest.repos.compareCommitsWithBasehead({
-    ...context.repo,
-    basehead: `${manifest.base}...main`,
-  });
-  requireValue(["ahead", "identical"].includes(main.status), "Preparation base is not on main");
+  await requireOnMain(github, context.repo, manifest.base, "Preparation base is not on main");
   const branch = await optional(() => github.rest.git.getRef({ ...context.repo, ref: `heads/release/${manifest.version}` }));
   if (branch) {
     requireValue(branch.object.sha === candidate.sha, "Release branch advanced; wait for its new validation run");

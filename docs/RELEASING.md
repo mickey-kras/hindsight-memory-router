@@ -42,9 +42,10 @@ Pages publication and PR branch updates run in ordinary main workflows.
 The release baseline excludes these jobs.
 
 The summary of the run records the candidate and baseline commits.
-If main advances before creation of a new candidate, dispatch from current main.
+The candidate is the main commit that the run selected and validated.
+Merges to main during the run do not stop preparation.
+Preparation stops only if that commit is no longer on main.
 Native retries keep the original selected snapshot even if main advances later.
-If main advanced, use the retry button of the original run.
 A new dispatch does not select an older main snapshot.
 
 After publication, automation opens a PR that increases `release-version.json` to the next patch version.
