@@ -74,7 +74,8 @@ class AuditSink:
             while True:
                 try:
                     while await self.ship(client):
-                        pass
+                        # A full batch went out: yield to other tasks before the next one.
+                        await asyncio.sleep(0)
                     delay = INTERVAL_SECONDS
                 except Exception as exc:
                     _log_failure(exc)

@@ -239,6 +239,13 @@ def _scanner_shutdown(writer_id: str | None, kind: ScanKind) -> HttpError:
     )
 
 
+def _abandon_scan(future: Any) -> None:
+    # Pebble stops the worker that picks up a cancelled task, so a task still
+    # queued for a starting worker runs instead; its task timeout still bounds it.
+    if future.running():
+        future.cancel()
+
+
 async def _scan_in_worker(  # NOSONAR
     value: Any,
     *,
@@ -327,15 +334,19 @@ async def _scan_in_worker(  # NOSONAR
 
     future.add_done_callback(release)
     try:
-        return await asyncio.wait_for(asyncio.wrap_future(future), timeout=wait_seconds)
+        # Shielded: only _abandon_scan decides whether the Pebble task is cancelled.
+        return await asyncio.wait_for(
+            asyncio.shield(asyncio.wrap_future(future)), timeout=wait_seconds
+        )
     except TimeoutError as exc:
-        future.cancel()  # type: ignore[no-untyped-call]
+        _abandon_scan(future)
         if _scan_stopped(generation):
             raise _scanner_shutdown(writer_id, kind) from exc
         raise scan_unavailable(
             f"{kind} safety scan timed out", error_kind="timeout", writer_id=writer_id, kind=kind
         ) from exc
     except asyncio.CancelledError as exc:  # NOSONAR
+        _abandon_scan(future)
         if _scan_stopped(generation):
             raise _scanner_shutdown(writer_id, kind) from exc
         raise

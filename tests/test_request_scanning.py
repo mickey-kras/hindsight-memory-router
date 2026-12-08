@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import multiprocessing
 import os
 import time
 from concurrent.futures import Future
@@ -13,7 +14,7 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-from pebble import ProcessExpired
+from pebble import ProcessExpired, ProcessPool
 
 from memory_router import app as app_module
 from memory_router import scan_executor
@@ -29,7 +30,12 @@ from memory_router.security import (
     scan_retain_body,
 )
 from tests.fakes import FakeHindsight
-from tests.scan_sync import blocked_scan, event_loop_heartbeat, synchronized_scan
+from tests.scan_sync import (
+    blocked_scan,
+    event_loop_heartbeat,
+    record_worker_start,
+    synchronized_scan,
+)
 from tests.test_admin import ACTOR, QID, exact_item, service
 from tests.test_policy import policy
 
@@ -258,6 +264,51 @@ async def test_request_timeout_kills_worker_and_allows_following_scan(monkeypatc
         assert failure.value.message == "request safety scan timed out"
     assert scan_executor._scan_request_payload is original
     assert (await scan_executor.scan_request({}, operation="retain")).safe
+
+
+async def test_scan_timed_out_before_worker_start_keeps_worker(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Pebble stops the worker that picks up a cancelled task: a scan that timed out
+    # while the worker was still starting must not restart that worker (#1086).
+    starts, entered, release = tmp_path / "starts", tmp_path / "entered", tmp_path / "release"
+    starts.mkdir()
+    entered.mkdir()
+    scan_executor.shutdown_scan_executor()
+    monkeypatch.setattr(
+        scan_executor,
+        "_new_scan_executor",
+        lambda: ProcessPool(
+            max_workers=1,
+            context=multiprocessing.get_context("spawn"),
+            initializer=partial(record_worker_start, starts, 2.0),
+        ),
+    )
+    monkeypatch.setattr(
+        scan_executor,
+        "_scan_request_payload",
+        partial(blocked_scan, entered_dir=entered, release=release),
+    )
+    scan = partial(
+        scan_executor._scan_in_worker, {}, kind="request", task_seconds=30.0, writer_id=None
+    )
+    await asyncio.to_thread(scan_executor.start_scan_executor, 1)
+    try:
+        with pytest.raises(HttpError, match="request safety scan timed out"):
+            await scan(wait_seconds=0.5)
+        async with asyncio.timeout(20):
+            while not any(entered.iterdir()):
+                await asyncio.sleep(0.01)
+        # Give the pool manager several polls to act on the stale task.
+        await asyncio.sleep(0.5)
+        release.touch()
+        # The stale scan holds the only slot until it finishes on the same worker.
+        scan_executor.WAIT_FOR_SCAN_CAPACITY.set(True)
+        assert (await scan(wait_seconds=20.0)).safe
+        assert len(list(starts.iterdir())) == 1
+    finally:
+        release.touch()
+        await scan_executor.shutdown_scan_executor_async()
 
 
 async def test_request_shutdown_rejects_waiters_and_restart_accepts_requests(monkeypatch) -> None:
