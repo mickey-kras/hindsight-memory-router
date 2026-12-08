@@ -89,6 +89,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `MEMORY_ROUTER_PUBLIC_EDGE_HOST`           |                   `127.0.0.1` | Bind address of the edge                                         |
 | `MEMORY_ROUTER_PUBLIC_EDGE_PORT`           |                        `8891` | Bind port of the edge. It must not be `MEMORY_ROUTER_PORT`       |
 | `MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN` |                       unset | Tailnet origin of the consent page. It must be in `WEBAUTHN_ORIGINS` |
+| `MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS`     |                       unset | `host=principal` pairs: the connector principal of each redirect host |
 | `MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS`     |                       unset | Host names that can serve the metadata documents of clients     |
 
 The router binds `127.0.0.1` by default.
@@ -128,7 +129,7 @@ With the mode on, startup fails when the router has fewer than 2 enrolled securi
 See [hardware-key console mode](../security/hardware-key-console.md) for enrollment and recovery.
 
 The public OAuth edge is off by default.
-With `MEMORY_ROUTER_PUBLIC_EDGE_ENABLED=true`, startup needs `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS`, `MEMORY_ROUTER_PUBLIC_EDGE_URL`, and `MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN`.
+With `MEMORY_ROUTER_PUBLIC_EDGE_ENABLED=true`, startup needs `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS`, `MEMORY_ROUTER_PUBLIC_EDGE_URL`, `MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN`, and `MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS`.
 Startup also fails when the router has no enrolled security key, or when `MEMORY_ROUTER_ALLOW_ANONYMOUS=true`.
 See [public OAuth edge](../security/public-edge.md).
 

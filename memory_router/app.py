@@ -202,7 +202,9 @@ class Runtime:
         self.hardware_key = await start_hardware_key_mode(
             self.database, webauthn_settings(settings), settings.public_edge_enabled
         )
-        self.oauth = await start_oauth(self.database, settings, self.hardware_key)
+        self.oauth = await start_oauth(
+            self.database, settings, self.hardware_key, self.principal_resolver
+        )
         self.quarantine_limiter = backend.rate_limiter
         self.admin_limiter = backend.create_limiter()
         self.auth_limiter = backend.create_limiter()

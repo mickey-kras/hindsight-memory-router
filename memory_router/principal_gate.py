@@ -19,12 +19,16 @@ from .principals import (
     CLAIMED_AGENT_HEADER,
     SCOPE_QUARANTINE_REVIEW,
     TOKEN_PREFIX,
+    Authentication,
     PrincipalResolver,
     PrincipalSession,
 )
 from .request_outcomes import request_outcome
 
 logger = logging.getLogger(__name__)
+# The public edge forwards connector calls in-process with the session in the ASGI scope.
+# Network clients cannot set scope keys, so a connector token never works on the router port.
+CONNECTOR_SESSION_SCOPE = "memory_router.connector_session"
 
 _PRINCIPAL_FAILURE_REASONS = {
     "invalid-format": "invalid-token-format",
@@ -71,7 +75,12 @@ async def authenticate_principal(
     route_class: str,
     on_failure: Callable[[], Awaitable[None]],
 ) -> PrincipalSession | None:
-    result = await resolver.authenticate_request(request.headers.get("authorization"))
+    connector = request.scope.get(CONNECTOR_SESSION_SCOPE)
+    result = (
+        Authentication("ok", connector)
+        if isinstance(connector, PrincipalSession)
+        else await resolver.authenticate_request(request.headers.get("authorization"))
+    )
     if result.status == "ok" and result.session is not None:
         session = result.session
         request_outcome(request.scope).principal = session.principal_id

@@ -220,6 +220,7 @@ Router session renewal does not use the identity provider.
 An explicit server mapping of `(issuer, subject)` selects a stable human principal, for example `human-example`.
 Email addresses, domains, request headers, and client grant requests cannot select identity or increase access.
 Human principals have no persistent keys and use `source: "human"`.
+Connector principals of the [public OAuth edge](public-edge.md) also have no keys. They use `source: "connector"` and have the same scopes as human principals.
 Application principals must have a minimum of one key.
 
 Allowed human scopes are `bank.list`, `memory.recall`, `memory.retain`, `memory.reflect`, and `bank.config.read`.

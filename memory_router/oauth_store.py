@@ -41,7 +41,7 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS oauth_families "
     "(family_id TEXT PRIMARY KEY, client_id TEXT NOT NULL, scope TEXT NOT NULL, "
     "credential_ref TEXT NOT NULL, created_at_ms BIGINT NOT NULL, "
-    "expires_at_ms BIGINT NOT NULL, revoked_at_ms BIGINT)",
+    "expires_at_ms BIGINT NOT NULL, revoked_at_ms BIGINT, principal_id TEXT)",
     "CREATE TABLE IF NOT EXISTS oauth_codes "
     "(code_digest TEXT PRIMARY KEY, family_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, "
     "code_challenge TEXT NOT NULL, expires_at_ms BIGINT NOT NULL, used_at_ms BIGINT)",
@@ -84,6 +84,16 @@ class Grant:
 
 
 @dataclass(frozen=True, slots=True)
+class Access:
+    """What a live access token allows: its family, client, scope, and connector principal."""
+
+    family_id: str
+    client_id: str
+    scope: str
+    principal_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class IssuedTokens:
     access_token: str
     refresh_token: str
@@ -98,6 +108,8 @@ class OAuthStore:
         async with self.db.transaction(capacity_lock=True) as tx:
             for statement in _SCHEMA:
                 await tx.execute(statement)
+            if not await tx.column_exists("oauth_families", "principal_id"):
+                await tx.execute("ALTER TABLE oauth_families ADD COLUMN principal_id TEXT")
 
     async def revoke_all(self) -> int:
         """The kill switch: delete every request, code, and token. Clients stay listed."""
@@ -193,14 +205,14 @@ class OAuthStore:
                 return None
         return _pending(row)
 
-    async def approve(self, request: PendingRequest, credential_ref: str) -> str:
+    async def approve(self, request: PendingRequest, credential_ref: str, principal_id: str) -> str:
         """Start a token family for an approved request and return its single-use code."""
         code, family_id = secrets.token_urlsafe(32), secrets.token_urlsafe(16)
         async with self.db.transaction() as tx:
             now = await now_ms(tx)
             await tx.execute(
                 "INSERT INTO oauth_families (family_id,client_id,scope,credential_ref,"
-                "created_at_ms,expires_at_ms) VALUES(?,?,?,?,?,?)",
+                "created_at_ms,expires_at_ms,principal_id) VALUES(?,?,?,?,?,?,?)",
                 (
                     family_id,
                     request.client_id,
@@ -208,6 +220,7 @@ class OAuthStore:
                     credential_ref,
                     now,
                     now + FAMILY_TTL_MS,
+                    principal_id,
                 ),
             )
             await tx.execute(
@@ -341,19 +354,24 @@ class OAuthStore:
             if row is not None and row["client_id"] == client_id:
                 await _revoke_family(tx, str(row["family_id"]), await now_ms(tx), "revoked")
 
-    async def access(self, token: str) -> Grant | None:
-        """The grant of a live access token. Checked on every request, so revocation is immediate."""
+    async def access(self, token: str) -> Access | None:
+        """What a live access token allows. Checked on every request, so revocation is immediate."""
         async with self.db.transaction() as tx:
             row = await tx.fetchone(
-                "SELECT t.family_id, f.client_id, f.scope FROM oauth_tokens t "
+                "SELECT t.family_id, f.client_id, f.scope, f.principal_id FROM oauth_tokens t "
                 "JOIN oauth_families f ON f.family_id=t.family_id "
                 "WHERE t.token_digest=? AND t.kind='access' AND t.expires_at_ms>? "
-                "AND f.revoked_at_ms IS NULL",
+                "AND f.revoked_at_ms IS NULL AND f.principal_id IS NOT NULL",
                 (digest(token), await now_ms(tx)),
             )
         if row is None:
             return None
-        return Grant(str(row["family_id"]), str(row["client_id"]), str(row["scope"]))
+        return Access(
+            str(row["family_id"]),
+            str(row["client_id"]),
+            str(row["scope"]),
+            str(row["principal_id"]),
+        )
 
 
 async def _prune(tx: Tx, now: int) -> None:

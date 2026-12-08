@@ -23,6 +23,7 @@ The edge serves only these routes:
 | `POST /oauth/token` | Exchanges a code or a refresh token for tokens |
 | `POST /oauth/register` | Dynamic client registration (RFC 7591), for public clients only |
 | `POST /oauth/revoke` | Token revocation (RFC 7009) |
+| `POST /mcp` | The MCP endpoint. It needs an access token |
 
 All other paths return `404`.
 Every response has these headers:
@@ -78,6 +79,59 @@ The audit log records each approval and each revoked family.
 When you set `MEMORY_ROUTER_PUBLIC_EDGE_ENABLED=false`, the router deletes all codes and tokens at the next start.
 Registered clients stay, but they must get a new approval.
 
+## MCP endpoint
+
+`POST /mcp` is a Streamable HTTP endpoint without sessions.
+Each response is one JSON message.
+The edge does not open event streams, so `GET /mcp` and `DELETE /mcp` return `405`.
+
+Each request needs an access token in the `Authorization: Bearer` header.
+The router checks the token on each request. After a revocation, the next request fails.
+A request without a valid token gets `401`.
+The `WWW-Authenticate` header of the response points to the protected resource metadata.
+More than 60 failed requests in one minute get `429`.
+
+The endpoint has these tools:
+
+| Tool | Token scope | Router route |
+| --- | --- | --- |
+| `list_banks` | `memory.read` | `GET /v1/default/banks` |
+| `recall` | `memory.read` | `POST /v1/default/banks/{bank}/memories/recall` |
+| `retain` | `memory.write` | `POST /v1/default/banks/{bank}/memories` |
+
+The edge sends each tool call to the router routes in the same process, as the connector principal of the token.
+Thus, the grants, rate limits, scans, quarantine, and audit of the principal apply, as for other writers.
+The router returns its errors as tool errors.
+A connector token does not work on the router port.
+
+## Connector principals
+
+Each approval acts as one connector principal of the principal registry.
+`MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS` gives the principal for each redirect host, for example `claude.ai=claude-ai,chatgpt.com=chatgpt`.
+The redirect host gets the codes, so the host identifies the service.
+The edge refuses an authorization for a redirect host that has no principal.
+The consent page shows the principal. Before you approve, make sure that the redirect host is the host of the service.
+
+A connector principal has `"source": "connector"` and no keys.
+It can have only the scopes of a human principal: `bank.list`, `memory.recall`, `memory.retain`, `memory.reflect`, and `bank.config.read`.
+This example lets `claude-ai` write to `cloud`, and read `cloud`, `knowledge`, `dev`, and `creative`:
+
+```json
+{
+  "principals": {
+    "claude-ai": {
+      "source": "connector",
+      "grants": [
+        {"bank": "cloud", "scopes": ["bank.list", "memory.recall", "memory.retain"]},
+        {"bank": "knowledge", "scopes": ["bank.list", "memory.recall"]},
+        {"bank": "dev", "scopes": ["bank.list", "memory.recall"]},
+        {"bank": "creative", "scopes": ["bank.list", "memory.recall"]}
+      ]
+    }
+  }
+}
+```
+
 ## Clients
 
 A client can register through `/oauth/register`.
@@ -102,6 +156,7 @@ The redirect URI of a request must be the same as a registered URI.
 | `MEMORY_ROUTER_PUBLIC_EDGE_HOST` | `127.0.0.1` | Bind address of the edge |
 | `MEMORY_ROUTER_PUBLIC_EDGE_PORT` | `8891` | Bind port of the edge |
 | `MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN` | unset | Tailnet-only origin of the consent page, for example `https://router.example.ts.net` |
+| `MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS` | unset | Comma-separated `host=principal` pairs: the connector principal of each redirect host |
 | `MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS` | unset | Comma-separated host names that can serve the metadata documents of clients |
 
 With the edge on, startup fails in these conditions:
@@ -112,6 +167,8 @@ With the edge on, startup fails in these conditions:
 - `MEMORY_ROUTER_PUBLIC_EDGE_PORT` is the same as `MEMORY_ROUTER_PORT`.
 - `MEMORY_ROUTER_PUBLIC_EDGE_URL` is not an HTTPS origin on a DNS name. A path, a query, or user information also causes a failure.
 - `MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN` is not one of the `WEBAUTHN_ORIGINS`, or is the same as the edge URL.
+- `MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS` has no `host=principal` pair, or has an incorrect pair.
+- A principal in `MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS` is not a connector principal of the principal registry.
 
 The router starts the edge only after the router itself is ready.
 When one of the two servers stops, the other server stops too.

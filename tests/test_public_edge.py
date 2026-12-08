@@ -18,13 +18,14 @@ from memory_router.public_edge import (
 RP_ID = "router.example.ts.net"
 CONSENT = "https://router.example.ts.net"
 ISSUER = "https://router.example.ts.net:8443"
-EDGE = PublicEdgeSettings(ISSUER, "127.0.0.1", 8891, CONSENT)
+EDGE = PublicEdgeSettings(ISSUER, "127.0.0.1", 8891, CONSENT, (("claude.example", "claude-ai"),))
 _ENV = (
     "MEMORY_ROUTER_PUBLIC_EDGE_ENABLED",
     "MEMORY_ROUTER_PUBLIC_EDGE_URL",
     "MEMORY_ROUTER_PUBLIC_EDGE_HOST",
     "MEMORY_ROUTER_PUBLIC_EDGE_PORT",
     "MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN",
+    "MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS",
     "MEMORY_ROUTER_ALLOW_ANONYMOUS",
     "MEMORY_ROUTER_PORT",
     "QUARANTINE_HARDWARE_KEY_MODE",
@@ -35,6 +36,7 @@ _ENABLED = {
     "MEMORY_ROUTER_PUBLIC_EDGE_ENABLED": "true",
     "MEMORY_ROUTER_PUBLIC_EDGE_URL": ISSUER,
     "MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN": CONSENT,
+    "MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS": "claude.example=claude-ai",
     "WEBAUTHN_RP_ID": RP_ID,
     "WEBAUTHN_ORIGINS": f"{CONSENT},https://router.example.ts.net:9996",
 }
@@ -76,6 +78,14 @@ def test_enabled_edge_settings(monkeypatch: pytest.MonkeyPatch) -> None:
         ({"MEMORY_ROUTER_PUBLIC_EDGE_URL": "https://192.0.2.10"}, "https origin"),
         ({"MEMORY_ROUTER_PUBLIC_EDGE_URL": "https://router.example.ts.net:99999"}, "https origin"),
         ({"MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN": ""}, "WEBAUTHN_ORIGINS"),
+        ({"MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS": ""}, "host=principal pairs"),
+        ({"MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS": "claude.example"}, "host=principal pairs"),
+        ({"MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS": "claude.example="}, "host=principal pairs"),
+        ({"MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS": "192.0.2.1=a"}, "host=principal pairs"),
+        (
+            {"MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS": "claude.example=a,claude.example=b"},
+            "host=principal pairs",
+        ),
         (
             {"MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN": "https://other.router.example.ts.net"},
             "listed in WEBAUTHN_ORIGINS",
@@ -207,7 +217,7 @@ async def test_edge_never_starts_without_the_router() -> None:
 
 def test_edge_server_skips_process_signals() -> None:
     server = edge_server(EDGE, edge_app(EDGE))
-    assert server.config.lifespan == "off"
+    assert server.config.lifespan == "on"
     with server.capture_signals():
         pass
 

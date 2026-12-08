@@ -6,7 +6,8 @@ import asyncio
 import contextlib
 import logging
 import re
-from collections.abc import Generator, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from ipaddress import ip_address
 from urllib.parse import urlsplit
@@ -44,8 +45,14 @@ class PublicEdgeSettings:
     port: int
     # The tailnet-only origin of the consent page, one of WEBAUTHN_ORIGINS.
     consent_origin: str
+    # The connector principal of each redirect host; a client acts as the principal of the
+    # host that receives its authorization codes.
+    principals: tuple[tuple[str, str], ...]
     # Hosts that may serve client ID metadata documents; empty turns the documents off.
     cimd_hosts: tuple[str, ...] = ()
+
+    def principal_for(self, redirect_host: str | None) -> str | None:
+        return dict(self.principals).get(redirect_host or "")
 
     @property
     def resource(self) -> str:
@@ -99,6 +106,31 @@ def metadata_hosts(value: str) -> tuple[str, ...]:
                 "without scheme, port, or path"
             )
     return hosts
+
+
+def connector_principals(value: str) -> tuple[tuple[str, str], ...]:
+    """Pairs of redirect host and connector principal, from host=principal entries."""
+    error = ValueError(
+        "MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS must list host=principal pairs, "
+        "for example claude.ai=claude-ai,chatgpt.com=chatgpt"
+    )
+    pairs: dict[str, str] = {}
+    for entry in (item.strip() for item in value.split(",")):
+        if not entry:
+            continue
+        host, separator, principal = (part.strip() for part in entry.partition("="))
+        if (
+            not separator
+            or not _DNS_NAME_RE.fullmatch(host)
+            or _is_ip(host)
+            or not principal
+            or host in pairs
+        ):
+            raise error
+        pairs[host] = principal
+    if not pairs:
+        raise error
+    return tuple(pairs.items())
 
 
 def consent_origin(rp_id: str, value: str, allowed: tuple[str, ...]) -> str:
@@ -169,7 +201,11 @@ async def _http_error(_: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"error": error}, status_code=status)
 
 
-def edge_app(settings: PublicEdgeSettings, endpoints: Sequence[Route] = ()) -> ASGIApp:
+def edge_app(
+    settings: PublicEdgeSettings,
+    endpoints: Sequence[Route] = (),
+    lifespan: Callable[[], AbstractAsyncContextManager[None]] | None = None,
+) -> ASGIApp:
     """Only the listed routes exist here: admin, console, and facade routes stay tailnet-only."""
     resource = _protected_resource(settings)
     server = _authorization_server(settings)
@@ -191,7 +227,12 @@ def edge_app(settings: PublicEdgeSettings, endpoints: Sequence[Route] = ()) -> A
         *endpoints,
     ]
     handlers = {404: _http_error, 405: _http_error, Exception: _http_error}
-    return _SecurityHeaders(Starlette(routes=routes, exception_handlers=handlers))
+    app = Starlette(
+        routes=routes,
+        exception_handlers=handlers,
+        lifespan=(lambda _: lifespan()) if lifespan else None,
+    )
+    return _SecurityHeaders(app)
 
 
 class _EdgeServer(uvicorn.Server):
@@ -207,7 +248,7 @@ def edge_server(settings: PublicEdgeSettings, app: ASGIApp) -> uvicorn.Server:
         app,
         host=settings.host,
         port=settings.port,
-        lifespan="off",
+        lifespan="on",
         access_log=False,
         log_config=None,
         log_level="info",

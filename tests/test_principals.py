@@ -31,6 +31,7 @@ from memory_router.facade_routes import FACADE_ROUTES
 from memory_router.intake import Intake
 from memory_router.intake_config import IntakeConfig
 from memory_router.logging_contract import sanitize_fields
+from memory_router.principal_gate import CONNECTOR_SESSION_SCOPE
 from memory_router.principals import (
     SCOPE_VOCABULARY,
     BankAccessPolicy,
@@ -1843,3 +1844,57 @@ async def test_http_dispatch_binds_exception_context_and_restores_it(fail: bool)
             assert AUTHORIZATION_CONTEXT.get() is outer
     finally:
         AUTHORIZATION_CONTEXT.reset(token)
+
+
+def _connector_registry() -> dict[str, object]:
+    value = _registry_value()
+    principals = value["principals"]
+    assert isinstance(principals, dict)
+    principals["claude-ai"] = {
+        "source": "connector",
+        "grants": [{"bank": "shared", "scopes": ["bank.list", "memory.recall"]}],
+    }
+    return value
+
+
+def test_connector_principals_have_no_keys_and_only_human_scopes(tmp_path: Path) -> None:
+    value = _connector_registry()
+    connector = value["principals"]["claude-ai"]  # type: ignore[index]
+    resolver = PrincipalResolver(load_principal_registry(_write_registry(tmp_path, value)))
+    session = resolver.connector_session("claude-ai", "family-1")
+    assert session is not None
+    assert (session.principal_id, session.key_id, session.source) == (
+        "claude-ai",
+        "family-1",
+        "connector",
+    )
+    assert resolver.connector_session("agent-alpha", "family-1") is None
+    assert resolver.connector_session("missing", "family-1") is None
+    for invalid in (
+        {**connector, "keys": [_key("claude-1", ALPHA_SECRET)]},
+        {**connector, "grants": [{"bank": "shared", "scopes": ["admin.config.write"]}]},
+    ):
+        value["principals"]["claude-ai"] = invalid  # type: ignore[index]
+        with pytest.raises(RuntimeError):
+            load_principal_registry(_write_registry(tmp_path, value))
+
+
+async def test_connector_sessions_come_only_from_the_edge_scope(tmp_path: Path) -> None:
+    resolver = PrincipalResolver(
+        load_principal_registry(_write_registry(tmp_path, _connector_registry()))
+    )
+    app_module.runtime.principal_resolver = resolver
+    session = resolver.connector_session("claude-ai", "family-1")
+    path = "/v1/default/banks/shared/memories/recall"
+    edge_request = request("POST", path, body={"query": "what"})
+    edge_request.scope[CONNECTOR_SESSION_SCOPE] = session
+    response = await app_module.dispatch("x", edge_request)
+    assert response.status_code == 200
+    assert app_module.runtime.policy.recall_bank.await_args.args[:2] == ("claude-ai", "shared")
+    header = request(
+        "POST", path, body={"query": "what"}, headers={"authorization": "Bearer mra_x"}
+    )
+    assert (await app_module.dispatch("x", header)).status_code == 401
+    forged = request("POST", path, body={"query": "what"})
+    forged.scope[CONNECTOR_SESSION_SCOPE] = "claude-ai"
+    assert (await app_module.dispatch("x", forged)).status_code == 401

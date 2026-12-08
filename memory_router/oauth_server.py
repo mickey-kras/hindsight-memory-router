@@ -253,6 +253,8 @@ class OAuthServer:
 
         if state is not None and len(state) > MAX_STATE_LENGTH:
             raise back("invalid_request", "state is too long")
+        if self._principal(redirect_uri) is None:
+            raise back("unauthorized_client", "no connector principal serves this redirect host")
         if query.get("response_type") != "code":
             raise back("unsupported_response_type", "response_type must be code")
         challenge = query.get("code_challenge", "")
@@ -305,8 +307,10 @@ class OAuthServer:
             raise OAuthError("invalid_request", "client_id is required")
         await self.store.revoke(form.get("token", ""), form["client_id"])
 
-    @staticmethod
-    def _binding(request_id: str, pending: PendingRequest) -> str:
+    def _principal(self, redirect_uri: str) -> str | None:
+        return self.settings.principal_for(urlsplit(redirect_uri).hostname)
+
+    def _binding(self, request_id: str, pending: PendingRequest) -> str:
         return canonical_json(
             {
                 "request": request_id,
@@ -314,18 +318,22 @@ class OAuthServer:
                 "redirect_uri": pending.redirect_uri,
                 "scope": pending.scope,
                 "code_challenge": pending.code_challenge,
+                "principal": self._principal(pending.redirect_uri),
             }
         )
 
-    async def _pending(self, request_id: str) -> PendingRequest:
+    async def _pending(self, request_id: str) -> tuple[PendingRequest, str]:
         pending = await self.store.request(request_id)
         if pending is None:
             raise OAuthError("invalid_request", "the authorization request expired", status=404)
-        return pending
+        principal = self._principal(pending.redirect_uri)
+        if principal is None:
+            raise OAuthError("unauthorized_client", "no connector principal serves this client")
+        return pending, principal
 
     async def consent(self, request_id: str) -> dict[str, Any]:
         """What the consent page shows, and the security key options bound to the request."""
-        pending = await self._pending(request_id)
+        pending, principal = await self._pending(request_id)
         client = await self.store.client(pending.client_id)
         redirect = urlsplit(pending.redirect_uri)
         return {
@@ -333,16 +341,17 @@ class OAuthServer:
             "client_id": pending.client_id,
             "redirect_host": redirect.netloc,
             "redirect_uri": pending.redirect_uri,
+            "principal": principal,
             "scopes": pending.scope.split(),
             "step_up": await self.keys.consent_options(self._binding(request_id, pending)),
         }
 
     async def approve(self, request_id: str, proof: StepUpProof) -> str:
-        pending = await self._pending(request_id)
+        pending, principal = await self._pending(request_id)
         reference = await self.keys.verify_consent(proof, self._binding(request_id, pending))
         if await self.store.take_request(request_id) != pending:
             raise OAuthError("invalid_request", "the authorization request expired", status=404)
-        code = await self.store.approve(pending, reference)
+        code = await self.store.approve(pending, reference, principal)
         params = {"code": code, "state": pending.state, "iss": self.settings.issuer}
         return _redirect(pending.redirect_uri, params)
 
