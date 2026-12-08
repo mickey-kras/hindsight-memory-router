@@ -15,6 +15,9 @@ digest_of() {
   docker buildx imagetools inspect "$1" --format '{{json .Manifest.Digest}}' | jq -er .
 }
 
+# The classic image store reports a config digest as .Id; the containerd store reports the manifest digest.
+local_id="$(docker image inspect "$SOURCE_IMAGE" --format '{{.Id}}')"
+
 if [[ -n "${REUSE_GHCR:-}" ]]; then
   # An earlier release shipped this router version from the same inputs: verify it, push nothing.
   reused="${REUSE_GHCR#"$IMAGE_GHCR@"}"
@@ -23,7 +26,10 @@ if [[ -n "${REUSE_GHCR:-}" ]]; then
   test "$(digest_of "$IMAGE_DOCKERHUB:$VERSION")" = "$reused"
   # The candidate gates ran against this image: it must be the reused digest, not a rebuild.
   docker manifest inspect "$REUSE_GHCR" > "$RUNNER_TEMP/reuse-manifest.json"
-  test "$(jq -er '.config.digest' "$RUNNER_TEMP/reuse-manifest.json")" = "$(docker image inspect "$SOURCE_IMAGE" --format '{{.Id}}')"
+  if [[ "$local_id" != "$reused" && "$local_id" != "$(jq -er '.config.digest' "$RUNNER_TEMP/reuse-manifest.json")" ]]; then
+    echo "Tested image $SOURCE_IMAGE ($local_id) is not the reused $REUSE_GHCR" >&2
+    exit 1
+  fi
   {
     echo 'published=true'
     echo 'built=false'
@@ -33,7 +39,6 @@ if [[ -n "${REUSE_GHCR:-}" ]]; then
   exit 0
 fi
 
-local_config="$(docker image inspect "$SOURCE_IMAGE" --format '{{.Id}}')"
 revision="$(docker image inspect "$SOURCE_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
 test "$revision" = "$source_sha"
 
@@ -47,7 +52,7 @@ for tag in "${tags[@]}"; do
       exit 1
     fi
     remote_config="$(jq -er '.config.digest' "$RUNNER_TEMP/release-manifest.json")"
-    if [[ "$remote_config" != "$local_config" ]]; then
+    if [[ "$remote_config" != "$local_id" && "$(digest_of "$tag")" != "$local_id" ]]; then
       echo "Refusing to replace an existing image: $tag" >&2
       exit 1
     fi

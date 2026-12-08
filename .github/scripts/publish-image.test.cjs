@@ -17,7 +17,7 @@ const [cmd, sub, ...rest] = process.argv.slice(2);
 const state = JSON.parse(fs.readFileSync(process.env.MOCK_STATE, 'utf8'));
 const config = 'sha256:' + 'c'.repeat(64);
 if (cmd === 'image') {
-  process.stdout.write(rest.at(-1) === '{{.Id}}' ? config : (process.env.MOCK_REVISION || process.env.SOURCE_SHA || process.env.GITHUB_SHA));
+  process.stdout.write(rest.at(-1) === '{{.Id}}' ? (process.env.MOCK_ID || config) : (process.env.MOCK_REVISION || process.env.SOURCE_SHA || process.env.GITHUB_SHA));
 } else if (cmd === 'manifest') {
   if (state.denied) { process.stderr.write('unauthorized'); process.exit(1); }
   if (state.different || state.existing.includes(rest[0])) {
@@ -137,5 +137,27 @@ test('a reused router version verifies both registry tags and pushes nothing', (
     Object.assign(env, { REUSE_GHCR: `ghcr.io/example/router@${reused}`, REUSE_DOCKERHUB: `docker.io/example/router@${reused}` }, change);
     assert.notEqual(run().status, 0, JSON.stringify(change));
   }
+  assert.deepEqual(get().pushes, []);
+}));
+
+test('the containerd image store identifies images by manifest digest in reuse and resume checks', () => fixture(({ run, put, get, env }) => {
+  const reused = 'sha256:' + 'd'.repeat(64);
+  Object.assign(env, { MOCK_ID: reused, REUSE_GHCR: `ghcr.io/example/router@${reused}`, REUSE_DOCKERHUB: `docker.io/example/router@${reused}` });
+  put({ existing: [env.REUSE_GHCR], pushes: [], different: true });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(get().pushes, []);
+  env.MOCK_ID = 'sha256:' + 'e'.repeat(64);
+  assert.notEqual(run().status, 0, 'an unrelated manifest digest must not match');
+  delete env.REUSE_GHCR; delete env.REUSE_DOCKERHUB;
+  env.MOCK_ID = reused;
+  put({ existing: [], pushes: [], different: true });
+  const resumed = run();
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.deepEqual(get().pushes, []);
+  assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), /built=true\nghcr_digest=sha256:d{64}\n/);
+  env.MOCK_ID = 'sha256:' + 'e'.repeat(64);
+  put({ existing: [], pushes: [], different: true });
+  assert.notEqual(run().status, 0);
   assert.deepEqual(get().pushes, []);
 }));
