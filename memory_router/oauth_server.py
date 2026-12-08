@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import hmac
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -297,14 +296,9 @@ class OAuthServer:
         verifier = form.get("code_verifier", "")
         if not _VERIFIER_RE.fullmatch(verifier):
             raise OAuthError("invalid_request", "code_verifier is required")
-        redeemed = await self.store.redeem_code(form.get("code", ""), client_id)
-        if (
-            redeemed is None
-            or form.get("redirect_uri") != redeemed.redirect_uri
-            or not hmac.compare_digest(_s256(verifier), redeemed.code_challenge)
-        ):
-            return None
-        return redeemed.grant
+        return await self.store.redeem_code(
+            form.get("code", ""), client_id, form.get("redirect_uri", ""), _s256(verifier)
+        )
 
     async def revoke(self, form: Mapping[str, str]) -> None:
         if not form.get("client_id"):

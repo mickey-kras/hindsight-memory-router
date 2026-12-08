@@ -191,6 +191,9 @@ async def test_a_reused_code_revokes_its_tokens(harness: Harness) -> None:
         "code_verifier": VERIFIER,
     }
     access = (await harness.token(**form)).json()["access_token"]
+    unproven = await harness.token(**{**form, "code_verifier": "w" * 64})
+    assert unproven.json()["error"] == "invalid_grant"
+    assert await harness.store.access(access) is not None
     replay = await harness.token(**form)
     assert (replay.status_code, replay.json()["error"]) == (400, "invalid_grant")
     assert await harness.store.access(access) is None
@@ -240,6 +243,14 @@ async def test_a_code_needs_the_verifier_redirect_and_client(
     }
     response = await harness.token(**form)
     assert (response.status_code, response.json()["error"]) == (400, "invalid_grant")
+    genuine = await harness.token(
+        grant_type="authorization_code",
+        code=code,
+        client_id=client_id,
+        redirect_uri=CLIENT_REDIRECT,
+        code_verifier=VERIFIER,
+    )
+    assert genuine.status_code == 200
 
 
 async def test_an_expired_code_is_refused(harness: Harness) -> None:

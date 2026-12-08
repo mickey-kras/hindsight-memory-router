@@ -7,6 +7,7 @@ the codes, access tokens, and refresh tokens that came from it share its revocat
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import secrets
 from dataclasses import dataclass
@@ -87,13 +88,6 @@ class IssuedTokens:
     access_token: str
     refresh_token: str
     scope: str
-
-
-@dataclass(frozen=True, slots=True)
-class Redeemed:
-    grant: Grant
-    redirect_uri: str
-    code_challenge: str
 
 
 class OAuthStore:
@@ -242,8 +236,13 @@ class OAuthStore:
             )
         return code
 
-    async def redeem_code(self, code: str, client_id: str) -> Redeemed | None:
-        """Mark the code used. A second use revokes the family that the code started."""
+    async def redeem_code(
+        self, code: str, client_id: str, redirect_uri: str, challenge: str
+    ) -> Grant | None:
+        """Mark the code used once the caller proves the redirect URI and PKCE verifier.
+
+        A second proven use revokes the family that the code started.
+        """
         async with self.db.transaction() as tx:
             row = await tx.fetchone(
                 tx.select_for_update(
@@ -252,7 +251,12 @@ class OAuthStore:
                 ),
                 (digest(code),),
             )
-            if row is None or row["client_id"] != client_id:
+            if (
+                row is None
+                or row["client_id"] != client_id
+                or row["redirect_uri"] != redirect_uri
+                or not hmac.compare_digest(str(row["code_challenge"]), challenge)
+            ):
                 return None
             now = await now_ms(tx)
             if row["used_at_ms"] is not None:
@@ -263,8 +267,7 @@ class OAuthStore:
             )
             if int(row["expires_at_ms"]) <= now or row["revoked_at_ms"] is not None:
                 return None
-        grant = Grant(str(row["family_id"]), client_id, str(row["scope"]))
-        return Redeemed(grant, str(row["redirect_uri"]), str(row["code_challenge"]))
+        return Grant(str(row["family_id"]), client_id, str(row["scope"]))
 
     async def issue(self, grant: Grant) -> IssuedTokens:
         access, refresh = "mra_" + secrets.token_urlsafe(32), "mrr_" + secrets.token_urlsafe(32)
