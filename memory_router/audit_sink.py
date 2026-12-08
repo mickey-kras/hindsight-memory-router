@@ -73,8 +73,9 @@ class AuditSink:
         async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, transport=self.transport) as client:
             while True:
                 try:
-                    while await self.ship(client):
-                        pass
+                    shipped = True
+                    while shipped:
+                        shipped = await self.ship(client)
                     delay = INTERVAL_SECONDS
                 except Exception as exc:
                     _log_failure(exc)
