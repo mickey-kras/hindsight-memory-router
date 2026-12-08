@@ -24,11 +24,12 @@ const {
   dependencyCommits,
   inspect,
   requestPreparation,
+  requestDockerPreparation,
   publish,
   waitForPublishedHead,
 } = require("./dependabot-preparation.cjs");
 const { readFile, validatePullRequest } = require("./dependabot-validation.cjs");
-const { PATCH, UPSTREAM, codingDependencyPatch } = require("./coding-dependency-patch.cjs");
+const { PATCH, UPSTREAM, codingDependencyPatch, codingDockerPatch } = require("./coding-dependency-patch.cjs");
 
 const bot = { login: "dependabot[bot]", id: 49699333 };
 const owner = { login: "owner", id: 100 };
@@ -127,7 +128,7 @@ test("coding dependency patch refresh is exact, deterministic and preserves unre
     codingDependencyPatch(baseline, codingFixture.upstream, { ...before, packageJson: "unrelated bytes" }, after),
   );
 });
-test("committed router.patch matches the committed coding dependency files", () => {
+test("committed router.patch matches the committed coding dependency files and e2e base image", () => {
   // Dependabot preparation reverse-applies these sections; a hand edit to the
   // coding dependencies without regenerating router.patch blocks every npm update.
   const { readFileSync } = require("node:fs");
@@ -136,6 +137,8 @@ test("committed router.patch matches the committed coding dependency files", () 
   const patch = read(PATCH);
   const current = { packageJson: read(`${CODING}/package.json`), shrinkwrap: read(`${CODING}/npm-shrinkwrap.json`) };
   assert.equal(codingDependencyPatch(patch, JSON.parse(read(UPSTREAM)), current, current), patch);
+  const dockerfile = read(`${CODING}/e2e/Dockerfile.base`);
+  assert.equal(codingDockerPatch(patch, JSON.parse(read(UPSTREAM)), dockerfile, dockerfile), patch);
 });
 const provenance = { "package.json": "old", "npm-shrinkwrap.json": "old", "src/index.ts": "preserved" };
 const dependabotMessage = (type = "version-update:semver-patch") =>
@@ -876,18 +879,42 @@ const { DOCKERFILE, dockerProvenance } = require("./docker-provenance.cjs");
 const dockerBefore = `FROM node:22-bookworm-slim@sha256:${"1".repeat(64)}\nRUN echo unchanged\n`;
 const dockerAfter = dockerBefore.replace("1".repeat(64), "2".repeat(64));
 const dockerBaseline = { ...provenance, "e2e/Dockerfile.base": hash(dockerBefore) };
+// router.patch pins the e2e base image digest over the pristine upstream FROM line.
+const dockerPristine = "FROM node:22-bookworm-slim\nRUN echo unchanged\n";
+const dockerPatch = (() => {
+  const directory = mkdtempSync(join(tmpdir(), "docker-patch-fixture-"));
+  const git = (...args) => execFileSync("git", ["-C", directory, ...args], { encoding: "utf8" });
+  try {
+    git("init", "--quiet", "--object-format=sha1");
+    mkdirSync(join(directory, "e2e"));
+    writeFileSync(join(directory, "e2e/Dockerfile.base"), dockerPristine);
+    git("add", ".");
+    const tree = git("write-tree").trim();
+    writeFileSync(join(directory, "e2e/Dockerfile.base"), dockerBefore);
+    git("add", ".");
+    return git("diff", "--cached", "--binary", "--no-color", "--abbrev=7", "--unified=1", "--src-prefix=a/", "--dst-prefix=b/", tree);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+})();
+const dockerFixture = {
+  patch: `${codingFixture.patch}${dockerPatch}`,
+  upstream: { files: { ...codingFixture.upstream.files, "e2e/Dockerfile.base": hash(dockerPristine) } },
+};
+const dockerArtifacts = {
+  [PROVENANCE]: `${JSON.stringify(dockerProvenance(dockerBefore, dockerAfter, dockerBaseline), null, 2)}\n`,
+  [PATCH]: codingDockerPatch(dockerFixture.patch, dockerFixture.upstream, dockerBefore, dockerAfter),
+};
 
 function dockerHarness() {
   const h = harness();
   h.state.files = [{ filename: DOCKERFILE, status: "modified" }];
-  h.payload.files = [
-    {
-      path: PROVENANCE,
-      contents: Buffer.from(JSON.stringify(dockerProvenance(dockerBefore, dockerAfter, dockerBaseline))).toString(
-        "base64",
-      ),
-    },
-  ];
+  h.payload.files = [PROVENANCE, PATCH].map((path) => ({
+    path,
+    contents: Buffer.from(dockerArtifacts[path]).toString("base64"),
+  }));
+  const published = (path) =>
+    Buffer.from(h.payload.files.find((file) => file.path === path).contents, "base64").toString();
   h.github.rest.git.getTree = async () => ({
     data: { truncated: false, tree: [DOCKERFILE, PROVENANCE].map((path) => ({ path, type: "blob", mode: "100644" })) },
   });
@@ -895,11 +922,9 @@ function dockerHarness() {
   h.github.rest.repos.getContent = async (args) => {
     let value;
     if (args.path === DOCKERFILE) value = args.ref === base ? dockerBefore : dockerAfter;
-    if (args.path === PROVENANCE)
-      value =
-        args.ref === generated
-          ? Buffer.from(h.payload.files[0].contents, "base64").toString()
-          : JSON.stringify(dockerBaseline);
+    if (args.path === PROVENANCE) value = args.ref === generated ? published(PROVENANCE) : JSON.stringify(dockerBaseline);
+    if (args.path === PATCH) value = args.ref === generated ? published(PATCH) : dockerFixture.patch;
+    if (args.path === UPSTREAM) value = JSON.stringify(dockerFixture.upstream);
     return value === undefined
       ? getContent(args)
       : {
@@ -909,12 +934,14 @@ function dockerHarness() {
   return h;
 }
 
-test("Docker digest updates prepare only provenance", async () => {
+test("Docker digest updates prepare only provenance and the base image patch section", async () => {
   const h = dockerHarness();
   assert.equal(await requestPreparation(h.github, context, h.state.pull, { info() {} }), true);
-  assert.deepEqual((await inspect(h.github, context, 1, head)).paths, [PROVENANCE]);
+  assert.deepEqual((await inspect(h.github, context, 1, head)).paths, [PROVENANCE, PATCH]);
+  assert.notEqual(dockerArtifacts[PATCH], dockerFixture.patch);
+  assert.ok(dockerArtifacts[PATCH].includes(`+FROM node:22-bookworm-slim@sha256:${"2".repeat(64)}`));
   assert.equal(await publish(h.github, context, h.payload), generated);
-  h.state.files.push({ filename: PROVENANCE, status: "modified" });
+  h.state.files.push(...[PROVENANCE, PATCH].map((filename) => ({ filename, status: "modified" })));
   assert.deepEqual(await dependencyCommits(h.github, context.repo, h.state.pull, h.state.commits), [commit]);
 });
 
@@ -936,6 +963,12 @@ test("Docker preparation rejects source edits, tag changes, malformed and ambigu
 
 test("Docker publication rejects unrelated provenance and artifacts, mixed inputs and stale identity", async () => {
   for (const mutate of [
+    (h) => {
+      h.payload.files[1].contents = Buffer.from(dockerFixture.patch).toString("base64");
+    },
+    (h) => {
+      h.payload.files.pop();
+    },
     (h) => {
       h.payload.files[0].contents = Buffer.from(
         JSON.stringify({ ...dockerBaseline, "src/index.ts": "forged" }),
@@ -981,18 +1014,24 @@ test("signed Docker preparation commits cannot rewrite unrelated provenance or p
       h.payload.files[0].contents = Buffer.from(JSON.stringify(dockerBaseline)).toString("base64");
     },
     (h) => {
+      h.payload.files[1].contents = Buffer.from(`${dockerArtifacts[PATCH]}\n`).toString("base64");
+    },
+    (h) => {
       h.state.generated.files.push({ filename: CHECKSUMS, status: "modified" });
+    },
+    (h) => {
+      h.state.generated.files = h.state.generated.files.filter((file) => file.filename !== PATCH);
     },
   ]) {
     const h = dockerHarness();
     await publish(h.github, context, h.payload);
-    h.state.files.push({ filename: PROVENANCE, status: "modified" });
+    h.state.files.push(...[PROVENANCE, PATCH].map((filename) => ({ filename, status: "modified" })));
     mutate(h);
     await assert.rejects(dependencyCommits(h.github, context.repo, h.state.pull, h.state.commits));
   }
 });
 
-test("Docker refresh emits only the verified provenance without running package or Docker commands", () => {
+test("Docker refresh emits only the verified provenance and patch section without running package or Docker commands", () => {
   const { readFileSync } = require("node:fs");
   const { refresh } = require("./refresh-dependency-artifacts.cjs");
   const directory = mkdtempSync(join(tmpdir(), "docker-preparation-"));
@@ -1000,10 +1039,15 @@ test("Docker refresh emits only the verified provenance without running package 
   const git = (...args) =>
     execFileSync("git", args, { cwd: directory, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   try {
-    mkdirSync(join(directory, DOCKERFILE, ".."), { recursive: true });
-    mkdirSync(join(directory, PROVENANCE, ".."), { recursive: true });
-    writeFileSync(join(directory, DOCKERFILE), dockerBefore);
-    writeFileSync(join(directory, PROVENANCE), JSON.stringify(dockerBaseline));
+    for (const [path, value] of [
+      [DOCKERFILE, dockerBefore],
+      [PROVENANCE, JSON.stringify(dockerBaseline)],
+      [PATCH, dockerFixture.patch],
+      [UPSTREAM, JSON.stringify(dockerFixture.upstream)],
+    ]) {
+      mkdirSync(join(directory, path, ".."), { recursive: true });
+      writeFileSync(join(directory, path), value);
+    }
     git("init");
     git("config", "user.email", "test@example.invalid");
     git("config", "user.name", "Test");
@@ -1019,14 +1063,10 @@ test("Docker refresh emits only the verified provenance without running package 
       number: 193,
       head: revision,
       base: baseline,
-      files: [
-        {
-          path: PROVENANCE,
-          contents: Buffer.from(
-            `${JSON.stringify(dockerProvenance(dockerBefore, dockerAfter, dockerBaseline), null, 2)}\n`,
-          ).toString("base64"),
-        },
-      ],
+      files: [PROVENANCE, PATCH].map((path) => ({
+        path,
+        contents: Buffer.from(dockerArtifacts[path]).toString("base64"),
+      })),
     });
     assert.equal(git("status", "--porcelain"), "");
   } finally {
@@ -1224,4 +1264,39 @@ test("PR validation limits Dependabot integrations PRs to dependency inputs and 
   unrelated.state.files = [{ filename: "pyproject.toml", status: "modified" }];
   await validate(unrelated);
   assert.match(messages.at(-1), /no integrations changes/);
+});
+
+test("preparation retries failed runs at one head up to a bound and never duplicates active or successful runs", async () => {
+  const title = `Prepare dependencies #1 at ${head}`;
+  const request = async (runs) => {
+    const h = harness();
+    h.state.runs = runs.map(([status, conclusion]) => ({ display_title: title, status, conclusion }));
+    const result = await requestPreparation(h.github, context, pull, { info() {} });
+    return { result, dispatched: h.state.dispatches.length };
+  };
+  assert.deepEqual(await request([]), { result: true, dispatched: 1 });
+  assert.deepEqual(await request([["completed", "failure"]]), { result: true, dispatched: 1 });
+  assert.deepEqual(await request([["completed", "cancelled"], ["completed", "timed_out"]]), {
+    result: true,
+    dispatched: 1,
+  });
+  assert.deepEqual(await request([["completed", "failure"], ["in_progress", null]]), { result: true, dispatched: 0 });
+  assert.deepEqual(await request([["queued", null]]), { result: true, dispatched: 0 });
+  assert.deepEqual(await request([["completed", "success"]]), { result: true, dispatched: 0 });
+  await assert.rejects(request(Array.from({ length: 3 }, () => ["completed", "failure"])), /failed 3 times/);
+});
+
+test("preparation waits for Dependabot to rebase a head that is behind its base", async () => {
+  for (const docker of [false, true]) {
+    const h = docker ? dockerHarness() : harness();
+    h.state.ahead = 2;
+    const messages = [];
+    const core = { info: (message) => messages.push(message) };
+    const request = docker ? requestDockerPreparation : requestPreparation;
+    assert.equal(await request(h.github, context, h.state.pull, core), true);
+    assert.equal(h.state.dispatches.length, 0);
+    assert.match(messages.at(-1), /waiting for Dependabot to rebase onto main/);
+    h.state.ahead = -1;
+    await assert.rejects(request(h.github, context, h.state.pull, core), /Invalid base comparison/);
+  }
 });

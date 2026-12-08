@@ -1,25 +1,24 @@
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
-const { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } = require("node:fs");
+const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
-const { join } = require("node:path");
+const { dirname, join, relative } = require("node:path");
 
 const PATCH = "integrations/integrations/coding-agents/router.patch";
 const UPSTREAM = "integrations/integrations/coding-agents/UPSTREAM.json";
 const MANIFEST = "diff --git a/package.json b/package.json\n";
 const LOCK = "diff --git a/package-lock.json b/npm-shrinkwrap.json\n";
+const DOCKER = "diff --git a/e2e/Dockerfile.base b/e2e/Dockerfile.base\n";
 
-// Only dependency-file sections may change. Recover their pristine inputs from
-// the trusted baseline patch; no upstream checkout or network fetch is needed.
-function codingDependencyPatch(patch, upstream, before, after) {
+// Only the named sections may change. Recover their pristine inputs from the
+// trusted baseline patch; no upstream checkout or network fetch is needed.
+// files: [{ local, pristine, header }] with before/after keyed by local path.
+function replaceSections(patch, upstream, files, before, after) {
   const sections = patch.split(/(?=^diff --git )/m);
-  const dependencies = sections.filter((section) => section.startsWith(MANIFEST) || section.startsWith(LOCK));
-  if (
-    dependencies.length !== 2 ||
-    !dependencies.some((section) => section.startsWith(MANIFEST)) ||
-    !dependencies.some((section) => section.startsWith(LOCK))
-  ) {
-    throw new Error("Missing coding dependency patch sections");
+  const headers = files.map((file) => file.header);
+  const selected = sections.filter((section) => headers.some((header) => section.startsWith(header)));
+  if (selected.length !== headers.length || !headers.every((header) => selected.some((section) => section.startsWith(header)))) {
+    throw new Error("Missing coding patch sections");
   }
   const directory = mkdtempSync(join(tmpdir(), "coding-dependency-patch-"));
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
@@ -36,14 +35,20 @@ function codingDependencyPatch(patch, upstream, before, after) {
       { env, input, maxBuffer: 32 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] },
     );
   try {
-    writeFileSync(join(directory, "package.json"), before.packageJson);
-    writeFileSync(join(directory, "npm-shrinkwrap.json"), before.shrinkwrap);
-    git(["apply", "--reverse", "--binary", "-"], dependencies.join(""));
-    if (readdirSync(directory).sort().join(",") !== "package-lock.json,package.json") {
-      throw new Error("Unexpected reconstructed coding dependency files");
+    for (const { local } of files) {
+      mkdirSync(dirname(join(directory, local)), { recursive: true });
+      writeFileSync(join(directory, local), before[local]);
+    }
+    git(["apply", "--reverse", "--binary", "-"], selected.join(""));
+    const listed = readdirSync(directory, { recursive: true, withFileTypes: true })
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => relative(directory, join(entry.parentPath, entry.name)))
+      .sort();
+    if (listed.join(",") !== files.map((file) => file.pristine).sort().join(",")) {
+      throw new Error("Unexpected reconstructed coding files");
     }
     const pristine = Object.fromEntries(
-      ["package.json", "package-lock.json"].map((path) => {
+      files.map(({ pristine: path }) => {
         const bytes = readFileSync(join(directory, path));
         if (createHash("sha256").update(bytes).digest("hex") !== upstream.files[path]) {
           throw new Error(`Coding dependency pristine hash mismatch: ${path}`);
@@ -52,9 +57,9 @@ function codingDependencyPatch(patch, upstream, before, after) {
       }),
     );
     git(["init", "-q", "--object-format=sha1"]);
-    const tree = (files) => {
+    const tree = (contents) => {
       git(["read-tree", "--empty"]);
-      const entries = Object.entries(files)
+      const entries = Object.entries(contents)
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([path, bytes]) => {
           const sha = git(["hash-object", "-w", "--no-filters", "--stdin"], bytes).toString().trim();
@@ -65,7 +70,7 @@ function codingDependencyPatch(patch, upstream, before, after) {
     };
     const base = tree(pristine);
     const diff = (inputs) => {
-      tree({ "package.json": inputs.packageJson, "npm-shrinkwrap.json": inputs.shrinkwrap });
+      tree(Object.fromEntries(files.map(({ local }) => [local, inputs[local]])));
       return git([
         "diff",
         "--cached",
@@ -85,21 +90,19 @@ function codingDependencyPatch(patch, upstream, before, after) {
       ]).toString();
     };
     // Reject drift rather than silently accepting a noncanonical baseline.
-    if (diff(before) !== dependencies.join("")) throw new Error("Coding dependency baseline patch differs");
+    if (diff(before) !== selected.join("")) throw new Error("Coding dependency baseline patch differs");
     const replacements = diff(after)
       .split(/(?=^diff --git )/m)
       .filter(Boolean);
     if (
-      replacements.length !== 2 ||
-      !replacements.some((part) => part.startsWith(MANIFEST)) ||
-      !replacements.some((part) => part.startsWith(LOCK))
+      replacements.length !== headers.length ||
+      !headers.every((header) => replacements.some((part) => part.startsWith(header)))
     )
       throw new Error("Unexpected coding dependency diff");
     return sections
       .map((section) => {
-        if (section.startsWith(MANIFEST)) return replacements.find((part) => part.startsWith(MANIFEST));
-        if (section.startsWith(LOCK)) return replacements.find((part) => part.startsWith(LOCK));
-        return section;
+        const header = headers.find((candidate) => section.startsWith(candidate));
+        return header ? replacements.find((part) => part.startsWith(header)) : section;
       })
       .join("");
   } finally {
@@ -107,4 +110,20 @@ function codingDependencyPatch(patch, upstream, before, after) {
   }
 }
 
-module.exports = { PATCH, UPSTREAM, codingDependencyPatch };
+const DEPENDENCY_FILES = [
+  { local: "package.json", pristine: "package.json", header: MANIFEST },
+  { local: "npm-shrinkwrap.json", pristine: "package-lock.json", header: LOCK },
+];
+const dependencyInputs = ({ packageJson, shrinkwrap }) => ({ "package.json": packageJson, "npm-shrinkwrap.json": shrinkwrap });
+
+function codingDependencyPatch(patch, upstream, before, after) {
+  return replaceSections(patch, upstream, DEPENDENCY_FILES, dependencyInputs(before), dependencyInputs(after));
+}
+
+// Docker digest updates change only the e2e base image's FROM line.
+function codingDockerPatch(patch, upstream, before, after) {
+  const files = [{ local: "e2e/Dockerfile.base", pristine: "e2e/Dockerfile.base", header: DOCKER }];
+  return replaceSections(patch, upstream, files, { "e2e/Dockerfile.base": before }, { "e2e/Dockerfile.base": after });
+}
+
+module.exports = { PATCH, UPSTREAM, codingDependencyPatch, codingDockerPatch };

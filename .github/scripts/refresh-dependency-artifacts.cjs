@@ -19,7 +19,7 @@ const {
 } = require("./dependency-files.cjs");
 
 const { DOCKERFILE, dockerOnly, dockerProvenance } = require("./docker-provenance.cjs");
-const { PATCH, UPSTREAM, codingDependencyPatch } = require("./coding-dependency-patch.cjs");
+const { PATCH, UPSTREAM, codingDependencyPatch, codingDockerPatch } = require("./coding-dependency-patch.cjs");
 
 function refresh(directory, number, head, base, output) {
   const root = resolve(directory);
@@ -39,7 +39,12 @@ function refresh(directory, number, head, base, output) {
   if (run("git", ["rev-parse", "HEAD"]).trim() !== head || run("git", ["status", "--porcelain"]).trim()) {
     throw new Error("Preparation requires a clean checkout of the expected head");
   }
-  run("git", ["merge-base", "--is-ancestor", base, head]);
+  try {
+    run("git", ["merge-base", "--is-ancestor", base, head]);
+  } catch {
+    // Dependabot rebases its own branches; merging main here would add an unsigned commit.
+    throw new Error("Dependabot head is behind its base; waiting for Dependabot to rebase");
+  }
   const changed = run("git", ["diff", "--name-only", base, head]).trim().split("\n");
   if (dockerOnly(changed)) {
     for (const ref of [base, head]) {
@@ -52,13 +57,18 @@ function refresh(directory, number, head, base, output) {
     if (!lstatSync(join(root, DOCKERFILE)).isFile() || !lstatSync(join(root, PROVENANCE)).isFile()) {
       throw new Error("Docker preparation requires regular files");
     }
-    const provenance = dockerProvenance(
-      run("git", ["show", `${base}:${DOCKERFILE}`]),
-      read(DOCKERFILE).toString(),
-      JSON.parse(run("git", ["show", `${base}:${PROVENANCE}`])),
+    const before = run("git", ["show", `${base}:${DOCKERFILE}`]);
+    const after = read(DOCKERFILE).toString();
+    const provenance = dockerProvenance(before, after, JSON.parse(run("git", ["show", `${base}:${PROVENANCE}`])));
+    const patch = codingDockerPatch(
+      run("git", ["show", `${base}:${PATCH}`]),
+      JSON.parse(run("git", ["show", `${base}:${UPSTREAM}`])),
+      before,
+      after,
     );
     const files = [
       { path: PROVENANCE, contents: Buffer.from(`${JSON.stringify(provenance, null, 2)}\n`).toString("base64") },
+      { path: PATCH, contents: Buffer.from(patch).toString("base64") },
     ];
     writeFileSync(output, JSON.stringify({ number, head, base, files }));
     return;

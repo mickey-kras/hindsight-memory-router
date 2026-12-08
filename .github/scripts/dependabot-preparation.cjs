@@ -16,7 +16,9 @@ const {
 } = require("./dependency-files.cjs");
 
 const { DOCKERFILE, dockerProvenance, dockerOnly } = require("./docker-provenance.cjs");
-const { PATCH, UPSTREAM, codingDependencyPatch } = require("./coding-dependency-patch.cjs");
+const { PATCH, UPSTREAM, codingDependencyPatch, codingDockerPatch } = require("./coding-dependency-patch.cjs");
+// A digest update changes the e2e base image provenance and its router.patch section.
+const DOCKER_PATHS = [PROVENANCE, PATCH];
 
 const WORKFLOW = "dependabot-preparation.yml";
 const LEGACY_COMMIT_TITLE = "Regenerate dependency artifacts";
@@ -61,7 +63,7 @@ async function expectedCodingPatch(github, repo, base, inputs) {
   );
 }
 
-async function expectedDockerProvenance(github, repo, base, head) {
+async function expectedDockerArtifacts(github, repo, base, head) {
   for (const tree_sha of [base, head]) {
     const { data } = await github.rest.git.getTree({ ...repo, tree_sha, recursive: "1" });
     if (
@@ -73,12 +75,23 @@ async function expectedDockerProvenance(github, repo, base, head) {
       throw new Error("Docker preparation requires regular non-executable tracked files");
     }
   }
-  const [before, after, provenance] = await Promise.all([
+  const [before, after, provenance, patch, upstream] = await Promise.all([
     content(github, repo, DOCKERFILE, base),
     content(github, repo, DOCKERFILE, head),
     content(github, repo, PROVENANCE, base),
+    content(github, repo, PATCH, base),
+    content(github, repo, UPSTREAM, base),
   ]);
-  return dockerProvenance(before, after, JSON.parse(provenance));
+  return {
+    [PROVENANCE]: dockerProvenance(before, after, JSON.parse(provenance)),
+    [PATCH]: codingDockerPatch(patch, JSON.parse(upstream), before, after),
+  };
+}
+
+function matchesDockerArtifacts(expected, read) {
+  return (
+    isDeepStrictEqual(JSON.parse(read(PROVENANCE)), expected[PROVENANCE]) && read(PATCH) === expected[PATCH]
+  );
 }
 
 async function dependencyCommits(github, repo, pull, commits) {
@@ -114,23 +127,6 @@ async function dependencyCommits(github, repo, pull, commits) {
   ) {
     throw new Error("Preparation commit changed files outside generated artifacts");
   }
-  if (data.files.some((file) => INPUTS.includes(file.filename))) {
-    const expected = await preparedInputs(github, repo, pull.base.sha, parent);
-    for (const path of INPUTS) {
-      if ((await content(github, repo, path, generated.sha)) !== expected[path]) {
-        throw new Error(`Preparation commit changed more than the package patch version: ${path}`);
-      }
-    }
-  }
-  if (data.files.some((file) => INPUTS.includes(file.filename) || file.filename === PATCH)) {
-    const expected = await preparedInputs(github, repo, pull.base.sha, parent);
-    if (
-      (await content(github, repo, PATCH, generated.sha)) !==
-      (await expectedCodingPatch(github, repo, pull.base.sha, expected))
-    ) {
-      throw new Error("Preparation commit changed the coding dependency patch unexpectedly");
-    }
-  }
   const changed = await github.paginate(github.rest.pulls.listFiles, {
     ...repo,
     pull_number: pull.number,
@@ -138,15 +134,36 @@ async function dependencyCommits(github, repo, pull, commits) {
   });
   if (changed.some((file) => file.filename === DOCKERFILE)) {
     if (
-      data.files.length !== 1 ||
-      data.files[0].filename !== PROVENANCE ||
-      changed.some((file) => file.status !== "modified" || ![DOCKERFILE, PROVENANCE].includes(file.filename))
+      data.files.length !== DOCKER_PATHS.length ||
+      !DOCKER_PATHS.every((path) => data.files.some((file) => file.filename === path)) ||
+      changed.some((file) => file.status !== "modified" || ![DOCKERFILE, ...DOCKER_PATHS].includes(file.filename))
     ) {
       throw new Error("Docker preparation changed unrelated artifacts");
     }
-    const expected = await expectedDockerProvenance(github, repo, pull.base.sha, parent);
-    if (!isDeepStrictEqual(JSON.parse(await content(github, repo, PROVENANCE, generated.sha)), expected)) {
-      throw new Error("Docker preparation changed unrelated provenance");
+    const expected = await expectedDockerArtifacts(github, repo, pull.base.sha, parent);
+    const prepared = Object.fromEntries(
+      await Promise.all(DOCKER_PATHS.map(async (path) => [path, await content(github, repo, path, generated.sha)])),
+    );
+    if (!matchesDockerArtifacts(expected, (path) => prepared[path])) {
+      throw new Error("Docker preparation changed unrelated provenance or patch sections");
+    }
+  } else {
+    if (data.files.some((file) => INPUTS.includes(file.filename))) {
+      const expected = await preparedInputs(github, repo, pull.base.sha, parent);
+      for (const path of INPUTS) {
+        if ((await content(github, repo, path, generated.sha)) !== expected[path]) {
+          throw new Error(`Preparation commit changed more than the package patch version: ${path}`);
+        }
+      }
+    }
+    if (data.files.some((file) => INPUTS.includes(file.filename) || file.filename === PATCH)) {
+      const expected = await preparedInputs(github, repo, pull.base.sha, parent);
+      if (
+        (await content(github, repo, PATCH, generated.sha)) !==
+        (await expectedCodingPatch(github, repo, pull.base.sha, expected))
+      ) {
+        throw new Error("Preparation commit changed the coding dependency patch unexpectedly");
+      }
     }
   }
   const signature = await github.graphql(
@@ -187,8 +204,8 @@ async function inspect(github, context, number, expectedHead) {
     throw new Error("Preparation requires signed Dependabot commits");
   const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 });
   if (dockerOnly(files.map((file) => file.filename)) && files[0].status === "modified") {
-    await expectedDockerProvenance(github, context.repo, pull.base.sha, expectedHead);
-    return { pull, commits, paths: [PROVENANCE] };
+    await expectedDockerArtifacts(github, context.repo, pull.base.sha, expectedHead);
+    return { pull, commits, paths: DOCKER_PATHS };
   }
   if (!files.length || files.some((file) => file.status !== "modified" || !INPUTS.includes(file.filename))) {
     throw new Error("Preparation only accepts npm dependency files");
@@ -206,6 +223,21 @@ async function inspect(github, context, number, expectedHead) {
   return { pull, commits, paths: await pathsFor(github, context.repo, expectedHead) };
 }
 
+// Failed attempts at one head are retried, up to a bound, before manual review.
+const MAX_PREPARATION_ATTEMPTS = 3;
+
+// Preparation compares against the PR base, so it needs a head that contains it.
+// Dependabot rebases its own branches; merging the base would add an unsigned commit.
+async function behindBase(github, repo, pull, core) {
+  const { data } = await github.rest.repos.compareCommitsWithBasehead({
+    ...repo,
+    basehead: `${pull.head.sha}...${pull.base.sha}`,
+  });
+  if (!Number.isInteger(data.ahead_by) || data.ahead_by < 0) throw new Error("Invalid base comparison");
+  if (data.ahead_by > 0) core.info(`#${pull.number}: waiting for Dependabot to rebase onto ${pull.base.ref}`);
+  return data.ahead_by > 0;
+}
+
 async function requestPreparation(github, context, pull, core) {
   const params = { ...context.repo, pull_number: pull.number };
   const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 });
@@ -213,6 +245,7 @@ async function requestPreparation(github, context, pull, core) {
   if (!docker && !files.some((file) => INPUTS.includes(file.filename))) return false;
   if (!docker && files.some((file) => !INPUTS.includes(file.filename)))
     throw new Error("Dependency PR has unexpected changes");
+  if (await behindBase(github, context.repo, pull, core)) return true;
   const title = `Prepare dependencies #${pull.number} at ${pull.head.sha}`;
   const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
     ...context.repo,
@@ -221,7 +254,11 @@ async function requestPreparation(github, context, pull, core) {
     event: "workflow_dispatch",
     per_page: 100,
   });
-  if (!runs.some((run) => run.display_title === title && !["cancelled", "skipped"].includes(run.conclusion))) {
+  const attempts = runs.filter((run) => run.display_title === title);
+  if (attempts.filter((run) => run.status === "completed" && run.conclusion !== "success").length >= MAX_PREPARATION_ATTEMPTS) {
+    throw new Error(`Dependency preparation failed ${MAX_PREPARATION_ATTEMPTS} times; requires manual review`);
+  }
+  if (!attempts.some((run) => run.status !== "completed" || run.conclusion === "success")) {
     await github.rest.actions.createWorkflowDispatch({
       ...context.repo,
       workflow_id: WORKFLOW,
@@ -240,6 +277,7 @@ async function requestDockerPreparation(github, context, pull, core) {
     per_page: 100,
   });
   if (!dockerOnly(files.map((file) => file.filename))) return false;
+  if (await behindBase(github, context.repo, pull, core)) return true;
   await inspect(github, context, pull.number, pull.head.sha);
   return requestPreparation(github, context, pull, core);
 }
@@ -290,10 +328,10 @@ async function publish(github, context, payload, publisher = github) {
   const files = new Map(payload.files.map((file) => [file.path, Buffer.from(file.contents, "base64")]));
   if (payload.files.some((file) => files.get(file.path).toString("base64") !== file.contents))
     throw new Error("Invalid artifact encoding");
-  if (paths.length === 1 && paths[0] === PROVENANCE) {
-    const expected = await expectedDockerProvenance(github, context.repo, payload.base, payload.head);
-    if (!isDeepStrictEqual(JSON.parse(files.get(PROVENANCE).toString()), expected)) {
-      throw new Error("Generated Docker provenance differs from its digest update");
+  if (isDeepStrictEqual(paths, DOCKER_PATHS)) {
+    const expected = await expectedDockerArtifacts(github, context.repo, payload.base, payload.head);
+    if (!matchesDockerArtifacts(expected, (path) => files.get(path).toString())) {
+      throw new Error("Generated Docker artifacts differ from their digest update");
     }
   } else {
     await validateNpmArtifacts(github, context.repo, payload, files);
