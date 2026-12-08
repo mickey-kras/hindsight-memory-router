@@ -1791,7 +1791,7 @@ diff --git a/package-lock.json b/npm-shrinkwrap.json
 similarity index 74%
 rename from package-lock.json
 rename to npm-shrinkwrap.json
-index db7c1f9..fc3556b 100644
+index db7c1f9..9d50a7d 100644
 --- a/package-lock.json
 +++ b/npm-shrinkwrap.json
 @@ -1,4 +1,4 @@
@@ -1799,14 +1799,14 @@ index db7c1f9..fc3556b 100644
 -  "name": "@vectorize-io/hindsight-coding-agents",
 -  "version": "0.8.2",
 +  "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+  "version": "0.8.29",
++  "version": "0.8.30",
    "lockfileVersion": 3,
 @@ -7,4 +7,12 @@
      "": {
 -      "name": "@vectorize-io/hindsight-coding-agents",
 -      "version": "0.8.2",
 +      "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+      "version": "0.8.29",
++      "version": "0.8.30",
 +      "dependencies": {
 +        "@modelcontextprotocol/sdk": "^1.32.1",
 +        "@napi-rs/keyring": "2.1.2",
@@ -6206,7 +6206,7 @@ index db7c1f9..fc3556b 100644
 -      "dev": true,
        "license": "ISC",
 diff --git a/package.json b/package.json
-index 93436a9..fe2abb5 100644
+index 93436a9..58ccde1 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,8 +1,8 @@
@@ -6214,13 +6214,13 @@ index 93436a9..fe2abb5 100644
 -  "name": "@vectorize-io/hindsight-coding-agents",
 -  "version": "0.8.2",
 +  "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+  "version": "0.8.29",
++  "version": "0.8.30",
    "repository": {
      "type": "git",
 -    "url": "https://github.com/vectorize-io/hindsight.git",
 -    "directory": "hindsight-integrations/coding-agents"
-+    "url": "https://github.com/mickey-kras/hindsight-memory-router-integrations.git",
-+    "directory": "src/upstream/coding-agents"
++    "url": "git+https://github.com/mickey-kras/hindsight-memory-router.git",
++    "directory": "integrations/src/upstream/coding-agents"
    },
 @@ -69,3 +69,6 @@
      "plugin.json",

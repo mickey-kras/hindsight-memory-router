@@ -101,6 +101,59 @@ updates:
         patterns: ["*"]
         update-types: [minor, patch]
 
+  # Integrations updates are prepared by dependabot-preparation.yml, which
+  # regenerates the package checksums, Nix hashes and coding-agent provenance.
+  - package-ecosystem: npm
+    directory: /integrations
+    schedule:
+      interval: cron
+      cronjob: "3 15 * * *"
+    cooldown:
+      default-days: 3
+    rebase-strategy: auto
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+    groups:
+      npm-integrations-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /integrations/src/upstream/coding-agents
+    schedule:
+      interval: cron
+      cronjob: "3 17 * * *"
+    cooldown:
+      default-days: 3
+    rebase-strategy: auto
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+    groups:
+      npm-coding-agents-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /integrations/src/upstream/coding-agents/e2e
+    schedule:
+      interval: cron
+      cronjob: "3 19 * * *"
+    cooldown:
+      default-days: 3
+    rebase-strategy: auto
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+    groups:
+      docker-e2e-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
