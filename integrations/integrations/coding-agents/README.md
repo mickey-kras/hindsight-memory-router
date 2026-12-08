@@ -49,10 +49,10 @@ From an operator-provisioned project, ask your coding agent:
 Run an exact published version through npm:
 
 ```sh
-npm exec --yes --package=@mickey-kras/hindsight-memory-router-coding-agents@0.8.17 -- hindsight-coding-agents install
+npm exec --yes --package=@mickey-kras/hindsight-memory-router-coding-agents@0.8.31 -- hindsight-coding-agents install
 ```
 
-This version belongs to release [v0.2.12](https://github.com/mickey-kras/hindsight-memory-router-integrations/releases/tag/v0.2.12). For a different release, use the version in its release notes.
+This version belongs to release [v0.3.0](https://github.com/mickey-kras/hindsight-memory-router/releases/tag/v0.3.0). For a different release, use the version in its release notes.
 To check the package, see [Check a package](../../README.md#check-a-package).
 
 For an installation without npm registry access, download the coding-agent tarball from the same release.

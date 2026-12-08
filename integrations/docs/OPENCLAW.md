@@ -8,13 +8,13 @@ You also need server-side grants for the principal, banks and scopes.
 Install an exact published version with the [OpenClaw plugin CLI](https://docs.openclaw.ai/cli/plugins/install):
 
 ```sh
-openclaw plugins install npm:@mickey-kras/hindsight-memory-router-openclaw@0.14.14 --pin
+openclaw plugins install npm:@mickey-kras/hindsight-memory-router-openclaw@0.14.30 --pin
 ```
 
-This version belongs to release [v0.2.12](https://github.com/mickey-kras/hindsight-memory-router-integrations/releases/tag/v0.2.12). For a different release, use the version in its release notes.
+This version belongs to release [v0.3.0](https://github.com/mickey-kras/hindsight-memory-router/releases/tag/v0.3.0). For a different release, use the version in its release notes.
 To check the package, see [Check a package](../README.md#check-a-package).
 
-For an installation without npm registry access, download the OpenClaw `.tgz` from the [selected release](https://github.com/mickey-kras/hindsight-memory-router-integrations/releases).
+For an installation without npm registry access, download the OpenClaw `.tgz` from the [selected release](https://github.com/mickey-kras/hindsight-memory-router/releases).
 Compare the hash of the file with the `PACKAGE_SHA256` entry of that release. Then install the verified archive:
 
 ```sh

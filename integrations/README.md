@@ -29,12 +29,12 @@ The two release packages are OpenClaw and coding agents. The coding-agents packa
 
 You need Node.js 22.14.0 or later and an HTTPS endpoint for Memory Router. Node.js 23 needs version 23.6.0 or later. You also need server-side grants for the principal, banks and scopes.
 
-Install an exact published version from npm. These commands use the versions of release [v0.2.12](https://github.com/mickey-kras/hindsight-memory-router-integrations/releases/tag/v0.2.12). For a different release, use the versions in its release notes.
+Install an exact published version from npm. These commands use the versions of release [v0.3.0](https://github.com/mickey-kras/hindsight-memory-router/releases/tag/v0.3.0). For a different release, use the versions in its release notes.
 
 OpenClaw:
 
 ```sh
-openclaw plugins install npm:@mickey-kras/hindsight-memory-router-openclaw@0.14.14 --pin
+openclaw plugins install npm:@mickey-kras/hindsight-memory-router-openclaw@0.14.30 --pin
 ```
 
 Then configure the [`hindsight-memory-router` plugin](docs/OPENCLAW.md).
@@ -42,7 +42,7 @@ Then configure the [`hindsight-memory-router` plugin](docs/OPENCLAW.md).
 Codex, Claude Code, OpenCode and other coding agents:
 
 ```sh
-npm exec --yes --package=@mickey-kras/hindsight-memory-router-coding-agents@0.8.17 -- hindsight-coding-agents install
+npm exec --yes --package=@mickey-kras/hindsight-memory-router-coding-agents@0.8.31 -- hindsight-coding-agents install
 ```
 
 Then follow the [coding-agent setup](integrations/coding-agents/README.md).
@@ -50,7 +50,7 @@ Then follow the [coding-agent setup](integrations/coding-agents/README.md).
 Hosted agents and apps:
 
 ```sh
-npm install --save-exact @mickey-kras/hindsight-memory-router-openclaw@0.14.14
+npm install --save-exact @mickey-kras/hindsight-memory-router-openclaw@0.14.30
 ```
 
 Then use the [typed router HTTP client](docs/hosted-client.md).
@@ -62,11 +62,11 @@ CI builds each package and publishes the same bytes to npm and to the GitHub rel
 Download the npm package and calculate its SHA-256.
 
 ```sh
-npm pack @mickey-kras/hindsight-memory-router-coding-agents@0.8.17
-sha256sum mickey-kras-hindsight-memory-router-coding-agents-0.8.17.tgz
+npm pack @mickey-kras/hindsight-memory-router-coding-agents@0.8.31
+sha256sum mickey-kras-hindsight-memory-router-coding-agents-0.8.31.tgz
 ```
 
-The result must be the same as the entry in [`PACKAGE_SHA256`](https://github.com/mickey-kras/hindsight-memory-router-integrations/releases/download/v0.2.12/PACKAGE_SHA256) of that release.
+The result must be the same as the entry in [`PACKAGE_SHA256`](https://github.com/mickey-kras/hindsight-memory-router/releases/download/v0.3.0/PACKAGE_SHA256) of that release.
 
 In a project that has the package as a dependency, run `npm audit signatures`. It checks the registry signature and the npm provenance attestation. For the trust basis, see the [release guide](../docs/RELEASING.md).
 
@@ -88,7 +88,7 @@ Download the integration's `.tgz` and `PACKAGE_SHA256` from [Releases](https://g
 
 ```sh
 export HINDSIGHT_ROUTER_CONFIG=/absolute/path/router.json
-npm exec --yes --package=@mickey-kras/hindsight-memory-router-coding-agents@0.8.17 -- hindsight-coding-agents install
+npm exec --yes --package=@mickey-kras/hindsight-memory-router-coding-agents@0.8.31 -- hindsight-coding-agents install
 ```
 
 Keep the same managed environment when launching the harness. [Coding-agent setup](integrations/coding-agents/README.md) includes the agent prompt and the offline command.

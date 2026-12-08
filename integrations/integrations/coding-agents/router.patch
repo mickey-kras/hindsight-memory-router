@@ -6782,7 +6782,7 @@ index 4579d4b..9b23714 100644
    }
 diff --git a/skill-src/managed-router.md b/skill-src/managed-router.md
 new file mode 100644
-index 0000000..6ca5b6e
+index 0000000..f8db337
 --- /dev/null
 +++ b/skill-src/managed-router.md
 @@ -0,0 +1,72 @@
@@ -6808,7 +6808,7 @@ index 0000000..6ca5b6e
 +```
 +
 +The release download path is:
-+`https://github.com/mickey-kras/hindsight-memory-router-integrations/releases/download/v<release>/mickey-kras-hindsight-memory-router-coding-agents-<package-version>.tgz`.
++`https://github.com/mickey-kras/hindsight-memory-router/releases/download/v<release>/mickey-kras-hindsight-memory-router-coding-agents-<package-version>.tgz`.
 +Replace all version placeholders.
 +If the existing managed configuration supports it, use explicit `install codex`, another supported harness, or `install all`.
 +Before host changes, the installer checks the selected principals, credentials, project mapping and adapter prerequisites.
@@ -6982,7 +6982,7 @@ index 118cae5..8af7c6a 100644
 +With read-only access, report the verified correction to an authorized writer.
 +Do not try to write or change credentials.
 diff --git a/skill/SKILL.md b/skill/SKILL.md
-index 7bbe6ba..8cc0cca 100644
+index 7bbe6ba..5a7cd0c 100644
 --- a/skill/SKILL.md
 +++ b/skill/SKILL.md
 @@ -2,7 +2,7 @@
@@ -7777,7 +7777,7 @@ index 7bbe6ba..8cc0cca 100644
 +```
 +
 +The release download path is:
-+`https://github.com/mickey-kras/hindsight-memory-router-integrations/releases/download/v<release>/mickey-kras-hindsight-memory-router-coding-agents-<package-version>.tgz`.
++`https://github.com/mickey-kras/hindsight-memory-router/releases/download/v<release>/mickey-kras-hindsight-memory-router-coding-agents-<package-version>.tgz`.
 +Replace all version placeholders.
 +If the existing managed configuration supports it, use explicit `install codex`, another supported harness, or `install all`.
 +Before host changes, the installer checks the selected principals, credentials, project mapping and adapter prerequisites.
