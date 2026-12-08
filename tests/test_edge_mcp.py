@@ -70,6 +70,8 @@ class Edge:
     client: httpx.AsyncClient
     store: OAuthStore
     router: Router
+    # The OAuth server that the runtime holds; the router clears it at shutdown.
+    oauth: list[OAuthServer | None]
 
     async def token(self, scope: str = "memory.read memory.write") -> str:
         client_id = await self.store.register_client("Claude", (REDIRECT,))
@@ -104,14 +106,15 @@ async def running(tmp_path: Path, webhook: EdgeWebhook | None = None) -> AsyncIt
     resolver = PrincipalResolver(parse_principal_registry(json.dumps(REGISTRY)))
     router = Router()
     router_app = Starlette(routes=[Route("/{path:path}", router.endpoint, methods=["GET", "POST"])])
-    mcp = EdgeMcp(EDGE, lambda: server, lambda: resolver, router_app)
+    current: list[OAuthServer | None] = [server]
+    mcp = EdgeMcp(EDGE, lambda: current[0], lambda: resolver, router_app)
     app = edge_app(EDGE, [Route(MCP_PATH, mcp)], mcp.running)
     try:
         async with (
             mcp.running(),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ISSUER) as client,
         ):
-            yield Edge(client, store, router)
+            yield Edge(client, store, router, current)
     finally:
         await database.close()
 
@@ -277,5 +280,6 @@ async def test_the_first_call_notifies_and_shutdown_waits_for_delivery(tmp_path:
         token = await edge.token()
         for _ in range(2):
             assert (await edge.rpc(token, "tools/list")).status_code == 200
+        edge.oauth[0] = None
     assert [body["event"] for body in received] == ["oauth_token_first_use"]
     assert received[0]["principal"] == "claude-ai"

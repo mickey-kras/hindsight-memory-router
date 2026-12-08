@@ -91,12 +91,15 @@ class EdgeMcp:
 
     @contextlib.asynccontextmanager
     async def running(self) -> AsyncIterator[None]:
+        # The edge starts after the router, and the router clears its runtime before the edge
+        # stops, so the webhook to drain at shutdown is the one of the start.
+        oauth = self.oauth()
         async with self.server.session_manager.run():
             try:
                 yield
             finally:
                 await self.http.aclose()
-                if (oauth := self.oauth()) is not None and oauth.webhook is not None:
+                if oauth is not None and oauth.webhook is not None:
                     await oauth.webhook.aclose()
 
     def _challenge(self, error: str | None) -> dict[str, str]:
