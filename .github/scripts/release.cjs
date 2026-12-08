@@ -285,9 +285,18 @@ async function checkPackageReuse(github, repository, packages) {
     const assets = await github.paginate(github.rest.repos.listReleaseAssets, { ...repository, release_id: release.id, per_page: 100 });
     for (const pkg of packages) {
       const asset = assets.find((item) => item.name === pkg.path.split("/").pop());
-      requireValue(!asset || asset.digest === `sha256:${pkg.sha256}`, "Package version already published with different bytes; bump that package version");
+      requireValue(!asset || asset.digest === `sha256:${pkg.sha256}`,
+        `${release.tag_name} already published ${pkg.name}@${pkg.version} with different bytes; bump that package version`);
     }
   }
+}
+
+// The release-time package checks, run on every integrations change so a version that a release
+// or npm already has with other bytes fails the PR that changed the bytes, not the next release.
+async function checkPublishedPackages({ github, context, npm = versions.npmVersions }) {
+  const packages = packageAssets();
+  await checkPackageReuse(github, context.repo, packages);
+  await versions.checkNpmPackages(packages, npm);
 }
 
 function packageAssets() {
@@ -950,6 +959,7 @@ module.exports = {
   validateRouter,
   deleteDryRunBranch,
   checkPackageReuse,
+  checkPublishedPackages,
   shouldPromote,
   prepare,
   validate,
