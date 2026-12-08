@@ -90,3 +90,8 @@ def blocked_scan(payload: bytes, *, entered_dir: Path, release: Path) -> SafetyR
     return synchronized_scan(
         payload, kind="block", entered=entered_dir / str(os.getpid()), release=release
     )
+
+
+def record_worker_start(starts: Path, delay: float) -> None:
+    (starts / str(os.getpid())).touch()
+    time.sleep(delay)
