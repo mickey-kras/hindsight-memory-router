@@ -121,10 +121,11 @@ Preparation assigns the router version. Do not change it by hand.
 - A failed or canceled candidate can leave a version tag in a registry without a release. Preparation skips that version.
 
 Preparation also assigns the UI package version.
-It packs the UI package with the same commands as the candidate and compares the tarball with npm.
+Its fingerprint covers `ui/` and the Node and npm versions that `publish.yml` packs it with.
 
-- If npm does not have the version, or has it with the same integrity, the version stays.
-- If npm has the version with different bytes, preparation selects the next patch version after the newest published one.
+- If an earlier release has the same fingerprint, apart from the version, the run uses that version again. npm already has those bytes.
+- If npm has neither the `ui/package.json` version nor a newer one, the run keeps that version.
+- Otherwise, preparation selects the next patch version after the newest version on npm.
 
 If npm already has an integrations package version with other bytes, preparation fails. Increase that package version on main.
 
@@ -176,8 +177,7 @@ It signs the tarball keyless with cosign sign-blob.
 It attaches `mickey-kras-memory-router-ui-<version>.tgz` and its `.sigstore.json` bundle to the release.
 It records the tarball checksum as `ui-package=` in `image-digests.txt`.
 
-The UI version comes from `ui/package.json`.
-Increase it whenever packaged bytes change, including metadata and documentation.
+Preparation assigns the UI version. Do not change it by hand.
 
 The workflow packs the integrations packages from the candidate with the pinned npm CLI.
 It checks them against `integrations/PACKAGE_SHA256`.
