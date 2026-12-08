@@ -275,7 +275,6 @@ class OAuthStore:
             )
             family_end = int((family or {"expires_at_ms": now})["expires_at_ms"])
             await _prune(tx, now)
-            # A new access token replaces the one before it, so a family has one at a time.
             await tx.execute(
                 "DELETE FROM oauth_tokens WHERE family_id=? AND kind='access'", (grant.family_id,)
             )
