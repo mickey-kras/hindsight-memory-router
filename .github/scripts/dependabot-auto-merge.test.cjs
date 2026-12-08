@@ -38,7 +38,10 @@ test('requires exact bot identity, origin, base and non-draft state', () => {
   ]) assert.equal(trustedPull({ ...pull, ...change }, 'owner/repo', 'main'), false);
 });
 
-function harness({ pulls = [pull], afterLookup, commitErrorFor, runs = [], associated = [], event = 'schedule', updates = commits } = {}) {
+function harness({
+  pulls = [pull], afterLookup, commitErrorFor, runs = [], associated = [], event = 'schedule', updates = commits,
+  prepare = async () => false, prepareDocker = async () => false, verify = async () => { throw new Error('untrusted'); },
+} = {}) {
   const commands = [], dispatches = [], warnings = [], failures = [], disabled = [];
   let reads = 0;
   const endpoints = Object.fromEntries([
@@ -86,6 +89,7 @@ function harness({ pulls = [pull], afterLookup, commitErrorFor, runs = [], assoc
     },
     mainWorkflow: 'publish.yml',
     merge: (...args) => commands.push(args),
+    prepare, prepareDocker, verify,
   };
   return { options, commands, dispatches, warnings, failures, disabled };
 }
@@ -257,3 +261,64 @@ for (const conclusion of [null, 'success', 'failure']) {
     assert.deepEqual(h.dispatches, []);
   });
 }
+
+const generatedCommit = {
+  sha: 'g'.repeat(40), author: { login: 'mickey-kras-release-automation[bot]', id: 329687231 },
+  commit: { message: 'Regenerate dependency artifacts [dependabot skip]', verification: { verified: true } },
+};
+const prepared = { ...pull, head: { ...pull.head, sha: generatedCommit.sha } };
+
+test('an unprepared integrations update requests preparation instead of queueing', async () => {
+  const requested = [];
+  const h = harness({ prepare: async (_github, _context, candidate) => requested.push(candidate.number) > 0 });
+  await run(h.options);
+  assert.deepEqual(requested, [1]);
+  assert.deepEqual(h.commands, []);
+  assert.deepEqual(h.failures, []);
+});
+
+test('waiting for preparation withdraws an automation-owned auto-merge', async () => {
+  const current = { ...pull, auto_merge: owned };
+  const h = harness({ pulls: [current], prepare: async () => true });
+  await run(h.options);
+  assert.deepEqual(h.disabled, ['PR_1']);
+  assert.deepEqual(h.commands, []);
+});
+
+test('a verified prepared integrations update is queued at the generated head', async () => {
+  const verified = [];
+  const h = harness({
+    pulls: [prepared], updates: [...commits, generatedCommit],
+    verify: async (_github, _repo, candidate, all) => { verified.push(candidate.head.sha); return all.slice(0, -1); },
+    prepare: async () => { throw new Error('a prepared head must not be prepared again'); },
+  });
+  await run(h.options);
+  assert.deepEqual(verified, [generatedCommit.sha]);
+  assert.deepEqual(h.commands, [[
+    'owner/repo', 1, ['--auto', '--squash', '--match-head-commit', generatedCommit.sha],
+  ]]);
+});
+
+test('a prepared major update is left for manual review', async () => {
+  const major = [{ ...commits[0], commit: { ...commits[0].commit, message: message(['version-update:semver-major']) } }];
+  const h = harness({
+    pulls: [prepared], updates: [...major, generatedCommit], verify: async (_github, _repo, _pull, all) => all.slice(0, -1),
+  });
+  await run(h.options);
+  assert.deepEqual(h.commands, []);
+  assert.deepEqual(h.failures, []);
+});
+
+test('an unverified extra commit requires manual review without failing the refresh', async () => {
+  const h = harness({ pulls: [prepared], updates: [...commits, generatedCommit] });
+  await run(h.options);
+  assert.deepEqual(h.commands, []);
+  assert.deepEqual(h.failures, []);
+});
+
+test('preparation accepts majors but never unclassified updates', () => {
+  const { PREPARATION_UPDATES } = require('./dependabot-auto-merge.cjs');
+  assert.equal(classifiedUpdate(message(['version-update:semver-major']), PREPARATION_UPDATES), true);
+  assert.equal(classifiedUpdate(message(['version-update:semver-major'])), false);
+  assert.equal(classifiedUpdate(message([null]), PREPARATION_UPDATES), false);
+});
