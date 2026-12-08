@@ -122,7 +122,7 @@ async function objectResponse(response: Response, signal: AbortSignal): Promise<
     return data as FacadeObject;
   } catch {
     // Cancellation closes the stream immediately; underlying cleanup may never settle.
-    void reader.cancel().catch(() => undefined);
+    reader.cancel().catch(() => undefined);
     signal.throwIfAborted();
     throw new RouterRequestError(502);
   } finally {
