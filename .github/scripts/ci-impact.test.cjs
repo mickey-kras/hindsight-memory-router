@@ -142,13 +142,21 @@ test('artifact guard dependencies survive both real Git rename endpoints', () =>
     'old artifact endpoint remains part of the complete dependency diff');
 }));
 
+test('integration helpers run every worker except integrations', () => {
+  for (const path of ['tests/integration/smoke.sh', 'tests/integration/python-build.sh',
+    'tests/integration/docker-compose.real.yml']) {
+    assert.deepEqual(classify(['memory_router/app.py', path]),
+      { python: true, ui: true, release: true, integrations: false }, path);
+  }
+});
+
 test('workflow, toolchain, package, lock, build, release and unknown inputs force full', () => {
   for (const path of ['.github/workflows/ci.yml', '.github/scripts/ci-impact.cjs',
     '.github/scripts/release.cjs', '.github/scripts/package-lock.json', 'build-requirements.txt',
     'requirements.txt', 'dev-requirements.txt', 'pyproject.toml', 'package-lock.json', 'package.json',
     'ui/package-lock.json', 'ui/package.json', 'ui/tsconfig.json', 'ui/vite.config.ts',
     'ui/src/new.lock', 'ui/src/tsconfig.json', 'ui/tests/pytest.ini', 'tests/requirements.txt',
-    'tests/integration/smoke.sh', 'tests/integration/python-build.sh', 'tests/unknown.json',
+    'tests/integration/requirements.txt', 'tests/unknown.json',
     'Dockerfile', '.dockerignore', 'compose.yaml',
     'MANIFEST.in', 'LICENSE', 'licenses/UNICODE-3.0.txt', 'compat/hindsight.json',
     'compat/openclaw.json', 'release-version.json', 'scripts/check_openclaw_compat.py',
