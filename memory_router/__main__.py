@@ -10,8 +10,9 @@ from .app import app as router_app
 from .app import runtime
 from .config import load_settings, public_edge_settings
 from .logging import configure_logging, log_event
+from .oauth_http import edge_routes
 from .observability import RequestIdMiddleware
-from .public_edge import edge_server, serve_with_edge
+from .public_edge import edge_app, edge_server, serve_with_edge
 
 app = RequestIdMiddleware(router_app)
 logger = logging.getLogger(__name__)
@@ -45,7 +46,8 @@ def main() -> None:
         uvicorn.run(app, **options)
         return
     main_server = uvicorn.Server(uvicorn.Config(app, **options))
-    if not asyncio.run(serve_with_edge(main_server, edge_server(edge))):
+    edge_asgi = edge_app(edge, edge_routes(lambda: runtime.oauth))
+    if not asyncio.run(serve_with_edge(main_server, edge_server(edge, edge_asgi))):
         raise SystemExit(3)
 
 

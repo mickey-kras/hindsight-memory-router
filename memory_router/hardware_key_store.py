@@ -21,6 +21,10 @@ MAX_OPEN_CHALLENGES = 64
 # Anonymous login challenges have their own, smaller pool, so they cannot starve step-up.
 MAX_OPEN_LOGIN_CHALLENGES = 16
 LOGIN_PURPOSE = "login"
+OAUTH_CONSENT_PURPOSE = "oauth_consent"
+# Purposes that callers without a console session can open. Each has its own pool,
+# so they cannot use up the challenges of signed-in step-up and enrollment.
+ANONYMOUS_PURPOSES = (LOGIN_PURPOSE, OAUTH_CONSENT_PURPOSE)
 MAX_OPEN_SESSIONS = 64
 # A renewal never moves the end of a session past this time after sign-in.
 SESSION_MAX_LIFETIME_MS = 12 * 60 * 60 * 1000
@@ -318,13 +322,17 @@ class HardwareKeyStore:
         async with self.db.transaction(capacity_lock=True) as tx:
             now = await now_ms(tx)
             await tx.execute("DELETE FROM console_challenges WHERE expires_at_ms<=?", (now,))
-            login = purpose == LOGIN_PURPOSE
-            if login:
-                query = "SELECT COUNT(*) AS count FROM console_challenges WHERE purpose=?"
+            anonymous = purpose in ANONYMOUS_PURPOSES
+            if anonymous:
+                row = await tx.fetchone(
+                    "SELECT COUNT(*) AS count FROM console_challenges WHERE purpose=?", (purpose,)
+                )
             else:
-                query = "SELECT COUNT(*) AS count FROM console_challenges WHERE purpose<>?"
-            row = await tx.fetchone(query, (LOGIN_PURPOSE,))
-            limit = MAX_OPEN_LOGIN_CHALLENGES if login else MAX_OPEN_CHALLENGES
+                row = await tx.fetchone(
+                    "SELECT COUNT(*) AS count FROM console_challenges WHERE purpose NOT IN (?,?)",
+                    ANONYMOUS_PURPOSES,
+                )
+            limit = MAX_OPEN_LOGIN_CHALLENGES if anonymous else MAX_OPEN_CHALLENGES
             if row is not None and int(row["count"]) >= limit:
                 raise HttpError(
                     429,

@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Generator
+import re
+from collections.abc import Generator, Sequence
 from dataclasses import dataclass
 from ipaddress import ip_address
 from urllib.parse import urlsplit
@@ -22,6 +23,8 @@ from .hardware_key_settings import parse_webauthn_origins
 from .logging import log_event
 
 MCP_PATH = "/mcp"
+_DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_DNS_NAME_RE = re.compile(rf"(?=.{{1,253}}$){_DNS_LABEL}(?:\.{_DNS_LABEL})+")
 SCOPES = ("memory.read", "memory.write")
 _SECURITY_HEADERS = (
     (b"strict-transport-security", b"max-age=31536000"),
@@ -41,6 +44,8 @@ class PublicEdgeSettings:
     port: int
     # The tailnet-only origin of the consent page, one of WEBAUTHN_ORIGINS.
     consent_origin: str
+    # Hosts that may serve client ID metadata documents; empty turns the documents off.
+    cimd_hosts: tuple[str, ...] = ()
 
     @property
     def resource(self) -> str:
@@ -84,6 +89,18 @@ def _is_ip(host: str) -> bool:
     return True
 
 
+def metadata_hosts(value: str) -> tuple[str, ...]:
+    """Lowercase DNS names that may serve client ID metadata documents."""
+    hosts = tuple(dict.fromkeys(entry.strip() for entry in value.split(",") if entry.strip()))
+    for host in hosts:
+        if not _DNS_NAME_RE.fullmatch(host) or _is_ip(host):
+            raise ValueError(
+                "MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS must list lowercase DNS names, "
+                "without scheme, port, or path"
+            )
+    return hosts
+
+
 def consent_origin(rp_id: str, value: str, allowed: tuple[str, ...]) -> str:
     """The consent origin must be a WebAuthn origin, so the owner key can sign there."""
     origin = parse_webauthn_origins(rp_id, value)
@@ -120,7 +137,7 @@ def _authorization_server(settings: PublicEdgeSettings) -> dict[str, object]:
         code_challenge_methods_supported=["S256"],
         token_endpoint_auth_methods_supported=["none"],
         revocation_endpoint_auth_methods_supported=["none"],
-        client_id_metadata_document_supported=True,
+        client_id_metadata_document_supported=bool(settings.cimd_hosts),
         authorization_response_iss_parameter_supported=True,
     )
 
@@ -152,7 +169,7 @@ async def _http_error(_: Request, exc: Exception) -> JSONResponse:
     return JSONResponse({"error": error}, status_code=status)
 
 
-def edge_app(settings: PublicEdgeSettings) -> ASGIApp:
+def edge_app(settings: PublicEdgeSettings, endpoints: Sequence[Route] = ()) -> ASGIApp:
     """Only the listed routes exist here: admin, console, and facade routes stay tailnet-only."""
     resource = _protected_resource(settings)
     server = _authorization_server(settings)
@@ -171,6 +188,7 @@ def edge_app(settings: PublicEdgeSettings) -> ASGIApp:
             methods=["GET"],
         ),
         Route("/.well-known/oauth-authorization-server", authorization_server, methods=["GET"]),
+        *endpoints,
     ]
     handlers = {404: _http_error, 405: _http_error, Exception: _http_error}
     return _SecurityHeaders(Starlette(routes=routes, exception_handlers=handlers))
@@ -184,9 +202,9 @@ class _EdgeServer(uvicorn.Server):
         yield
 
 
-def edge_server(settings: PublicEdgeSettings) -> uvicorn.Server:
+def edge_server(settings: PublicEdgeSettings, app: ASGIApp) -> uvicorn.Server:
     config = uvicorn.Config(
-        edge_app(settings),
+        app,
         host=settings.host,
         port=settings.port,
         lifespan="off",

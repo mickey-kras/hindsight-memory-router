@@ -117,7 +117,7 @@ def test_edge_serves_only_oauth_metadata() -> None:
     assert server["token_endpoint"] == f"{ISSUER}/oauth/token"
     assert server["code_challenge_methods_supported"] == ["S256"]
     assert server["token_endpoint_auth_methods_supported"] == ["none"]
-    assert server["client_id_metadata_document_supported"] is True
+    assert server["client_id_metadata_document_supported"] is False
 
 
 @pytest.mark.parametrize(
@@ -206,7 +206,7 @@ async def test_edge_never_starts_without_the_router() -> None:
 
 
 def test_edge_server_skips_process_signals() -> None:
-    server = edge_server(EDGE)
+    server = edge_server(EDGE, edge_app(EDGE))
     assert server.config.lifespan == "off"
     with server.capture_signals():
         pass

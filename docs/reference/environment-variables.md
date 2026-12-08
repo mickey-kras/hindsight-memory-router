@@ -89,6 +89,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `MEMORY_ROUTER_PUBLIC_EDGE_HOST`           |                   `127.0.0.1` | Bind address of the edge                                         |
 | `MEMORY_ROUTER_PUBLIC_EDGE_PORT`           |                        `8891` | Bind port of the edge. It must not be `MEMORY_ROUTER_PORT`       |
 | `MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN` |                       unset | Tailnet origin of the consent page. It must be in `WEBAUTHN_ORIGINS` |
+| `MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS`     |                       unset | Host names that can serve the metadata documents of clients     |
 
 The router binds `127.0.0.1` by default.
 Set `MEMORY_ROUTER_HOST` to expose it on other interfaces. `MEMORY_ROUTER_ALLOW_ANONYMOUS=true` fails startup when the bind address is not loopback.

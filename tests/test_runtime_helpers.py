@@ -505,6 +505,7 @@ async def test_runtime_start_uses_dedicated_postgres_rate_limit_pool(
     monkeypatch.setattr(app_module, "validate_storage", validate_storage)
     monkeypatch.setattr(app_module, "recover_interrupted", recover_interrupted)
     monkeypatch.setattr(app_module, "start_hardware_key_mode", AsyncMock(return_value=None))
+    monkeypatch.setattr(app_module, "start_oauth", AsyncMock(return_value=None))
     monkeypatch.setattr(app_module, "QuarantineRepository", lambda database: repository)
 
     rate_db = SimpleNamespace(initialize=AsyncMock(), close=AsyncMock())
@@ -667,6 +668,7 @@ async def test_postgres_runtime_shares_admin_and_auth_failure_limits(
     monkeypatch.setattr(app_module, "validate_storage", AsyncMock())
     monkeypatch.setattr(app_module, "recover_interrupted", AsyncMock())
     monkeypatch.setattr(app_module, "start_hardware_key_mode", AsyncMock(return_value=None))
+    monkeypatch.setattr(app_module, "start_oauth", AsyncMock(return_value=None))
     repository = SimpleNamespace(close=AsyncMock())
     monkeypatch.setattr(app_module, "QuarantineRepository", lambda _: repository)
 
