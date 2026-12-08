@@ -10,6 +10,7 @@ from collections.abc import Callable, Generator, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from ipaddress import ip_address
+from typing import TypedDict
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -26,6 +27,7 @@ from .logging import log_event
 MCP_PATH = "/mcp"
 _DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _DNS_NAME_RE = re.compile(rf"(?=.{{1,253}}$){_DNS_LABEL}(?:\.{_DNS_LABEL})+")
+PUBLIC_CLIENT_AUTH_METHOD = "none"
 SCOPES = ("memory.read", "memory.write")
 _SECURITY_HEADERS = (
     (b"strict-transport-security", b"max-age=31536000"),
@@ -155,10 +157,27 @@ def _protected_resource(settings: PublicEdgeSettings) -> dict[str, object]:
     }
 
 
-def _authorization_server(settings: PublicEdgeSettings) -> dict[str, object]:
+class _AuthorizationServerMetadata(TypedDict):
+    issuer: str
+    authorization_endpoint: str
+    token_endpoint: str
+    registration_endpoint: str
+    revocation_endpoint: str
+    scopes_supported: list[str]
+    response_types_supported: list[str]
+    response_modes_supported: list[str]
+    grant_types_supported: list[str]
+    code_challenge_methods_supported: list[str]
+    token_endpoint_auth_methods_supported: list[str]
+    revocation_endpoint_auth_methods_supported: list[str]
+    client_id_metadata_document_supported: bool
+    authorization_response_iss_parameter_supported: bool
+
+
+def _authorization_server(settings: PublicEdgeSettings) -> _AuthorizationServerMetadata:
     """RFC 8414 authorization server metadata."""
     issuer = settings.issuer
-    return dict(
+    return _AuthorizationServerMetadata(
         issuer=issuer,
         authorization_endpoint=f"{issuer}/oauth/authorize",
         token_endpoint=f"{issuer}/oauth/token",
@@ -169,8 +188,8 @@ def _authorization_server(settings: PublicEdgeSettings) -> dict[str, object]:
         response_modes_supported=["query"],
         grant_types_supported=["authorization_code", "refresh_token"],
         code_challenge_methods_supported=["S256"],
-        token_endpoint_auth_methods_supported=["none"],
-        revocation_endpoint_auth_methods_supported=["none"],
+        token_endpoint_auth_methods_supported=[PUBLIC_CLIENT_AUTH_METHOD],
+        revocation_endpoint_auth_methods_supported=[PUBLIC_CLIENT_AUTH_METHOD],
         client_id_metadata_document_supported=bool(settings.cimd_hosts),
         authorization_response_iss_parameter_supported=True,
     )
@@ -197,7 +216,7 @@ class _SecurityHeaders:
         await self.app(scope, receive, send_with_headers)
 
 
-async def _http_error(_: Request, exc: Exception) -> JSONResponse:
+def _http_error(_: Request, exc: Exception) -> JSONResponse:
     status = exc.status_code if isinstance(exc, HTTPException) else 500
     error = {404: "not_found", 405: "method_not_allowed"}.get(status, "server_error")
     return JSONResponse({"error": error}, status_code=status)
@@ -212,10 +231,10 @@ def edge_app(
     resource = _protected_resource(settings)
     server = _authorization_server(settings)
 
-    async def protected_resource(_: Request) -> JSONResponse:
+    def protected_resource(_: Request) -> JSONResponse:
         return JSONResponse(resource)
 
-    async def authorization_server(_: Request) -> JSONResponse:
+    def authorization_server(_: Request) -> JSONResponse:
         return JSONResponse(server)
 
     routes = [
