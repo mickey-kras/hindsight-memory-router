@@ -26,6 +26,8 @@ MAX_UNUSED_CLIENTS = 100
 # Above what the authorize rate limit can open in one request lifetime.
 MAX_OPEN_REQUESTS = 1_000
 AUDIT_ID = "oauth_clients"
+REGISTERED_PREFIX = "mrc_"
+METADATA_PREFIX = "https://"
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS oauth_clients "
     "(client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL, redirect_uris TEXT NOT NULL, "
@@ -115,48 +117,31 @@ class OAuthStore:
         return int((row or {"count": 0})["count"])
 
     async def register_client(self, name: str, redirect_uris: tuple[str, ...]) -> str:
-        client_id = "mrc_" + secrets.token_urlsafe(24)
+        client_id = REGISTERED_PREFIX + secrets.token_urlsafe(24)
         async with self.db.transaction(capacity_lock=True) as tx:
             now = await now_ms(tx)
-            await tx.execute(
-                "DELETE FROM oauth_clients WHERE approved_at_ms IS NULL AND created_at_ms<=?",
-                (now - UNUSED_CLIENT_TTL_MS,),
-            )
-            row = await tx.fetchone(
-                "SELECT COUNT(*) AS count FROM oauth_clients WHERE approved_at_ms IS NULL"
-            )
-            if row is not None and int(row["count"]) >= MAX_UNUSED_CLIENTS:
-                raise HttpError(
-                    429,
-                    "temporarily_unavailable",
-                    "too many unapproved clients",
-                    {"retry-after": "3600"},
-                )
-            await tx.execute(
-                "INSERT INTO oauth_clients (client_id,client_name,redirect_uris,created_at_ms) "
-                "VALUES(?,?,?,?)",
-                (client_id, name, json.dumps(list(redirect_uris)), now),
-            )
+            await _make_room(tx, now, REGISTERED_PREFIX)
+            await _insert_client(tx, Client(client_id, name, redirect_uris), now)
         return client_id
 
     async def save_metadata_client(self, client: Client) -> None:
-        """Keep the latest metadata document of a client that a URL identifies."""
-        async with self.db.transaction() as tx:
+        """Keep the latest metadata document of a client that a URL identifies.
+
+        Metadata clients have their own pool of unapproved clients, so they cannot block
+        registration, and registration cannot block them.
+        """
+        async with self.db.transaction(capacity_lock=True) as tx:
             now = await now_ms(tx)
-            uris = json.dumps(list(client.redirect_uris))
             if await tx.fetchone(
                 "SELECT 1 present FROM oauth_clients WHERE client_id=?", (client.client_id,)
             ):
                 await tx.execute(
                     "UPDATE oauth_clients SET client_name=?, redirect_uris=? WHERE client_id=?",
-                    (client.client_name, uris, client.client_id),
+                    (client.client_name, json.dumps(list(client.redirect_uris)), client.client_id),
                 )
-            else:
-                await tx.execute(
-                    "INSERT INTO oauth_clients (client_id,client_name,redirect_uris,created_at_ms) "
-                    "VALUES(?,?,?,?)",
-                    (client.client_id, client.client_name, uris, now),
-                )
+                return
+            await _make_room(tx, now, METADATA_PREFIX)
+            await _insert_client(tx, client, now)
 
     async def client(self, client_id: str) -> Client | None:
         async with self.db.transaction() as tx:
@@ -353,6 +338,31 @@ class OAuthStore:
         if row is None:
             return None
         return Grant(str(row["family_id"]), str(row["client_id"]), str(row["scope"]))
+
+
+async def _make_room(tx: Tx, now: int, prefix: str) -> None:
+    """Drop stale unapproved clients of one pool, then refuse a new one when the pool is full."""
+    pool = "approved_at_ms IS NULL AND substr(client_id, 1, ?)=?"
+    await tx.execute(
+        f"DELETE FROM oauth_clients WHERE {pool} AND created_at_ms<=?",  # noqa: S608  # nosec B608
+        (len(prefix), prefix, now - UNUSED_CLIENT_TTL_MS),
+    )
+    row = await tx.fetchone(
+        f"SELECT COUNT(*) AS count FROM oauth_clients WHERE {pool}",  # noqa: S608  # nosec B608
+        (len(prefix), prefix),
+    )
+    if row is not None and int(row["count"]) >= MAX_UNUSED_CLIENTS:
+        raise HttpError(
+            429, "temporarily_unavailable", "too many unapproved clients", {"retry-after": "3600"}
+        )
+
+
+async def _insert_client(tx: Tx, client: Client, now: int) -> None:
+    await tx.execute(
+        "INSERT INTO oauth_clients (client_id,client_name,redirect_uris,created_at_ms) "
+        "VALUES(?,?,?,?)",
+        (client.client_id, client.client_name, json.dumps(list(client.redirect_uris)), now),
+    )
 
 
 def _pending(row: dict[str, object]) -> PendingRequest:

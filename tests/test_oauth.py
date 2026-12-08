@@ -19,12 +19,13 @@ from starlette.routing import Route
 from memory_router import oauth_http
 from memory_router.config import RouterSettings
 from memory_router.db import Database, create_database
+from memory_router.errors import HttpError
 from memory_router.hardware_key import HardwareKeyService, StepUpProof
 from memory_router.hardware_key_settings import WebAuthnSettings
 from memory_router.hardware_key_store import CREDENTIAL_AUDIT_ID, AuditRecord, HardwareKeyStore
 from memory_router.oauth_http import consent_response, edge_routes, start_oauth
 from memory_router.oauth_server import OAuthServer, redirect_uri_valid
-from memory_router.oauth_store import OAuthStore
+from memory_router.oauth_store import Client, OAuthStore
 from memory_router.public_edge import PublicEdgeSettings, edge_app
 from tests.webauthn_soft_key import SoftKey
 
@@ -510,3 +511,41 @@ async def test_the_edge_waits_for_the_server(tmp_path: Path) -> None:
 )
 def test_redirect_uri_rules(uri: object, valid: bool) -> None:
     assert redirect_uri_valid(uri) is valid
+
+
+async def test_consent_challenges_cannot_use_up_console_challenges(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("memory_router.hardware_key_store.MAX_OPEN_LOGIN_CHALLENGES", 2)
+    monkeypatch.setattr("memory_router.hardware_key_store.MAX_OPEN_CHALLENGES", 2)
+    keys = harness.server.keys
+    for _ in range(2):
+        await keys.consent_options("binding")
+    with pytest.raises(HttpError) as full:
+        await keys.consent_options("binding")
+    assert full.value.code == "hardware_key_challenge_capacity"
+    assert await keys.login_options()
+    assert await keys.registration_options("second", "owner")
+
+
+async def test_metadata_clients_have_their_own_pool(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("memory_router.oauth_store.MAX_UNUSED_CLIENTS", 1)
+    await harness.store.save_metadata_client(Client(METADATA_URL, "one", (CLIENT_REDIRECT,)))
+    await harness.store.save_metadata_client(Client(METADATA_URL, "renamed", (CLIENT_REDIRECT,)))
+    assert (await harness.store.client(METADATA_URL)) == Client(
+        METADATA_URL, "renamed", (CLIENT_REDIRECT,)
+    )
+    await harness.register()
+    with pytest.raises(HttpError) as full:
+        await harness.store.save_metadata_client(
+            Client("https://clients.example/two.json", "two", (CLIENT_REDIRECT,))
+        )
+    assert full.value.status == 429
+    async with harness.database.transaction() as tx:
+        await tx.execute("UPDATE oauth_clients SET created_at_ms=0")
+    await harness.store.save_metadata_client(
+        Client("https://clients.example/two.json", "two", (CLIENT_REDIRECT,))
+    )
+    assert await harness.store.client(METADATA_URL) is None

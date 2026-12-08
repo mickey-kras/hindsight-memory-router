@@ -39,6 +39,7 @@ from .hardware_key_store import (
     CREDENTIAL_AUDIT_ID,
     LOGIN_PURPOSE,
     MIN_ENROLLED_KEYS,
+    OAUTH_CONSENT_PURPOSE,
     AuditRecord,
     ConsoleSession,
     HardwareKeyStore,
@@ -60,7 +61,7 @@ RP_NAME = "Memory Router"
 PURPOSE_LOGIN = LOGIN_PURPOSE
 PURPOSE_STEP_UP = "step_up"
 PURPOSE_REGISTER = "register"
-PURPOSE_OAUTH_CONSENT = "oauth_consent"
+PURPOSE_OAUTH_CONSENT = OAUTH_CONSENT_PURPOSE
 STEP_UP_EVENT = "hardware_key_confirmed"
 # Step-up action that lets one security key decrypt new items (WebAuthn PRF).
 ENABLE_DECRYPT = "enable_decrypt"

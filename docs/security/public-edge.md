@@ -56,6 +56,7 @@ Each authorization needs the owner security key.
    The code is valid for 60 seconds, and only once.
 
 The consent routes accept a `POST` only from the consent origin.
+Consent challenges have their own limit, so they cannot block the challenges of the console.
 The consent page loads no inline script, and other sites cannot put it in a frame.
 
 ## Tokens
@@ -79,6 +80,7 @@ Registered clients stay, but they must get a new approval.
 A client can register through `/oauth/register`.
 A registered client can do nothing until the owner approves it on the consent page.
 The router deletes a client that has no approval after 24 hours, and accepts at most 100 such clients.
+Registered clients and metadata clients each have their own limit of 100 clients without approval.
 
 A client can also use a metadata document for its client ID. The client ID is then the HTTPS URL of the document.
 The router reads the documents only from hosts in `MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS`.
