@@ -58,6 +58,10 @@ SCHEMA = [
  event_type TEXT NOT NULL, details TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_quarantine_events_item ON quarantine_events(quarantine_id, occurred_at)",
     "CREATE INDEX IF NOT EXISTS idx_quarantine_events_type ON quarantine_events(event_type, occurred_at)",
+    # Copies of audit events that the audit sink has not delivered yet (#1027).
+    """CREATE TABLE IF NOT EXISTS audit_outbox (
+ event_id TEXT PRIMARY KEY, occurred_at TEXT NOT NULL, event TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_audit_outbox_order ON audit_outbox(occurred_at, event_id)",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_quarantine_items_dedupe_key ON quarantine_items(dedupe_key) WHERE dedupe_key IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_quarantine_items_expires_at ON quarantine_items(expires_at) WHERE expires_at IS NOT NULL",
     "CREATE INDEX IF NOT EXISTS idx_quarantine_items_bank ON quarantine_items(bank_id, status, created_at) WHERE bank_id IS NOT NULL",
@@ -126,6 +130,8 @@ def sqlite_path(url: str) -> str:
 
 class Tx:
     dialect: str
+    # True while an audit sink runs: insert_event then also fills audit_outbox.
+    audit_outbox = False
 
     def select_for_update(self, sql: str) -> str:
         raise NotImplementedError
@@ -148,6 +154,7 @@ class Tx:
 
 class Database:
     dialect: str
+    audit_outbox = False
 
     async def initialize(self) -> None:
         raise NotImplementedError
@@ -240,7 +247,9 @@ class SqliteDatabase(Database):
                 raise RuntimeError("database not initialized")
             try:
                 await connection.execute("BEGIN IMMEDIATE")
-                yield SqliteTx(connection)
+                tx = SqliteTx(connection)
+                tx.audit_outbox = self.audit_outbox
+                yield tx
                 await connection.commit()
             except BaseException as error:
                 if (
@@ -340,6 +349,7 @@ class PostgresDatabase(Database):
         async with self.pool.connection() as connection:
             async with connection.transaction():
                 tx: Tx = PostgresTx(connection)
+                tx.audit_outbox = self.audit_outbox
                 if capacity_lock:
                     await tx.execute(f"SELECT pg_advisory_xact_lock({CAPACITY_LOCK_ID})")
                 yield tx

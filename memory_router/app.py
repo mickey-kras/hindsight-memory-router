@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from . import hardware_key_http, metrics, metrics_http, probes_http
 from .admin import AdminActor, QuarantineAdminService
+from .audit_sink import AuditSink, start_audit_sink
 from .auth import (
     AuthFailureAuditor,
     admin_authorized,
@@ -140,6 +141,7 @@ class Runtime:
         self.human_auth: HumanAuth | None = None
         self.hardware_key: HardwareKeyService | None = None
         self.oauth: OAuthServer | None = None
+        self.audit_sink: AuditSink | None = None
         self._lifecycle_lock = asyncio.Lock()
         if settings is None:
             self._apply_request_settings(RouterSettings.model_construct())
@@ -199,6 +201,7 @@ class Runtime:
         self.rate_limit_database = backend.rate_limit_database
         self.repository = QuarantineRepository(self.database)
         await validate_storage(self.database, database_url)
+        self.audit_sink = start_audit_sink(settings, self.database)
         await recover_interrupted(self.repository, iso_now(), self.review_stale_seconds)
         self.hardware_key = await start_hardware_key_mode(
             self.database, webauthn_settings(settings), settings.public_edge_enabled
@@ -311,22 +314,19 @@ class Runtime:
             resources.push_async_callback(self.repository.close)
         elif self.database:
             resources.push_async_callback(self.database.close)
-        if self.rate_limit_database:
-            resources.push_async_callback(self.rate_limit_database.close)
-        if self.wrap_provider:
-            resources.push_async_callback(self.wrap_provider.close)
-        if self.hindsight:
-            resources.push_async_callback(self.hindsight.close)
-        if self.human_auth:
-            resources.push_async_callback(self.human_auth.close)
+        for item in (self.rate_limit_database, self.wrap_provider, self.hindsight, self.human_auth):
+            if item:
+                resources.push_async_callback(item.close)
         if self.sweeper:
             resources.push_async_callback(stop_task, self.sweeper)
-        if self.intake:
-            resources.push_async_callback(self.intake.aclose)
+        for service in (self.intake, self.audit_sink):
+            if service:
+                resources.push_async_callback(service.aclose)
         try:
             await finish_before_cancelling(resources.aclose())
         finally:
             self.sweeper = self.intake = self.hindsight = self.wrap_provider = None
+            self.audit_sink = None
             self.rate_limit_database = self.database = self.repository = self.policy = None
             self.admin = self.auditor = self.human_auth = self.hardware_key = self.oauth = None
 

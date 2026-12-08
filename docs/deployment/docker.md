@@ -30,6 +30,8 @@ docker compose up -d
 ```
 
 Compose starts one non-root Memory Router service that continues to run.
+The container has a read-only root filesystem, no Linux capabilities, and memory and process limits. See [container lockdown](../security/host-hardening.md#container-lockdown).
+
 The router validates the selected wrap provider at startup.
 The default `rsa-oaep` must have `QUARANTINE_PUBLIC_KEY`.
 `https-sidecar` must have its sidecar settings.
@@ -195,7 +197,10 @@ The image runs as `app` (uid and gid `10001`). Make sure that this account can w
 
 ## Optional overrides
 
-Use `.env` for credentials, the quarantine public key, provider connectivity, or settings that differ from built-in defaults. Start from `.env.example` when necessary.
+Use `.env` for the quarantine public key, provider connectivity, or settings that differ from built-in defaults. Start from `.env.example` when necessary.
+
+`MEMORY_ROUTER_MEM_LIMIT` (default `2g`) and `MEMORY_ROUTER_PIDS_LIMIT` (default `256`) change the container limits.
+Give tokens and keys to the router as [secret files](../security/host-hardening.md#secrets-as-files), not in `.env`.
 
 `MEMORY_ROUTER_PORT` changes both the published host port and the router listener port. For example:
 

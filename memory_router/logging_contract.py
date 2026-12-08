@@ -74,6 +74,7 @@ EVENTS = frozenset(
         "bank_unavailable",
         "configuration_warning",
         "edge_webhook_failed",
+        "audit_sink_failed",
         "facade_scan_failed",
         "hardware_key_mode_disabled",
         "hardware_key_rejected",

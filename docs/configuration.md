@@ -16,6 +16,8 @@ Add a TLS terminator before you expose the API beyond the host. See [Docker depl
 
 Credentials have no defaults. Router and admin endpoints fail closed until you set the necessary tokens.
 
+The router also reads each setting from a file with the same name in `/run/secrets`. Use files for tokens and keys. See [secrets as files](security/host-hardening.md#secrets-as-files).
+
 `MEMORY_ROUTER_ALLOW_ANONYMOUS=true` is a development-only override. Startup rejects it when `MEMORY_ROUTER_HOST` is not a loopback address. Explicit boolean values must be `true` or `false`.
 
 ## Registry
