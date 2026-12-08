@@ -16,3 +16,12 @@ jobs:
           persist-credentials: false
       - run: npm ci --prefix .github/scripts --ignore-scripts --no-audit --no-fund
       - run: node --test .github/scripts/dependabot-auto-merge.test.cjs
+      - name: Integrations dependency preparation tests
+        run: node --test .github/scripts/dependabot-preparation.test.cjs
+      - name: Integrations Dependabot PR scope
+        if: github.event.pull_request.user.login == 'dependabot[bot]'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const { validatePullRequest } = require('./.github/scripts/dependabot-validation.cjs');
+            await validatePullRequest(github, context, core);
