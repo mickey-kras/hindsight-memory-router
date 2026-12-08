@@ -90,6 +90,7 @@ Workflow artifacts keep the examined Sigstore bundles.
 Versions advance independently.
 Use plain SemVer.
 Below 1.0, minor versions show breaking changes and patch versions show compatible fixes.
+
 Review version changes on main.
 Refresh the locks and the provenance.
 Rebuild changed packages.
