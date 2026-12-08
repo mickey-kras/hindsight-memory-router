@@ -7,7 +7,7 @@ An attacker with full control of the router host can read or change all of them.
 The measures on this page make that control more difficult to get.
 They also limit what an exploit in the router process can do, and they make tampering visible.
 
-Do these steps before you turn on the [public OAuth edge](public-edge.md).
+Do these steps before you enable the [public OAuth edge](public-edge.md).
 
 ## Container lockdown
 
@@ -133,7 +133,7 @@ See [notifications](public-edge.md#notifications).
 To stop all connector access quickly:
 
 1. In the console, select **Revoke all** in the **Connectors** section. See [manage connections](public-edge.md#manage-connections).
-2. Remove the public route. Use the same port that you used to turn on Funnel:
+2. Remove the public route. Use the same port that you used to start Funnel:
 
    ```bash
    tailscale funnel --https=8443 off
@@ -183,7 +183,7 @@ The router cannot do these steps for you. Do them in your tailnet settings and o
 ### Host
 
 - [ ] Use a dedicated virtual machine or computer for the router and Hindsight. Do not run other services that face the internet on it.
-- [ ] Turn on automatic security updates for the operating system.
-- [ ] Turn on full-disk encryption.
+- [ ] Enable automatic security updates for the operating system.
+- [ ] Enable full-disk encryption.
 - [ ] Encrypt the backups of `/app/data`. Keep the backup key off the router host.
 - [ ] Keep the quarantine private key off the router host. See [quarantine key material](../deployment/docker.md#quarantine-key-material).
