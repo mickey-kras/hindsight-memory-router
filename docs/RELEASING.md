@@ -22,9 +22,8 @@ The run freezes `release/X.Y.Z` and runs every release gate, including the combi
 It does not log in to registries, push images, create the tag or release, or publish to npm.
 At the end, the `delete-dry-run` job deletes the candidate branch.
 
-A dry run needs a version that no branch or tag reserves.
-If the deletion fails, delete the branch manually before a real release of that version.
-Preparation rejects a dry-run branch from another run.
+A dry run needs a version that no tag and no candidate of the same snapshot reserves.
+If the deletion fails, the next dispatch replaces the left-over dry-run branch.
 
 The release workflow is the publication entry point.
 `main` runs automatically on pushes or through its validation dispatch without inputs.
@@ -111,17 +110,39 @@ If the bytes change and the version stays the same, the job fails and shows the 
 The router image follows the same rule through its inputs.
 Preparation computes a fingerprint of the image inputs: `Dockerfile`, `.dockerignore`, the requirements files, `pyproject.toml`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/`, `memory_router/` and `writer_registry.example.json`.
 
-- If no release shipped the `pyproject.toml` version, the run builds, scans and pushes a new image.
-- If an earlier release shipped that version with the same fingerprint, the run uses that image again.
+Preparation assigns the router version. Do not change it by hand.
+
+- If an earlier release has the same fingerprint, apart from the version line in `pyproject.toml`, the run uses that image and its version again.
   It checks that both registries resolve the version tag to the recorded digest.
   It does not push, sign or attest the image again. `image-digests.txt` keeps the earlier digests and has no `sbom=` line.
   The release notes name the release that built the image.
-- If the fingerprint differs, preparation fails. Increase the version in `pyproject.toml`.
+- If no release shipped the `pyproject.toml` version or a newer one, the run keeps that version. It builds, scans and pushes a new image.
+- Otherwise, preparation selects the next patch version after the newest shipped router version.
+- A failed or canceled candidate can leave a version tag in a registry without a release. Preparation skips that version.
+
+Preparation also assigns the UI package version.
+Its fingerprint covers `ui/` and the Node and npm versions that `publish.yml` packs it with.
+
+- If an earlier release has the same fingerprint, apart from the version, the run uses that version again. npm already has those bytes.
+- If npm has neither the `ui/package.json` version nor a newer one, the run keeps that version.
+- Otherwise, preparation selects the next patch version after the newest version on npm.
+
+If npm already has an integrations package version with other bytes, preparation fails. Increase that package version on main.
+
+Preparation writes the assigned versions into the candidate.
+After publication, the follow-up PR copies them to main.
 
 On reuse, the candidate pulls the recorded digest and runs every gate against it. Publication checks that the tested image is that digest.
 
-A created release branch reserves its version, including after failure or cancellation.
+A created release branch keeps its version for its own main snapshot, including after failure or cancellation.
+A dispatch from another snapshot replaces the branch when it has no tag and no GitHub release.
+A tag or a GitHub release reserves the version.
 Failure before branch creation does not reserve a version.
+
+`release-version.json` is the lowest release version.
+If a release from another snapshot already published that version, preparation selects the next free patch version.
+Preparation writes the selected version into the candidate.
+After publication, the follow-up PR moves `release-version.json` on main past the published version.
 
 ### Tested combination
 
@@ -156,8 +177,7 @@ It signs the tarball keyless with cosign sign-blob.
 It attaches `mickey-kras-memory-router-ui-<version>.tgz` and its `.sigstore.json` bundle to the release.
 It records the tarball checksum as `ui-package=` in `image-digests.txt`.
 
-The UI version comes from `ui/package.json`.
-Increase it whenever packaged bytes change, including metadata and documentation.
+Preparation assigns the UI version. Do not change it by hand.
 
 The workflow packs the integrations packages from the candidate with the pinned npm CLI.
 It checks them against `integrations/PACKAGE_SHA256`.
@@ -309,14 +329,14 @@ The retry check does not bypass provenance.
 ## Recovery
 
 - **Code checks fail:** Fix the code through a PR to main.
-  If a candidate already reserved the version, choose a new version on main.
   Dispatch release again.
+  If the failed candidate has no tag and no GitHub release, the new candidate replaces it at the same version.
   New release candidates always originate from reviewed main.
   A change to a kept candidate is not a retry.
 - **Package fix:** Update the package on main.
   Update its version.
-  If a candidate already exists, prepare a new release version for the changed bytes.
-- **Different pins or automation:** Prepare a new version from main.
+  Dispatch release again.
+- **Different pins or automation:** Merge the change to main and dispatch release again.
 - **Credential, upload, signing or alias failure:** Correct the cause.
   Select **Re-run failed jobs** on the original release run.
   A repeated dispatch from the same main snapshot links that original run and requests its native retry.
@@ -338,7 +358,6 @@ The retry check does not bypass provenance.
   Retries use that PR again and keep its required checks.
 - **npm visibility delay:** After npm accepts a package, the publisher checks its metadata for up to 20 minutes.
   Temporary registry failures do not stop these checks. Integrity or provenance mismatches stop publication.
-- **Router image inputs changed:** Preparation fails with an instruction to increase `pyproject.toml`. Merge that change to main and dispatch again.
 - **Bytes must change after publication began, or saved image expired:** Use a new version.
 - **Released:** Automation deletes the branch.
   The tag and the immutable release stay.

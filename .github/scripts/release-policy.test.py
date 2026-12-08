@@ -43,6 +43,7 @@ PATHS = [
 ]
 if ROUTER:
     PATHS.append(".github/scripts/publish-image.sh")
+    PATHS.append(".github/scripts/release-versions.cjs")
     PATHS.append(".github/scripts/release-cleanup.cjs")
     PATHS.append(".github/scripts/release-cleanup.test.cjs")
     PATHS.extend([

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "::error file=.github/scripts/publish-image.sh,line=$LINENO::exit $?: $BASH_COMMAND" >&2' ERR
 
 : "${VERSION:?missing release version}"
 : "${SOURCE_IMAGE:?missing tested image}"
