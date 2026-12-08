@@ -1,6 +1,6 @@
 {
   "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-  "version": "0.8.31",
+  "version": "0.8.32",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/mickey-kras/hindsight-memory-router.git",
@@ -90,7 +90,7 @@
     ]
   },
   "scripts": {
-    "build": "tsup",
+    "build": "node node_modules/typescript7/bin/tsc --noEmit -p tsconfig.json && tsup",
     "test": "vitest run",
     "test:upstream": "vitest run --exclude **/*.e2e.test.ts"
   },
@@ -108,7 +108,8 @@
     "@opencode/plugin": "^2.0.29",
     "@types/node": "22.20.7",
     "tsup": "^9.0.0",
-    "typescript": "^5.6.0",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript7": "npm:typescript@^7.0.2",
     "vitest": "^5.0.4"
   },
   "overrides": {
