@@ -11,7 +11,7 @@ import hashlib
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 from urllib.parse import urlencode, urlsplit
 
 import httpx
@@ -27,7 +27,7 @@ from .oauth_store import (
     OAuthStore,
     PendingRequest,
 )
-from .public_edge import SCOPES, PublicEdgeSettings
+from .public_edge import PUBLIC_CLIENT_AUTH_METHOD, SCOPES, PublicEdgeSettings
 
 CONSENT_PATH = "/oauth/consent"
 MAX_REDIRECT_URIS = 8
@@ -40,8 +40,15 @@ _CHALLENGE_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 _VERIFIER_RE = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 _LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 _GRANT_TYPES = ("authorization_code", "refresh_token")
+_AUTHORIZATION_REQUEST_EXPIRED = "the authorization request expired"
+
+
+class _PublicClientMetadata(TypedDict):
+    token_endpoint_auth_method: str
+
+
 # Public clients only: the server issues no client secrets.
-_PUBLIC_CLIENT = dict(token_endpoint_auth_method="none")  # noqa: S106  # nosec B106
+_PUBLIC_CLIENT = _PublicClientMetadata(token_endpoint_auth_method=PUBLIC_CLIENT_AUTH_METHOD)
 
 
 class OAuthError(Exception):
@@ -329,7 +336,7 @@ class OAuthServer:
     async def _pending(self, request_id: str) -> tuple[PendingRequest, str]:
         pending = await self.store.request(request_id)
         if pending is None:
-            raise OAuthError("invalid_request", "the authorization request expired", status=404)
+            raise OAuthError("invalid_request", _AUTHORIZATION_REQUEST_EXPIRED, status=404)
         principal = self._principal(pending.redirect_uri)
         if principal is None:
             raise OAuthError("unauthorized_client", "no connector principal serves this client")
@@ -354,7 +361,7 @@ class OAuthServer:
         pending, principal = await self._pending(request_id)
         reference = await self.keys.verify_consent(proof, self._binding(request_id, pending))
         if await self.store.take_request(request_id) != pending:
-            raise OAuthError("invalid_request", "the authorization request expired", status=404)
+            raise OAuthError("invalid_request", _AUTHORIZATION_REQUEST_EXPIRED, status=404)
         code = await self.store.approve(pending, reference, principal)
         await self._notify("oauth_client_approved", pending.client_id, principal, pending.scope)
         params = {"code": code, "state": pending.state, "iss": self.settings.issuer}
@@ -379,6 +386,6 @@ class OAuthServer:
     async def deny(self, request_id: str) -> str:
         pending = await self.store.take_request(request_id)
         if pending is None:
-            raise OAuthError("invalid_request", "the authorization request expired", status=404)
+            raise OAuthError("invalid_request", _AUTHORIZATION_REQUEST_EXPIRED, status=404)
         params = {"error": "access_denied", "state": pending.state, "iss": self.settings.issuer}
         return _redirect(pending.redirect_uri, params)

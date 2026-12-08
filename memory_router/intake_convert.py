@@ -257,7 +257,8 @@ def main() -> None:
         output = {"error": str(exc)}
     except MemoryError:
         output = {"error": "the conversion ran out of memory"}
-    except Exception:  # noqa: BLE001 - any parser failure is a refused file, not a crash
+    # Any parser failure is a refused file, not a crash.
+    except Exception:  # noqa: BLE001
         output = {"error": "the file cannot be converted"}
     sys.stdout.write(json.dumps(output))
 

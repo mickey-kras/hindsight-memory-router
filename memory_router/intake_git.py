@@ -30,6 +30,7 @@ from dulwich.repo import MemoryRepo
 
 from .intake_config import PullSource, origin
 
+_FETCH_FAILED = "the repository fetch failed"
 CPU_SECONDS = 120
 WALL_SECONDS = 180.0
 MEMORY_BYTES = 2 * 1024 * 1024 * 1024
@@ -99,9 +100,11 @@ async def git_files(
     try:
         result: Any = json.loads(output)
     except ValueError as exc:
-        raise GitFetchError("the repository fetch failed") from exc
-    if not isinstance(result, dict) or not isinstance(result.get("files"), list):
-        raise GitFetchError(str(result.get("error", "the repository fetch failed"))[:200])
+        raise GitFetchError(_FETCH_FAILED) from exc
+    if not isinstance(result, dict):
+        raise GitFetchError(_FETCH_FAILED)
+    if not isinstance(result.get("files"), list):
+        raise GitFetchError(str(result.get("error", _FETCH_FAILED))[:200])
     return [
         GitFile(
             str(entry["path"]),
@@ -167,6 +170,16 @@ def _fetch(request: dict[str, Any]) -> dict[str, Any]:
     return {"files": _files(repo, commit, request)}
 
 
+def _matches_entry(
+    mode: int, format_: str | None, formats: set[str], path: str, patterns: list[str]
+) -> bool:
+    return (
+        stat.S_ISREG(mode)
+        and format_ in formats
+        and any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
+    )
+
+
 def _files(repo: MemoryRepo, commit: Commit, request: dict[str, Any]) -> list[dict[str, Any]]:
     known: dict[str, str] = request["known"]
     patterns: list[str] = request["paths"]
@@ -177,11 +190,7 @@ def _files(repo: MemoryRepo, commit: Commit, request: dict[str, Any]) -> list[di
         path = entry.path.decode("utf-8", errors="replace")
         suffix = os.path.splitext(path)[1].lower()
         format_ = FORMAT_BY_SUFFIX.get(suffix)
-        if (
-            not stat.S_ISREG(entry.mode)
-            or format_ not in formats
-            or not any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
-        ):
+        if not _matches_entry(entry.mode, format_, formats, path, patterns):
             continue
         if len(files) >= request["max_items"]:
             raise GitFetchError("the repository has more files than max_items")
@@ -228,8 +237,9 @@ def main() -> None:
         output = {"error": "the repository cannot be fetched"}
     except MemoryError:
         output = {"error": "the repository is too large"}
-    except Exception:  # noqa: BLE001 - any client failure is a failed listing, not a crash
-        output = {"error": "the repository fetch failed"}
+    # Any client failure is a failed listing, not a crash.
+    except Exception:  # noqa: BLE001
+        output = {"error": _FETCH_FAILED}
     sys.stdout.write(json.dumps(output))
 
 
