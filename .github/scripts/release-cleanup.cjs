@@ -1,3 +1,5 @@
+const { readFileSync } = require("node:fs");
+
 const releaseTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const imageDigest = /^sha256:[a-f0-9]{64}$/;
 const ghcrRepository = /^ghcr\.io\/([a-z0-9-]+\/[a-z0-9._-]+)$/;
@@ -207,7 +209,7 @@ async function cleanupDockerHub(core, version, sha, fetchImpl) {
   return removed;
 }
 
-async function registries({ github, context, core, target, fetchImpl = fetch }) {
+async function registries({ github, context, core, target, fetchImpl = fetch, read = (path) => readFileSync(path, "utf8") }) {
   const summary = core.summary.addHeading("Failed release cleanup: registry tags", 3);
   try {
     const { version, sha } = targets(context, target);
@@ -227,8 +229,14 @@ async function registries({ github, context, core, target, fetchImpl = fetch }) 
       await summary.addRaw("The release branch advanced; retaining registry state owned by its current candidate.\n").write();
       return;
     }
-    await attempt(core, summary, "GHCR", () => cleanupGhcr(github, context, core, version, sha, fetchImpl));
-    await attempt(core, summary, "Docker Hub", () => cleanupDockerHub(core, version, sha, fetchImpl));
+    // Registry tags carry the router version, which differs from the combined release version.
+    const { router } = JSON.parse(read("release.json"));
+    if (router.reuse) {
+      await summary.addRaw(`The router image belongs to ${router.reuse.release}; keeping every registry tag.\n`).write();
+      return;
+    }
+    await attempt(core, summary, "GHCR", () => cleanupGhcr(github, context, core, router.version, sha, fetchImpl));
+    await attempt(core, summary, "Docker Hub", () => cleanupDockerHub(core, router.version, sha, fetchImpl));
     await summary.write();
   } catch (error) {
     await summary.addRaw(`Aborted before any deletion: ${error.message}\n`).write();

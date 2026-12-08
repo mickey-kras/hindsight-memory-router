@@ -121,3 +121,21 @@ test('main dispatch publishes candidate tags and rejects an image built from the
   assert.notEqual(run().status, 0);
   assert.deepEqual(get().pushes, []);
 }));
+
+test('a reused router version verifies both registry tags and pushes nothing', () => fixture(({ run, put, get, env }) => {
+  const reused = 'sha256:' + 'd'.repeat(64);
+  Object.assign(env, { REUSE_GHCR: `ghcr.io/example/router@${reused}`, REUSE_DOCKERHUB: `docker.io/example/router@${reused}` });
+  put({ existing: [], pushes: [], different: true });
+  assert.notEqual(run().status, 0, 'the tested image must be the reused digest');
+  put({ existing: [env.REUSE_GHCR], pushes: [] });
+  const result = run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(get().pushes, []);
+  assert.match(readFileSync(env.GITHUB_OUTPUT, 'utf8'), new RegExp(`published=true\nbuilt=false\nghcr_digest=${reused}\n`));
+  for (const change of [{ REUSE_GHCR: `ghcr.io/example/router@sha256:${'e'.repeat(64)}`, REUSE_DOCKERHUB: `docker.io/example/router@sha256:${'e'.repeat(64)}` },
+    { REUSE_DOCKERHUB: `docker.io/other/router@${reused}` }, { REUSE_GHCR: `ghcr.io/other/router@${reused}` }]) {
+    Object.assign(env, { REUSE_GHCR: `ghcr.io/example/router@${reused}`, REUSE_DOCKERHUB: `docker.io/example/router@${reused}` }, change);
+    assert.notEqual(run().status, 0, JSON.stringify(change));
+  }
+  assert.deepEqual(get().pushes, []);
+}));

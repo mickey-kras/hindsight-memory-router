@@ -89,7 +89,7 @@ npm exec --yes --package=/absolute/path/verified-coding-agents.tgz -- hindsight-
 ```
 
 The release download path is:
-`https://github.com/mickey-kras/hindsight-memory-router-integrations/releases/download/v<release>/mickey-kras-hindsight-memory-router-coding-agents-<package-version>.tgz`.
+`https://github.com/mickey-kras/hindsight-memory-router/releases/download/v<release>/mickey-kras-hindsight-memory-router-coding-agents-<package-version>.tgz`.
 Replace all version placeholders.
 If the existing managed configuration supports it, use explicit `install codex`, another supported harness, or `install all`.
 Before host changes, the installer checks the selected principals, credentials, project mapping and adapter prerequisites.

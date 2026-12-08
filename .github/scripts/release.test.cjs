@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
+const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const release = require("./release.cjs");
 const { rulesets } = require("./release-settings.cjs");
@@ -27,6 +28,43 @@ const notFound = () => {
   throw Object.assign(new Error("Not found"), { status: 404 });
 };
 const put = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
+const routerImage = `ghcr.io/mickey-kras/hindsight-memory-router@${digest}`;
+const routerDockerhub = `docker.io/mickeykrasilnikov/hindsight-memory-router@${digest}`;
+
+// A committed checkout with the router image inputs and both packed integrations packages.
+function checkout() {
+  for (const path of ["Dockerfile", ".dockerignore", "build-requirements.txt", "requirements.txt", "LICENSE",
+    "THIRD_PARTY_NOTICES.md", "writer_registry.example.json"]) writeFileSync(path, `${path}\n`);
+  for (const dir of ["licenses", "memory_router"]) {
+    mkdirSync(dir);
+    writeFileSync(join(dir, "file"), `${dir}\n`);
+  }
+  mkdirSync("integrations/integrations/coding-agents", { recursive: true });
+  mkdirSync("integrations/src/upstream/coding-agents", { recursive: true });
+  mkdirSync("integrations/packages");
+  writeFileSync("integrations/UPSTREAM_VERSION", `upstream_repo=vectorize-io/hindsight\nupstream_version=0.11.1\nupstream_commit=${base}\nupstream_path=hindsight-integrations/openclaw\n`);
+  put("integrations/integrations/coding-agents/UPSTREAM.json", { source: "https://github.com/vectorize-io/hindsight", version: "0.5.1", commit: base, path: "hindsight-integrations/coding-agents" });
+  put("integrations/package.json", { name: "@example/openclaw", version: "0.12.0" });
+  put("integrations/src/upstream/coding-agents/package.json", { name: "@example/coding-agents", version: "0.6.0" });
+  writeFileSync("integrations/packages/example-openclaw-0.12.0.tgz", "original test fixture");
+  writeFileSync("integrations/packages/example-coding-agents-0.6.0.tgz", "coding test fixture");
+  writeFileSync("integrations/PACKAGE_SHA256", "sums\n");
+  writeFileSync("integrations/PACKAGE_NIX_HASHES", "nix\n");
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdio: "pipe" });
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "fixture");
+}
+
+// The fields every schema 3 manifest carries for this checkout.
+function artifacts() {
+  return {
+    router: { version: "0.1.0", source: release.routerSource() },
+    packages: release.packageAssets(),
+    integration_upstreams: release.integrationUpstreams(),
+    nix_openclaw: base,
+  };
+}
 
 async function fixture(fn) {
   const before = process.cwd();
@@ -40,6 +78,7 @@ async function fixture(fn) {
   put("compat/hindsight.json", { channel: "latest" });
   put("release-version.json", { version: "0.1.0" });
   writeFileSync("pyproject.toml", '[project]\nversion = "0.1.0"\n');
+  checkout();
   try {
     await fn();
   } finally {
@@ -84,7 +123,7 @@ function mock() {
         getContent: ({ path }) => {
           if (path === "compat/hindsight.json") return data(encode({ channel: "release", ...pin }));
           if (path === "release-version.json") return data(encode({ version: "0.1.0" }));
-          if (path === "pyproject.toml") return data({ type: "file", encoding: "base64", content: Buffer.from('version = "0.1.0"').toString("base64") });
+          if (path === "pyproject.toml") return data({ type: "file", encoding: "base64", content: Buffer.from('[project]\nversion = "0.1.0"\n').toString("base64") });
           return data(encode(state.prepared));
         },
         compareCommitsWithBasehead: ({ basehead }) =>
@@ -158,8 +197,6 @@ function mock() {
         listFiles: () => data(state.bumpFiles || [
           { filename: "release-version.json", status: "modified", additions: 1, deletions: 1,
             patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "0.1.0"\n+  "version": "0.1.1"\n }' },
-          { filename: "pyproject.toml", status: "modified", additions: 1, deletions: 1,
-            patch: '@@ -1,2 +1,2 @@\n [project]\n-version = "0.1.0"\n+version = "0.1.1"' },
         ]),
         create: (args) => {
           state.calls.push(`pr:${args.head}`);
@@ -205,7 +242,7 @@ function mock() {
 }
 
 function prepared(m) {
-  const manifest = { schema: 2, version: "0.1.0", base, preparation_run: 5, hindsight: pin, packages: [] };
+  const manifest = { schema: 3, version: "0.1.0", base, preparation_run: 5, hindsight: pin, ...artifacts() };
   m.state.prepared = structuredClone(manifest);
   m.context.ref = "refs/heads/release/0.1.0";
   m.context.sha = sha;
@@ -215,7 +252,7 @@ function prepared(m) {
   put("release.json", manifest);
   put("compat/hindsight.json", { channel: "release", ...pin });
   writeFileSync("pyproject.toml", '[project]\nversion = "0.1.0"\n');
-  writeFileSync("image-digests.txt", `ghcr=${digest}\ndockerhub=${digest}\n`);
+  writeFileSync("image-digests.txt", `ghcr=${digest}\ndockerhub=${digest}\nrouter=0.1.0\n`);
   writeFileSync("sbom.cdx.json", '{"bomFormat":"CycloneDX"}\n');
   mkdirSync("ui", { recursive: true });
   put("ui/package.json", { name: "@mickey-kras/memory-router-ui", version: "0.2.0" });
@@ -367,6 +404,10 @@ test("finalization publishes only after uploading assets and never moves or recr
       "asset:sbom.cdx.json",
       "asset:mickey-kras-memory-router-ui-0.2.0.tgz",
       "asset:mickey-kras-memory-router-ui-0.2.0.tgz.sigstore.json",
+      "asset:example-openclaw-0.12.0.tgz",
+      "asset:example-coding-agents-0.6.0.tgz",
+      "asset:PACKAGE_SHA256",
+      "asset:PACKAGE_NIX_HASHES",
       "publish",
     ]);
     assert.equal(m.outputs.latest, "true");
@@ -404,25 +445,9 @@ test("integration package fixes can update tested assets while upstream pins rem
   fixture(async () => {
     const m = mock();
     const manifest = prepared(m);
-    m.context.repo.repo = "hindsight-memory-router-integrations";
-    writeFileSync("UPSTREAM_VERSION", `upstream_repo=vectorize-io/hindsight\nupstream_version=0.11.1\nupstream_commit=${base}\nupstream_path=hindsight-integrations/openclaw\n`);
-    mkdirSync("integrations/coding-agents", { recursive: true });
-    put("integrations/coding-agents/UPSTREAM.json", { source: "https://github.com/vectorize-io/hindsight", version: "0.5.1", commit: base, path: "hindsight-integrations/coding-agents" });
-    mkdirSync("src/upstream/coding-agents", { recursive: true });
-    mkdirSync("packages");
-    put("package.json", { name: "@example/openclaw", version: "0.12.0" });
-    put("src/upstream/coding-agents/package.json", { name: "@example/coding-agents", version: "0.6.0" });
-    writeFileSync("packages/example-openclaw-0.12.0.tgz", "original test fixture");
-    writeFileSync("packages/example-coding-agents-0.6.0.tgz", "coding test fixture");
-    manifest.packages = release.packageAssets();
-    manifest.nix_openclaw = base;
-    manifest.router = { version: "0.1.0", sha: base, image: `ghcr.io/mickey-kras/hindsight-memory-router@${digest}`, dockerhub_image: `docker.io/mickeykrasilnikov/hindsight-memory-router@${digest}` };
-    manifest.integration_upstreams = release.integrationUpstreams();
-    m.state.prepared = structuredClone(manifest);
-    put("release.json", manifest);
     await release.validate(m);
-    put("package.json", { name: "@example/openclaw", version: "0.12.1" });
-    writeFileSync("packages/example-openclaw-0.12.1.tgz", "fixed test fixture");
+    put("integrations/package.json", { name: "@example/openclaw", version: "0.12.1" });
+    writeFileSync("integrations/packages/example-openclaw-0.12.1.tgz", "fixed test fixture");
     await assert.rejects(release.validate(m), /Refresh release.json/);
     manifest.packages = release.packageAssets();
     put("release.json", manifest);
@@ -433,29 +458,100 @@ test("integration package fixes can update tested assets while upstream pins rem
   }));
 
 test("router pins reject floating images and mismatched registry digests", () => {
-  const pin = { version: "0.1.0", sha: base, image: `ghcr.io/mickey-kras/hindsight-memory-router@${digest}`, dockerhub_image: `docker.io/mickeykrasilnikov/hindsight-memory-router@${digest}` };
+  const pin = { release: "v0.3.0", image: routerImage, dockerhub_image: routerDockerhub };
   release.validateRouter(pin);
-  for (const change of [{ image: "ghcr.io/mickey-kras/hindsight-memory-router:latest" }, { sha: "main" }, { dockerhub_image: pin.dockerhub_image.replace("cccc", "dddd") }]) {
+  for (const change of [{ image: "ghcr.io/mickey-kras/hindsight-memory-router:latest" }, { image: `ghcr.io/other/router@${digest}` }, { dockerhub_image: pin.dockerhub_image.replace("cccc", "dddd") }]) {
     assert.throws(() => release.validateRouter({ ...pin, ...change }));
   }
 });
 
-test("integration preparation requires a published immutable router for exactly the same Hindsight", async () => {
-  const m = mock();
-  const bytes = Buffer.from(`commit=${sha}\nversion=0.1.0\nghcr=ghcr.io/mickey-kras/hindsight-memory-router@${digest}\ndockerhub=docker.io/mickeykrasilnikov/hindsight-memory-router@${digest}\n`);
-  const published = { id: 8, tag_name: "v0.1.0", immutable: true, draft: false, prerelease: false };
-  m.github.rest.repos.getLatestRelease = () => ({ data: published });
-  m.state.refs["tags/v0.1.0"] = { object: { type: "commit", sha } };
-  m.state.prepared = { schema: 2, version: "0.1.0", hindsight: pin, packages: [] };
-  m.state.assets = [{ id: 9, name: "image-digests.txt", digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}` }];
-  m.github.rest.repos.getReleaseAsset = () => ({ data: bytes });
-  assert.equal((await release.releasedRouter(m.github, pin)).sha, sha);
-  await assert.rejects(release.releasedRouter(m.github, { ...pin, sha }), /current Hindsight/);
-  published.immutable = false;
-  await assert.rejects(release.releasedRouter(m.github, pin), /immutable router/);
-  published.immutable = true;
-  m.state.assets[0].digest = digest;
-  await assert.rejects(release.releasedRouter(m.github, pin), /checksum/);
+test("preparation records every artifact in one schema 3 manifest", () =>
+  fixture(async () => {
+    const m = mock();
+    await release.prepare(m);
+    const manifest = JSON.parse(m.state.tree.find((item) => item.path === "release.json").content);
+    assert.deepEqual(
+      { ...manifest, router: { ...manifest.router } },
+      { schema: 3, version: "0.1.0", base, preparation_run: 5, publication_run: 5, hindsight: pin, ...artifacts() },
+    );
+    assert.equal(manifest.dry_run, undefined);
+  }));
+
+test("a dry run needs a free version, marks its candidate and removes only that branch", () =>
+  fixture(async () => {
+    const m = mock();
+    await release.prepare({ ...m, dryRun: true });
+    const manifest = JSON.parse(m.state.tree.find((item) => item.path === "release.json").content);
+    assert.equal(manifest.dry_run, true);
+    m.state.prepared = manifest;
+    m.state.branches = [{ name: "release/0.1.0" }];
+    await assert.rejects(release.prepare({ ...m, dryRun: true }), /dry run needs a free version; release\/0.1.0 exists/);
+    m.context.runId = 6;
+    await assert.rejects(release.prepare(m), /left over from a dry run/);
+    m.context.runId = 5;
+    await assert.rejects(release.deleteDryRunBranch({ ...m, version: "0.1.0", sha: base }), /no longer points at the dry-run candidate/);
+    m.state.refs["tags/v0.1.0"] = { object: { type: "commit", sha } };
+    await assert.rejects(release.deleteDryRunBranch({ ...m, version: "0.1.0", sha }), /is tagged/);
+    delete m.state.refs["tags/v0.1.0"];
+    m.state.prepared = { ...manifest, dry_run: undefined };
+    await assert.rejects(release.deleteDryRunBranch({ ...m, version: "0.1.0", sha }), /not prepared by this dry run/);
+    m.state.prepared = manifest;
+    await release.deleteDryRunBranch({ ...m, version: "0.1.0", sha });
+    assert.ok(m.state.calls.includes("delete:heads/release/0.1.0"));
+    await release.deleteDryRunBranch({ ...m, version: "0.1.0", sha });
+    m.state.branches = [];
+    m.state.tags = [{ name: "v0.1.0" }];
+    await assert.rejects(release.prepare({ ...m, dryRun: true }), /dry run needs a free version; v0.1.0 exists/);
+  }));
+
+test("validation rejects router changes made after preparation", () =>
+  fixture(async () => {
+    const m = mock();
+    const manifest = prepared(m);
+    await release.validate(m);
+    assert.equal(m.outputs.router_version, "0.1.0");
+    assert.equal(m.outputs.router_ghcr, "");
+    for (const router of [{ ...manifest.router, version: "0.1.1" }, { ...manifest.router, source: digest },
+      { ...manifest.router, reuse: { release: "v0.0.9", image: routerImage, dockerhub_image: routerDockerhub } }]) {
+      put("release.json", { ...manifest, router });
+      m.state.prepared = { ...manifest, router };
+      await assert.rejects(release.validate(m), /Router version, image inputs or reused image changed/);
+    }
+  }));
+
+test("an unchanged router version reuses its released image; changed inputs need a new version", () =>
+  fixture(async () => {
+    const m = mock();
+    const router = { version: "0.1.0", source: release.routerSource() };
+    const bytes = Buffer.from(`commit=${sha}\nversion=0.3.0\nrouter=0.1.0\nghcr=${routerImage}\ndockerhub=${routerDockerhub}\n`);
+    const published = { id: 8, tag_name: "v0.3.0", immutable: true, draft: false, prerelease: false };
+    m.state.releases = [published];
+    m.state.refs["tags/v0.3.0"] = { object: { type: "commit", sha } };
+    m.state.prepared = { schema: 3, version: "0.3.0", router };
+    m.state.assets = [{ id: 9, name: "image-digests.txt", digest: `sha256:${createHash("sha256").update(bytes).digest("hex")}` }];
+    m.github.rest.repos.getReleaseAsset = () => ({ data: bytes });
+    const reuse = { release: "v0.3.0", image: routerImage, dockerhub_image: routerDockerhub };
+    assert.deepEqual(await release.releasedRouter(m.github, m.context.repo, router), reuse);
+    assert.equal(await release.releasedRouter(m.github, m.context.repo, router, "v0.3.0"), null, "a release never reuses itself");
+    assert.equal(await release.releasedRouter(m.github, m.context.repo, { ...router, version: "0.1.1" }), null);
+    await assert.rejects(release.releasedRouter(m.github, m.context.repo, { ...router, source: digest }), /inputs changed since v0.3.0.*bump pyproject.toml/);
+    published.immutable = false;
+    await assert.rejects(release.releasedRouter(m.github, m.context.repo, router), /not immutable/);
+    published.immutable = true;
+    m.state.assets[0].digest = digest;
+    await assert.rejects(release.releasedRouter(m.github, m.context.repo, router), /checksum differs/);
+    m.state.prepared = { schema: 2, version: "0.1.0", packages: [] };
+    m.state.releases = [{ ...published, tag_name: "v0.1.0" }];
+    m.state.refs["tags/v0.1.0"] = { object: { type: "commit", sha } };
+    await assert.rejects(release.releasedRouter(m.github, m.context.repo, router), /v0.1.0 already shipped router 0.1.0; bump pyproject.toml/);
+    assert.equal(await release.releasedRouter(m.github, m.context.repo, { ...router, version: "0.1.1" }), null);
+  }));
+
+test("router version comes from the [project] table only", () => {
+  assert.equal(release.routerVersion('[tool.x]\nversion = "9.9.9"\n[project]\nname = "r"\nversion = "0.1.31"\n'), "0.1.31");
+  for (const bad of ['[tool.x]\nversion = "0.1.0"\n', '[project]\nversion = "0.1"\n', '[project]\n[tool]\nversion = "0.1.0"\n']) {
+    assert.throws(() => release.routerVersion(bad), /pyproject.toml/);
+  }
 });
 
 test("unchanged integration artifacts can be reused but changed bytes need a new package version", async () => {
@@ -558,7 +654,7 @@ test("follow-up opens a next-patch bump PR on main and never repeats it", () =>
     assert.deepEqual(m.state.merge, { repository: "example/hindsight-memory-router", number: 7, sha });
     const tree = Object.fromEntries(m.state.tree.map((item) => [item.path, item.content]));
     assert.deepEqual(JSON.parse(tree["release-version.json"]), { version: "0.1.1" });
-    assert.equal(tree["pyproject.toml"], '[project]\nversion = "0.1.1"\n');
+    assert.equal(tree["pyproject.toml"], undefined, "the router version changes only with the router");
     m.state.calls.length = 0;
     m.state.pulls = [{ number: 7 }];
     await release.bumpReleasedVersion(m);
@@ -604,9 +700,11 @@ test("follow-up refuses modified or retargeted bump PRs on retry", () =>
     const original = (await m.github.rest.pulls.listFiles()).data;
     for (const files of [
       [...original, { filename: "memory_router/config.py" }],
-      [original[0], { ...original[1], patch: original[1].patch.replace('version = "0.1.1"', 'version = "0.2.0"') }],
-      [original[0], { ...original[1], patch: undefined }],
+      [{ ...original[0], patch: original[0].patch.replace('"0.1.1"', '"0.2.0"') }],
+      [{ ...original[0], patch: undefined }],
       [original[0], original[0]],
+      [{ filename: "pyproject.toml", status: "modified", additions: 1, deletions: 1,
+        patch: '@@ -1,2 +1,2 @@\n [project]\n-version = "0.1.0"\n+version = "0.1.1"' }],
     ]) {
       m.state.bumpFiles = files;
       await assert.rejects(release.bumpReleasedVersion(m), /beyond the next patch/);
@@ -614,7 +712,7 @@ test("follow-up refuses modified or retargeted bump PRs on retry", () =>
     assert.deepEqual(m.state.calls, []);
   }));
 
-test("follow-up bump refuses unpublished versions and misaligned main files", () =>
+test("follow-up bump refuses unpublished versions and leaves the router version alone", () =>
   fixture(async () => {
     const m = mock();
     prepared(m);
@@ -624,8 +722,8 @@ test("follow-up bump refuses unpublished versions and misaligned main files", ()
     await assert.rejects(release.bumpReleasedVersion(m), /not published/);
     m.state.refs["tags/v0.1.0"].object.sha = sha;
     files["pyproject.toml"] = '[project]\nversion = "0.9.9"\n';
-    await assert.rejects(release.bumpReleasedVersion(m), /exactly once/);
-    assert.equal(m.state.calls.length, 0);
+    await release.bumpReleasedVersion(m);
+    assert.ok(!m.state.tree.some((item) => item.path === "pyproject.toml"), "the router version is independent");
   }));
 
 test("follow-up deletes the published branch only at its tagged commit", () =>
@@ -769,7 +867,7 @@ test("partial publication restores its original signature bytes before resuming 
     const m = mock();
     prepared(m);
     const hash = (path) => `sha256:${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
-    writeFileSync("image-digests.txt", `commit=${sha}\nversion=0.1.0\nsbom=${hash("sbom.cdx.json")}\nui-package=${hash("mickey-kras-memory-router-ui-0.2.0.tgz")}\n`);
+    writeFileSync("image-digests.txt", `commit=${sha}\nversion=0.1.0\nrouter=0.1.0\nsbom=${hash("sbom.cdx.json")}\nui-package=${hash("mickey-kras-memory-router-ui-0.2.0.tgz")}\n`);
     mkdirSync("saved");
     for (const path of ["image-digests.txt", "sbom.cdx.json", ...release.uiPackageAssets()]) {
       writeFileSync(join("saved", path), readFileSync(path));
@@ -799,8 +897,10 @@ test("restoring release assets rejects incomplete inventory, corrupt bytes, and 
       writeFileSync(join("saved", path), readFileSync(path));
     }
     assert.throws(() => release.restoreReleaseAssets({ context: m.context, directory: "saved" }), /another commit/);
-    writeFileSync("saved/image-digests.txt", `commit=${sha}\nversion=0.1.0\nsbom=wrong\n`);
+    writeFileSync("saved/image-digests.txt", `commit=${sha}\nversion=0.1.0\nrouter=0.1.0\nsbom=wrong\n`);
     assert.throws(() => release.restoreReleaseAssets({ context: m.context, directory: "saved" }), /checksum differs/);
+    writeFileSync("saved/image-digests.txt", `commit=${sha}\nversion=0.1.0\nrouter=0.1.1\n`);
+    assert.throws(() => release.restoreReleaseAssets({ context: m.context, directory: "saved" }), /another commit or version/);
   }));
 
 test("full rerun accepts a deleted branch only for its immutable published commit", () =>

@@ -11,6 +11,28 @@ set -euo pipefail
 source_sha="${SOURCE_SHA:-$GITHUB_SHA}"
 [[ "$source_sha" =~ ^[a-f0-9]{40}$ ]]
 
+digest_of() {
+  docker buildx imagetools inspect "$1" --format '{{json .Manifest.Digest}}' | jq -er .
+}
+
+if [[ -n "${REUSE_GHCR:-}" ]]; then
+  # An earlier release shipped this router version from the same inputs: verify it, push nothing.
+  reused="${REUSE_GHCR#"$IMAGE_GHCR@"}"
+  [[ "$reused" =~ ^sha256:[a-f0-9]{64}$ && "${REUSE_DOCKERHUB:-}" == "$IMAGE_DOCKERHUB@$reused" ]]
+  test "$(digest_of "$IMAGE_GHCR:$VERSION")" = "$reused"
+  test "$(digest_of "$IMAGE_DOCKERHUB:$VERSION")" = "$reused"
+  # The candidate gates ran against this image: it must be the reused digest, not a rebuild.
+  docker manifest inspect "$REUSE_GHCR" > "$RUNNER_TEMP/reuse-manifest.json"
+  test "$(jq -er '.config.digest' "$RUNNER_TEMP/reuse-manifest.json")" = "$(docker image inspect "$SOURCE_IMAGE" --format '{{.Id}}')"
+  {
+    echo 'published=true'
+    echo 'built=false'
+    echo "ghcr_digest=$reused"
+    echo "dockerhub_digest=$reused"
+  } >> "$GITHUB_OUTPUT"
+  exit 0
+fi
+
 local_config="$(docker image inspect "$SOURCE_IMAGE" --format '{{.Id}}')"
 revision="$(docker image inspect "$SOURCE_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
 test "$revision" = "$source_sha"
@@ -61,12 +83,13 @@ for tag in "${missing[@]}"; do
   push_with_retry "$tag"
 done
 
-ghcr_digest="$(docker buildx imagetools inspect "$IMAGE_GHCR:$VERSION" --format '{{json .Manifest.Digest}}' | jq -er .)"
-dockerhub_digest="$(docker buildx imagetools inspect "$IMAGE_DOCKERHUB:$VERSION" --format '{{json .Manifest.Digest}}' | jq -er .)"
+ghcr_digest="$(digest_of "$IMAGE_GHCR:$VERSION")"
+dockerhub_digest="$(digest_of "$IMAGE_DOCKERHUB:$VERSION")"
 [[ "$ghcr_digest" =~ ^sha256:[a-f0-9]{64}$ ]]
 test "$ghcr_digest" = "$dockerhub_digest"
 {
   echo 'published=true'
+  echo 'built=true'
   echo "ghcr_digest=$ghcr_digest"
   echo "dockerhub_digest=$dockerhub_digest"
 } >> "$GITHUB_OUTPUT"

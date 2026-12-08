@@ -88,7 +88,7 @@ Memory from bank <bank> was withheld by the router's content policy. This is not
 
 The notice gives bank names only. The plugin discards the content of a blocked response.
 
-Package versions vary by release. [Instructions for releases](RELEASING.md) describe source builds, SHA-256 pins and Nix hashes.
+Package versions vary by release. [Instructions for releases](../../docs/RELEASING.md) describe source builds, SHA-256 pins and Nix hashes.
 
 Durable retain queues need Linux with enforced POSIX file permissions. This user must own queue directories. Their parent directories must belong to root or this user. Other users must not have write access to the parent directories, except sticky directories such as `/tmp`.
 

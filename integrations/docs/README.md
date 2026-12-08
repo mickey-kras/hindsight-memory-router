@@ -20,7 +20,7 @@ Choose your client guide: [OpenClaw](OPENCLAW.md), [coding agents](../integratio
 
 - [Build and check](DEVELOPMENT.md)
 - [Upgrade vendored integrations](UPGRADING.md) and [local deviations](DEVIATIONS.md)
-- [Packages for release](RELEASING.md) and [dependency updates](dependabot.md)
+- [Packages for release](../../docs/RELEASING.md) and [dependency updates](dependabot.md)
 
 ## Retained upstream references
 

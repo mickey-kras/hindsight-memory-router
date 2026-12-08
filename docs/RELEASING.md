@@ -4,18 +4,31 @@
 
 ## Run a release
 
+One release publishes the router image, the quarantine UI package and both integrations packages from one frozen candidate.
+
 1. Merge the intended version changes and code into `main`.
 2. Select **Actions > release > Run workflow > main**.
 3. The run validates main, including Sonar, and freezes `release/X.Y.Z`.
-   After the candidate passes all release gates, the run publishes images, signatures, attestations and the immutable release `vX.Y.Z`.
+   It builds the router image and all npm tarballs from that candidate.
+   After the candidate passes all release gates, the run publishes the changed artifacts, signatures, attestations and the immutable release `vX.Y.Z`.
    It promotes `latest`.
-   It queues the next-patch PR.
+   It queues the next-version PR.
    It removes the published branch.
+
+### Dry run
+
+Set **dry_run** to check a candidate without publication.
+The run freezes `release/X.Y.Z` and runs every release gate, including the combination smoke and the npm availability checks.
+It does not log in to registries, push images, create the tag or release, or publish to npm.
+At the end, the `delete-dry-run` job deletes the candidate branch.
+
+A dry run needs a version that no branch or tag reserves.
+If the deletion fails, delete the branch manually before a real release of that version.
+Preparation rejects a dry-run branch from another run.
 
 The release workflow is the publication entry point.
 `main` runs automatically on pushes or through its validation dispatch without inputs.
 It never publishes.
-The `main` workflow no longer has the former **Create release** checkbox.
 Creating or updating a new release branch does not start another publication run.
 
 A release dispatch from a branch other than `main` fails at the entry guard.
@@ -34,7 +47,7 @@ Native retries keep the original selected snapshot even if main advances later.
 If main advanced, use the retry button of the original run.
 A new dispatch does not select an older main snapshot.
 
-After publication, automation opens a PR for the next patch version.
+After publication, automation opens a PR that increases `release-version.json` to the next patch version.
 It enables squash auto-merge after required checks pass.
 Retries make sure that the PR contains only that version change.
 PR creation and later branch updates use the Release App.
@@ -66,39 +79,70 @@ Workflow artifacts keep the examined Sigstore bundles.
 
 ## Versions and inputs
 
-| Part | Version source | Initial version |
+| Part | Version source | Tag or registry version |
 | --- | --- | --- |
-| Router | `release-version.json` and `pyproject.toml` | `0.1.0` |
-| OpenClaw | root `package.json` | `0.12.0` |
-| Coding agents | `src/upstream/coding-agents/package.json` | `0.6.0` |
-| Integrations manifest and tag | integrations `release-version.json` | `0.1.0` |
+| Release | `release-version.json` | Git tag and GitHub release `vX.Y.Z` |
+| Router image and Python package | `pyproject.toml` | Image tag `X.Y.Z` in GHCR and Docker Hub |
+| Quarantine UI | `ui/package.json` | npm `@mickey-kras/memory-router-ui` |
+| OpenClaw | `integrations/package.json` | npm `@mickey-kras/hindsight-memory-router-openclaw` |
+| Coding agents | `integrations/src/upstream/coding-agents/package.json` | npm `@mickey-kras/hindsight-memory-router-coding-agents` |
 
 Versions advance independently.
 Use plain SemVer.
 Below 1.0, minor versions show breaking changes and patch versions show compatible fixes.
+
 Review version changes on main.
 Refresh the locks and the provenance.
 Rebuild changed packages.
+Refresh `integrations/PACKAGE_SHA256` and `integrations/PACKAGE_NIX_HASHES`.
+
+The release version names the tested combination.
+Matching version numbers do not imply compatibility.
+An upstream Hindsight upgrade does not dictate any part's version number.
+
+### Same bytes, new version
 
 You can use a published package version again only with the same bytes.
+The `build` job checks the integrations packages on each PR and each push to main.
+It compares each built package with the assets of all published releases.
+If the bytes change and the version stays the same, the job fails and shows the package name. Increase that version in the same PR.
+
+The router image follows the same rule through its inputs.
+Preparation computes a fingerprint of the image inputs: `Dockerfile`, `.dockerignore`, the requirements files, `pyproject.toml`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/`, `memory_router/` and `writer_registry.example.json`.
+
+- If no release shipped the `pyproject.toml` version, the run builds, scans and pushes a new image.
+- If an earlier release shipped that version with the same fingerprint, the run uses that image again.
+  It checks that both registries resolve the version tag to the recorded digest.
+  It does not push, sign or attest the image again. `image-digests.txt` keeps the earlier digests and has no `sbom=` line.
+  The release notes name the release that built the image.
+- If the fingerprint differs, preparation fails. Increase the version in `pyproject.toml`.
+
+On reuse, the candidate pulls the recorded digest and runs every gate against it. Publication checks that the tested image is that digest.
+
 A created release branch reserves its version, including after failure or cancellation.
 Failure before branch creation does not reserve a version.
 
+### Tested combination
+
 CI tests the integrations packages against the router image built from the same commit, with the same Hindsight pin.
 `release.json` identifies the exact tested combination.
-It records package versions and checksums, the router commit and digests, Hindsight, upstream integration provenance, and the `nix-openclaw` commit.
-Matching version numbers do not imply compatibility.
+It records the release version, the router version and image inputs, any reused image, package versions and checksums, Hindsight, upstream integration provenance and the `nix-openclaw` commit.
 The Nix pin is deployment metadata.
 
 CI does not launch every coding harness or Nix OpenClaw.
 
-Router main resolves the latest stable Hindsight one time for its checks. Preparation freezes a new resolution.
+Router main resolves the latest stable Hindsight one time for its checks. Preparation freezes a new resolution in `compat/hindsight.json` and `release.json`.
+The release runs never look up a newer upstream version.
 
-The release runs keep frozen pins. Ordinary integration PRs use the reviewed router and Hindsight pins in
-`.github/scripts/combination.cjs`. Release PRs use `release.json`. The required combination smoke
-tests the packaged OpenClaw retain and recall. It also tests the packaged Codex hook with a real router, Hindsight and a test LLM.
+Ordinary PRs use the reviewed router and Hindsight pins in `.github/scripts/combination.cjs`. Release PRs use `release.json`.
+The combination smoke tests the packaged OpenClaw retain and recall, a packaged Codex hook and the coding-agent package's MCP knowledge tools.
+It uses a real router, Hindsight and a deterministic test LLM.
+The candidate repeats it against the frozen candidate image.
+It verifies the installed router distribution against the version in `pyproject.toml`.
 
-The router publishes the tested Linux amd64 image to GHCR and Docker Hub.
+### Artifacts
+
+The router publishes the tested Linux amd64 image to GHCR and Docker Hub with version and commit tags.
 It signs and attests the digest and records `image-digests.txt`.
 It builds a CycloneDX SBOM from the pushed digest.
 It normalizes the SBOM for reproducible bytes.
@@ -113,23 +157,30 @@ It records the tarball checksum as `ui-package=` in `image-digests.txt`.
 
 The UI version comes from `ui/package.json`.
 Increase it whenever packaged bytes change, including metadata and documentation.
-Before it publishes the immutable GitHub release, the workflow checks the UI version in npm.
+
+The workflow packs the integrations packages from the candidate with the pinned npm CLI.
+It checks them against `integrations/PACKAGE_SHA256`.
+It attaches the tarballs, `PACKAGE_SHA256` and `PACKAGE_NIX_HASHES` to the release.
+The checksums in `release.json` and the immutable release identify them.
+npm provenance attests their build.
+
+Before it publishes the immutable GitHub release, the workflow checks all three packages in npm.
 An existing version must have the same tarball bytes and provenance.
 This check does not reserve the npm version.
 The publication step checks it again.
 
 The workflow examines the immutable GitHub assets and the UI signature.
-It then publishes that exact tarball to public npm as `@mickey-kras/memory-router-ui`, with OIDC and provenance.
-It does not rebuild or repack the tarball.
-Retries must have the same npm SHA-512 integrity and provenance.
+It then publishes those exact tarballs to public npm with OIDC and provenance.
+It does not rebuild or repack them.
+It skips versions that npm already has with the same SHA-512 integrity and provenance.
+Mismatches fail.
 
 If npm rejects different bytes after the GitHub release is immutable, do not replace either artifact.
-Increase both the router release version and the UI package version through a main PR.
-Update `pyproject.toml` and the UI lock file to match.
+Increase the package version through a main PR.
+Update the locks and pins to match.
 After that PR merges, start a new release from main.
 A retry of the old run uses the same frozen bytes and cannot resolve this conflict.
 
-The integrations repository's release guide describes integration package publication.
 `latest` tracks the highest released version.
 Fixes for older version lines cannot move it backwards.
 
@@ -139,10 +190,9 @@ The check rejects added or updated dependencies with HIGH or CRITICAL advisories
 Review dependency licenses manually under the [dependency license policy](../SECURITY.md#dependency-licenses).
 Existing dependencies do not prove license approval.
 
-## One-time setup, both repositories
+## One-time setup
 
 1. Merge reviewed automation through existing gates.
-   Integrations can have an initial policy configuration that the owner must review.
    Keep the guard enabled.
    Never write false statuses.
    Never give the release App a guard bypass.
@@ -189,9 +239,9 @@ Existing dependencies do not prove license approval.
    Leave `latest` mutable.
    Git tag rules do not protect registry tags.
 7. Examine the `main` CI.
-   Dispatch the router release workflow.
-   Release the integrations.
-   Examine the manifests, the immutable releases and the registry digests.
+   Dispatch the release workflow with **dry_run**.
+   Then dispatch it without **dry_run**.
+   Examine the manifest, the immutable release and the registry digests.
 
 The release fix PRs use the independent implementation App and owner-reviewed squash merges.
 After activation of the CI review ruleset, every fix PR requires approval.
@@ -209,8 +259,12 @@ The release tests, CodeQL, Aislop and Trivy stay mandatory.
 GitHub-hosted runner, Node >=22.14, npm >=11.5.1, `id-token: write`, a public repository and a public package.
 The workflow pins its npm CLI and uses no npm token secret.
 
+The workflow publishes `@mickey-kras/memory-router-ui`, `@mickey-kras/hindsight-memory-router-openclaw` and `@mickey-kras/hindsight-memory-router-coding-agents`.
+Complete these steps for each package before its first automated publication.
+For a package that moved from another repository, only step 2 applies.
+
 1. If the scoped package does not exist, publish a bootstrap version from a disposable checkout.
-   Set `ui/package.json` and its lockfile to an unused version lower than the intended release, for example `0.0.0`.
+   Set the package version and its lockfile to an unused version lower than the intended release, for example `0.0.0`.
    Build with `npm ci --prefix ui`.
    Pack with `npm pack ./ui --pack-destination .`.
    Run `npm login` locally.
@@ -221,7 +275,8 @@ The workflow pins its npm CLI and uses no npm token secret.
    This setup version has no CI provenance and is not a release.
    Never use the intended release version for setup.
    You cannot overwrite an npm version.
-2. In npm package **Settings > Trusted publishing**, add GitHub Actions:
+2. In each npm package's **Settings > Trusted publishing**, add GitHub Actions.
+   Replace any entry for another repository:
 
    | Field | Value |
    | --- | --- |
@@ -237,16 +292,17 @@ The workflow pins its npm CLI and uses no npm token secret.
    Disallow tokens.
    Newly configured trust must complete a publish within npm's configuration expiry window.
 3. Dispatch **release** from main.
-   Use a new UI version, or a published UI version that has the same bytes and provenance.
+   Use new package versions, or published versions that have the same bytes and provenance.
    If npm publication fails, the run keeps the candidate and skips the version-bump and branch-deletion steps.
    After you correct npm setup, rerun failed jobs.
-4. Confirm `npm view @mickey-kras/memory-router-ui@<version> dist --json` reports integrity and provenance.
+4. Confirm `npm view <package>@<version> dist --json` reports integrity and provenance.
+   For the UI package:
    Download with `npm pack @mickey-kras/memory-router-ui@<version> --ignore-scripts`.
    Compare SHA-256 with `ui-package=` in the GitHub release's `image-digests.txt`.
    Examine the signature with [the UI instructions](../ui/README.md#package).
 
 Examine the installation, download, integrity and provenance against the actual public registry before you mark first publication complete.
-If you publish a release version manually without provenance, you must publish a new UI version.
+If you publish a release version manually without provenance, you must publish a new package version.
 The retry check does not bypass provenance.
 
 ## Recovery
@@ -279,6 +335,9 @@ The retry check does not bypass provenance.
 - **Version-bump follow-up failure:** Select **Re-run failed jobs**.
   The branch stays until automation queues the version PR.
   Retries use that PR again and keep its required checks.
+- **npm visibility delay:** After npm accepts a package, the publisher checks its metadata for up to 20 minutes.
+  Temporary registry failures do not stop these checks. Integrity or provenance mismatches stop publication.
+- **Router image inputs changed:** Preparation fails with an instruction to increase `pyproject.toml`. Merge that change to main and dispatch again.
 - **Bytes must change after publication began, or saved image expired:** Use a new version.
 - **Released:** Automation deletes the branch.
   The tag and the immutable release stay.
@@ -307,7 +366,8 @@ The new main-dispatch recovery does not change GitHub's startup behavior for old
 
 The workflow reports a missing originating run as a failure.
 
-This consolidation of the router workflows does not change the release automation of the integrations.
+Releases from the former integrations repository stay in that repository.
+Their tags and assets do not move.
 
 
 ## SonarQube masking helper
