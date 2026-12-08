@@ -92,6 +92,7 @@ async function fixture(fn) {
 function mock() {
   const state = {
     refs: { "heads/main": { object: { type: "commit", sha: base } } },
+    mainHistory: [base],
     rules: rulesets(123),
     tags: [],
     branches: [],
@@ -126,8 +127,12 @@ function mock() {
           if (path === "pyproject.toml") return data({ type: "file", encoding: "base64", content: Buffer.from('[project]\nversion = "0.1.0"\n').toString("base64") });
           return data(encode(state.prepared));
         },
-        compareCommitsWithBasehead: ({ basehead }) =>
-          data(basehead.endsWith("...main") ? { status: "identical" } : state.comparison),
+        compareCommitsWithBasehead: ({ basehead }) => {
+          if (!basehead.endsWith("...main")) return data(state.comparison);
+          const from = basehead.slice(0, -"...main".length);
+          if (from === state.refs["heads/main"].object.sha) return data({ status: "identical" });
+          return data({ status: state.mainHistory?.includes(from) ? "ahead" : "diverged" });
+        },
         getReleaseByTag: ({ tag }) => {
           const found = state.releasesByTag?.[tag] || state.release;
           return found ? data(found) : notFound();
@@ -360,15 +365,27 @@ test("preparation freezes inputs and retains the reviewed independent version", 
     assert.equal(m.state.calls.length, 3, "rerunning preparation must not create another branch");
   }));
 
-test("preparation rejects non-main dispatches and a main branch that advanced during checks", () =>
+test("preparation rejects non-main dispatches and a snapshot that is no longer on main", () =>
   fixture(async () => {
     const m = mock();
     m.context.ref = "refs/heads/ci/example";
     await assert.rejects(release.prepare(m), /only from main/);
     m.context.ref = "refs/heads/main";
     m.context.sha = sha;
-    await assert.rejects(release.prepare(m), /Main advanced/);
+    await assert.rejects(release.prepare(m), /no longer on main/);
     assert.equal(m.state.calls.length, 0);
+  }));
+
+test("preparation freezes the validated snapshot when main advanced during checks", () =>
+  fixture(async () => {
+    const m = mock();
+    const advanced = "d".repeat(40);
+    m.state.refs["heads/main"].object.sha = advanced;
+    m.state.mainHistory = [base, advanced];
+    await release.prepare(m);
+    assert.deepEqual(m.state.calls, ["tree", "commit", "refs/heads/release/0.1.0"]);
+    const manifest = JSON.parse(m.state.tree.find((item) => item.path === "release.json").content);
+    assert.equal(manifest.base, base);
   }));
 
 test("release validation rejects changed pins, workflow changes, stale heads and moved tags", () =>
@@ -564,7 +581,7 @@ test("unchanged integration artifacts can be reused but changed bytes need a new
   await release.checkPackageReuse(m.github, m.context.repo, [{ ...pkg, path: "packages/example-0.12.1.tgz" }]);
 });
 
- test("preparation refuses a main update during upstream resolution before creating the branch", () =>
+ test("preparation refuses a main rewrite during upstream resolution before creating the branch", () =>
   fixture(async () => {
     const m = mock();
     m.context.eventName = "workflow_dispatch";
@@ -572,9 +589,10 @@ test("unchanged integration artifacts can be reused but changed bytes need a new
     m.context.sha = base;
     m.inspect = () => {
       m.state.refs["heads/main"].object.sha = sha;
+      m.state.mainHistory = [sha];
       return digest;
     };
-    await assert.rejects(release.prepare(m), /Main advanced while freezing/);
+    await assert.rejects(release.prepare(m), /left main while freezing/);
     assert.ok(!m.state.calls.some((call) => call.startsWith("refs/heads/release/")));
   }));
 
