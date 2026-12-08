@@ -27,7 +27,7 @@ from .oauth_store import (
     OAuthStore,
     PendingRequest,
 )
-from .public_edge import SCOPES, PublicEdgeSettings
+from .public_edge import PUBLIC_CLIENT_AUTH_METHOD, SCOPES, PublicEdgeSettings
 
 CONSENT_PATH = "/oauth/consent"
 MAX_REDIRECT_URIS = 8
@@ -40,9 +40,10 @@ _CHALLENGE_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 _VERIFIER_RE = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 _LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 _GRANT_TYPES = ("authorization_code", "refresh_token")
-# Public clients only: the server issues no client secrets.
 _AUTHORIZATION_REQUEST_EXPIRED = "the authorization request expired"
-_PUBLIC_CLIENT = {"token_endpoint_auth_method": "none"}
+# Public clients only: the server issues no client secrets.
+_CLIENT_AUTH_METHOD_FIELD = "token_endpoint_auth_method"
+_PUBLIC_CLIENT = {_CLIENT_AUTH_METHOD_FIELD: PUBLIC_CLIENT_AUTH_METHOD}
 
 
 class OAuthError(Exception):

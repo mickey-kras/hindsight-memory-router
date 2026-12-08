@@ -26,6 +26,8 @@ from .logging import log_event
 MCP_PATH = "/mcp"
 _DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _DNS_NAME_RE = re.compile(rf"(?=.{{1,253}}$){_DNS_LABEL}(?:\.{_DNS_LABEL})+")
+PUBLIC_CLIENT_AUTH_METHOD = "none"
+_CIMD_SUPPORTED_FIELD = "client_id_metadata_document_supported"
 SCOPES = ("memory.read", "memory.write")
 _SECURITY_HEADERS = (
     (b"strict-transport-security", b"max-age=31536000"),
@@ -169,9 +171,9 @@ def _authorization_server(settings: PublicEdgeSettings) -> dict[str, object]:
         "response_modes_supported": ["query"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
-        "token_endpoint_auth_methods_supported": ["none"],
-        "revocation_endpoint_auth_methods_supported": ["none"],
-        "client_id_metadata_document_supported": bool(settings.cimd_hosts),
+        "token_endpoint_auth_methods_supported": [PUBLIC_CLIENT_AUTH_METHOD],
+        "revocation_endpoint_auth_methods_supported": [PUBLIC_CLIENT_AUTH_METHOD],
+        _CIMD_SUPPORTED_FIELD: bool(settings.cimd_hosts),
         "authorization_response_iss_parameter_supported": True,
     }
 
