@@ -692,6 +692,28 @@ def _decrypt_key_id(body: dict[str, Any], item: dict[str, Any]) -> str | None:
     return key_id
 
 
+async def _cleanup_step_up(
+    request: Request, session: ConsoleSession, deps: ConsoleDeps
+) -> AdminActor | None:
+    body = await _object_body(request, deps)
+    if body.get("dry_run") is not False:
+        return None
+    binding = StepUpBinding("cleanup", detail=_cleanup_detail(body))
+    reference = await _confirm(session, body, binding, CLEANUP_AUDIT_ID, deps)
+    return AdminActor(credential_ref=reference, step_up=True)
+
+
+async def _connector_step_up(
+    request: Request, family_id: str | None, session: ConsoleSession, deps: ConsoleDeps
+) -> AdminActor:
+    binding = _connector_binding(
+        "connector_revoke" if family_id is not None else "connector_revoke_all", family_id
+    )
+    body = await _object_body(request, deps)
+    reference = await _confirm(session, body, binding, family_id or "all", deps)
+    return AdminActor(credential_ref=reference, step_up=True)
+
+
 async def _admin_step_up(
     request: Request, pathname: str, method: str, session: ConsoleSession, deps: ConsoleDeps
 ) -> AdminActor | None:
@@ -706,13 +728,9 @@ async def _admin_step_up(
         return await _bulk_step_up(session, bulk_action, await _object_body(request, deps), deps)
     connector = CONNECTOR_REVOKE_PATH.fullmatch(pathname)
     if connector is not None or pathname == CONNECTORS_REVOKE_ALL_PATH:
-        family_id = connector.group(1) if connector else None
-        binding = _connector_binding(
-            "connector_revoke" if connector else "connector_revoke_all", family_id
+        return await _connector_step_up(
+            request, connector.group(1) if connector else None, session, deps
         )
-        body = await _object_body(request, deps)
-        reference = await _confirm(session, body, binding, family_id or "all", deps)
-        return AdminActor(credential_ref=reference, step_up=True)
     if (intake := INTAKE_ACTION_PATH.fullmatch(pathname)) is not None:
         document_id = _decode_path_segment(intake.group(1))
         binding = await _intake_binding(deps, f"intake_{intake.group(2)}", document_id)
@@ -720,17 +738,6 @@ async def _admin_step_up(
         reference = await _confirm(session, body, binding, document_id, deps)
         return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=binding.sha256)
     return await _item_step_up(request, pathname, session, deps)
-
-
-async def _cleanup_step_up(
-    request: Request, session: ConsoleSession, deps: ConsoleDeps
-) -> AdminActor | None:
-    body = await _object_body(request, deps)
-    if body.get("dry_run") is not False:
-        return None
-    binding = StepUpBinding("cleanup", detail=_cleanup_detail(body))
-    reference = await _confirm(session, body, binding, CLEANUP_AUDIT_ID, deps)
-    return AdminActor(credential_ref=reference, step_up=True)
 
 
 async def _item_step_up(
