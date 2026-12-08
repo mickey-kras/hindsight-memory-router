@@ -10,6 +10,7 @@ from collections.abc import Callable, Generator, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from ipaddress import ip_address
+from typing import TypedDict
 from urllib.parse import urlsplit
 
 import uvicorn
@@ -27,7 +28,6 @@ MCP_PATH = "/mcp"
 _DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _DNS_NAME_RE = re.compile(rf"(?=.{{1,253}}$){_DNS_LABEL}(?:\.{_DNS_LABEL})+")
 PUBLIC_CLIENT_AUTH_METHOD = "none"
-_CIMD_SUPPORTED_FIELD = "client_id_metadata_document_supported"
 SCOPES = ("memory.read", "memory.write")
 _SECURITY_HEADERS = (
     (b"strict-transport-security", b"max-age=31536000"),
@@ -157,25 +157,42 @@ def _protected_resource(settings: PublicEdgeSettings) -> dict[str, object]:
     }
 
 
-def _authorization_server(settings: PublicEdgeSettings) -> dict[str, object]:
+class _AuthorizationServerMetadata(TypedDict):
+    issuer: str
+    authorization_endpoint: str
+    token_endpoint: str
+    registration_endpoint: str
+    revocation_endpoint: str
+    scopes_supported: list[str]
+    response_types_supported: list[str]
+    response_modes_supported: list[str]
+    grant_types_supported: list[str]
+    code_challenge_methods_supported: list[str]
+    token_endpoint_auth_methods_supported: list[str]
+    revocation_endpoint_auth_methods_supported: list[str]
+    client_id_metadata_document_supported: bool
+    authorization_response_iss_parameter_supported: bool
+
+
+def _authorization_server(settings: PublicEdgeSettings) -> _AuthorizationServerMetadata:
     """RFC 8414 authorization server metadata."""
     issuer = settings.issuer
-    return {
-        "issuer": issuer,
-        "authorization_endpoint": f"{issuer}/oauth/authorize",
-        "token_endpoint": f"{issuer}/oauth/token",
-        "registration_endpoint": f"{issuer}/oauth/register",
-        "revocation_endpoint": f"{issuer}/oauth/revoke",
-        "scopes_supported": list(SCOPES),
-        "response_types_supported": ["code"],
-        "response_modes_supported": ["query"],
-        "grant_types_supported": ["authorization_code", "refresh_token"],
-        "code_challenge_methods_supported": ["S256"],
-        "token_endpoint_auth_methods_supported": [PUBLIC_CLIENT_AUTH_METHOD],
-        "revocation_endpoint_auth_methods_supported": [PUBLIC_CLIENT_AUTH_METHOD],
-        _CIMD_SUPPORTED_FIELD: bool(settings.cimd_hosts),
-        "authorization_response_iss_parameter_supported": True,
-    }
+    return _AuthorizationServerMetadata(
+        issuer=issuer,
+        authorization_endpoint=f"{issuer}/oauth/authorize",
+        token_endpoint=f"{issuer}/oauth/token",
+        registration_endpoint=f"{issuer}/oauth/register",
+        revocation_endpoint=f"{issuer}/oauth/revoke",
+        scopes_supported=list(SCOPES),
+        response_types_supported=["code"],
+        response_modes_supported=["query"],
+        grant_types_supported=["authorization_code", "refresh_token"],
+        code_challenge_methods_supported=["S256"],
+        token_endpoint_auth_methods_supported=[PUBLIC_CLIENT_AUTH_METHOD],
+        revocation_endpoint_auth_methods_supported=[PUBLIC_CLIENT_AUTH_METHOD],
+        client_id_metadata_document_supported=bool(settings.cimd_hosts),
+        authorization_response_iss_parameter_supported=True,
+    )
 
 
 class _SecurityHeaders:

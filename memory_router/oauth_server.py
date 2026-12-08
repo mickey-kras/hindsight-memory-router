@@ -11,7 +11,7 @@ import hashlib
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypedDict
 from urllib.parse import urlencode, urlsplit
 
 import httpx
@@ -41,9 +41,14 @@ _VERIFIER_RE = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 _LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 _GRANT_TYPES = ("authorization_code", "refresh_token")
 _AUTHORIZATION_REQUEST_EXPIRED = "the authorization request expired"
+
+
+class _PublicClientMetadata(TypedDict):
+    token_endpoint_auth_method: str
+
+
 # Public clients only: the server issues no client secrets.
-_CLIENT_AUTH_METHOD_FIELD = "token_endpoint_auth_method"
-_PUBLIC_CLIENT = {_CLIENT_AUTH_METHOD_FIELD: PUBLIC_CLIENT_AUTH_METHOD}
+_PUBLIC_CLIENT = _PublicClientMetadata(token_endpoint_auth_method=PUBLIC_CLIENT_AUTH_METHOD)
 
 
 class OAuthError(Exception):
