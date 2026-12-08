@@ -29,13 +29,20 @@ class EdgeWebhook:
         task.add_done_callback(self._tasks.discard)
 
     async def aclose(self) -> None:
-        """Wait for the deliveries in flight; each one ends within the timeout."""
+        """Wait for the deliveries in flight; each one ends within the total timeout."""
         await asyncio.gather(*self._tasks)
 
     async def _post(self, body: dict[str, str]) -> None:
         try:
-            async with httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, transport=self.transport) as c:
+            # The httpx timeout limits each network operation; this one limits the whole delivery.
+            async with (
+                asyncio.timeout(_TIMEOUT_SECONDS),
+                httpx.AsyncClient(timeout=_TIMEOUT_SECONDS, transport=self.transport) as c,
+            ):
                 status = (await c.post(self.url, json=body)).status_code
+        except TimeoutError as exc:
+            log_event(_LOG, "warning", "edge_webhook_failed", error_kind="timeout", error=exc)
+            return
         except httpx.HTTPError as exc:
             # The URL can hold a secret, so the log has the error type and never the URL.
             log_event(_LOG, "warning", "edge_webhook_failed", error_kind="network", error=exc)
