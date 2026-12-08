@@ -122,6 +122,11 @@ if grep -Eq 'node|curl|wget' <<<"$healthcheck_test"; then
   exit 1
 fi
 test "$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/data"}}{{.Name}}{{end}}{{end}}' "$router_id")" = "${COMPOSE_PROJECT_NAME}_memory-router-data"
+test "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$router_id")" = true
+test "$(docker inspect -f '{{json .HostConfig.CapDrop}}' "$router_id")" = '["ALL"]'
+docker inspect -f '{{json .HostConfig.SecurityOpt}}' "$router_id" | grep -Fq 'no-new-privileges:true'
+test "$(docker inspect -f '{{.HostConfig.PidsLimit}}' "$router_id")" -gt 0
+test "$(docker inspect -f '{{.HostConfig.Memory}}' "$router_id")" -gt 0
 test -z "$(docker inspect -f '{{range .Mounts}}{{if or (eq .Destination "/app/bootstrap/private") (eq .Destination "/app/bootstrap/public")}}{{.Destination}}{{end}}{{end}}' "$router_id")"
 
 "${compose[@]}" exec -T memory-router sh -ec '
@@ -130,6 +135,11 @@ test -z "$(docker inspect -f '{{range .Mounts}}{{if or (eq .Destination "/app/bo
   test -n "$QUARANTINE_PUBLIC_KEY"
   test -w /app/data
   test -f /app/data/quarantine.db
+  test -w /tmp
+  if touch /app/.read-only-probe 2>/dev/null; then
+    echo "root filesystem is writable" >&2
+    exit 1
+  fi
   printf "%s\n" persistent > /app/data/.persistence-probe
 '
 

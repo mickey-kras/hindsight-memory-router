@@ -148,6 +148,8 @@ def test_hindsight_error_details_variants() -> None:
 
 
 class Tx:
+    audit_outbox = False
+
     def select_for_update(self, sql: str) -> str:
         return sql + " FOR UPDATE" if self.dialect == "postgres" else sql
 

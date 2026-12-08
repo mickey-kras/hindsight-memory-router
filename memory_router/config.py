@@ -64,6 +64,8 @@ from .scan_executor import DEFAULT_SCAN_CONCURRENCY, MAX_SCAN_CONCURRENCY
 
 logger = logging.getLogger(__name__)
 DEFAULT_DATABASE_URL = "sqlite:./data/quarantine.db"
+# Docker and Compose mount secrets here; each file is named after its setting.
+SECRETS_DIR = Path("/run/secrets")
 _INTEGER_ERROR = "must be an integer"
 
 DEFAULT_REGISTRY = WriterRegistry.model_validate(
@@ -258,6 +260,10 @@ class RouterSettings(BaseSettings):
         90, validation_alias="QUARANTINE_EVENT_RETENTION_DAYS"
     )
     quarantine_event_export_path: str = Field("", validation_alias="QUARANTINE_EVENT_EXPORT_PATH")
+    audit_sink_url: str = Field("", validation_alias="MEMORY_ROUTER_AUDIT_SINK_URL")
+    audit_sink_token: SecretStr | None = Field(
+        None, validation_alias="MEMORY_ROUTER_AUDIT_SINK_TOKEN", exclude=True, repr=False
+    )
     quarantine_wrap_provider: Literal["rsa-oaep", "https-sidecar"] = Field(
         "rsa-oaep", validation_alias="QUARANTINE_WRAP_PROVIDER"
     )
@@ -567,7 +573,17 @@ def load_settings(*, quarantine_database_url: str | None = None) -> RouterSettin
     values: dict[str, Any] = {}
     if quarantine_database_url is not None:
         values["QUARANTINE_DATABASE_URL"] = quarantine_database_url
+    if SECRETS_DIR.is_dir():
+        _refuse_duplicate_secrets(SECRETS_DIR)
+        values["_secrets_dir"] = SECRETS_DIR
     return _validated_settings(values)
+
+
+def _refuse_duplicate_secrets(directory: Path) -> None:
+    for field in RouterSettings.model_fields.values():
+        name = field.validation_alias
+        if isinstance(name, str) and name in os.environ and (directory / name).exists():
+            raise RuntimeError(f"set {name} as an environment variable or a secret file, not both")
 
 
 def validate_settings(settings: RouterSettings) -> RouterSettings:
@@ -690,6 +706,7 @@ def _webhook_url(url: str, name: str) -> str:
 def _assert_warning_webhook(settings: RouterSettings) -> None:
     try:
         _webhook_url(settings.quarantine_warning_webhook_url, "QUARANTINE_WARNING_WEBHOOK_URL")
+        _webhook_url(settings.audit_sink_url, "MEMORY_ROUTER_AUDIT_SINK_URL")
     except ValueError as exc:
         raise RuntimeError(str(exc)) from None
 

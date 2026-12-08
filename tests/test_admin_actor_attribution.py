@@ -48,6 +48,8 @@ def test_admin_action_events_are_never_throttled(caplog: pytest.LogCaptureFixtur
 
 
 class _CapturingTx:
+    audit_outbox = False
+
     def __init__(self) -> None:
         self.statements: list[tuple[str, tuple[object, ...]]] = []
 

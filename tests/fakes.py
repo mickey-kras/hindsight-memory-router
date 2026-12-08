@@ -31,6 +31,8 @@ class FakeDatabase[T]:
 
 
 class FakeReviewTx:
+    audit_outbox = False
+
     def __init__(self, row: dict[str, object], *, dialect: str = "sqlite") -> None:
         self.row: dict[str, object] | None = dict(row)
         self.dialect = dialect

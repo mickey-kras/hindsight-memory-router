@@ -5,6 +5,7 @@
 All tuning and deployment values below have built-in defaults.
 Authentication credentials are optional. If you do not set them, authentication fails closed.
 Startup validation rejects explicit invalid values.
+You can also set each variable as a file in `/run/secrets`. See [secrets as files](../security/host-hardening.md#secrets-as-files).
 
 `QUARANTINE_PUBLIC_KEY` has no default.
 Only the default wrap provider, `rsa-oaep`, uses it.
@@ -71,6 +72,8 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `QUARANTINE_SWEEP_INTERVAL_SECONDS`        |                        `3600` | Sweep cadence. `0` disables the sweeper                         |
 | `QUARANTINE_EVENT_RETENTION_DAYS`          |                          `90` | Audit-event retention. `0` keeps events forever                 |
 | `QUARANTINE_EVENT_EXPORT_PATH`             |                        unset | JSONL file that gets audit events before retention pruning      |
+| `MEMORY_ROUTER_AUDIT_SINK_URL`             |                        unset | Receives a copy of each audit event, off the router host        |
+| `MEMORY_ROUTER_AUDIT_SINK_TOKEN`           |                        unset | Bearer token for the audit sink. Give it as a secret file        |
 | `QUARANTINE_WARNING_WEBHOOK_URL`           |                        unset | URL that gets the queue warnings. Needs the sweeper             |
 | `QUARANTINE_WRAP_PROVIDER`                 |                    `rsa-oaep` | DEK wrap provider: `rsa-oaep` or `https-sidecar`                |
 | `QUARANTINE_WRAP_SIDECAR_URL`              |                       unset | Base URL of the wrap sidecar. HTTPS only, or HTTP on loopback   |

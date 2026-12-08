@@ -19,7 +19,7 @@ Configure [authentication and bank grants](security/authentication.md) before yo
 - [Quarantine encryption, capacity and retention](security/quarantine.md)
 - [Review quarantined content](operations/quarantine-review.md)
 - [Hardware-key console mode](security/hardware-key-console.md)
-- [Public OAuth edge](security/public-edge.md)
+- [Public OAuth edge](security/public-edge.md) and [router host hardening](security/host-hardening.md)
 - [Knowledge intake](security/knowledge-intake.md)
 - [Clean up records](operations/cleanup.md) and [migrate legacy quarantine](operations/legacy-migration.md)
 - [Logging](operations/logging.md) and [production-readiness findings](operations/production-readiness.md)
