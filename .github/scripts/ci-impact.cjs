@@ -72,8 +72,10 @@ function classify(paths) {
       result.ui = true;
     } else if (path.startsWith('tests/integration/')) {
       // Release failure-reporter tests execute smoke.sh's reporting functions.
-      // Integration helpers also serve multiple container/Python gates.
-      return full();
+      // Integration helpers also serve multiple container/Python gates. The
+      // integrations job reads none of them; combination-smoke.sh, which uses
+      // the real compose file, runs in the unclassified container job.
+      result.python = result.ui = result.release = true;
     } else if (/^tests\/.+\.py$/.test(path)) {
       result.python = true;
     } else {
