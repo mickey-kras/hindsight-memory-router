@@ -22,9 +22,8 @@ The run freezes `release/X.Y.Z` and runs every release gate, including the combi
 It does not log in to registries, push images, create the tag or release, or publish to npm.
 At the end, the `delete-dry-run` job deletes the candidate branch.
 
-A dry run needs a version that no branch or tag reserves.
-If the deletion fails, delete the branch manually before a real release of that version.
-Preparation rejects a dry-run branch from another run.
+A dry run needs a version that no tag and no candidate of the same snapshot reserves.
+If the deletion fails, the next dispatch replaces the left-over dry-run branch.
 
 The release workflow is the publication entry point.
 `main` runs automatically on pushes or through its validation dispatch without inputs.
@@ -120,8 +119,15 @@ Preparation computes a fingerprint of the image inputs: `Dockerfile`, `.dockerig
 
 On reuse, the candidate pulls the recorded digest and runs every gate against it. Publication checks that the tested image is that digest.
 
-A created release branch reserves its version, including after failure or cancellation.
+A created release branch keeps its version for its own main snapshot, including after failure or cancellation.
+A dispatch from another snapshot replaces the branch when it has no tag and no GitHub release.
+A tag or a GitHub release reserves the version.
 Failure before branch creation does not reserve a version.
+
+`release-version.json` is the lowest release version.
+If a release from another snapshot already published that version, preparation selects the next free patch version.
+Preparation writes the selected version into the candidate.
+After publication, the follow-up PR moves `release-version.json` on main past the published version.
 
 ### Tested combination
 
@@ -309,14 +315,14 @@ The retry check does not bypass provenance.
 ## Recovery
 
 - **Code checks fail:** Fix the code through a PR to main.
-  If a candidate already reserved the version, choose a new version on main.
   Dispatch release again.
+  If the failed candidate has no tag and no GitHub release, the new candidate replaces it at the same version.
   New release candidates always originate from reviewed main.
   A change to a kept candidate is not a retry.
 - **Package fix:** Update the package on main.
   Update its version.
-  If a candidate already exists, prepare a new release version for the changed bytes.
-- **Different pins or automation:** Prepare a new version from main.
+  Dispatch release again.
+- **Different pins or automation:** Merge the change to main and dispatch release again.
 - **Credential, upload, signing or alias failure:** Correct the cause.
   Select **Re-run failed jobs** on the original release run.
   A repeated dispatch from the same main snapshot links that original run and requests its native retry.

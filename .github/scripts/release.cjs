@@ -341,30 +341,73 @@ async function requireOnMain(github, repository, sha, message) {
   requireValue(["ahead", "identical"].includes(main.status), message);
 }
 
+// The published release for a version, or null when its tag is absent.
+async function publishedRelease(github, repository, version) {
+  const tag = await optional(() => github.rest.git.getRef({ ...repository, ref: `tags/v${version}` }));
+  if (!tag) return null;
+  const published = await optional(() => github.rest.repos.getReleaseByTag({ ...repository, tag: `v${version}` }));
+  requireValue(tag.object.type === "commit" && commitSha.test(tag.object.sha) &&
+    published?.immutable && !published.draft && !published.prerelease,
+  "Version is reserved by an incomplete release; resume its existing release workflow");
+  const { data: file } = await github.rest.repos.getContent({ ...repository, path: "release.json", ref: tag.object.sha });
+  requireValue(file.type === "file" && file.encoding === "base64", "Published release manifest is missing");
+  const manifest = JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
+  requireValue(manifest.schema === 3 && manifest.version === version, "Invalid published release manifest");
+  return { sha: tag.object.sha, manifest };
+}
+
+// A candidate without a tag or GitHub release published nothing under its version, so a
+// newer main snapshot or a new dry run takes the version over instead of reserving the next one.
+async function replaceUnpublished(github, core, repository, version, reason) {
+  requireValue(!await optional(() => github.rest.git.getRef({ ...repository, ref: `tags/v${version}` })),
+    `release/${version} ${reason}, but v${version} is tagged; resume its release run`);
+  const releases = await github.paginate(github.rest.repos.listReleases, { ...repository, per_page: 100 });
+  requireValue(!releases.some((item) => item.tag_name === `v${version}`),
+    `release/${version} ${reason}, but a v${version} GitHub release exists; resume its release run`);
+  await github.rest.git.deleteRef({ ...repository, ref: `heads/release/${version}` });
+  await core.summary.addRaw(`Replaced unpublished release/${version}: it ${reason}.\n`).write();
+}
+
 async function prepare({ github, context, core, inspect, dryRun = false }) {
   dispatchContext(context);
   const repository = context.repo;
   await checkRules(github, repository, Number(process.env.RELEASE_APP_ID));
-  const branches = await github.paginate(github.rest.repos.listBranches, { ...repository, per_page: 100 });
-  const version = releaseVersion([], []);
+  let branches = await github.paginate(github.rest.repos.listBranches, { ...repository, per_page: 100 });
+  const tags = await github.paginate(github.rest.repos.listTags, { ...repository, per_page: 100 });
+  // release-version.json is a floor: versions published from other snapshots are skipped.
+  let version = releaseVersion([], []);
+  let published = tags.some((tag) => tag.name === `v${version}`) ? await publishedRelease(github, repository, version) : null;
+  while (published && published.manifest.base !== context.sha) {
+    version = nextPatch(version);
+    published = tags.some((tag) => tag.name === `v${version}`) ? await publishedRelease(github, repository, version) : null;
+  }
   const branch = `release/${version}`;
-  const existing = branches.find((item) => item.name === branch);
-  requireValue(!dryRun || !existing, `A dry run needs a free version; release/${version} exists`);
+  let existing = branches.find((item) => item.name === branch);
+  let head;
+  let read;
   if (existing) {
-    const { data: head } = await github.rest.git.getRef({ ...repository, ref: `heads/${branch}` });
+    ({ data: head } = await github.rest.git.getRef({ ...repository, ref: `heads/${branch}` }));
     requireValue(head.object.type === "commit" && commitSha.test(head.object.sha), "Invalid prepared release commit");
-    const read = async (path) => {
+    read = async (path) => {
       const { data: file } = await github.rest.repos.getContent({ ...repository, path, ref: head.object.sha });
       requireValue(file.type === "file" && file.encoding === "base64", `Cannot read prepared ${path}`);
       return Buffer.from(file.content, "base64").toString("utf8");
     };
+    const prepared = JSON.parse(await read("release.json"));
+    const stale = prepared.base !== context.sha ? "was prepared from another main snapshot"
+      : prepared.dry_run && prepared.publication_run !== context.runId ? "is left over from a dry run" : null;
+    if (stale) {
+      await replaceUnpublished(github, core, repository, version, stale);
+      branches = branches.filter((item) => item.name !== branch);
+      existing = undefined;
+    }
+  }
+  requireValue(!dryRun || !existing, `A dry run needs a free version; release/${version} exists`);
+  if (existing) {
     const manifest = await validate({
       github, core, context, read,
       target: { ref: `refs/heads/${branch}`, sha: head.object.sha },
     });
-    requireValue(manifest.base === context.sha, "Prepared version belongs to another main snapshot; resume its release run or prepare a new version");
-    requireValue(!manifest.dry_run || manifest.publication_run === context.runId,
-      `release/${version} is left over from a dry run; delete the branch and prepare again`);
     if (manifest.publication_run === context.runId) {
       candidateOutputs(core, { ref: `refs/heads/${branch}`, sha: head.object.sha });
       await core.summary.addRaw(`Continuing this run with retained candidate ${head.object.sha}.\n`).write();
@@ -376,29 +419,18 @@ async function prepare({ github, context, core, inspect, dryRun = false }) {
     await core.summary.addRaw(`Retained candidate: ${branch} at ${head.object.sha}. Resuming its release workflow.\n`).write();
     return;
   }
-  const tags = await github.paginate(github.rest.repos.listTags, { ...repository, per_page: 100 });
   requireValue(!dryRun || !tags.some((tag) => tag.name === `v${version}`), `A dry run needs a free version; v${version} exists`);
-  if (tags.some((tag) => tag.name === `v${version}`)) {
-    const { data: tag } = await github.rest.git.getRef({ ...repository, ref: `tags/v${version}` });
-    const published = await optional(() => github.rest.repos.getReleaseByTag({ ...repository, tag: `v${version}` }));
-    requireValue(tag.object.type === "commit" && commitSha.test(tag.object.sha) &&
-      published?.immutable && !published.draft && !published.prerelease,
-    "Version is reserved by an incomplete release; resume its existing release workflow");
-    const { data: file } = await github.rest.repos.getContent({ ...repository, path: "release.json", ref: tag.object.sha });
-    requireValue(file.type === "file" && file.encoding === "base64", "Published release manifest is missing");
-    const manifest = JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
-    requireValue(manifest.schema === 3 && manifest.version === version && manifest.base === context.sha,
-      "Published version belongs to another main snapshot; prepare a new version");
-    if (manifest.publication_run === context.runId) {
-      candidateOutputs(core, { ref: `refs/heads/${branch}`, sha: tag.object.sha });
-      await core.summary.addRaw(`Resuming this run after cleanup at published candidate ${tag.object.sha}.\n`).write();
+  if (published) {
+    if (published.manifest.publication_run === context.runId) {
+      candidateOutputs(core, { ref: `refs/heads/${branch}`, sha: published.sha });
+      await core.summary.addRaw(`Resuming this run after cleanup at published candidate ${published.sha}.\n`).write();
       return;
     }
-    await core.summary.addRaw(`v${version} is already published at ${tag.object.sha}; no duplicate release was started.\n`).write();
+    await core.summary.addRaw(`v${version} is already published at ${published.sha}; no duplicate release was started.\n`).write();
     return;
   }
+  requireValue(!tags.some((tag) => tag.name === `v${version}`), `v${version} is tagged without a published release; resume its release run`);
   await requireOnMain(github, repository, context.sha, "Validated snapshot is no longer on main; dispatch from current main");
-  releaseVersion(tags, branches);
   const pin = await latestHindsight(github, inspect);
   const packages = packageAssets();
   await checkPackageReuse(github, repository, packages);
@@ -416,6 +448,7 @@ async function prepare({ github, context, core, inspect, dryRun = false }) {
   const tree = [
     { path: "release.json", mode: "100644", type: "blob", content: json(manifest) },
     { path: "compat/hindsight.json", mode: "100644", type: "blob", content: json({ channel: "release", ...pin }) },
+    { path: "release-version.json", mode: "100644", type: "blob", content: json({ version }) },
   ];
   const { data: base } = await github.rest.git.getCommit({ ...repository, commit_sha: context.sha });
   const { data: createdTree } = await github.rest.git.createTree({ ...repository, base_tree: base.tree.sha, tree });
@@ -730,7 +763,7 @@ function mergeVersionBump({ repository, number, sha }) {
     "--auto", "--squash", "--match-head-commit", sha], { timeout: 30000, stdio: "pipe" });
 }
 
-async function queueVersionBump({ github, repository, number, branch, version, next, merge }) {
+async function queueVersionBump({ github, repository, number, branch, current, next, merge }) {
   const params = { ...repository, pull_number: number };
   const { data: pull } = await github.rest.pulls.get(params);
   const fullName = `${repository.owner}/${repository.repo}`;
@@ -740,7 +773,7 @@ async function queueVersionBump({ github, repository, number, branch, version, n
   // On retries, a maintainer may have edited the generated PR. Only the exact
   // version-line replacement is eligible for unattended merging.
   const expected = {
-    "release-version.json": [`-  "version": "${version}"`, `+  "version": "${next}"`],
+    "release-version.json": [`-  "version": "${current}"`, `+  "version": "${next}"`],
   };
   const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 });
   requireValue(files.length === 1 &&
@@ -764,17 +797,6 @@ async function bumpReleasedVersion({ github, context, core, target, merge = merg
   const repository = context.repo;
   const branch = `ci/bump-release-version-${next.replaceAll(".", "-")}`;
   const summary = core.summary.addHeading("Release follow-up: version bump", 3);
-  const open = await github.paginate(github.rest.pulls.list, {
-    ...repository,
-    state: "open",
-    head: `${repository.owner}:${branch}`,
-    per_page: 100,
-  });
-  if (open.length) {
-    await queueVersionBump({ github, repository, number: open[0].number, branch, version, next, merge });
-    await summary.addRaw(`Reused #${open[0].number}; squash auto-merge enabled.\n`).write();
-    return;
-  }
   const { data: main } = await github.rest.git.getRef({ ...repository, ref: "heads/main" });
   const read = async (path) => {
     const { data: file } = await github.rest.repos.getContent({ ...repository, path, ref: main.object.sha });
@@ -782,8 +804,21 @@ async function bumpReleasedVersion({ github, context, core, target, merge = merg
     return Buffer.from(file.content, "base64").toString("utf8");
   };
   const current = JSON.parse(await read("release-version.json")).version;
-  if (current !== version) {
+  requireValue(releaseTag.test(`v${current}`), "Invalid release-version.json on main");
+  // Preparation can publish past a lagging main version; only a newer main target needs no bump.
+  if (require("semver").gt(current, version)) {
     await summary.addRaw(`Main already targets ${current}; no bump needed.\n`).write();
+    return;
+  }
+  const open = await github.paginate(github.rest.pulls.list, {
+    ...repository,
+    state: "open",
+    head: `${repository.owner}:${branch}`,
+    per_page: 100,
+  });
+  if (open.length) {
+    await queueVersionBump({ github, repository, number: open[0].number, branch, current, next, merge });
+    await summary.addRaw(`Reused #${open[0].number}; squash auto-merge enabled.\n`).write();
     return;
   }
   const { data: base } = await github.rest.git.getCommit({ ...repository, commit_sha: main.object.sha });
@@ -813,7 +848,7 @@ async function bumpReleasedVersion({ github, context, core, target, merge = merg
     body: `Release v${version} is published; reserve the next version on main.\n\n- Bump release-version.json to ${next}\n- Squash-merges automatically after required checks pass\n`,
     maintainer_can_modify: false,
   });
-  await queueVersionBump({ github, repository, number: pr.number, branch, version, next, merge });
+  await queueVersionBump({ github, repository, number: pr.number, branch, current, next, merge });
   await summary.addRaw(`Opened #${pr.number}: bump ${version} to ${next}; squash auto-merge enabled.\n`).write();
 }
 

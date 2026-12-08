@@ -504,7 +504,9 @@ test("a dry run needs a free version, marks its candidate and removes only that 
     m.state.branches = [{ name: "release/0.1.0" }];
     await assert.rejects(release.prepare({ ...m, dryRun: true }), /dry run needs a free version; release\/0.1.0 exists/);
     m.context.runId = 6;
-    await assert.rejects(release.prepare(m), /left over from a dry run/);
+    await release.prepare(m);
+    assert.match(m.state.summary, /Replaced unpublished release\/0.1.0: it is left over from a dry run/);
+    assert.deepEqual(m.state.calls.slice(-4), ["delete:heads/release/0.1.0", "tree", "commit", "refs/heads/release/0.1.0"]);
     m.context.runId = 5;
     await assert.rejects(release.deleteDryRunBranch({ ...m, version: "0.1.0", sha: base }), /no longer points at the dry-run candidate/);
     m.state.refs["tags/v0.1.0"] = { object: { type: "commit", sha } };
@@ -689,6 +691,15 @@ test("follow-up opens a next-patch bump PR on main and never repeats it", () =>
     files["release-version.json"] = `${JSON.stringify({ version: "0.1.0" }, null, 2)}\n`;
     await release.bumpReleasedVersion(m);
     assert.deepEqual(m.state.calls, ["tree", "commit", "delete:heads/ci/bump-release-version-0-1-1", "refs/heads/ci/bump-release-version-0-1-1", "pr:ci/bump-release-version-0-1-1", "merge:7"], "a stale bump branch must be recreated");
+
+    m.state.calls.length = 0;
+    m.state.pulls = [];
+    files["release-version.json"] = `${JSON.stringify({ version: "0.0.9" }, null, 2)}\n`;
+    m.state.bumpFiles = [{ filename: "release-version.json", status: "modified", additions: 1, deletions: 1,
+      patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "0.0.9"\n+  "version": "0.1.1"\n }' }];
+    await release.bumpReleasedVersion(m);
+    assert.equal(m.state.calls.at(-1), "merge:7", "a main that lags the published version must be brought past it");
+    assert.deepEqual(JSON.parse(m.state.tree.find((item) => item.path === "release-version.json").content), { version: "0.1.1" });
   }));
 
 test("follow-up retries a failed auto-merge without recreating the bump", () =>
@@ -801,8 +812,32 @@ test("fresh preparation resumes the frozen candidate without resolving newer ups
     assert.equal(m.outputs.resume_sha, sha);
     assert.deepEqual(m.state.calls, []);
     m.state.prepared.base = "d".repeat(40);
-    await assert.rejects(release.prepare(m), /another main snapshot/);
-    assert.deepEqual(m.state.calls, []);
+    m.state.refs["tags/v0.1.0"] = { object: { type: "commit", sha } };
+    await assert.rejects(release.prepare(m), /another main snapshot, but v0.1.0 is tagged/);
+    delete m.state.refs["tags/v0.1.0"];
+    m.state.releases = [{ tag_name: "v0.1.0", draft: true }];
+    await assert.rejects(release.prepare(m), /GitHub release exists/);
+    assert.deepEqual(m.state.calls, [], "a candidate that reached publication is never replaced");
+    m.state.releases = [];
+    m.inspect = () => digest;
+    await release.prepare(m);
+    assert.deepEqual(m.state.calls, ["delete:heads/release/0.1.0", "tree", "commit", "refs/heads/release/0.1.0"]);
+    assert.match(m.state.summary, /Replaced unpublished release\/0.1.0: it was prepared from another main snapshot/);
+    assert.equal(JSON.parse(m.state.tree.find((item) => item.path === "release.json").content).base, base);
+  }));
+
+test("preparation skips versions published from other snapshots and freezes the advanced version", () =>
+  fixture(async () => {
+    const m = mock();
+    m.state.tags = [{ name: "v0.1.0" }];
+    m.state.refs["tags/v0.1.0"] = { object: { type: "commit", sha } };
+    m.state.release = { immutable: true, draft: false, prerelease: false };
+    m.state.prepared = { schema: 3, version: "0.1.0", base: "d".repeat(40), publication_run: 1 };
+    await release.prepare(m);
+    assert.deepEqual(m.state.calls, ["tree", "commit", "refs/heads/release/0.1.1"]);
+    const files = Object.fromEntries(m.state.tree.map((item) => [item.path, item.content]));
+    assert.equal(JSON.parse(files["release.json"]).version, "0.1.1");
+    assert.deepEqual(JSON.parse(files["release-version.json"]), { version: "0.1.1" });
   }));
 
 function recoverable(m, conclusion = "failure") {
