@@ -9,11 +9,13 @@ from typing import Any
 import httpx
 import pytest
 
+from memory_router import app as app_module
 from memory_router import audit_sink as audit_sink_module
 from memory_router.audit_sink import AuditSink, start_audit_sink
 from memory_router.config import RouterSettings, _assert_warning_webhook
 from memory_router.db import SqliteDatabase, initialize_schema
-from memory_router.repository import insert_event
+from memory_router.repository import QuarantineRepository, insert_event
+from tests.test_crypto_db import keypair
 
 URL = "https://audit.example/ingest?key=secret"
 TOKEN = "sink-token"  # noqa: S105 - test credential.
@@ -172,3 +174,28 @@ async def test_the_sink_starts_only_with_a_url(database: SqliteDatabase) -> None
 def test_an_unsafe_sink_url_stops_startup(url: str) -> None:
     with pytest.raises(RuntimeError, match="MEMORY_ROUTER_AUDIT_SINK_URL"):
         _assert_warning_webhook(RouterSettings(MEMORY_ROUTER_AUDIT_SINK_URL=url))
+
+
+async def test_startup_recovery_events_reach_the_outbox(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queued: list[bool] = []
+
+    async def recover(repository: QuarantineRepository, *_: object) -> None:
+        queued.append(repository.db.audit_outbox)
+
+    monkeypatch.setattr(app_module, "recover_interrupted", recover)
+    settings = RouterSettings(
+        QUARANTINE_DATABASE_URL=f"sqlite:{tmp_path / 'quarantine.db'}",
+        QUARANTINE_PUBLIC_KEY=keypair()[0],
+        QUARANTINE_SWEEP_INTERVAL_SECONDS=0,
+        MEMORY_ROUTER_AUDIT_SINK_URL=URL,
+    )
+    runtime = app_module.Runtime(settings)
+    await runtime.start()
+    try:
+        assert queued == [True]
+        assert runtime.audit_sink is not None
+    finally:
+        await runtime.stop()
+    assert runtime.audit_sink is None

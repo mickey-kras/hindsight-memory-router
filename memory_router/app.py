@@ -201,8 +201,8 @@ class Runtime:
         self.rate_limit_database = backend.rate_limit_database
         self.repository = QuarantineRepository(self.database)
         await validate_storage(self.database, database_url)
-        await recover_interrupted(self.repository, iso_now(), self.review_stale_seconds)
         self.audit_sink = start_audit_sink(settings, self.database)
+        await recover_interrupted(self.repository, iso_now(), self.review_stale_seconds)
         self.hardware_key = await start_hardware_key_mode(
             self.database, webauthn_settings(settings), settings.public_edge_enabled
         )
