@@ -96,6 +96,8 @@ class EdgeMcp:
                 yield
             finally:
                 await self.http.aclose()
+                if (oauth := self.oauth()) is not None and oauth.webhook is not None:
+                    await oauth.webhook.aclose()
 
     def _challenge(self, error: str | None) -> dict[str, str]:
         metadata = f"{self.settings.issuer}/.well-known/oauth-protected-resource{MCP_PATH}"
@@ -108,7 +110,7 @@ class EdgeMcp:
         if oauth is None or resolver is None:
             return JSONResponse({"error": "temporarily_unavailable"}, status_code=503)
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
-        access = await oauth.store.access(token) if scheme.lower() == "bearer" and token else None
+        access = await oauth.access(token) if scheme.lower() == "bearer" and token else None
         session = (
             resolver.connector_session(access.principal_id, access.family_id) if access else None
         )

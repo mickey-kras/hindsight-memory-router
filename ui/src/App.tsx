@@ -39,6 +39,7 @@ import { BulkBar } from "./components/BulkBar";
 import { HardwareLogin } from "./components/HardwareLogin";
 import { SecurityKeysPanel } from "./components/SecurityKeysPanel";
 import { ExceptionsPanel } from "./components/ExceptionsPanel";
+import { ConnectorsPanel } from "./components/ConnectorsPanel";
 import { IntakePanel } from "./components/IntakePanel";
 import { listDecryptKeys, type DecryptKeys } from "./lib/prfDecrypt";
 import { SessionBar } from "./components/SessionBar";
@@ -824,6 +825,7 @@ export default function App() {
             decryptKeys={decryptKeys}
           />
           <ExceptionsPanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />
+          <ConnectorsPanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />
         </div>
       );
     }

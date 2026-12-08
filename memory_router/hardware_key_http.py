@@ -22,6 +22,8 @@ from .bulk_review import (
     parse_bulk_entries,
     review_changed,
 )
+from .connectors_admin import REVOKE_ALL_PATH as CONNECTORS_REVOKE_ALL_PATH
+from .connectors_admin import REVOKE_PATH as CONNECTOR_REVOKE_PATH
 from .envelope import (
     MAX_QUARANTINE_RECIPIENTS,
     QUARANTINE_ID_RE,
@@ -59,12 +61,14 @@ ITEM_ACTIONS = frozenset({"approve", "reject", "postpone", "reconcile", "revoke"
 _BULK_STEP_UP_ACTIONS = {f"bulk_{action}": action for action in BULK_ACTIONS}
 # Intake actions have their own names, so a quarantine proof never confirms an intake action.
 INTAKE_STEP_UP_ACTIONS = frozenset(f"intake_{action}" for action in INTAKE_ACTIONS)
+CONNECTOR_STEP_UP_ACTIONS = frozenset({"connector_revoke", "connector_revoke_all"})
 STEP_UP_ACTIONS = (
     ITEM_ACTIONS
     | {"cleanup", "enroll_key", "remove_key", ENABLE_DECRYPT}
     | {"create_exception", "revoke_exception"}
     | set(_BULK_STEP_UP_ACTIONS)
     | INTAKE_STEP_UP_ACTIONS
+    | CONNECTOR_STEP_UP_ACTIONS
 )
 _CREDENTIAL_REF_RE = re.compile(r"[0-9a-f]{64}")
 _BASE64URL_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -602,6 +606,8 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
         return (await _exception_binding(body, deps))[0]
     if action == "revoke_exception":
         return await _revoke_exception_binding(body, deps)
+    if action in CONNECTOR_STEP_UP_ACTIONS:
+        return _connector_binding(action, body.get("family_id"))
     if action in INTAKE_STEP_UP_ACTIONS:
         binding = await _intake_binding(
             deps, action, _string(body.get("document_id"), "document_id")
@@ -624,6 +630,16 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
             409, "quarantine_review_changed", "quarantine item changed before confirmation"
         )
     return binding
+
+
+def _connector_binding(action: str, family_id: object = None) -> StepUpBinding:
+    """Revoke all binds the action alone; revoke binds the family ID too."""
+    if action == "connector_revoke_all":
+        return StepUpBinding(action)
+    path = f"/admin/connectors/families/{_string(family_id, 'family_id')}/revoke"
+    if not CONNECTOR_REVOKE_PATH.fullmatch(path):
+        raise HttpError(400, "invalid_request", "family_id is not a family ID")
+    return StepUpBinding(action, detail={"family_id": family_id})
 
 
 async def _intake_binding(deps: ConsoleDeps, action: str, document_id: str) -> StepUpBinding:
@@ -685,6 +701,15 @@ async def _admin_step_up(
         if bulk_action not in BULK_ACTIONS or not deps.service.needs_step_up(bulk_action):
             return None
         return await _bulk_step_up(session, bulk_action, await _object_body(request, deps), deps)
+    connector = CONNECTOR_REVOKE_PATH.fullmatch(pathname)
+    if connector is not None or pathname == CONNECTORS_REVOKE_ALL_PATH:
+        family_id = connector.group(1) if connector else None
+        binding = _connector_binding(
+            "connector_revoke" if connector else "connector_revoke_all", family_id
+        )
+        body = await _object_body(request, deps)
+        reference = await _confirm(session, body, binding, family_id or "all", deps)
+        return AdminActor(credential_ref=reference, step_up=True)
     if (intake := INTAKE_ACTION_PATH.fullmatch(pathname)) is not None:
         document_id = _decode_path_segment(intake.group(1))
         binding = await _intake_binding(deps, f"intake_{intake.group(2)}", document_id)

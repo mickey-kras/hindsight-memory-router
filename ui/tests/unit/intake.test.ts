@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   fetchIntakeDocument,
+  listConnectors,
   listIntakeDocuments,
+  revokeAllConnectors,
+  revokeConnector,
   listIntakeSources,
   reviewIntakeDocument,
   syncIntakeSource,
@@ -208,5 +211,44 @@ describe("intake API", () => {
     expect(calls()).toEqual([
       { url: "/admin/intake/sources/docs-site/sync", body: {}, authorization: `Bearer ${SESSION.token}` },
     ]);
+  });
+});
+
+// The connector calls share the admin transport and the step-up helper with the intake calls.
+describe("connector api", () => {
+  const FAMILY = "F".repeat(22);
+  const OPTIONS = {
+    challenge_id: "challenge-2",
+    public_key: { challenge: bytesToBase64url(new Uint8Array([1])), rpId: "localhost", allowCredentials: [] },
+  };
+
+  it("lists with the read token and revokes with the review token in token mode", async () => {
+    fetchMock.mockResolvedValueOnce(json({ items: [] })).mockResolvedValueOnce(json({ family_id: FAMILY, status: "revoked" }));
+    expect(await listConnectors(TOKENS)).toEqual({ items: [] });
+    await revokeConnector(TOKENS, FAMILY);
+    expect(calls()).toEqual([
+      { url: "/admin/connectors", body: null, authorization: "Bearer r" },
+      { url: `/admin/connectors/families/${FAMILY}/revoke`, body: {}, authorization: "Bearer rv" },
+    ]);
+  });
+
+  it("binds the step-up to the family or to the kill switch", async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(OPTIONS))
+      .mockResolvedValueOnce(json({ family_id: FAMILY, status: "revoked" }))
+      .mockResolvedValueOnce(json(OPTIONS))
+      .mockResolvedValueOnce(json({ revoked: 3 }));
+    await revokeConnector(SESSION, FAMILY);
+    expect(await revokeAllConnectors(SESSION)).toEqual({ revoked: 3 });
+    const [one, revoked, all, killed] = calls();
+    expect(one?.body).toEqual({ action: "connector_revoke", family_id: FAMILY });
+    expect(revoked?.body).toMatchObject({ step_up: { challenge_id: "challenge-2" } });
+    expect(all?.body).toEqual({ action: "connector_revoke_all" });
+    expect(killed?.url).toBe("/admin/connectors/revoke-all");
+  });
+
+  it("refuses a family id that is not one", async () => {
+    await expect(revokeConnector(TOKENS, "../x")).rejects.toMatchObject({ code: "invalid_family_id" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

@@ -389,3 +389,29 @@ export interface IntakeSyncResult {
   source_id: string;
   status: "scheduled";
 }
+
+// Connectors (#1027): the live token families of the public edge. One approval starts one family.
+export interface ConnectorFamily {
+  family_id: string;
+  client_id: string;
+  // The name that the client registered: text from the client.
+  client_name: string;
+  principal: string;
+  scopes: ("memory.read" | "memory.write")[];
+  created_at_ms: number;
+  expires_at_ms: number;
+  first_used_at_ms: number | null;
+}
+
+export interface ConnectorList {
+  items: ConnectorFamily[];
+}
+
+export interface ConnectorRevoked {
+  family_id: string;
+  status: "revoked";
+}
+
+export interface ConnectorsRevoked {
+  revoked: number;
+}

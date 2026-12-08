@@ -50,6 +50,8 @@ class PublicEdgeSettings:
     principals: tuple[tuple[str, str], ...]
     # Hosts that may serve client ID metadata documents; empty turns the documents off.
     cimd_hosts: tuple[str, ...] = ()
+    # Receives a JSON event on each connector approval and on the first use of its tokens.
+    webhook_url: str = ""
 
     def principal_for(self, redirect_host: str | None) -> str | None:
         return dict(self.principals).get(redirect_host or "")

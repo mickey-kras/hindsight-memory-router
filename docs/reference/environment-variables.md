@@ -91,6 +91,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN` |                       unset | Tailnet origin of the consent page. It must be in `WEBAUTHN_ORIGINS` |
 | `MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS`     |                       unset | `host=principal` pairs: the connector principal of each redirect host |
 | `MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS`     |                       unset | Host names that can serve the metadata documents of clients     |
+| `MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL`    |                       unset | Receives a JSON event for each connector approval and its first token use |
 
 The router binds `127.0.0.1` by default.
 Set `MEMORY_ROUTER_HOST` to expose it on other interfaces. `MEMORY_ROUTER_ALLOW_ANONYMOUS=true` fails startup when the bind address is not loopback.
