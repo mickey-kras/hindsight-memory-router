@@ -46,7 +46,7 @@ from .logging import log_event
 from .logging_contract import WRITER_ID_PATTERN
 from .models import WriterRegistry
 from .principals import PrincipalRegistry, load_principal_registry, parse_principal_registry
-from .public_edge import PublicEdgeSettings, consent_origin, issuer_origin
+from .public_edge import PublicEdgeSettings, consent_origin, issuer_origin, metadata_hosts
 from .recipient_attestation import (
     ATTESTATIONS_SETTING,
     RecipientCheck,
@@ -297,6 +297,7 @@ class RouterSettings(BaseSettings):
     public_edge_consent_origin: str = Field(
         "", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN"
     )
+    public_edge_cimd_hosts: str = Field("", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS")
 
     hindsight_base_url: str = Field("http://hindsight:8888", validation_alias="HINDSIGHT_BASE_URL")
     hindsight_api_key: SecretStr | None = Field(None, validation_alias="HINDSIGHT_API_KEY")
@@ -423,7 +424,13 @@ def public_edge_settings(settings: RouterSettings) -> PublicEdgeSettings | None:
             "MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN must be a tailnet-only origin, "
             "not MEMORY_ROUTER_PUBLIC_EDGE_URL"
         )
-    return PublicEdgeSettings(issuer, settings.public_edge_host, settings.public_edge_port, consent)
+    return PublicEdgeSettings(
+        issuer,
+        settings.public_edge_host,
+        settings.public_edge_port,
+        consent,
+        metadata_hosts(settings.public_edge_cimd_hosts),
+    )
 
 
 def webauthn_settings(settings: RouterSettings) -> WebAuthnSettings | None:

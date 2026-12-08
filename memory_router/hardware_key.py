@@ -60,6 +60,7 @@ RP_NAME = "Memory Router"
 PURPOSE_LOGIN = LOGIN_PURPOSE
 PURPOSE_STEP_UP = "step_up"
 PURPOSE_REGISTER = "register"
+PURPOSE_OAUTH_CONSENT = "oauth_consent"
 STEP_UP_EVENT = "hardware_key_confirmed"
 # Step-up action that lets one security key decrypt new items (WebAuthn PRF).
 ENABLE_DECRYPT = "enable_decrypt"
@@ -265,6 +266,21 @@ class HardwareKeyService:
             session.session_ref, self.settings.session_ttl_seconds * 1000
         )
         return reference
+
+    async def consent_options(self, binding: str) -> dict[str, Any]:
+        """Options for an OAuth consent; the binding is the canonical authorization request."""
+        return dict(await self._assertion_options(PURPOSE_OAUTH_CONSENT, binding, None))
+
+    async def verify_consent(self, proof: StepUpProof, binding: str) -> str:
+        stored = await self.store.consume_challenge(proof.challenge_id, PURPOSE_OAUTH_CONSENT, None)
+        if not hmac.compare_digest(stored.binding.encode(), binding.encode()):
+            _log_rejection("hardware-key-binding-mismatch")
+            raise HttpError(
+                409,
+                "hardware_key_binding_mismatch",
+                "the security key confirmation was made for another authorization request",
+            )
+        return await self._verify_assertion(stored.challenge, proof.credential)
 
     async def _verify_assertion(self, challenge: str, credential: dict[str, Any]) -> str:
         try:
