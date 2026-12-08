@@ -651,12 +651,25 @@ test("router version comes from the [project] table only", () => {
 test("unchanged integration artifacts can be reused but changed bytes need a new package version", async () => {
   const m = mock();
   m.state.releases = [{ id: 1, tag_name: "v0.1.0", draft: false }];
-  const pkg = { path: "packages/example-0.12.0.tgz", sha256: "c".repeat(64) };
+  const pkg = { name: "@example/example", version: "0.12.0", path: "packages/example-0.12.0.tgz", sha256: "c".repeat(64) };
   m.state.assets = [{ name: "example-0.12.0.tgz", digest }];
   await release.checkPackageReuse(m.github, m.context.repo, [pkg]);
-  await assert.rejects(release.checkPackageReuse(m.github, m.context.repo, [{ ...pkg, sha256: "f".repeat(64) }]), /different bytes/);
+  await assert.rejects(release.checkPackageReuse(m.github, m.context.repo, [{ ...pkg, sha256: "f".repeat(64) }]),
+    /v0.1.0 already published @example\/example@0.12.0 with different bytes/);
   await release.checkPackageReuse(m.github, m.context.repo, [{ ...pkg, path: "packages/example-0.12.1.tgz" }]);
 });
+
+test("PR checks reject packed integrations packages that reuse a published version with other bytes", () =>
+  fixture(async () => {
+    const m = mock();
+    await release.checkPublishedPackages(m);
+    m.state.releases = [{ id: 1, tag_name: "v0.1.0", draft: false }];
+    m.state.assets = [{ name: "example-openclaw-0.12.0.tgz", digest }];
+    await assert.rejects(release.checkPublishedPackages(m), /v0.1.0 already published @example\/openclaw@0.12.0 with different bytes/);
+    m.state.assets = [];
+    m.npm = async (name) => (name === "@example/coding-agents" ? { "0.6.0": { dist: { integrity: "sha512-other" } } } : {});
+    await assert.rejects(release.checkPublishedPackages(m), /npm already has @example\/coding-agents@0.6.0 with other bytes/);
+  }));
 
  test("preparation refuses a main rewrite during upstream resolution before creating the branch", () =>
   fixture(async () => {

@@ -103,9 +103,10 @@ An upstream Hindsight upgrade does not dictate any part's version number.
 ### Same bytes, new version
 
 You can use a published package version again only with the same bytes.
-The `build` job checks the integrations packages on each PR and each push to main.
-It compares each built package with the assets of all published releases.
+The `integrations` CI job checks the integrations packages on each PR and each push to main that changes them.
+It compares each built package with the assets of all published releases and with npm.
 If the bytes change and the version stays the same, the job fails and shows the package name. Increase that version in the same PR.
+Dependabot preparation increases the version for dependency updates.
 
 The router image follows the same rule through its inputs.
 Preparation computes a fingerprint of the image inputs: `Dockerfile`, `.dockerignore`, the requirements files, `pyproject.toml`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, `licenses/`, `memory_router/` and `writer_registry.example.json`.
