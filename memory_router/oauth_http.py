@@ -17,6 +17,7 @@ from .errors import HttpError
 from .hardware_key import HardwareKeyService, parse_step_up
 from .oauth_server import CONSENT_PATH, OAuthError, OAuthServer, RedirectError
 from .oauth_store import AUDIT_ID, OAuthStore
+from .principals import PrincipalResolver
 from .rate_limit import Bucket, InMemoryRateLimiter
 from .repository import insert_event
 from .timestamps import iso_now
@@ -55,6 +56,7 @@ _PAGE = """<!doctype html>
 <dt>Client</dt><dd id="client">Loading</dd>
 <dt>Client ID</dt><dd id="client-id"></dd>
 <dt>Returns to</dt><dd id="redirect"></dd>
+<dt>Acts as</dt><dd id="principal"></dd>
 <dt>Access</dt><dd id="scopes"></dd>
 </dl>
 <p>Approve only a connection that you started yourself. Approval needs your security key.</p>
@@ -90,6 +92,7 @@ async function load() {
     show("client", details.client_name);
     show("client-id", details.client_id);
     show("redirect", details.redirect_host);
+    show("principal", details.principal);
     show("scopes", details.scopes.join(", "));
     stepUp = details.step_up;
     document.getElementById("actions").hidden = false;
@@ -136,7 +139,10 @@ load();
 
 
 async def start_oauth(
-    db: Database, settings: RouterSettings, keys: HardwareKeyService | None
+    db: Database,
+    settings: RouterSettings,
+    keys: HardwareKeyService | None,
+    resolver: PrincipalResolver | None,
 ) -> OAuthServer | None:
     """The OAuth server of an enabled edge. With the edge off, every token is revoked."""
     store = OAuthStore(db)
@@ -147,6 +153,16 @@ async def start_oauth(
                 details = {"families": revoked, "reason": "public_edge_disabled"}
                 await insert_event(tx, AUDIT_ID, "oauth_tokens_revoked", iso_now(), details)
         return None
+    missing = [
+        principal
+        for _, principal in edge.principals
+        if resolver is None or resolver.connector_session(principal, "-") is None
+    ]
+    if missing:
+        raise RuntimeError(
+            "MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS names principals that are not connector "
+            f"principals of the principal registry: {', '.join(missing)}"
+        )
     await store.initialize()
     return OAuthServer(edge, store, keys)
 

@@ -44,6 +44,14 @@ Memory Router depends on `dulwich` to fetch the repositories of knowledge intake
 
 Source: https://github.com/dulwich/dulwich
 
+## MCP Python SDK
+
+Memory Router depends on `mcp`, the Model Context Protocol Python SDK, for the MCP endpoint of the public OAuth edge.
+
+`mcp` is licensed under the MIT License. Its license and source notices remain those of the upstream distribution.
+
+Source: https://github.com/modelcontextprotocol/python-sdk
+
 ## Unicode Security Mechanisms
 
 The generated ASCII-confusable map uses Unicode UTS #39 data version 17.0.0.

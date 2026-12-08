@@ -25,7 +25,8 @@ from memory_router.hardware_key_settings import WebAuthnSettings
 from memory_router.hardware_key_store import CREDENTIAL_AUDIT_ID, AuditRecord, HardwareKeyStore
 from memory_router.oauth_http import consent_response, edge_routes, start_oauth
 from memory_router.oauth_server import OAuthServer, redirect_uri_valid
-from memory_router.oauth_store import Client, OAuthStore
+from memory_router.oauth_store import Client, OAuthStore, digest
+from memory_router.principals import PrincipalResolver, parse_principal_registry
 from memory_router.public_edge import PublicEdgeSettings, edge_app
 from tests.webauthn_soft_key import SoftKey
 
@@ -35,7 +36,8 @@ ISSUER = "https://router.example.ts.net:8443"
 RESOURCE = f"{ISSUER}/mcp"
 CLIENT_REDIRECT = "https://claude.example/api/callback"
 METADATA_URL = "https://clients.example/oauth/client.json"
-EDGE = PublicEdgeSettings(ISSUER, "127.0.0.1", 8891, CONSENT, ("clients.example",))
+PRINCIPALS = (("claude.example", "claude-ai"),)
+EDGE = PublicEdgeSettings(ISSUER, "127.0.0.1", 8891, CONSENT, PRINCIPALS, ("clients.example",))
 VERIFIER = "v" * 64
 
 
@@ -174,6 +176,7 @@ async def test_full_flow_issues_audience_bound_tokens(harness: Harness) -> None:
     assert tokens.headers["cache-control"] == "no-store"
     grant = await harness.store.access(body["access_token"])
     assert grant is not None and grant.client_id == client_id
+    assert grant.principal_id == "claude-ai"
     assert await harness.store.access(body["refresh_token"]) is None
     async with harness.database.transaction() as tx:
         stored = await tx.fetchall("SELECT token_digest FROM oauth_tokens")
@@ -339,6 +342,7 @@ async def test_a_narrower_scope_is_kept(harness: Harness) -> None:
     assert details["scopes"] == ["memory.read"]
     assert details["client_name"] == "Claude"
     assert details["redirect_host"] == "claude.example"
+    assert details["principal"] == "claude-ai"
 
 
 async def test_consent_needs_the_consent_origin_and_a_live_request(harness: Harness) -> None:
@@ -488,14 +492,14 @@ async def test_turning_the_edge_off_revokes_every_token(harness: Harness) -> Non
     client_id = await harness.register()
     tokens = await harness.code_tokens(client_id)
     settings = RouterSettings.model_construct(public_edge_enabled=False)
-    assert await start_oauth(harness.database, settings, None) is None
+    assert await start_oauth(harness.database, settings, None, None) is None
     assert await harness.store.access(tokens["access_token"]) is None
     async with harness.database.transaction() as tx:
         row = await tx.fetchone(
             "SELECT details FROM quarantine_events WHERE event_type='oauth_tokens_revoked'"
         )
     assert row is not None and json.loads(str(row["details"]))["families"] == 1
-    assert await start_oauth(harness.database, settings, None) is None
+    assert await start_oauth(harness.database, settings, None, None) is None
 
 
 async def test_the_edge_waits_for_the_server(tmp_path: Path) -> None:
@@ -596,3 +600,59 @@ async def test_ended_families_are_pruned(harness: Harness) -> None:
         tokens = await tx.fetchall("SELECT family_id FROM oauth_tokens")
     assert len(families) == 1
     assert {row["family_id"] for row in codes + tokens} == {families[0]["family_id"]}
+
+
+async def test_a_redirect_host_needs_a_connector_principal(harness: Harness) -> None:
+    other = "https://other.example/callback"
+    client_id = await harness.register([CLIENT_REDIRECT, other])
+    refused = await harness.authorize(client_id, redirect_uri=other)
+    assert refused.headers["location"].startswith(other + "?")
+    assert parse_qs(urlsplit(refused.headers["location"]).query)["error"] == ["unauthorized_client"]
+    location = (await harness.authorize(client_id)).headers["location"]
+    request_id = parse_qs(urlsplit(location).query)["request"][0]
+    harness.server.settings = replace(EDGE, principals=(("other.example", "chatgpt"),))
+    details = await harness.consent("details", {"request": request_id})
+    assert (details.status_code, details.json()["error"]) == (400, "unauthorized_client")
+
+
+async def test_families_without_a_principal_get_no_access(tmp_path: Path) -> None:
+    database = await create_database(f"sqlite:{tmp_path / 'old.db'}")
+    try:
+        async with database.transaction() as tx:
+            await tx.execute(
+                "CREATE TABLE oauth_families (family_id TEXT PRIMARY KEY, client_id TEXT NOT NULL, "
+                "scope TEXT NOT NULL, credential_ref TEXT NOT NULL, created_at_ms BIGINT NOT NULL, "
+                "expires_at_ms BIGINT NOT NULL, revoked_at_ms BIGINT)"
+            )
+            await tx.execute(
+                "INSERT INTO oauth_families VALUES('f','c','memory.read','r',0,9999999999999,NULL)"
+            )
+        store = OAuthStore(database)
+        await store.initialize()
+        await store.initialize()
+        async with database.transaction() as tx:
+            assert await tx.column_exists("oauth_families", "principal_id")
+            await tx.execute(
+                "INSERT INTO oauth_tokens (token_digest,family_id,kind,expires_at_ms) "
+                "VALUES(?,?,?,?)",
+                (digest("mra_old"), "f", "access", 9999999999999),
+            )
+        assert await store.access("mra_old") is None
+    finally:
+        await database.close()
+
+
+async def test_start_needs_connector_principals_in_the_registry(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(oauth_http, "public_edge_settings", lambda _: EDGE)
+    settings = RouterSettings.model_construct(public_edge_enabled=True)
+    keys = harness.server.keys
+    registry = {"principals": {"claude-ai": {"source": "connector", "grants": []}}}
+    resolver = PrincipalResolver(parse_principal_registry(json.dumps(registry)))
+    server = await start_oauth(harness.database, settings, keys, resolver)
+    assert server is not None and server.settings == EDGE
+    registry["principals"]["claude-ai"]["source"] = "human"
+    for missing in (None, PrincipalResolver(parse_principal_registry(json.dumps(registry)))):
+        with pytest.raises(RuntimeError, match="claude-ai"):
+            await start_oauth(harness.database, settings, keys, missing)

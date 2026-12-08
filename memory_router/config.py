@@ -46,7 +46,13 @@ from .logging import log_event
 from .logging_contract import WRITER_ID_PATTERN
 from .models import WriterRegistry
 from .principals import PrincipalRegistry, load_principal_registry, parse_principal_registry
-from .public_edge import PublicEdgeSettings, consent_origin, issuer_origin, metadata_hosts
+from .public_edge import (
+    PublicEdgeSettings,
+    connector_principals,
+    consent_origin,
+    issuer_origin,
+    metadata_hosts,
+)
 from .recipient_attestation import (
     ATTESTATIONS_SETTING,
     RecipientCheck,
@@ -298,6 +304,7 @@ class RouterSettings(BaseSettings):
         "", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN"
     )
     public_edge_cimd_hosts: str = Field("", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS")
+    public_edge_principals: str = Field("", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS")
 
     hindsight_base_url: str = Field("http://hindsight:8888", validation_alias="HINDSIGHT_BASE_URL")
     hindsight_api_key: SecretStr | None = Field(None, validation_alias="HINDSIGHT_API_KEY")
@@ -429,6 +436,7 @@ def public_edge_settings(settings: RouterSettings) -> PublicEdgeSettings | None:
         settings.public_edge_host,
         settings.public_edge_port,
         consent,
+        connector_principals(settings.public_edge_principals),
         metadata_hosts(settings.public_edge_cimd_hosts),
     )
 
