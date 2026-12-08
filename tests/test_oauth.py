@@ -549,3 +549,39 @@ async def test_metadata_clients_have_their_own_pool(
         Client("https://clients.example/two.json", "two", (CLIENT_REDIRECT,))
     )
     assert await harness.store.client(METADATA_URL) is None
+
+
+async def test_token_rows_stay_bounded(harness: Harness) -> None:
+    client_id = await harness.register()
+    tokens = await harness.code_tokens(client_id)
+    used: list[str] = []
+    for _ in range(12):
+        used.append(tokens["refresh_token"])
+        response = await harness.token(
+            grant_type="refresh_token", refresh_token=tokens["refresh_token"], client_id=client_id
+        )
+        previous, tokens = tokens, response.json()
+        assert await harness.store.access(previous["access_token"]) is None
+    async with harness.database.transaction() as tx:
+        rows = await tx.fetchall("SELECT kind, used_at_ms FROM oauth_tokens")
+    assert sum(row["kind"] == "access" for row in rows) == 1
+    assert sum(row["used_at_ms"] is not None for row in rows) == 8
+    replay = await harness.token(
+        grant_type="refresh_token", refresh_token=used[-1], client_id=client_id
+    )
+    assert replay.json()["error"] == "invalid_grant"
+    assert await harness.store.access(tokens["access_token"]) is None
+
+
+async def test_ended_families_are_pruned(harness: Harness) -> None:
+    client_id = await harness.register()
+    await harness.code_tokens(client_id)
+    async with harness.database.transaction() as tx:
+        await tx.execute("UPDATE oauth_families SET expires_at_ms=0")
+    await harness.code_tokens(client_id)
+    async with harness.database.transaction() as tx:
+        families = await tx.fetchall("SELECT family_id FROM oauth_families")
+        codes = await tx.fetchall("SELECT family_id FROM oauth_codes")
+        tokens = await tx.fetchall("SELECT family_id FROM oauth_tokens")
+    assert len(families) == 1
+    assert {row["family_id"] for row in codes + tokens} == {families[0]["family_id"]}

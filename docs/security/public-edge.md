@@ -69,6 +69,9 @@ The consent page loads no inline script, and other sites cannot put it in a fram
 | Family | 30 days | All tokens from one approval. After 30 days, the owner must approve again |
 
 The router checks the token family on each request, so a revocation applies immediately.
+A refresh ends the access token that the family had before.
+The router deletes ended families with their codes and tokens.
+For replay detection, it keeps the digests of the last 8 used refresh tokens of each family.
 The edge serves only public clients: the router issues no client secrets.
 The audit log records each approval and each revoked family.
 

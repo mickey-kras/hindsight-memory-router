@@ -23,6 +23,7 @@ ACCESS_TTL_MS = 15 * 60_000
 FAMILY_TTL_MS = 30 * 24 * 60 * 60_000
 UNUSED_CLIENT_TTL_MS = 24 * 60 * 60_000
 MAX_UNUSED_CLIENTS = 100
+KEPT_USED_REFRESH_TOKENS = 8
 # Above what the authorize rate limit can open in one request lifetime.
 MAX_OPEN_REQUESTS = 1_000
 AUDIT_ID = "oauth_clients"
@@ -273,6 +274,11 @@ class OAuthStore:
                 "SELECT expires_at_ms FROM oauth_families WHERE family_id=?", (grant.family_id,)
             )
             family_end = int((family or {"expires_at_ms": now})["expires_at_ms"])
+            await _prune(tx, now)
+            # A new access token replaces the one before it, so a family has one at a time.
+            await tx.execute(
+                "DELETE FROM oauth_tokens WHERE family_id=? AND kind='access'", (grant.family_id,)
+            )
             await tx.execute(
                 "INSERT INTO oauth_tokens (token_digest,family_id,kind,expires_at_ms) "
                 "VALUES(?,?,?,?),(?,?,?,?)",
@@ -312,6 +318,14 @@ class OAuthStore:
                 "UPDATE oauth_tokens SET used_at_ms=? WHERE token_digest=?",
                 (now, digest(refresh_token)),
             )
+            # Replay detection keeps the latest used refresh tokens of the family only.
+            await tx.execute(
+                "DELETE FROM oauth_tokens WHERE family_id=? AND kind='refresh' "
+                "AND used_at_ms IS NOT NULL AND token_digest NOT IN "
+                "(SELECT token_digest FROM oauth_tokens WHERE family_id=? AND kind='refresh' "
+                "AND used_at_ms IS NOT NULL ORDER BY used_at_ms DESC LIMIT ?)",
+                (row["family_id"], row["family_id"], KEPT_USED_REFRESH_TOKENS),
+            )
         return Grant(str(row["family_id"]), client_id, str(row["scope"]))
 
     async def revoke(self, token: str, client_id: str) -> None:
@@ -338,6 +352,18 @@ class OAuthStore:
         if row is None:
             return None
         return Grant(str(row["family_id"]), str(row["client_id"]), str(row["scope"]))
+
+
+async def _prune(tx: Tx, now: int) -> None:
+    """Delete ended families with their codes and tokens, and expired access tokens."""
+    ended = "SELECT family_id FROM oauth_families WHERE expires_at_ms<=?"
+    for table in ("oauth_tokens", "oauth_codes"):
+        await tx.execute(
+            f"DELETE FROM {table} WHERE family_id IN ({ended})",  # noqa: S608  # nosec B608
+            (now,),
+        )
+    await tx.execute("DELETE FROM oauth_families WHERE expires_at_ms<=?", (now,))
+    await tx.execute("DELETE FROM oauth_tokens WHERE kind='access' AND expires_at_ms<=?", (now,))
 
 
 async def _make_room(tx: Tx, now: int, prefix: str) -> None:
