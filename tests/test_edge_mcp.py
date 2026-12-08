@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 from collections.abc import AsyncIterator
@@ -15,6 +16,7 @@ from starlette.routing import Route
 
 from memory_router.db import create_database
 from memory_router.edge_mcp import EdgeMcp
+from memory_router.edge_webhook import EdgeWebhook
 from memory_router.hardware_key import HardwareKeyService
 from memory_router.oauth_server import OAuthServer
 from memory_router.oauth_store import OAuthStore, PendingRequest
@@ -68,6 +70,8 @@ class Edge:
     client: httpx.AsyncClient
     store: OAuthStore
     router: Router
+    # The OAuth server that the runtime holds; the router clears it at shutdown.
+    oauth: list[OAuthServer | None]
 
     async def token(self, scope: str = "memory.read memory.write") -> str:
         client_id = await self.store.register_client("Claude", (REDIRECT,))
@@ -93,23 +97,24 @@ class Edge:
 
 
 @contextlib.asynccontextmanager
-async def running(tmp_path: Path) -> AsyncIterator[Edge]:
+async def running(tmp_path: Path, webhook: EdgeWebhook | None = None) -> AsyncIterator[Edge]:
     """The session manager's task group must start and stop in the test's own task."""
     database = await create_database(f"sqlite:{tmp_path / 'edge.db'}")
     store = OAuthStore(database)
     await store.initialize()
-    server = OAuthServer(EDGE, store, cast(HardwareKeyService, None))
+    server = OAuthServer(EDGE, store, cast(HardwareKeyService, None), webhook=webhook)
     resolver = PrincipalResolver(parse_principal_registry(json.dumps(REGISTRY)))
     router = Router()
     router_app = Starlette(routes=[Route("/{path:path}", router.endpoint, methods=["GET", "POST"])])
-    mcp = EdgeMcp(EDGE, lambda: server, lambda: resolver, router_app)
+    current: list[OAuthServer | None] = [server]
+    mcp = EdgeMcp(EDGE, lambda: current[0], lambda: resolver, router_app)
     app = edge_app(EDGE, [Route(MCP_PATH, mcp)], mcp.running)
     try:
         async with (
             mcp.running(),
             httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ISSUER) as client,
         ):
-            yield Edge(client, store, router)
+            yield Edge(client, store, router, current)
     finally:
         await database.close()
 
@@ -260,3 +265,21 @@ async def test_the_endpoint_waits_for_the_oauth_server(tmp_path: Path) -> None:
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ISSUER) as client:
         response = await client.post(MCP_PATH, json={}, headers=ACCEPT)
     assert response.status_code == 503
+
+
+async def test_the_first_call_notifies_and_shutdown_waits_for_delivery(tmp_path: Path) -> None:
+    received: list[dict[str, Any]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.05)
+        received.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    webhook = EdgeWebhook("https://hooks.example/edge", httpx.MockTransport(handler))
+    async with running(tmp_path, webhook) as edge:
+        token = await edge.token()
+        for _ in range(2):
+            assert (await edge.rpc(token, "tools/list")).status_code == 200
+        edge.oauth[0] = None
+    assert [body["event"] for body in received] == ["oauth_token_first_use"]
+    assert received[0]["principal"] == "claude-ai"

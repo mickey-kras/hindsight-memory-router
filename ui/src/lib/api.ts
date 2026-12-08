@@ -16,6 +16,9 @@ import type {
   CapacityBucket,
   CleanupRequest,
   CleanupResponse,
+  ConnectorList,
+  ConnectorRevoked,
+  ConnectorsRevoked,
   DecryptedQuarantineObject,
   IntakeActionName,
   IntakeActionResult,
@@ -271,4 +274,28 @@ export function listIntakeSources(tokens: AdminSession): Promise<IntakePullSourc
 // Makes the source due at once. It changes no document, so a hardware-key session needs no step-up.
 export function syncIntakeSource(tokens: AdminSession, sourceId: string): Promise<IntakeSyncResult> {
   return request(intakeSourceSyncPath(sourceId), "review", tokens, { method: "POST", body: "{}" });
+}
+
+const FAMILY_ID_RE = /^[A-Za-z0-9_-]{22}$/;
+
+// The live connections of the public edge. A router with the edge off answers 404.
+export function listConnectors(tokens: AdminSession): Promise<ConnectorList> {
+  return request("/admin/connectors", "read", tokens, { cache: "no-store" });
+}
+
+// Revokes one token family. A hardware-key session confirms the action and the family.
+export async function revokeConnector(tokens: AdminSession, familyId: string): Promise<ConnectorRevoked> {
+  if (!FAMILY_ID_RE.test(familyId)) throw new ApiError(0, "invalid_family_id", "invalid connector family id");
+  return request(`/admin/connectors/families/${familyId}/revoke`, "review", tokens, {
+    method: "POST",
+    body: await withStepUp(tokens, { action: "connector_revoke", family_id: familyId }, {}),
+  });
+}
+
+// The kill switch: revokes every token family and every open authorization request.
+export async function revokeAllConnectors(tokens: AdminSession): Promise<ConnectorsRevoked> {
+  return request("/admin/connectors/revoke-all", "review", tokens, {
+    method: "POST",
+    body: await withStepUp(tokens, { action: "connector_revoke_all" }, {}),
+  });
 }

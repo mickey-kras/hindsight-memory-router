@@ -17,9 +17,11 @@ from urllib.parse import urlencode, urlsplit
 import httpx
 
 from .canonical import canonical_json
+from .edge_webhook import EdgeWebhook
 from .hardware_key import HardwareKeyService, StepUpProof
 from .oauth_store import (
     ACCESS_TTL_MS,
+    Access,
     Client,
     Grant,
     OAuthStore,
@@ -147,10 +149,12 @@ class OAuthServer:
         store: OAuthStore,
         keys: HardwareKeyService,
         transport: httpx.AsyncBaseTransport | None = None,
+        webhook: EdgeWebhook | None = None,
     ) -> None:
         self.settings = settings
         self.store = store
         self.keys = keys
+        self.webhook = webhook
         # Tests replace the transport; production uses the default one.
         self.transport = transport
 
@@ -352,8 +356,25 @@ class OAuthServer:
         if await self.store.take_request(request_id) != pending:
             raise OAuthError("invalid_request", "the authorization request expired", status=404)
         code = await self.store.approve(pending, reference, principal)
+        await self._notify("oauth_client_approved", pending.client_id, principal, pending.scope)
         params = {"code": code, "state": pending.state, "iss": self.settings.issuer}
         return _redirect(pending.redirect_uri, params)
+
+    async def access(self, token: str) -> Access | None:
+        """What a live access token allows. The first use of a family notifies the owner."""
+        access = await self.store.access(token)
+        if access is not None and access.first_use:
+            await self._notify(
+                "oauth_token_first_use", access.client_id, access.principal_id, access.scope
+            )
+        return access
+
+    async def _notify(self, event: str, client_id: str, principal: str, scope: str) -> None:
+        if self.webhook is None:
+            return
+        client = await self.store.client(client_id)
+        details = {"client_id": client_id, "principal": principal, "scope": scope}
+        self.webhook.send(event, {**details, "client_name": client.client_name if client else ""})
 
     async def deny(self, request_id: str) -> str:
         pending = await self.store.take_request(request_id)

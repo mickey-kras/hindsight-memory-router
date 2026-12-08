@@ -13,6 +13,7 @@ from starlette.routing import Route
 
 from .config import RouterSettings, public_edge_settings
 from .db import Database
+from .edge_webhook import edge_webhook
 from .errors import HttpError
 from .hardware_key import HardwareKeyService, parse_step_up
 from .oauth_server import CONSENT_PATH, OAuthError, OAuthServer, RedirectError
@@ -164,7 +165,7 @@ async def start_oauth(
             f"principals of the principal registry: {', '.join(missing)}"
         )
     await store.initialize()
-    return OAuthServer(edge, store, keys)
+    return OAuthServer(edge, store, keys, webhook=edge_webhook(edge.webhook_url))
 
 
 async def _body(request: Request, limit: int) -> bytes:

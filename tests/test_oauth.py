@@ -19,6 +19,7 @@ from starlette.routing import Route
 from memory_router import oauth_http
 from memory_router.config import RouterSettings
 from memory_router.db import Database, create_database
+from memory_router.edge_webhook import EdgeWebhook
 from memory_router.errors import HttpError
 from memory_router.hardware_key import HardwareKeyService, StepUpProof
 from memory_router.hardware_key_settings import WebAuthnSettings
@@ -632,6 +633,7 @@ async def test_families_without_a_principal_get_no_access(tmp_path: Path) -> Non
         await store.initialize()
         async with database.transaction() as tx:
             assert await tx.column_exists("oauth_families", "principal_id")
+            assert await tx.column_exists("oauth_families", "first_used_at_ms")
             await tx.execute(
                 "INSERT INTO oauth_tokens (token_digest,family_id,kind,expires_at_ms) "
                 "VALUES(?,?,?,?)",
@@ -656,3 +658,77 @@ async def test_start_needs_connector_principals_in_the_registry(
     for missing in (None, PrincipalResolver(parse_principal_registry(json.dumps(registry)))):
         with pytest.raises(RuntimeError, match="claude-ai"):
             await start_oauth(harness.database, settings, keys, missing)
+
+
+async def _audit(database: Database, event_type: str) -> list[dict[str, Any]]:
+    async with database.transaction() as tx:
+        rows = await tx.fetchall(
+            "SELECT details FROM quarantine_events WHERE event_type=? ORDER BY occurred_at",
+            (event_type,),
+        )
+    return [json.loads(str(row["details"])) for row in rows]
+
+
+async def test_the_owner_lists_and_revokes_families(harness: Harness) -> None:
+    client_id = await harness.register()
+    first = await harness.code_tokens(client_id)
+    second = await harness.code_tokens(client_id)
+    listed = await harness.store.families()
+    assert [row["client_name"] for row in listed] == ["Claude", "Claude"]
+    assert {row["principal_id"] for row in listed} == {"claude-ai"}
+    assert all(row["first_used_at_ms"] is None for row in listed)
+
+    used = await harness.store.access(first["access_token"])
+    assert used is not None and used.first_use
+    again = await harness.store.access(first["access_token"])
+    assert again is not None and not again.first_use
+    [event] = await _audit(harness.database, "oauth_token_first_use")
+    assert event == {"actor": "oauth", "family": used.family_id, "client_id": client_id}
+    rows = {row["family_id"]: row for row in await harness.store.families()}
+    assert rows[used.family_id]["first_used_at_ms"] is not None
+
+    assert await harness.store.revoke_family(used.family_id, "console:owner")
+    assert not await harness.store.revoke_family(used.family_id, "console:owner")
+    assert not await harness.store.revoke_family("unknown", "console:owner")
+    assert await harness.store.access(first["access_token"]) is None
+    [revoked] = await _audit(harness.database, "oauth_family_revoked")
+    assert revoked["actor"] == "console:owner" and revoked["reason"] == "owner_revoked"
+
+    pending = await harness.authorize(client_id)
+    assert pending.status_code == 302
+    assert await harness.store.revoke_live("console:owner") == 1
+    assert await harness.store.access(second["access_token"]) is None
+    assert await harness.store.families() == []
+    async with harness.database.transaction() as tx:
+        assert await tx.fetchone("SELECT 1 present FROM oauth_requests") is None
+    [kill] = await _audit(harness.database, "oauth_tokens_revoked")
+    assert kill == {"actor": "console:owner", "families": 1, "reason": "kill_switch"}
+    assert await harness.store.client(client_id) is not None
+
+
+async def test_the_webhook_hears_approvals_and_first_use(harness: Harness) -> None:
+    received: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        received.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    webhook = EdgeWebhook("https://hooks.example/edge", httpx.MockTransport(handler))
+    harness.server.webhook = webhook
+    client_id = await harness.register()
+    tokens = await harness.code_tokens(client_id)
+    assert await harness.server.access(tokens["access_token"]) is not None
+    assert await harness.server.access(tokens["access_token"]) is not None
+    assert await harness.server.access("mra_unknown") is None
+    await webhook.aclose()
+    expected = {
+        "client_id": client_id,
+        "client_name": "Claude",
+        "principal": "claude-ai",
+        "scope": "memory.read memory.write",
+    }
+    assert [{k: v for k, v in body.items() if k != "at"} for body in received] == [
+        {"event": "oauth_client_approved", **expected},
+        {"event": "oauth_token_first_use", **expected},
+    ]
+    assert all(body["at"].endswith("Z") for body in received)

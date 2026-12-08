@@ -305,6 +305,9 @@ class RouterSettings(BaseSettings):
     )
     public_edge_cimd_hosts: str = Field("", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS")
     public_edge_principals: str = Field("", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS")
+    public_edge_webhook_url: str = Field(
+        "", validation_alias="MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL"
+    )
 
     hindsight_base_url: str = Field("http://hindsight:8888", validation_alias="HINDSIGHT_BASE_URL")
     hindsight_api_key: SecretStr | None = Field(None, validation_alias="HINDSIGHT_API_KEY")
@@ -438,6 +441,7 @@ def public_edge_settings(settings: RouterSettings) -> PublicEdgeSettings | None:
         consent,
         connector_principals(settings.public_edge_principals),
         metadata_hosts(settings.public_edge_cimd_hosts),
+        _webhook_url(settings.public_edge_webhook_url, "MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL"),
     )
 
 
@@ -658,10 +662,10 @@ def _warn_configuration(conditions: Iterable[tuple[bool, str]]) -> None:
             )
 
 
-def _assert_warning_webhook(settings: RouterSettings) -> None:
-    url = settings.quarantine_warning_webhook_url
+def _webhook_url(url: str, name: str) -> str:
+    """An empty URL, or an absolute one without credentials that is https off private networks."""
     if not url:
-        return
+        return url
     try:
         httpx.URL(url)
         parts = urlsplit(url)
@@ -676,10 +680,18 @@ def _assert_warning_webhook(settings: RouterSettings) -> None:
     except (ValueError, httpx.InvalidURL):
         valid = False
     if not valid:
-        raise RuntimeError(
-            "QUARANTINE_WARNING_WEBHOOK_URL must be an absolute URL without credentials,"
+        raise ValueError(
+            f"{name} must be an absolute URL without credentials,"
             " and must use https outside private networks"
         )
+    return url
+
+
+def _assert_warning_webhook(settings: RouterSettings) -> None:
+    try:
+        _webhook_url(settings.quarantine_warning_webhook_url, "QUARANTINE_WARNING_WEBHOOK_URL")
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
 
 
 def _assert_hindsight_transport(settings: RouterSettings) -> None:

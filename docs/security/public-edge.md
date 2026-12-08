@@ -79,6 +79,55 @@ The audit log records each approval and each revoked family.
 When you set `MEMORY_ROUTER_PUBLIC_EDGE_ENABLED=false`, the router deletes all codes and tokens at the next start.
 Registered clients stay, but they must get a new approval.
 
+## Manage connections
+
+The **Connectors** section of the **Security keys** page in the console shows each live connection.
+A connection is one token family. The console shows its client, its principal, its scopes, and the time of the first token use.
+The section is not on the page while the edge is off.
+
+- **Revoke** ends one connection. The next MCP request of the client gets `401`.
+- **Revoke all** is the kill switch. It revokes all connections and deletes all open authorization requests and codes. Registered clients stay, but they must get a new approval.
+
+In hardware-key mode, each revocation needs a touch of a security key.
+The audit log records each revocation with the key or the admin token that confirmed it.
+If the console is not available, set `MEMORY_ROUTER_PUBLIC_EDGE_ENABLED=false` and restart the router.
+
+The console uses these admin routes:
+
+| Route | Token scope | Step-up action |
+| --- | --- | --- |
+| `GET /admin/connectors` | read | none |
+| `POST /admin/connectors/families/{family_id}/revoke` | review | `connector_revoke`, bound to the family ID |
+| `POST /admin/connectors/revoke-all` | review | `connector_revoke_all` |
+
+## Notifications
+
+Set `MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL` to get a JSON `POST` for each of these events:
+
+- `oauth_client_approved`: you approved a client on the consent page.
+- `oauth_token_first_use`: a client used an access token of a new approval for the first time.
+
+An unexpected event tells you that a person other than you approved a client, or that a different client used the tokens.
+In that case, revoke the connection in the console.
+
+```json
+{
+  "event": "oauth_token_first_use",
+  "at": "2026-12-08T10:15:00.000Z",
+  "client_id": "mrc_...",
+  "client_name": "Claude",
+  "principal": "claude-ai",
+  "scope": "memory.read memory.write"
+}
+```
+
+The `client_name` is the name that the client registered. Do not trust it as the name of the service.
+
+The router sends each event one time, with a timeout of 5 seconds. It does not try again.
+A failed delivery logs `edge_webhook_failed` without the URL. The URL can contain a secret.
+
+The URL must use HTTPS, or HTTP on a private network. It must not contain user information.
+
 ## MCP endpoint
 
 `POST /mcp` is a Streamable HTTP endpoint without sessions.
@@ -158,6 +207,7 @@ The redirect URI of a request must be the same as a registered URI.
 | `MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN` | unset | Tailnet-only origin of the consent page, for example `https://router.example.ts.net` |
 | `MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS` | unset | Comma-separated `host=principal` pairs: the connector principal of each redirect host |
 | `MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS` | unset | Comma-separated host names that can serve the metadata documents of clients |
+| `MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL` | unset | Receives a JSON event for each approval and for the first token use of each approval |
 
 With the edge on, startup fails in these conditions:
 
@@ -169,6 +219,7 @@ With the edge on, startup fails in these conditions:
 - `MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN` is not one of the `WEBAUTHN_ORIGINS`, or is the same as the edge URL.
 - `MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS` has no `host=principal` pair, or has an incorrect pair.
 - A principal in `MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS` is not a connector principal of the principal registry.
+- `MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL` is not an HTTPS URL, or an HTTP URL on a private network. User information also causes a failure.
 
 The router starts the edge only after the router itself is ready.
 When one of the two servers stops, the other server stops too.

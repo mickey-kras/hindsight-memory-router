@@ -26,6 +26,7 @@ _ENV = (
     "MEMORY_ROUTER_PUBLIC_EDGE_PORT",
     "MEMORY_ROUTER_PUBLIC_EDGE_CONSENT_ORIGIN",
     "MEMORY_ROUTER_PUBLIC_EDGE_PRINCIPALS",
+    "MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL",
     "MEMORY_ROUTER_ALLOW_ANONYMOUS",
     "MEMORY_ROUTER_PORT",
     "QUARANTINE_HARDWARE_KEY_MODE",
@@ -64,6 +65,13 @@ def test_enabled_edge_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.public_edge_settings(loaded) == EDGE
 
 
+@pytest.mark.parametrize("url", ["https://hooks.example/edge", "http://10.0.0.5:8080/hook"])
+def test_edge_webhook_url(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    loaded = _settings(monkeypatch, **{**_ENABLED, "MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL": url})
+    edge = config.public_edge_settings(loaded)
+    assert edge is not None and edge.webhook_url == url
+
+
 @pytest.mark.parametrize(
     ("override", "message"),
     [
@@ -97,6 +105,14 @@ def test_enabled_edge_settings(monkeypatch: pytest.MonkeyPatch) -> None:
             "one origin listed in WEBAUTHN_ORIGINS",
         ),
         ({"MEMORY_ROUTER_PUBLIC_EDGE_URL": CONSENT}, "tailnet-only origin"),
+        (
+            {"MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL": "http://hooks.example/edge"},
+            "MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL must be an absolute URL",
+        ),
+        (
+            {"MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL": "https://user:pw@hooks.example/edge"},
+            "without credentials",
+        ),
     ],
 )
 def test_enabled_edge_fails_closed(

@@ -60,7 +60,10 @@ export type StepUpRequest =
       readonly action: "intake_approve" | "intake_reject" | "intake_remove";
       readonly document_id: string;
       readonly expected_sha256: string;
-    };
+    }
+  // A connector revocation names the token family; the kill switch names nothing.
+  | { readonly action: "connector_revoke"; readonly family_id: string }
+  | { readonly action: "connector_revoke_all" };
 
 // Only these finding categories take a scoped exception; credentials never do.
 export const WAIVABLE_CATEGORIES: ReadonlySet<string> = new Set(["prompt_injection", "permission_rewrite"]);

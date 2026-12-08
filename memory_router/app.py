@@ -33,6 +33,7 @@ from .config import (
     validate_settings,
     webauthn_settings,
 )
+from .connectors_admin import connectors_admin
 from .db import Database, PostgresDatabase, create_backend, validate_storage
 from .errors import HttpError, payload_too_large_error, rate_limit_error
 from .hardware_key import HardwareKeyService, decrypt_recipient_source, start_hardware_key_mode
@@ -946,9 +947,9 @@ async def _dispatch_admin(request: Request, pathname: str, method: str) -> Respo
     if isinstance(actor, Response):
         return actor
     admin = _require_runtime(runtime.admin, "admin service")
-    response = await intake_admin(
-        request, pathname, actor, runtime.intake, _json_body
-    ) or await _authorized_admin_response(request, admin, pathname, method, actor)
+    response = await intake_admin(request, pathname, actor, runtime.intake, _json_body)
+    response = response or await connectors_admin(request, pathname, actor, runtime.oauth)
+    response = response or await _authorized_admin_response(request, admin, pathname, method, actor)
     if actor.token_scope == "legacy":  # noqa: S105  # nosec B105 - token scope label, not a credential
         response.headers["Deprecation"] = "true"
     return response

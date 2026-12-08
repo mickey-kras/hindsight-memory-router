@@ -39,6 +39,10 @@
     {
       "name": "Knowledge intake",
       "description": "Optional upload sources for read-only knowledge banks. The routes exist only when MEMORY_ROUTER_INTAKE_SOURCES names an upload source."
+    },
+    {
+      "name": "Connectors",
+      "description": "Optional connections from claude.ai, ChatGPT, and other MCP clients through the public edge. The routes return 404 when MEMORY_ROUTER_PUBLIC_EDGE_ENABLED is false."
     }
   ],
   "paths": {
@@ -3117,6 +3121,171 @@
           }
         }
       }
+    },
+    "/admin/connectors": {
+      "get": {
+        "operationId": "listConnectors",
+        "summary": "List the approved connections",
+        "description": "Gives each live token family: the client, the connector principal, the scopes, and the time of the first token use. A revoked or ended family is not in the list. Cache-Control: no-store.",
+        "tags": [
+          "Connectors"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The live connections.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/connectors/families/{family_id}/revoke": {
+      "post": {
+        "operationId": "revokeConnector",
+        "summary": "Revoke one connection",
+        "description": "Revokes the token family. The next MCP request of the client gets 401, and the client must get a new approval with the security key. In hardware-key mode, the action needs a step-up bound to connector_revoke and the family ID. An unknown, revoked, or ended family returns 404 connector_not_found.",
+        "tags": [
+          "Connectors"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "family_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ConnectorFamilyId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The router revoked the family.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorRevoked"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/connectors/revoke-all": {
+      "post": {
+        "operationId": "revokeAllConnectors",
+        "summary": "Revoke all connections (kill switch)",
+        "description": "Revokes every token family and deletes every open authorization request and code. Each client must get a new approval with the security key. The registered clients stay. In hardware-key mode, the action needs a step-up bound to connector_revoke_all.",
+        "tags": [
+          "Connectors"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The number of families that the action revoked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorsRevoked"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5111,7 +5280,7 @@
         "required": [
           "action"
         ],
-        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview. A bulk action must name each item with the SHA-256 and the updated_at that the reviewer saw. An exception action must name the same fields as the request that it confirms. An intake action must name the document and the file SHA-256 that the reviewer saw.",
+        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview. A bulk action must name each item with the SHA-256 and the updated_at that the reviewer saw. An exception action must name the same fields as the request that it confirms. An intake action must name the document and the file SHA-256 that the reviewer saw, and connector_revoke must name the family ID.",
         "properties": {
           "action": {
             "type": "string",
@@ -5132,7 +5301,9 @@
               "revoke_exception",
               "intake_approve",
               "intake_reject",
-              "intake_remove"
+              "intake_remove",
+              "connector_revoke",
+              "connector_revoke_all"
             ]
           },
           "quarantine_id": {
@@ -5188,6 +5359,9 @@
           },
           "document_id": {
             "$ref": "#/components/schemas/IntakeDocumentId"
+          },
+          "family_id": {
+            "$ref": "#/components/schemas/ConnectorFamilyId"
           }
         }
       },
@@ -6212,6 +6386,122 @@
             "enum": [
               "scheduled"
             ]
+          }
+        }
+      },
+      "ConnectorFamilyId": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{22}$",
+        "description": "The ID of a token family. One approval starts one family."
+      },
+      "ConnectorAction": {
+        "type": "object",
+        "properties": {
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode."
+          }
+        }
+      },
+      "ConnectorFamily": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "family_id",
+          "client_id",
+          "client_name",
+          "principal",
+          "scopes",
+          "created_at_ms",
+          "expires_at_ms",
+          "first_used_at_ms"
+        ],
+        "properties": {
+          "family_id": {
+            "$ref": "#/components/schemas/ConnectorFamilyId"
+          },
+          "client_id": {
+            "type": "string"
+          },
+          "client_name": {
+            "type": "string",
+            "description": "The name that the client registered. Treat it as text from the client."
+          },
+          "principal": {
+            "type": "string",
+            "description": "The connector principal that the family acts as."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "memory.read",
+                "memory.write"
+              ]
+            }
+          },
+          "created_at_ms": {
+            "type": "integer",
+            "description": "The approval time, in milliseconds since the Unix epoch."
+          },
+          "expires_at_ms": {
+            "type": "integer",
+            "description": "The end of the absolute family lifetime."
+          },
+          "first_used_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The first use of an access token of the family, or null."
+          }
+        }
+      },
+      "ConnectorList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectorFamily"
+            }
+          }
+        }
+      },
+      "ConnectorRevoked": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "family_id",
+          "status"
+        ],
+        "properties": {
+          "family_id": {
+            "$ref": "#/components/schemas/ConnectorFamilyId"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "revoked"
+            ]
+          }
+        }
+      },
+      "ConnectorsRevoked": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "revoked"
+        ],
+        "properties": {
+          "revoked": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       }

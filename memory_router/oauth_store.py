@@ -11,6 +11,7 @@ import hmac
 import json
 import secrets
 from dataclasses import dataclass
+from typing import Any
 
 from .db import Database, Tx
 from .errors import HttpError
@@ -41,7 +42,8 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS oauth_families "
     "(family_id TEXT PRIMARY KEY, client_id TEXT NOT NULL, scope TEXT NOT NULL, "
     "credential_ref TEXT NOT NULL, created_at_ms BIGINT NOT NULL, "
-    "expires_at_ms BIGINT NOT NULL, revoked_at_ms BIGINT, principal_id TEXT)",
+    "expires_at_ms BIGINT NOT NULL, revoked_at_ms BIGINT, principal_id TEXT, "
+    "first_used_at_ms BIGINT)",
     "CREATE TABLE IF NOT EXISTS oauth_codes "
     "(code_digest TEXT PRIMARY KEY, family_id TEXT NOT NULL, redirect_uri TEXT NOT NULL, "
     "code_challenge TEXT NOT NULL, expires_at_ms BIGINT NOT NULL, used_at_ms BIGINT)",
@@ -91,6 +93,8 @@ class Access:
     client_id: str
     scope: str
     principal_id: str
+    # True for the first use of any access token of the family.
+    first_use: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +112,9 @@ class OAuthStore:
         async with self.db.transaction(capacity_lock=True) as tx:
             for statement in _SCHEMA:
                 await tx.execute(statement)
-            if not await tx.column_exists("oauth_families", "principal_id"):
-                await tx.execute("ALTER TABLE oauth_families ADD COLUMN principal_id TEXT")
+            for column in ("principal_id TEXT", "first_used_at_ms BIGINT"):
+                if not await tx.column_exists("oauth_families", column.split()[0]):
+                    await tx.execute(f"ALTER TABLE oauth_families ADD COLUMN {column}")
 
     async def revoke_all(self) -> int:
         """The kill switch: delete every request, code, and token. Clients stay listed."""
@@ -122,6 +127,53 @@ class OAuthStore:
             for table in _TABLES:
                 await tx.execute(f"DELETE FROM {table}")  # noqa: S608  # nosec B608
         return int((row or {"count": 0})["count"])
+
+    async def families(self) -> list[dict[str, Any]]:
+        """The live token families, newest first, with the name of their client."""
+        async with self.db.transaction() as tx:
+            rows = await tx.fetchall(
+                "SELECT f.family_id, f.client_id, c.client_name, f.principal_id, f.scope, "
+                "f.created_at_ms, f.expires_at_ms, f.first_used_at_ms FROM oauth_families f "
+                "LEFT JOIN oauth_clients c ON c.client_id=f.client_id "
+                "WHERE f.revoked_at_ms IS NULL AND f.expires_at_ms>? AND f.principal_id IS NOT NULL "
+                "ORDER BY f.created_at_ms DESC, f.family_id",
+                (await now_ms(tx),),
+            )
+        return rows
+
+    async def revoke_family(self, family_id: str, actor: str) -> bool:
+        """Revoke one live family for the owner. False when it is unknown or already ended."""
+        async with self.db.transaction() as tx:
+            now = await now_ms(tx)
+            row = await tx.fetchone(
+                "SELECT 1 present FROM oauth_families WHERE family_id=? "
+                "AND revoked_at_ms IS NULL AND expires_at_ms>?",
+                (family_id, now),
+            )
+            if row is not None:
+                await _revoke_family(tx, family_id, now, "owner_revoked", actor)
+        return row is not None
+
+    async def revoke_live(self, actor: str) -> int:
+        """The console kill switch: revoke every family and drop every open request and code."""
+        async with self.db.transaction() as tx:
+            now = await now_ms(tx)
+            row = await tx.fetchone(
+                "SELECT COUNT(*) AS count FROM oauth_families "
+                "WHERE revoked_at_ms IS NULL AND expires_at_ms>?",
+                (now,),
+            )
+            count = int((row or {"count": 0})["count"])
+            await tx.execute(
+                "UPDATE oauth_families SET revoked_at_ms=? WHERE revoked_at_ms IS NULL", (now,)
+            )
+            for table in ("oauth_tokens", "oauth_codes", "oauth_requests"):
+                await tx.execute(f"DELETE FROM {table}")  # noqa: S608  # nosec B608
+            details = {"families": count, "reason": "kill_switch"}
+            await insert_event(
+                tx, AUDIT_ID, "oauth_tokens_revoked", iso_now(), details, actor=actor
+            )
+        return count
 
     async def register_client(self, name: str, redirect_uris: tuple[str, ...]) -> str:
         client_id = REGISTERED_PREFIX + secrets.token_urlsafe(24)
@@ -357,20 +409,32 @@ class OAuthStore:
     async def access(self, token: str) -> Access | None:
         """What a live access token allows. Checked on every request, so revocation is immediate."""
         async with self.db.transaction() as tx:
+            now = await now_ms(tx)
             row = await tx.fetchone(
-                "SELECT t.family_id, f.client_id, f.scope, f.principal_id FROM oauth_tokens t "
-                "JOIN oauth_families f ON f.family_id=t.family_id "
+                "SELECT t.family_id, f.client_id, f.scope, f.principal_id, f.first_used_at_ms "
+                "FROM oauth_tokens t JOIN oauth_families f ON f.family_id=t.family_id "
                 "WHERE t.token_digest=? AND t.kind='access' AND t.expires_at_ms>? "
                 "AND f.revoked_at_ms IS NULL AND f.principal_id IS NOT NULL",
-                (digest(token), await now_ms(tx)),
+                (digest(token), now),
             )
-        if row is None:
-            return None
+            if row is None:
+                return None
+            first_use = row["first_used_at_ms"] is None and bool(
+                await tx.fetchone(
+                    "UPDATE oauth_families SET first_used_at_ms=? "
+                    "WHERE family_id=? AND first_used_at_ms IS NULL RETURNING family_id",
+                    (now, row["family_id"]),
+                )
+            )
+            if first_use:
+                details = {"family": row["family_id"], "client_id": row["client_id"]}
+                await _audit(tx, "oauth_token_first_use", details)
         return Access(
             str(row["family_id"]),
             str(row["client_id"]),
             str(row["scope"]),
             str(row["principal_id"]),
+            first_use,
         )
 
 
@@ -422,14 +486,16 @@ def _pending(row: dict[str, object]) -> PendingRequest:
     )
 
 
-async def _revoke_family(tx: Tx, family_id: str, now: int, reason: str) -> None:
+async def _revoke_family(
+    tx: Tx, family_id: str, now: int, reason: str, actor: str = "oauth"
+) -> None:
     await tx.execute(
         "UPDATE oauth_families SET revoked_at_ms=? WHERE family_id=? AND revoked_at_ms IS NULL",
         (now, family_id),
     )
     await tx.execute("DELETE FROM oauth_tokens WHERE family_id=?", (family_id,))
-    await _audit(tx, "oauth_family_revoked", {"family": family_id, "reason": reason})
+    await _audit(tx, "oauth_family_revoked", {"family": family_id, "reason": reason}, actor)
 
 
-async def _audit(tx: Tx, event_type: str, details: dict[str, object]) -> None:
-    await insert_event(tx, AUDIT_ID, event_type, iso_now(), details, actor="oauth")
+async def _audit(tx: Tx, event_type: str, details: dict[str, object], actor: str = "oauth") -> None:
+    await insert_event(tx, AUDIT_ID, event_type, iso_now(), details, actor=actor)
