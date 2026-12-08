@@ -564,7 +564,7 @@ async function validate({ github, context, core, target, read = (path) => readFi
     isDeepStrictEqual(await routerArtifact(github, context.repo, read, `v${manifest.version}`), manifest.router),
     "Router version, image inputs or reused image changed since preparation",
   );
-  const ui = existsSync("ui/package.json") ? readJson("ui/package.json").version : undefined;
+  const ui = existsSync("ui/package.json") ? JSON.parse(await read("ui/package.json")).version : undefined;
   requireValue(isDeepStrictEqual(ui && { version: ui, source: uiSource(ui) }, manifest.ui),
     "UI package version or inputs changed since preparation");
   const tag = await optional(() => github.rest.git.getRef({ ...context.repo, ref: `tags/v${manifest.version}` }));

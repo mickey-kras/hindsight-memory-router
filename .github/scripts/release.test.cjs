@@ -137,6 +137,7 @@ function mock() {
           if (path === "compat/hindsight.json") return data(encode({ channel: "release", ...pin }));
           if (path === "release-version.json") return data(encode({ version: "0.1.0" }));
           if (path === "pyproject.toml") return data({ type: "file", encoding: "base64", content: Buffer.from('[project]\nversion = "0.1.0"\n').toString("base64") });
+          if (path.startsWith("ui/")) return data({ type: "file", encoding: "base64", content: Buffer.from(state.files?.[path] ?? readFileSync(path, "utf8")).toString("base64") });
           return data(encode(state.prepared));
         },
         compareCommitsWithBasehead: ({ basehead }) => {
@@ -928,6 +929,20 @@ test("fresh preparation resumes the frozen candidate without resolving newer ups
     assert.deepEqual(m.state.calls, ["delete:heads/release/0.1.0", "tree", "commit", "refs/heads/release/0.1.0"]);
     assert.match(m.state.summary, /Replaced unpublished release\/0.1.0: it was prepared from another main snapshot/);
     assert.equal(JSON.parse(m.state.tree.find((item) => item.path === "release.json").content).base, base);
+  }));
+
+test("a candidate with an assigned UI version resumes from the same snapshot", () =>
+  fixture(async () => {
+    const m = mock();
+    prepared(m);
+    m.state.prepared.ui = { version: "0.2.1", source: release.uiSource("0.2.1") };
+    m.state.files = { "ui/package.json": JSON.stringify({ name: "@mickey-kras/memory-router-ui", version: "0.2.1" }) };
+    m.context = { ...m.context, eventName: "workflow_dispatch", workflow: "release", ref: "refs/heads/main", sha: base, runId: 6 };
+    m.state.branches = [{ name: "release/0.1.0" }];
+    await release.prepare(m);
+    assert.equal(m.outputs.resume_sha, sha, "the candidate's UI version is read from the candidate");
+    m.state.files["ui/package.json"] = JSON.stringify({ name: "@mickey-kras/memory-router-ui", version: "0.2.2" });
+    await assert.rejects(release.prepare(m), /UI package version or inputs changed/);
   }));
 
 test("a tagged candidate of this snapshot with an incomplete release resumes its run", () =>
