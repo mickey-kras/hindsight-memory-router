@@ -16,7 +16,6 @@ import { ArrowLeft, Check, ChevronDown, ChevronUp, Clock, KeyRound, Lock, LockOp
 import { formatBytes } from "../lib/format";
 import { HardwareKeyError, isHardwareSession } from "../lib/hardwareKey";
 import { unlockDecryptKey, type DecryptKeys } from "../lib/prfDecrypt";
-import { PQ_ENVELOPE_VERSION } from "../lib/pqWrap";
 import { itemTitle, metaLine } from "../lib/itemSummary";
 import { describeError, type ErrorText } from "../lib/reviewText";
 import { Banner } from "./Banner";
@@ -37,7 +36,8 @@ import {
   actionHint,
   decryptMethod,
   executeAction,
-  needsReviewAgent,
+  decryptedWithLabel,
+  type DecryptPath,
   itemSecurityKeys,
   pendingFor,
   rejectLabel,
@@ -87,7 +87,6 @@ export interface ItemPosition {
   readonly onNext?: () => void;
 }
 
-type DecryptPath = "local key" | "review agent" | "security key" | "security key and review agent";
 
 export interface ImportedKey {
   // null when the tab holds the ML-KEM key of a security key.
@@ -278,9 +277,7 @@ export function ItemDetail({
       if (opened && generation === selectionGeneration.current) {
         decryptKeyIdRef.current = opened.keyId;
         setDecrypted(opened.decrypted);
-        const keyPath = hardwareKeyMode ? "security key" : "local key";
-        const agentLabel = detail.encrypted.version === PQ_ENVELOPE_VERSION ? "security key and review agent" : "review agent";
-        setDecryptedWith(needsReviewAgent(detail, agentPath) ? agentLabel : keyPath);
+        setDecryptedWith(decryptedWithLabel(detail, agentPath, hardwareKeyMode));
         onDecrypted?.(detail.record, opened.decrypted);
       }
     } catch (error) {
