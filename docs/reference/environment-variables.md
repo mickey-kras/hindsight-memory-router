@@ -85,6 +85,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `QUARANTINE_HARDWARE_KEY_MODE`             |                       `false` | When `true`, admin quarantine routes need a security key session. See [hardware-key console mode](../security/hardware-key-console.md) |
 | `QUARANTINE_HARDWARE_KEY_SESSION_TTL_SECONDS` |                       `900` | Lifetime of a console session. Range: `60` to `3600`           |
 | `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP` |                       `false` | When `true`, postpone also needs a new security key touch       |
+| `QUARANTINE_PQ_WRAP`                       |                         `off` | `hybrid` or `pq-only` adds an ML-KEM-768 key wrap to new items. Needs `QUARANTINE_HARDWARE_KEY_MODE=true` and `rsa-oaep`. See [post-quantum key wrap](../security/hardware-key-console.md#post-quantum-key-wrap) |
 | `WEBAUTHN_RP_ID`                           |                       unset | WebAuthn relying party ID: the console host name, without a port |
 | `WEBAUTHN_ORIGINS`                         |                       unset | Comma-separated exact console origins, with the port            |
 | `MEMORY_ROUTER_PUBLIC_EDGE_ENABLED`        |                       `false` | When `true`, the router starts the public OAuth edge. See [public OAuth edge](../security/public-edge.md) |

@@ -92,7 +92,7 @@ export function SecurityKeysPanel({ session, hardwareKeyMode, onUnauthorized, on
   const enableDecrypt = (key: EnrolledKey) =>
     run(async () => {
       if (!isHardwareSession(session) || !decryptKeys) throw new HardwareKeyError("hardware_key_failed", "sign in with a security key");
-      await enableDecryption(session, decryptKeys.rpId, key.credential);
+      await enableDecryption(session, decryptKeys.rpId, key.credential, decryptKeys.algorithm);
       return `${key.label} decrypts the items quarantined from now on`;
     });
 
@@ -125,7 +125,7 @@ export function SecurityKeysPanel({ session, hardwareKeyMode, onUnauthorized, on
               </span>
               <span className="text-xs text-muted">{key.last_used_at ? `Used ${formatTime(key.last_used_at)}` : "Not used yet"}</span>
               {canDecrypt &&
-                (decryptKeys.keys.some((entry) => entry.credential === key.credential) ? (
+                (decryptKeys.keys.some((entry) => entry.credential === key.credential && entry.algorithm === decryptKeys.algorithm) ? (
                   <span data-testid={`decrypts-${key.credential}`}>
                     <Chip tone="ok" icon={LockOpen}>Decrypts new items</Chip>
                   </span>

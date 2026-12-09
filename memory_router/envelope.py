@@ -15,10 +15,23 @@ if TYPE_CHECKING:
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from .canonical import canonical_json, sha256_hex
+from .pq_wrap import (
+    HYBRID_KEY_WRAP,
+    PQ_CIPHERTEXT_BYTES,
+    PQ_KEY_WRAPS,
+    PQ_ONLY_KEY_WRAP,
+    PQ_WRAPPED_SHARE_BYTES,
+    SHARE_BYTES,
+    PqRecipientWrap,
+    derive_dek,
+    open_share,
+    pq_recipient_key_id,
+)
 from .quarantine_findings import QuarantineScanFinding, validate_scan_findings
 
 AAD_FORMAT = "metadata-v1"
@@ -27,6 +40,11 @@ ENVELOPE_WRAPPED_FIELD = "wrapped_key_b64"
 # recipient key id: the lowercase hex SHA-256 of the recipient's DER SubjectPublicKeyInfo.
 ENVELOPE_RECIPIENTS_FIELD = "wrapped_keys"
 RECIPIENT_ENVELOPE_VERSION = 2
+# Version 3 envelopes derive the item key from shares: one that ML-KEM-768 recipients
+# open (pq_wrapped_keys) and, in the hybrid wrap, one that RSA recipients open (wrapped_keys).
+PQ_ENVELOPE_VERSION = 3
+ENVELOPE_PQ_RECIPIENTS_FIELD = "pq_wrapped_keys"
+ENVELOPE_KEM_FIELD = "kem_ct_b64"
 MAX_QUARANTINE_RECIPIENTS = 8
 RECIPIENT_KEY_ID_RE = re.compile(r"[0-9a-f]{64}")
 DEFAULT_KEY_WRAP = "RSA-OAEP-SHA256"
@@ -59,6 +77,7 @@ SUSPICIOUS_PROVIDER_RESPONSE_REASONS = frozenset(
 )
 _INVALID_WRAP_PROVIDER = "invalid quarantine key wrap provider"
 _INVALID_RECIPIENTS = "invalid quarantine recipient wrapped keys"
+_INVALID_PQ_RECIPIENTS = "invalid quarantine ML-KEM recipient wrapped keys"
 _OAEP = padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
 
 
@@ -253,8 +272,16 @@ def _aad(envelope: dict[str, Any]) -> bytes:
             {"key_id": entry["key_id"], ENVELOPE_WRAPPED_FIELD: entry[ENVELOPE_WRAPPED_FIELD]}
             for entry in encryption[ENVELOPE_RECIPIENTS_FIELD]
         ]
-    else:
+    elif ENVELOPE_WRAPPED_FIELD in encryption:
         result["encryption"][ENVELOPE_WRAPPED_FIELD] = encryption[ENVELOPE_WRAPPED_FIELD]
+    if ENVELOPE_PQ_RECIPIENTS_FIELD in encryption:
+        result["encryption"][ENVELOPE_PQ_RECIPIENTS_FIELD] = [
+            {
+                field: entry[field]
+                for field in ("key_id", ENVELOPE_KEM_FIELD, ENVELOPE_WRAPPED_FIELD)
+            }
+            for entry in encryption[ENVELOPE_PQ_RECIPIENTS_FIELD]
+        ]
     if "provider" in encryption:
         result["encryption"]["provider"] = encryption["provider"]
     return canonical_json(result).encode("utf-8")
@@ -272,11 +299,17 @@ def _envelope_metadata(
     *,
     key_wrap: str = DEFAULT_KEY_WRAP,
     provider: dict[str, Any] | None = None,
+    pq_wrapped: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Build envelope metadata; a list of recipient wraps produces a version 2 envelope."""
+    """Build envelope metadata.
+
+    A list of recipient wraps produces a version 2 envelope. ML-KEM wraps produce a
+    version 3 envelope, which has RSA recipient wraps only in the hybrid key wrap.
+    """
     recipients = isinstance(wrapped, list)
+    version = RECIPIENT_ENVELOPE_VERSION if recipients else 1
     envelope: dict[str, Any] = {
-        "version": RECIPIENT_ENVELOPE_VERSION if recipients else 1,
+        "version": PQ_ENVELOPE_VERSION if pq_wrapped is not None else version,
         "quarantine_id": parsed["quarantine_id"],
         "created_at": parsed["created_at"],
         "reason": parsed["reason"],
@@ -293,6 +326,13 @@ def _envelope_metadata(
         ENVELOPE_RECIPIENTS_FIELD if recipients else ENVELOPE_WRAPPED_FIELD: wrapped,
         "iv_b64": iv_b64,
     }
+    if pq_wrapped is not None:
+        if key_wrap == PQ_ONLY_KEY_WRAP:
+            for field in (ENVELOPE_RECIPIENTS_FIELD, ENVELOPE_WRAPPED_FIELD):
+                encryption.pop(field, None)
+        encryption[ENVELOPE_PQ_RECIPIENTS_FIELD] = pq_wrapped
+        # Keep the AES-GCM fields last, as in the other versions.
+        encryption["iv_b64"] = encryption.pop("iv_b64")
     if provider is not None:
         encryption["provider"] = provider
     envelope["encryption"] = encryption
@@ -321,8 +361,12 @@ def _estimate_prepared_envelope_size(
     key_wrap: str = DEFAULT_KEY_WRAP,
     provider: dict[str, Any] | None = None,
     recipients: Sequence[tuple[str, int]] = (),
+    pq_recipients: Sequence[str] = (),
 ) -> int:
-    """Size a v1 envelope, or a v2 envelope from (key id, wrapped bytes) recipients."""
+    """Size a v1 envelope, or a v2 envelope from (key id, wrapped bytes) recipients.
+
+    ML-KEM recipient key ids size a v3 envelope with the given version 3 key wrap.
+    """
     if wrapped_key_bytes <= 0 or any(size <= 0 for _, size in recipients):
         raise ValueError("wrapped key size must be positive")
     plaintext_bytes = len(prepared.plaintext.encode("utf-8"))
@@ -341,6 +385,18 @@ def _estimate_prepared_envelope_size(
         "A" * _base64_length(12),
         key_wrap=key_wrap,
         provider=provider,
+        pq_wrapped=(
+            [
+                {
+                    "key_id": key_id,
+                    ENVELOPE_KEM_FIELD: "A" * _base64_length(PQ_CIPHERTEXT_BYTES),
+                    ENVELOPE_WRAPPED_FIELD: "A" * _base64_length(PQ_WRAPPED_SHARE_BYTES),
+                }
+                for key_id in pq_recipients
+            ]
+            if pq_recipients
+            else None
+        ),
     )
     envelope["encryption"]["tag_b64"] = "A" * _base64_length(16)
     envelope["ciphertext_b64"] = "A" * _base64_length(plaintext_bytes)
@@ -408,6 +464,42 @@ async def _create_prepared_recipient_envelope(
     return _seal_envelope(envelope, key, iv, plaintext)
 
 
+async def _create_prepared_pq_envelope(
+    prepared: _PreparedDecrypted,
+    key_wrap: str,
+    wrap_recipients: Callable[[bytes], Awaitable[Sequence[RecipientWrap]]] | None,
+    seal_pq_recipients: Callable[[bytes], Sequence[PqRecipientWrap]],
+) -> dict[str, Any]:
+    """Write a version 3 envelope; ``wrap_recipients`` is None for the ML-KEM-only wrap."""
+    plaintext = prepared.plaintext.encode("utf-8")
+    iv = os.urandom(12)
+    pq_share = os.urandom(SHARE_BYTES)
+    rsa_share = os.urandom(SHARE_BYTES) if wrap_recipients is not None else None
+    wraps = await wrap_recipients(rsa_share) if wrap_recipients and rsa_share else ()
+    envelope = _envelope_metadata(
+        dict(prepared.metadata),
+        sha256_hex(prepared.plaintext),
+        [
+            {
+                "key_id": wrap.key_id,
+                ENVELOPE_WRAPPED_FIELD: base64.b64encode(wrap.wrapped_key).decode("ascii"),
+            }
+            for wrap in wraps
+        ],
+        base64.b64encode(iv).decode("ascii"),
+        key_wrap=key_wrap,
+        pq_wrapped=[
+            {
+                "key_id": wrap.key_id,
+                ENVELOPE_KEM_FIELD: base64.b64encode(wrap.kem_ct).decode("ascii"),
+                ENVELOPE_WRAPPED_FIELD: base64.b64encode(wrap.wrapped_share).decode("ascii"),
+            }
+            for wrap in seal_pq_recipients(pq_share)
+        ],
+    )
+    return _seal_envelope(envelope, derive_dek(key_wrap, rsa_share, pq_share), iv, plaintext)
+
+
 def _seal_envelope(
     envelope: dict[str, Any], key: bytes, iv: bytes, plaintext: bytes
 ) -> dict[str, Any]:
@@ -433,7 +525,9 @@ def parse_envelope(value: Any) -> dict[str, Any]:
         r"[0-9a-f]{64}", envelope["sha256"]
     ):
         raise ValueError("invalid quarantine object digest")
-    if envelope["version"] == RECIPIENT_ENVELOPE_VERSION:
+    if envelope["version"] == PQ_ENVELOPE_VERSION:
+        _validate_pq_recipients(encryption)
+    elif envelope["version"] == RECIPIENT_ENVELOPE_VERSION:
         _validate_recipients(encryption)
     elif ENVELOPE_RECIPIENTS_FIELD in encryption:
         raise ValueError(_INVALID_RECIPIENTS)
@@ -453,7 +547,11 @@ def parse_envelope(value: Any) -> dict[str, Any]:
 
 def _validate_encryption_metadata(envelope: dict[str, Any], encryption: dict[str, Any]) -> None:
     version = envelope.get("version")
-    if isinstance(version, bool) or version not in (1, RECIPIENT_ENVELOPE_VERSION):
+    if isinstance(version, bool) or version not in (
+        1,
+        RECIPIENT_ENVELOPE_VERSION,
+        PQ_ENVELOPE_VERSION,
+    ):
         raise ValueError("unsupported quarantine envelope version")
     expected = {
         "algorithm": (
@@ -465,7 +563,10 @@ def _validate_encryption_metadata(envelope: dict[str, Any], encryption: dict[str
     for actual, wanted, message in expected.values():
         if actual != wanted:
             raise ValueError(message)
-    if "provider" in encryption:
+    if version == PQ_ENVELOPE_VERSION:
+        if encryption.get("key_wrap") not in PQ_KEY_WRAPS:
+            raise ValueError("unsupported quarantine key wrapping algorithm")
+    elif "provider" in encryption:
         _validate_wrap_provider(encryption)
     elif encryption.get("key_wrap") != DEFAULT_KEY_WRAP:
         raise ValueError("unsupported quarantine key wrapping algorithm")
@@ -513,11 +614,60 @@ def _validate_recipients(encryption: dict[str, Any]) -> None:
             raise ValueError(_INVALID_RECIPIENTS)
 
 
+def _validate_pq_recipients(encryption: dict[str, Any]) -> None:
+    # Version 3 envelopes are native only. The hybrid wrap also has RSA recipients.
+    if encryption["key_wrap"] == HYBRID_KEY_WRAP:
+        _validate_recipients(encryption)
+    elif (
+        "provider" in encryption
+        or ENVELOPE_WRAPPED_FIELD in encryption
+        or ENVELOPE_RECIPIENTS_FIELD in encryption
+        or encryption.get("aad") != AAD_FORMAT
+    ):
+        raise ValueError(_INVALID_PQ_RECIPIENTS)
+    entries = encryption.get(ENVELOPE_PQ_RECIPIENTS_FIELD)
+    if not isinstance(entries, list) or not 0 < len(entries) <= MAX_QUARANTINE_RECIPIENTS:
+        raise ValueError(_INVALID_PQ_RECIPIENTS)
+    seen: set[str] = set()
+    sizes = {
+        ENVELOPE_KEM_FIELD: PQ_CIPHERTEXT_BYTES,
+        ENVELOPE_WRAPPED_FIELD: PQ_WRAPPED_SHARE_BYTES,
+    }
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"key_id", *sizes}:
+            raise ValueError(_INVALID_PQ_RECIPIENTS)
+        key_id = entry["key_id"]
+        if (
+            not isinstance(key_id, str)
+            or not RECIPIENT_KEY_ID_RE.fullmatch(key_id)
+            or key_id in seen
+        ):
+            raise ValueError(_INVALID_PQ_RECIPIENTS)
+        seen.add(key_id)
+        for field, size in sizes.items():
+            _validate_base64_field(entry, field)
+            if len(base64.b64decode(entry[field], validate=True)) != size:
+                raise ValueError(_INVALID_PQ_RECIPIENTS)
+
+
+def pq_wrap_for(encryption: Mapping[str, Any], key_id: str) -> PqRecipientWrap:
+    """Return the ML-KEM wrap of a parsed version 3 envelope for this recipient key id."""
+    for entry in encryption.get(ENVELOPE_PQ_RECIPIENTS_FIELD, ()):
+        if entry["key_id"] == key_id:
+            return PqRecipientWrap(
+                key_id,
+                base64.b64decode(entry[ENVELOPE_KEM_FIELD], validate=True),
+                base64.b64decode(entry[ENVELOPE_WRAPPED_FIELD], validate=True),
+            )
+    raise RecipientKeyMismatchError(key_id)
+
+
 def wrapped_key_for(encryption: Mapping[str, Any], key_id: Callable[[], str]) -> bytes:
     """Return the wrapped DEK for the reviewer's key from parsed encryption metadata.
 
     Version 1 envelopes have one wrap and need no key id. Version 2 envelopes select
     the wrap whose key id matches ``key_id()``, or raise RecipientKeyMismatchError.
+    A version 3 hybrid envelope gives the wrapped RSA share in the same way.
     """
     entries = encryption.get(ENVELOPE_RECIPIENTS_FIELD)
     if entries is None:
@@ -535,7 +685,10 @@ def _validate_base64_field(encryption: dict[str, Any], field: str) -> None:
     base64.b64decode(encryption[field], validate=True)
 
 
-def decrypt_envelope(value: Any, private_key_input: str) -> dict[str, Any]:
+def decrypt_envelope(
+    value: Any, private_key_input: str | None, pq_private: MLKEM768PrivateKey | None = None
+) -> dict[str, Any]:
+    """Decrypt with software keys. Version 3 envelopes need the ML-KEM private key."""
     envelope = parse_envelope(value)
     encryption = envelope["encryption"]
     if "provider" in encryption:
@@ -543,10 +696,36 @@ def decrypt_envelope(value: Any, private_key_input: str) -> dict[str, Any]:
             "unsupported quarantine key wrap provider: unwrap requires the matching "
             "review-tool provider"
         )
+    pq_share: bytes | None = None
+    if envelope["version"] == PQ_ENVELOPE_VERSION:
+        if pq_private is None:
+            raise ValueError(
+                "version 3 quarantine envelopes need the ML-KEM key of a security key; "
+                "decrypt in the review console"
+            )
+        key_id = pq_recipient_key_id(pq_private.public_key())
+        pq_share = open_share(pq_private, pq_wrap_for(encryption, key_id))
+        if encryption["key_wrap"] == PQ_ONLY_KEY_WRAP:
+            return decrypt_unwrapped_envelope(
+                envelope, derive_dek(PQ_ONLY_KEY_WRAP, None, pq_share)
+            )
+    if private_key_input is None:
+        raise ValueError("private key is required")
     private_key = _load_private_key(private_key_input)
     wrapped = wrapped_key_for(encryption, lambda: recipient_key_id(private_key.public_key()))
     key = private_key.decrypt(wrapped, _OAEP)
-    return decrypt_unwrapped_envelope(envelope, key)
+    return decrypt_unwrapped_envelope(envelope, unwrapped_item_key(envelope, key, pq_share))
+
+
+def unwrapped_item_key(
+    envelope: Mapping[str, Any], unwrapped: bytes, pq_share: bytes | None
+) -> bytes:
+    """The item key from an RSA unwrap; version 3 hybrid envelopes also need the ML-KEM share."""
+    if envelope["version"] != PQ_ENVELOPE_VERSION:
+        return unwrapped
+    if pq_share is None:
+        raise ValueError("this quarantine item also needs the ML-KEM share of a security key")
+    return derive_dek(envelope["encryption"]["key_wrap"], unwrapped, pq_share)
 
 
 def decrypt_unwrapped_envelope(value: Any, key: bytes) -> dict[str, Any]:

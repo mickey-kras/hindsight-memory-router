@@ -271,6 +271,8 @@ After a key import, the console uses that key for each envelope that has it as a
 In [hardware-key console mode](../security/hardware-key-console.md#decryption-in-the-console), the console does not import a PKCS8 key.
 The review agent decrypts each item, and a security key with [decryption enabled](../security/hardware-key-console.md#decrypt-with-a-security-key-in-the-browser) decrypts the newer items in the browser.
 
+An item with a [post-quantum key wrap](../security/hardware-key-console.md#post-quantum-key-wrap) needs a security key first. With `QUARANTINE_PQ_WRAP=hybrid` it then also needs the review agent.
+
 The agent is not a router endpoint.
 It listens only on `127.0.0.1:8765`.
 The agent uses port `8765` to match the console and its Content Security Policy.

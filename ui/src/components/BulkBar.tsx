@@ -221,11 +221,12 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
       try {
         const detail = await fetchItem(tokens, item.quarantine_id);
         const result = await decryptItemWithKeyId(detail, {
-          useAgent: !localKey,
+          useAgent: !localKey?.key,
           agentCredential,
           tokens,
           localKey: localKey?.key ?? null,
           ...(localKey ? { localKeyId: localKey.keyId } : {}),
+          ...(localKey?.pqSecret ? { pqKey: { secretKey: localKey.pqSecret, keyId: localKey.keyId } } : {}),
         });
         if (!result) throw new DecryptError("no decryption key");
         // Only the fetched record: it has a scan result only while that result is current.

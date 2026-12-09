@@ -215,7 +215,7 @@ async def test_parse_rejects_mixed_versions() -> None:
     with pytest.raises(ValueError, match="recipient wrapped keys"):
         parse_envelope(v2_without_recipients)
 
-    for version in (3, True, "2"):
+    for version in (4, True, "2"):
         unknown = _copy(multi)
         unknown["version"] = version
         with pytest.raises(ValueError, match="unsupported quarantine envelope version"):

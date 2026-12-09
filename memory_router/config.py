@@ -45,6 +45,7 @@ from .key_wrap import (
 from .logging import log_event
 from .logging_contract import WRITER_ID_PATTERN
 from .models import WriterRegistry
+from .pq_wrap import PqWrapMode
 from .principals import PrincipalRegistry, load_principal_registry, parse_principal_registry
 from .public_edge import (
     PublicEdgeSettings,
@@ -286,6 +287,7 @@ class RouterSettings(BaseSettings):
     quarantine_hardware_key_mode: ExactBool = Field(
         False, validation_alias="QUARANTINE_HARDWARE_KEY_MODE"
     )
+    quarantine_pq_wrap: PqWrapMode = Field("off", validation_alias="QUARANTINE_PQ_WRAP")
     quarantine_hardware_key_session_ttl_seconds: Annotated[
         int,
         BeforeValidator(_exact_integer),
@@ -412,6 +414,14 @@ def _validate_hardware_key_settings(settings: RouterSettings) -> None:
         raise ValueError("WEBAUTHN_RP_ID and WEBAUTHN_ORIGINS must be set together")
     if rp_id:
         parse_webauthn_origins(validate_rp_id(rp_id), origins)
+    if settings.quarantine_pq_wrap != "off" and not (
+        settings.quarantine_hardware_key_mode and settings.quarantine_wrap_provider == "rsa-oaep"
+    ):
+        # The ML-KEM keys are on security keys, which only the mode enrolls as recipients.
+        raise ValueError(
+            "QUARANTINE_PQ_WRAP requires QUARANTINE_HARDWARE_KEY_MODE=true and "
+            "QUARANTINE_WRAP_PROVIDER=rsa-oaep"
+        )
 
 
 def public_edge_settings(settings: RouterSettings) -> PublicEdgeSettings | None:
@@ -461,6 +471,7 @@ def webauthn_settings(settings: RouterSettings) -> WebAuthnSettings | None:
         mode=settings.quarantine_hardware_key_mode,
         session_ttl_seconds=settings.quarantine_hardware_key_session_ttl_seconds,
         postpone_step_up=settings.quarantine_hardware_key_postpone_step_up,
+        pq_wrap=settings.quarantine_pq_wrap,
         recipients=tuple(
             RecipientAttestation(check.key_id, check.attested)
             for check in _recipient_checks(settings)

@@ -50,7 +50,33 @@ _SCHEMA = (
     "(credential_ref TEXT PRIMARY KEY, credential_id TEXT NOT NULL UNIQUE, "
     "key_id TEXT NOT NULL UNIQUE, public_key TEXT NOT NULL, "
     "encrypted_private_key TEXT NOT NULL, created_at TEXT NOT NULL)",
+    # ML-KEM-768 decrypt keys. A security key can have one key in each table.
+    "CREATE TABLE IF NOT EXISTS console_pq_decrypt_keys "
+    "(credential_ref TEXT PRIMARY KEY, credential_id TEXT NOT NULL UNIQUE, "
+    "key_id TEXT NOT NULL UNIQUE, public_key TEXT NOT NULL, "
+    "encrypted_private_key TEXT NOT NULL, created_at TEXT NOT NULL)",
 )
+RSA_DECRYPT_KEY = "RSA-OAEP-SHA256"
+PQ_DECRYPT_KEY = "ML-KEM-768"
+# The statements of each decrypt key table: list, find a duplicate, count, insert.
+_DECRYPT_KEY_SQL = {
+    RSA_DECRYPT_KEY: (
+        "SELECT * FROM console_decrypt_keys ORDER BY created_at",
+        "SELECT 1 present FROM console_decrypt_keys "
+        "WHERE credential_ref=? OR credential_id=? OR key_id=?",
+        "SELECT COUNT(*) AS count FROM console_decrypt_keys",
+        "INSERT INTO console_decrypt_keys (credential_ref,credential_id,key_id,"
+        "public_key,encrypted_private_key,created_at) VALUES(?,?,?,?,?,?)",
+    ),
+    PQ_DECRYPT_KEY: (
+        "SELECT * FROM console_pq_decrypt_keys ORDER BY created_at",
+        "SELECT 1 present FROM console_pq_decrypt_keys "
+        "WHERE credential_ref=? OR credential_id=? OR key_id=?",
+        "SELECT COUNT(*) AS count FROM console_pq_decrypt_keys",
+        "INSERT INTO console_pq_decrypt_keys (credential_ref,credential_id,key_id,"
+        "public_key,encrypted_private_key,created_at) VALUES(?,?,?,?,?,?)",
+    ),
+}
 _DUMMY_DIGEST = hashlib.sha256(b"console-session:unknown").hexdigest()
 
 
@@ -111,6 +137,8 @@ class DecryptKey:
     public_key: str
     encrypted_private_key: str = field(repr=False)
     created_at: str
+    # RSA_DECRYPT_KEY, or PQ_DECRYPT_KEY for the share of a version 3 envelope.
+    algorithm: str = RSA_DECRYPT_KEY
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,13 +268,16 @@ class HardwareKeyStore:
             await tx.execute(
                 "DELETE FROM console_decrypt_keys WHERE credential_ref=?", (reference,)
             )
+            await tx.execute(
+                "DELETE FROM console_pq_decrypt_keys WHERE credential_ref=?", (reference,)
+            )
             # A removed key ends every console session it opened.
             await tx.execute("DELETE FROM console_sessions WHERE credential_ref=?", (reference,))
             await _audit(tx, at, audit)
 
-    async def decrypt_keys(self) -> list[DecryptKey]:
+    async def decrypt_keys(self, algorithm: str = RSA_DECRYPT_KEY) -> list[DecryptKey]:
         async with self.db.transaction() as tx:
-            rows = await tx.fetchall("SELECT * FROM console_decrypt_keys ORDER BY created_at")
+            rows = await tx.fetchall(_DECRYPT_KEY_SQL[algorithm][0])
         return [
             DecryptKey(
                 credential_ref=str(row["credential_ref"]),
@@ -255,33 +286,30 @@ class HardwareKeyStore:
                 public_key=str(row["public_key"]),
                 encrypted_private_key=str(row["encrypted_private_key"]),
                 created_at=str(row["created_at"]),
+                algorithm=algorithm,
             )
             for row in rows
         ]
 
     async def add_decrypt_key(self, key: DecryptKey, limit: int, audit: AuditRecord) -> None:
+        _, duplicate, count, insert = _DECRYPT_KEY_SQL[key.algorithm]
         async with self.db.transaction(capacity_lock=True) as tx:
             if not await tx.fetchone(
                 "SELECT 1 present FROM console_credentials WHERE credential_ref=?",
                 (key.credential_ref,),
             ):
                 raise HttpError(404, "hardware_key_not_found", "security key is not enrolled")
-            if await tx.fetchone(
-                "SELECT 1 present FROM console_decrypt_keys "
-                "WHERE credential_ref=? OR credential_id=? OR key_id=?",
-                (key.credential_ref, key.credential_id, key.key_id),
-            ):
+            if await tx.fetchone(duplicate, (key.credential_ref, key.credential_id, key.key_id)):
                 raise HttpError(
                     409, "decrypt_key_exists", "this security key can decrypt new items already"
                 )
-            row = await tx.fetchone("SELECT COUNT(*) AS count FROM console_decrypt_keys")
+            row = await tx.fetchone(count)
             if int((row or {"count": 0})["count"]) >= limit:
                 raise HttpError(
                     409, "decrypt_key_limit", "the quarantine recipient limit is reached"
                 )
             await tx.execute(
-                "INSERT INTO console_decrypt_keys (credential_ref,credential_id,key_id,"
-                "public_key,encrypted_private_key,created_at) VALUES(?,?,?,?,?,?)",
+                insert,
                 (
                     key.credential_ref,
                     key.credential_id,

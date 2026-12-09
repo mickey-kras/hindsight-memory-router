@@ -17,8 +17,10 @@ from .envelope import (
     decrypt_unwrapped_envelope,
     parse_envelope,
     recipient_key_id,
+    unwrapped_item_key,
     wrapped_key_for,
 )
+from .pq_wrap import HYBRID_KEY_WRAP, PQ_ONLY_KEY_WRAP
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,16 +69,25 @@ class ReviewProviderRegistry:
     def decrypt(self, value: Any) -> dict[str, Any]:
         return self.decrypt_with_key_id(value)[0]
 
-    def decrypt_with_key_id(self, value: Any) -> tuple[dict[str, Any], str | None]:
+    def decrypt_with_key_id(
+        self, value: Any, pq_share: bytes | None = None
+    ) -> tuple[dict[str, Any], str | None]:
         """Decrypt, and return the recipient key id that selected the wrap.
 
         The key id is None for version 1 envelopes, which carry a single wrap.
+        A version 3 hybrid envelope also needs ``pq_share``: the share that the
+        ML-KEM key of a security key opened in the review console.
         """
         envelope = parse_envelope(value)
         encryption = envelope["encryption"]
+        if encryption["key_wrap"] == PQ_ONLY_KEY_WRAP:
+            raise ValueError("only the review console decrypts ML-KEM-only envelopes")
         provider_info = encryption.get("provider")
         identity = ReviewProviderId(
-            encryption["key_wrap"],
+            # The RSA share of a hybrid envelope has the native RSA-OAEP wrap.
+            DEFAULT_KEY_WRAP
+            if encryption["key_wrap"] == HYBRID_KEY_WRAP
+            else encryption["key_wrap"],
             provider_info["name"] if provider_info is not None else None,
             provider_info["version"] if provider_info is not None else None,
         )
@@ -94,6 +105,7 @@ class ReviewProviderRegistry:
         dek = provider.unwrap(wrapped, envelope)
         if not isinstance(dek, bytes) or len(dek) != 32:
             raise ValueError("invalid decrypted quarantine key length")
+        dek = unwrapped_item_key(envelope, dek, pq_share)
         return decrypt_unwrapped_envelope(envelope, dek), (selected[-1] if selected else None)
 
 

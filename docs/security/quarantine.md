@@ -162,6 +162,34 @@ Review tools released before this change reject `version: 2` with `unsupported q
 Upgrade the review agent, the console, and the offline CLI before you set `QUARANTINE_ADDITIONAL_PUBLIC_KEYS`.
 Approval still verifies the stored SHA-256, independent of the number of recipients.
 
+### Post-quantum key wrap (version 3)
+
+With `QUARANTINE_PQ_WRAP=hybrid` or `pq-only`, new items use a `version: 3` envelope.
+The router writes it only when a security key has an ML-KEM-768 decrypt key. See [Post-quantum key wrap](hardware-key-console.md#post-quantum-key-wrap).
+
+| `encryption.key_wrap` | `wrapped_keys` | `pq_wrapped_keys` |
+| --- | --- | --- |
+| `RSA-OAEP-SHA256+ML-KEM-768` (`hybrid`) | One RSA-OAEP wrap of the RSA share for each RSA recipient | One entry for each ML-KEM decrypt key |
+| `ML-KEM-768` (`pq-only`) | Not present | One entry for each ML-KEM decrypt key |
+
+Each share is 32 random bytes. An entry of `pq_wrapped_keys` has these fields:
+
+- `key_id`: the lowercase hex SHA-256 of the raw ML-KEM-768 encapsulation key.
+- `kem_ct_b64`: the ML-KEM-768 ciphertext (1088 bytes).
+- `wrapped_key_b64`: the ML-KEM share, wrapped with AES-256 key wrap (RFC 3394).
+
+The wrapping key of a share is HKDF-SHA256 of the ML-KEM shared secret.
+The HKDF info is `memory-router quarantine pq share v1`, then the key ID bytes, then the SHA-256 of the ciphertext.
+The AES-256-GCM item key is HKDF-SHA256 of the RSA share followed by the ML-KEM share, or of the ML-KEM share only.
+The HKDF info is `memory-router quarantine dek v3 `, then the value of `key_wrap`.
+Thus an attacker who changes `key_wrap` gets a different item key.
+
+AES-GCM AAD binds the `wrapped_keys` list and the `pq_wrapped_keys` list.
+Version 3 envelopes never have a `provider` block or a `wrapped_key_b64` field next to the lists.
+The envelope parser rejects duplicate or malformed key IDs, an empty `pq_wrapped_keys` list, and more than 8 entries.
+It also rejects a ciphertext or a wrapped share with an incorrect length.
+Upgrade the review agent and the console before you set `QUARANTINE_PQ_WRAP`.
+
 ### Changing recipient keys
 
 Recipient changes apply to new items only.

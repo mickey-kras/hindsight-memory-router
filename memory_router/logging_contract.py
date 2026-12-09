@@ -181,6 +181,7 @@ REASONS = frozenset(
         "hardware-key-assertion-invalid",
         "hardware-key-binding-mismatch",
         "hardware-key-mode-off-with-credentials",
+        "pq-wrap-without-ml-kem-key",
         "hardware-key-registration-invalid",
         "hardware-key-session-required",
         "hardware-key-sign-count-conflict",

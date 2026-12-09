@@ -13,7 +13,9 @@ import {
   verifyReviewedObject,
   recipientKeyIdFromPem,
   validateEnvelope,
+  pqShareOf,
 } from "../../src/lib/quarantineCrypto";
+import { deriveItemKey, pqKeyId, pqKeyPair } from "../../src/lib/pqWrap";
 import { sha256Hex } from "../../src/lib/jcs";
 import type {
   DecryptedQuarantineObject,
@@ -235,6 +237,81 @@ describe("scan findings", () => {
     [[{ rule: "r", category: "c" }], "invalid scan finding"],
   ])("rejects malformed findings %j", async (value, message) => {
     await expect(reviewed(value)).rejects.toThrow(message);
+  });
+});
+
+describe("version 3 envelopes (ML-KEM-768)", () => {
+  const hybrid = fixture<EncryptedQuarantineEnvelope>("q_hybrid_0123456789abcdef.envelope.json");
+  const pqOnly = fixture<EncryptedQuarantineEnvelope>("q_pqonly_0123456789abcdef.envelope.json");
+  const stored = fixture<{ seed_b64: string; key_id: string }>("pq-key.json");
+  const pair = pqKeyPair(Uint8Array.from(atob(stored.seed_b64), (char) => char.codePointAt(0) ?? 0));
+  const pqKey = { secretKey: pair.secretKey, keyId: stored.key_id };
+  const copy = (envelope: EncryptedQuarantineEnvelope): EncryptedQuarantineEnvelope =>
+    JSON.parse(JSON.stringify(envelope)) as EncryptedQuarantineEnvelope;
+  const change = (envelope: EncryptedQuarantineEnvelope, encryption: Record<string, unknown>): EncryptedQuarantineEnvelope =>
+    ({ ...copy(envelope), encryption: { ...copy(envelope).encryption, ...encryption } });
+
+  it("derives the same key and key id as the router", async () => {
+    expect(await pqKeyId(pair.publicKey)).toBe(stored.key_id);
+    expect(() => pqKeyPair(new Uint8Array(32))).toThrow("invalid ML-KEM seed length");
+  });
+
+  it("decrypts the ML-KEM-only key wrap without an RSA key", async () => {
+    expect(pqOnly.version).toBe(3);
+    expect(pqOnly.encryption.wrapped_keys).toBeUndefined();
+    const decrypted = await decryptEnvelope(pqOnly, null, undefined, pqKey);
+    expect(decrypted.quarantine_id).toBe("q_pqonly_0123456789abcdef");
+    expect(await sha256Hex(canonicalDecrypted(decrypted))).toBe(pqOnly.sha256);
+  });
+
+  it("decrypts the hybrid key wrap with the two shares only", async () => {
+    const rsaKey = await importDecryptionKeyPem(privatePem);
+    const rsaKeyId = await recipientKeyIdFromPem(privatePem);
+    const decrypted = await decryptEnvelope(hybrid, rsaKey, rsaKeyId, pqKey);
+    expect(decrypted.quarantine_id).toBe("q_hybrid_0123456789abcdef");
+    await expect(decryptEnvelope(hybrid, rsaKey, rsaKeyId)).rejects.toThrow("needs the ML-KEM key");
+    await expect(decryptEnvelope(hybrid, null, undefined, pqKey)).rejects.toThrow("an RSA decryption key is required");
+    // The share of the hybrid item is not the item key.
+    const share = await pqShareOf(hybrid, pqKey);
+    expect(share.length).toBe(32);
+    await expect(deriveItemKey("ML-KEM-768", share, share)).rejects.toThrow("unsupported");
+    await expect(deriveItemKey("RSA-OAEP-SHA256+ML-KEM-768", new Uint8Array(31), share)).rejects.toThrow("share length");
+  });
+
+  it("refuses a key that is not a recipient and a changed recipient entry", async () => {
+    const other = pqKeyPair(new Uint8Array(64).fill(7));
+    await expect(decryptEnvelope(pqOnly, null, undefined, { secretKey: other.secretKey, keyId: await pqKeyId(other.publicKey) })).rejects.toThrow("not a recipient");
+    // The key id of a recipient with the key of another: ML-KEM gives another secret.
+    await expect(decryptEnvelope(pqOnly, null, undefined, { secretKey: other.secretKey, keyId: stored.key_id })).rejects.toThrow("cannot open its share");
+
+    const added = change(pqOnly, {
+      pq_wrapped_keys: [...(pqOnly.encryption.pq_wrapped_keys ?? []), { ...pqOnly.encryption.pq_wrapped_keys?.[0], key_id: "0".repeat(64) }],
+    });
+    await expect(decryptEnvelope(added, null, undefined, pqKey)).rejects.toThrow("integrity check");
+  });
+
+  it("rejects invalid version 3 metadata", () => {
+    const entry = pqOnly.encryption.pq_wrapped_keys?.[0];
+    const invalid: EncryptedQuarantineEnvelope[] = [
+      change(pqOnly, { key_wrap: "RSA-OAEP-SHA256" }),
+      change(pqOnly, { wrapped_keys: hybrid.encryption.wrapped_keys }),
+      change(pqOnly, { wrapped_key_b64: "AA==" }),
+      change(pqOnly, { provider: { name: "fixture-inert", version: 1 } }),
+      change(pqOnly, { aad: undefined }),
+      change(pqOnly, { pq_wrapped_keys: [] }),
+      change(pqOnly, { pq_wrapped_keys: Array.from({ length: 9 }, (_, index) => ({ ...entry, key_id: String(index).repeat(64) })) }),
+      change(pqOnly, { pq_wrapped_keys: [entry, entry] }),
+      change(pqOnly, { pq_wrapped_keys: [{ ...entry, key_id: "A".repeat(64) }] }),
+      change(pqOnly, { pq_wrapped_keys: [{ ...entry, kem_ct_b64: "AA==" }] }),
+      change(pqOnly, { pq_wrapped_keys: [{ ...entry, wrapped_key_b64: "AA==" }] }),
+      change(pqOnly, { pq_wrapped_keys: [{ ...entry, extra: 1 }] }),
+      change(pqOnly, { pq_wrapped_keys: [null] }),
+      change(hybrid, { wrapped_keys: undefined }),
+      change(hybrid, { pq_wrapped_keys: undefined }),
+    ];
+    for (const envelope of invalid) expect(() => validateEnvelope(envelope)).toThrow(DecryptError);
+    expect(() => validateEnvelope(hybrid)).not.toThrow();
+    expect(() => validateEnvelope({ ...copy(pqOnly), version: 4 })).toThrow("unsupported quarantine envelope version");
   });
 });
 

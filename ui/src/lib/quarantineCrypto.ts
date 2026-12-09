@@ -2,10 +2,20 @@
 // Key material enters the browser only as a non-extractable CryptoKey.
 
 import { canonicalJson, sha256Hex } from "./jcs";
+import {
+  HYBRID_KEY_WRAP,
+  PQ_CIPHERTEXT_BYTES,
+  PQ_ENVELOPE_VERSION,
+  PQ_ONLY_KEY_WRAP,
+  PQ_WRAPPED_SHARE_BYTES,
+  deriveItemKey,
+  openPqShare,
+} from "./pqWrap";
 import { REASONS } from "./types";
 import type {
   DecryptedQuarantineObject,
   EncryptedQuarantineEnvelope,
+  PqWrappedKey,
   QuarantineScanFinding,
   RecipientWrappedKey,
   ReviewReason,
@@ -21,6 +31,8 @@ const RECIPIENT_ENVELOPE_VERSION = 2;
 const MAX_QUARANTINE_RECIPIENTS = 8;
 const RECIPIENT_KEY_ID_RE = /^[0-9a-f]{64}$/;
 const INVALID_RECIPIENTS = "invalid quarantine recipient wrapped keys";
+const INVALID_PQ_RECIPIENTS = "invalid quarantine ML-KEM recipient wrapped keys";
+const PQ_ENTRY_SIZES = { kem_ct_b64: PQ_CIPHERTEXT_BYTES, wrapped_key_b64: PQ_WRAPPED_SHARE_BYTES } as const;
 const INVALID_KEY_DER = "not a valid RSA decryption key (PKCS8 PEM expected)";
 // DER AlgorithmIdentifier { rsaEncryption, NULL }, as in every RSA SubjectPublicKeyInfo.
 const RSA_ALGORITHM_IDENTIFIER = Uint8Array.from([
@@ -166,11 +178,18 @@ function aad(envelope: EncryptedQuarantineEnvelope): Uint8Array {
     aad: AAD_FORMAT,
     iv_b64: enc.iv_b64,
   };
-  if (enc.wrapped_keys === undefined) {
-    aadEncryption["wrapped_key_b64"] = enc.wrapped_key_b64;
-  } else {
+  if (enc.wrapped_keys !== undefined) {
     aadEncryption["wrapped_keys"] = enc.wrapped_keys.map((entry) => ({
       key_id: entry.key_id,
+      wrapped_key_b64: entry.wrapped_key_b64,
+    }));
+  } else if (enc.pq_wrapped_keys === undefined) {
+    aadEncryption["wrapped_key_b64"] = enc.wrapped_key_b64;
+  }
+  if (enc.pq_wrapped_keys !== undefined) {
+    aadEncryption["pq_wrapped_keys"] = enc.pq_wrapped_keys.map((entry) => ({
+      key_id: entry.key_id,
+      kem_ct_b64: entry.kem_ct_b64,
       wrapped_key_b64: entry.wrapped_key_b64,
     }));
   }
@@ -307,6 +326,67 @@ function validateRecipients(enc: EncryptedQuarantineEnvelope["encryption"]): voi
   }
 }
 
+// Mirrors _validate_pq_recipients: native only; RSA recipients only in the hybrid key wrap.
+function validatePqRecipients(enc: EncryptedQuarantineEnvelope["encryption"]): void {
+  if (enc.key_wrap === HYBRID_KEY_WRAP) {
+    validateRecipients(enc);
+  } else if (
+    enc.provider !== undefined ||
+    enc.wrapped_key_b64 !== undefined ||
+    enc.wrapped_keys !== undefined ||
+    enc.aad !== AAD_FORMAT
+  ) {
+    throw new DecryptError(INVALID_PQ_RECIPIENTS);
+  }
+  const entries: unknown = enc.pq_wrapped_keys;
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_QUARANTINE_RECIPIENTS) {
+    throw new DecryptError(INVALID_PQ_RECIPIENTS);
+  }
+  const seen = new Set<string>();
+  for (const entry of entries as unknown[]) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry) || Object.keys(entry).length !== 3) {
+      throw new DecryptError(INVALID_PQ_RECIPIENTS);
+    }
+    const fields = entry as Record<string, unknown>;
+    const keyId = fields["key_id"];
+    if (typeof keyId !== "string" || !RECIPIENT_KEY_ID_RE.test(keyId) || seen.has(keyId)) {
+      throw new DecryptError(INVALID_PQ_RECIPIENTS);
+    }
+    seen.add(keyId);
+    for (const [field, size] of Object.entries(PQ_ENTRY_SIZES)) {
+      const value = fields[field];
+      if (typeof value !== "string" || b64ToBytes(value, field).length !== size) {
+        throw new DecryptError(INVALID_PQ_RECIPIENTS);
+      }
+    }
+  }
+}
+
+// The ML-KEM recipient entry of a version 3 envelope for this key id.
+export function pqWrapFor(envelope: EncryptedQuarantineEnvelope, keyId: string): PqWrappedKey {
+  const match = envelope.encryption.pq_wrapped_keys?.find((entry) => entry.key_id === keyId);
+  if (match === undefined) {
+    throw new DecryptError(`this security key is not a recipient of this quarantine item (key id ${keyId})`);
+  }
+  return match;
+}
+
+// An unlocked ML-KEM-768 key of a security key.
+export interface PqKey {
+  readonly secretKey: Uint8Array;
+  readonly keyId: string;
+}
+
+// The share that an ML-KEM key opens in a validated version 3 envelope.
+export async function pqShareOf(envelope: EncryptedQuarantineEnvelope, key: PqKey): Promise<Uint8Array<ArrayBuffer>> {
+  const entry = pqWrapFor(envelope, key.keyId);
+  try {
+    return await openPqShare(key.secretKey, entry);
+  } catch {
+    throw new DecryptError("the security key cannot open its share of this quarantine item");
+  }
+}
+
 function selectWrappedKey(
   enc: EncryptedQuarantineEnvelope["encryption"],
   keyId: string | undefined,
@@ -333,13 +413,18 @@ function selectWrappedKey(
 
 export function validateEnvelope(envelope: EncryptedQuarantineEnvelope): void {
   const enc = envelope.encryption;
-  if (envelope.version !== 1 && envelope.version !== RECIPIENT_ENVELOPE_VERSION) {
+  const pq = envelope.version === PQ_ENVELOPE_VERSION;
+  if (envelope.version !== 1 && envelope.version !== RECIPIENT_ENVELOPE_VERSION && !pq) {
     throw new DecryptError("unsupported quarantine envelope version");
   }
   if (enc.algorithm !== "AES-256-GCM") {
     throw new DecryptError("unsupported quarantine encryption algorithm");
   }
-  if (enc.provider !== undefined) {
+  if (pq) {
+    if (enc.key_wrap !== HYBRID_KEY_WRAP && enc.key_wrap !== PQ_ONLY_KEY_WRAP) {
+      throw new DecryptError("unsupported quarantine key wrapping algorithm");
+    }
+  } else if (enc.provider !== undefined) {
     validateWrapProvider(enc);
   } else if (enc.key_wrap !== "RSA-OAEP-SHA256") {
     throw new DecryptError("unsupported quarantine key wrapping algorithm");
@@ -347,7 +432,9 @@ export function validateEnvelope(envelope: EncryptedQuarantineEnvelope): void {
   if (enc.aad !== undefined && enc.aad !== AAD_FORMAT) {
     throw new DecryptError("unsupported quarantine AAD format");
   }
-  if (envelope.version === RECIPIENT_ENVELOPE_VERSION) {
+  if (pq) {
+    validatePqRecipients(enc);
+  } else if (envelope.version === RECIPIENT_ENVELOPE_VERSION) {
     validateRecipients(enc);
   } else if (enc.wrapped_keys !== undefined) {
     throw new DecryptError(INVALID_RECIPIENTS);
@@ -370,11 +457,13 @@ export function validateEnvelope(envelope: EncryptedQuarantineEnvelope): void {
 // unwrap the AES key, decrypt with AAD, check the plaintext digest, then check
 // that decrypted metadata matches the envelope metadata. A multi-recipient
 // (version 2) envelope needs the key's recipient id (recipientKeyIdFromPem) to
-// pick its wrap; version 1 envelopes ignore it.
+// pick its wrap; version 1 envelopes ignore it. A version 3 envelope also needs
+// the ML-KEM key of a security key, and no RSA key in the ML-KEM-only key wrap.
 export async function decryptEnvelope(
   envelope: EncryptedQuarantineEnvelope,
-  privateKey: CryptoKey,
+  privateKey: CryptoKey | null,
   keyId?: string,
+  pqKey?: PqKey,
 ): Promise<DecryptedQuarantineObject> {
   validateEnvelope(envelope);
   const enc = envelope.encryption;
@@ -386,22 +475,31 @@ export async function decryptEnvelope(
     );
   }
 
-  const wrappedKey = selectWrappedKey(enc, keyId);
-  let aesKey: ArrayBuffer;
-  try {
-    aesKey = await crypto.subtle.decrypt(
-      { name: "RSA-OAEP" },
-      privateKey,
-      b64ToBytes(wrappedKey, "wrapped_key_b64").buffer as ArrayBuffer,
-    );
-  } catch {
-    throw new DecryptError("wrong decryption key for this quarantine envelope");
+  const pq = envelope.version === PQ_ENVELOPE_VERSION;
+  if (pq && pqKey === undefined) {
+    throw new DecryptError("this quarantine item needs the ML-KEM key of a security key");
   }
-  if (aesKey.byteLength !== 32) throw new DecryptError("invalid decrypted quarantine key length");
+  const pqShare = pq && pqKey !== undefined ? await pqShareOf(envelope, pqKey) : null;
+  let aesKey: ArrayBuffer | null = null;
+  if (enc.key_wrap !== PQ_ONLY_KEY_WRAP) {
+    if (privateKey === null) throw new DecryptError("an RSA decryption key is required");
+    const wrappedKey = selectWrappedKey(enc, keyId);
+    try {
+      aesKey = await crypto.subtle.decrypt(
+        { name: "RSA-OAEP" },
+        privateKey,
+        b64ToBytes(wrappedKey, "wrapped_key_b64").buffer as ArrayBuffer,
+      );
+    } catch {
+      throw new DecryptError("wrong decryption key for this quarantine envelope");
+    }
+    if (aesKey.byteLength !== 32) throw new DecryptError("invalid decrypted quarantine key length");
+  }
 
-  const key = await crypto.subtle.importKey("raw", aesKey, { name: "AES-GCM" }, false, [
-    "decrypt",
-  ]);
+  const key =
+    pqShare === null
+      ? await crypto.subtle.importKey("raw", aesKey as ArrayBuffer, { name: "AES-GCM" }, false, ["decrypt"])
+      : await deriveItemKey(enc.key_wrap, aesKey === null ? null : new Uint8Array(aesKey), pqShare);
   const ciphertext = b64ToBytes(envelope.ciphertext_b64, "ciphertext_b64");
   const tag = b64ToBytes(enc.tag_b64, "tag_b64");
   const combined = new Uint8Array(ciphertext.length + tag.length);

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DecryptError } from "../../src/lib/quarantineCrypto";
-import { decryptWithReviewAgent, REVIEW_AGENT_URL } from "../../src/lib/reviewAgent";
+import { decryptWithReviewAgent, decryptWithReviewAgentKeyId, REVIEW_AGENT_URL } from "../../src/lib/reviewAgent";
 import type { DecryptedQuarantineObject, EncryptedQuarantineEnvelope } from "../../src/lib/types";
 
 const fixtures = new URL("../fixtures/", import.meta.url);
@@ -76,13 +76,18 @@ describe("local review agent", () => {
       writer_id: "main",
       payload: { action: "retain", items: [{ content: "multi-recipient evidence" }] },
     };
-    const fetchMock = vi.fn().mockResolvedValue(new Response(
+    const fetchMock = vi.fn().mockImplementation(() => Promise.resolve(new Response(
       JSON.stringify({ decrypted: multiDecrypted }), { status: 200 },
-    ));
+    )));
     vi.stubGlobal("fetch", fetchMock);
     expect(await decryptWithReviewAgent(multi, "s".repeat(32))).toEqual(multiDecrypted);
     const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(options.body as string)).toEqual({ envelope: multi });
+
+    // A hybrid item: the share that the security key opened goes with the envelope.
+    await decryptWithReviewAgentKeyId(multi, "s".repeat(32), new Uint8Array(32).fill(1));
+    const [, withShare] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(withShare.body as string)).toEqual({ envelope: multi, pq_share_b64: btoa("\u0001".repeat(32)) });
   });
 
   it("rejects incorrect digest, metadata or response shape", async () => {

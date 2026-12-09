@@ -52,7 +52,8 @@ describe("SecurityKeysPanel", () => {
     const decryptKeys = {
       available: true,
       rpId: "localhost",
-      keys: [{ credential: other.credential, credential_id: "AQ", key_id: "f".repeat(64), encrypted_private_key: "AA", created_at: "" }],
+      algorithm: "RSA-OAEP-SHA256" as const,
+      keys: [{ credential: other.credential, credential_id: "AQ", key_id: "f".repeat(64), encrypted_private_key: "AA", created_at: "", algorithm: "RSA-OAEP-SHA256" as const }],
     };
     const onChanged = vi.fn();
     render(createElement(SecurityKeysPanel, { session: SESSION, hardwareKeyMode: true, onUnauthorized: vi.fn(), onChanged, decryptKeys }));
@@ -62,13 +63,23 @@ describe("SecurityKeysPanel", () => {
     vi.mocked(prfDecrypt.enableDecryption).mockResolvedValueOnce(decryptKeys.keys[0]!);
     fireEvent.click(screen.getByTestId(`enable-decrypt-${KEY.credential}`));
     expect(await screen.findByText("backup decrypts the items quarantined from now on")).toBeTruthy();
-    expect(prfDecrypt.enableDecryption).toHaveBeenCalledWith(SESSION, "localhost", KEY.credential);
+    expect(prfDecrypt.enableDecryption).toHaveBeenCalledWith(SESSION, "localhost", KEY.credential, "RSA-OAEP-SHA256");
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers ML-KEM decryption to a key that has only an RSA decrypt key", async () => {
+    vi.mocked(hardwareKey.listKeys).mockResolvedValue([KEY]);
+    const rsaKey = { credential: KEY.credential, credential_id: "AQ", key_id: "f".repeat(64), encrypted_private_key: "AA", created_at: "", algorithm: "RSA-OAEP-SHA256" as const };
+    const decryptKeys = { available: true, rpId: "localhost", algorithm: "ML-KEM-768" as const, keys: [rsaKey] };
+    render(createElement(SecurityKeysPanel, { session: SESSION, hardwareKeyMode: true, onUnauthorized: vi.fn(), decryptKeys }));
+    vi.mocked(prfDecrypt.enableDecryption).mockResolvedValueOnce({ ...rsaKey, algorithm: "ML-KEM-768" });
+    fireEvent.click(await screen.findByTestId(`enable-decrypt-${KEY.credential}`));
+    await waitFor(() => expect(prfDecrypt.enableDecryption).toHaveBeenCalledWith(SESSION, "localhost", KEY.credential, "ML-KEM-768"));
   });
 
   it("shows no decryption control when the router offers none", async () => {
     vi.mocked(hardwareKey.listKeys).mockResolvedValue([KEY]);
-    render(createElement(SecurityKeysPanel, { session: SESSION, hardwareKeyMode: true, onUnauthorized: vi.fn(), decryptKeys: { available: false, rpId: "localhost", keys: [] } }));
+    render(createElement(SecurityKeysPanel, { session: SESSION, hardwareKeyMode: true, onUnauthorized: vi.fn(), decryptKeys: { available: false, rpId: "localhost", algorithm: "RSA-OAEP-SHA256" as const, keys: [] } }));
     await screen.findByTestId(`key-${KEY.credential}`);
     expect(screen.queryByTestId(`enable-decrypt-${KEY.credential}`)).toBeNull();
     expect(screen.queryByTestId("decrypt-keys-note")).toBeNull();

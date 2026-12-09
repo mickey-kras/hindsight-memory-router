@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import getpass
 import hmac
 import json
@@ -17,6 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from memory_router.envelope import RecipientKeyMismatchError, parse_envelope
+from memory_router.pq_wrap import SHARE_BYTES
 from memory_router.review_unwrap import (
     Pkcs11RsaOaepProvider,
     ReviewProviderRegistry,
@@ -27,6 +29,7 @@ MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_AUDIT_ROWS = 1000
 MAX_UNAUTHORIZED_AUDIT_ROWS = 100
 REVIEWER_RE = re.compile(r"[A-Za-z0-9._@-]{1,128}")
+_REQUEST_FIELDS = {"envelope", "pq_share_b64"}
 
 
 def _validate_credential(credential: str) -> str:
@@ -175,9 +178,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
             if self.headers.get("Content-Type") != "application/json":
                 raise ValueError("invalid content type")
             body = json.loads(self.rfile.read(length))
-            if not isinstance(body, dict) or set(body) != {"envelope"}:
+            if not isinstance(body, dict) or not {"envelope"} <= set(body) <= _REQUEST_FIELDS:
                 raise ValueError("invalid request")
             envelope = parse_envelope(body["envelope"])
+            pq_share = _pq_share(body.get("pq_share_b64"))
         except (ValueError, TypeError, KeyError):
             self.server.audit.record(self.server.reviewer, None, "failed")
             self._respond(400, {"error": "invalid_envelope"})
@@ -187,7 +191,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         try:
             # Serialize hardware operations to honor token session/PIN/touch policies.
             with self.server.unwrap_lock:
-                decrypted, key_id = self.server.providers.decrypt_with_key_id(envelope)
+                decrypted, key_id = self.server.providers.decrypt_with_key_id(envelope, pq_share)
             self.server.audit.record(self.server.reviewer, quarantine_id, "verified", key_id)
         except RecipientKeyMismatchError:
             # The held key is not a recipient of this multi-recipient envelope.
@@ -200,6 +204,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         # key_id names the recipient wrap of a version 2 envelope; the console reports it.
         self._respond(200, {"decrypted": decrypted, **({"key_id": key_id} if key_id else {})})
+
+
+def _pq_share(value: object) -> bytes | None:
+    """The share that the console opened with the ML-KEM key of a security key."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("invalid ML-KEM share")
+    share = base64.b64decode(value, validate=True)
+    if len(share) != SHARE_BYTES:
+        raise ValueError("invalid ML-KEM share")
+    return share
 
 
 def _read_credential(path: Path) -> str:

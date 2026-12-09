@@ -8,7 +8,8 @@ import {
 import { isHardwareSession } from "../lib/hardwareKey";
 import type { DecryptKey } from "../lib/prfDecrypt";
 import { hasScope } from "../lib/sessionAccess";
-import { DecryptError, decryptEnvelope } from "../lib/quarantineCrypto";
+import { PQ_ENVELOPE_VERSION, PQ_ONLY_KEY_WRAP } from "../lib/pqWrap";
+import { DecryptError, decryptEnvelope, pqShareOf, type PqKey } from "../lib/quarantineCrypto";
 import { decryptWithReviewAgentKeyId } from "../lib/reviewAgent";
 import type {
   DecryptedQuarantineObject,
@@ -253,13 +254,26 @@ export interface DecryptContext {
   readonly hardwareKeyMode: boolean;
   readonly keyLoaded: boolean;
   readonly localKeyId?: string;
+  // The key in the tab is the ML-KEM key of a security key.
+  readonly pqUnlocked?: boolean;
   // Decrypt keys of the enrolled security keys (hardware-key mode).
   readonly securityKeys?: readonly DecryptKey[];
 }
 
+function isPq(detail: QuarantineItemResponse): boolean {
+  return detail.encrypted.version === PQ_ENVELOPE_VERSION;
+}
+
+function pqUnlockedFor(detail: QuarantineItemResponse, context: DecryptContext): boolean {
+  const recipients = detail.encrypted.encryption.pq_wrapped_keys ?? [];
+  return context.pqUnlocked === true && recipients.some((entry) => entry.key_id === context.localKeyId);
+}
+
 // The decrypt keys of security keys that are recipients of this item.
 export function itemSecurityKeys(detail: QuarantineItemResponse, keys: readonly DecryptKey[]): DecryptKey[] {
-  const recipients = detail.encrypted.encryption.wrapped_keys ?? [];
+  const encryption = detail.encrypted.encryption;
+  // A version 3 item opens only with the ML-KEM key of a security key.
+  const recipients = (isPq(detail) ? encryption.pq_wrapped_keys : encryption.wrapped_keys) ?? [];
   return keys.filter((key) => recipients.some((entry) => entry.key_id === key.key_id));
 }
 
@@ -267,6 +281,11 @@ export function itemSecurityKeys(detail: QuarantineItemResponse, keys: readonly 
 export function decryptMethod(detail: QuarantineItemResponse, context: DecryptContext): DecryptMethod {
   const encryption = detail.encrypted.encryption;
   if (encryption.provider !== undefined) return "agent";
+  if (isPq(detail)) {
+    // The hybrid key wrap needs the security key first, then the review agent.
+    if (pqUnlockedFor(detail, context)) return encryption.key_wrap === PQ_ONLY_KEY_WRAP ? "local" : "agent";
+    return itemSecurityKeys(detail, context.securityKeys ?? []).length > 0 ? "key" : "agent";
+  }
   const recipients = encryption.wrapped_keys;
   const unlocked = context.keyLoaded && recipients?.some((entry) => entry.key_id === context.localKeyId) === true;
   if (context.hardwareKeyMode) {
@@ -278,9 +297,22 @@ export function decryptMethod(detail: QuarantineItemResponse, context: DecryptCo
   return unlocked ? "local" : "agent";
 }
 
+function pqHint(detail: QuarantineItemResponse, context: DecryptContext): string | null {
+  const hybrid = detail.encrypted.encryption.key_wrap !== PQ_ONLY_KEY_WRAP;
+  const method = decryptMethod(detail, context);
+  if (method === "local") return null;
+  if (pqUnlockedFor(detail, context)) return "The security key opened its share. The review agent opens the share of the token.";
+  if (method === "agent") return "No enrolled security key can open this item.";
+  if (context.keyLoaded) return "The unlocked key cannot open this item. Touch a security key that has ML-KEM decryption.";
+  return hybrid
+    ? "Touch an enrolled security key, then use the review agent. This item needs the two."
+    : "Touch an enrolled security key to decrypt it.";
+}
+
 // Why this item gives no security-key decryption; null when it does or when no key is set up.
 export function securityKeyHint(detail: QuarantineItemResponse, context: DecryptContext): string | null {
   const keys = context.securityKeys ?? [];
+  if (isPq(detail)) return pqHint(detail, context);
   if (!context.hardwareKeyMode || keys.length === 0 || detail.encrypted.encryption.provider !== undefined) return null;
   const method = decryptMethod(detail, context);
   if (method === "agent") return "Quarantined before security-key decryption was enabled. Use the review agent.";
@@ -295,6 +327,8 @@ export interface DecryptOptions {
   readonly localKey: CryptoKey | null;
   // Recipient key id of localKey; selects its wrap in a multi-recipient envelope.
   readonly localKeyId?: string;
+  // The unlocked ML-KEM key of a security key; version 3 envelopes need it.
+  readonly pqKey?: PqKey;
 }
 
 export interface ItemDecryption {
@@ -310,11 +344,22 @@ export async function decryptItem(
   return (await decryptItemWithKeyId(detail, options))?.decrypted ?? null;
 }
 
+async function decryptPqItem(detail: QuarantineItemResponse, options: DecryptOptions): Promise<ItemDecryption> {
+  const pqKey = options.pqKey;
+  if (pqKey === undefined) throw new DecryptError("touch a security key first; this item needs its ML-KEM key");
+  if (detail.encrypted.encryption.key_wrap === PQ_ONLY_KEY_WRAP) {
+    return { decrypted: await decryptEnvelope(detail.encrypted, null, undefined, pqKey), keyId: pqKey.keyId };
+  }
+  if (!hasScope(options.tokens, "review")) throw new DecryptError("review token required");
+  return decryptWithReviewAgentKeyId(detail.encrypted, options.agentCredential, await pqShareOf(detail.encrypted, pqKey));
+}
+
 // Also returns the recipient key id that opened a version 2 envelope.
 export async function decryptItemWithKeyId(
   detail: QuarantineItemResponse,
   options: DecryptOptions,
 ): Promise<ItemDecryption | null> {
+  if (isPq(detail)) return decryptPqItem(detail, options);
   if (needsReviewAgent(detail, options.useAgent)) {
     if (!hasScope(options.tokens, "review")) {
       throw new DecryptError("review token required");

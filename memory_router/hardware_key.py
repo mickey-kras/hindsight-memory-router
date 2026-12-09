@@ -40,6 +40,8 @@ from .hardware_key_store import (
     LOGIN_PURPOSE,
     MIN_ENROLLED_KEYS,
     OAUTH_CONSENT_PURPOSE,
+    PQ_DECRYPT_KEY,
+    RSA_DECRYPT_KEY,
     AuditRecord,
     ConsoleSession,
     HardwareKeyStore,
@@ -51,6 +53,7 @@ from .hardware_key_store import (
 )
 from .logging import log_event
 from .observability import current_request_id
+from .pq_wrap import PqWrapMode
 from .repository import insert_event
 from .timestamps import iso_now
 
@@ -166,6 +169,11 @@ class HardwareKeyService:
     def decrypt_keys_available(self) -> bool:
         """Security-key decrypt recipients need the mode and the rsa-oaep recipients."""
         return self.mode and bool(self.settings.recipients)
+
+    @property
+    def decrypt_key_algorithm(self) -> str:
+        """The algorithm of a new decrypt key: ML-KEM-768 when QUARANTINE_PQ_WRAP is on."""
+        return RSA_DECRYPT_KEY if self.settings.pq_wrap == "off" else PQ_DECRYPT_KEY
 
     def needs_step_up(self, action: str) -> bool:
         return action != "postpone" or self.settings.postpone_step_up
@@ -393,7 +401,7 @@ class HardwareKeyService:
 
 
 def decrypt_recipient_source(
-    service: HardwareKeyService | None,
+    service: HardwareKeyService | None, algorithm: str = RSA_DECRYPT_KEY
 ) -> Callable[[], Awaitable[tuple[str, ...]]] | None:
     """Reads the public keys of the security-key decrypt recipients; None when they are off."""
     if service is None or not service.decrypt_keys_available:
@@ -401,9 +409,23 @@ def decrypt_recipient_source(
     store = service.store
 
     async def source() -> tuple[str, ...]:
-        return tuple(key.public_key for key in await store.decrypt_keys())
+        return tuple(key.public_key for key in await store.decrypt_keys(algorithm))
 
     return source
+
+
+RecipientSource = Callable[[], Awaitable[tuple[str, ...]]]
+
+
+def quarantine_recipients(
+    service: HardwareKeyService | None, pq_wrap: PqWrapMode
+) -> tuple[RecipientSource | None, PqWrapMode, RecipientSource | None]:
+    """The QuarantineStore arguments for the RSA decrypt keys, the mode, and the ML-KEM keys."""
+    return (
+        decrypt_recipient_source(service),
+        pq_wrap,
+        decrypt_recipient_source(service, PQ_DECRYPT_KEY),
+    )
 
 
 async def start_hardware_key_mode(
@@ -445,6 +467,18 @@ async def _check_recipient_limit(service: HardwareKeyService) -> None:
                 f"quarantine recipients and security-key decrypt keys together must not "
                 f"exceed {MAX_QUARANTINE_RECIPIENTS}; {total} found. Remove a recipient, "
                 "or start with the mode off and remove a security key"
+            )
+        if service.settings.pq_wrap != "off" and not await service.store.decrypt_keys(
+            PQ_DECRYPT_KEY
+        ):
+            # The ML-KEM keys are made in the console, thus only after this start.
+            log_event(
+                logger,
+                "warning",
+                "configuration_warning",
+                operation="startup",
+                outcome="degraded",
+                reason="pq-wrap-without-ml-kem-key",
             )
 
 
