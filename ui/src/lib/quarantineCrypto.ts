@@ -31,6 +31,7 @@ const RECIPIENT_ENVELOPE_VERSION = 2;
 const MAX_QUARANTINE_RECIPIENTS = 8;
 const RECIPIENT_KEY_ID_RE = /^[0-9a-f]{64}$/;
 const INVALID_RECIPIENTS = "invalid quarantine recipient wrapped keys";
+const UNSUPPORTED_KEY_WRAP = "unsupported quarantine key wrapping algorithm";
 const INVALID_PQ_RECIPIENTS = "invalid quarantine ML-KEM recipient wrapped keys";
 const PQ_ENTRY_SIZES = { kem_ct_b64: PQ_CIPHERTEXT_BYTES, wrapped_key_b64: PQ_WRAPPED_SHARE_BYTES } as const;
 const INVALID_KEY_DER = "not a valid RSA decryption key (PKCS8 PEM expected)";
@@ -276,7 +277,7 @@ function canonicalDecrypted(value: DecryptedQuarantineObject): string {
 function validateWrapProvider(enc: EncryptedQuarantineEnvelope["encryption"]): void {
   // Python requires str: a numeric key_wrap must not regex-coerce into a match.
   if (typeof enc.key_wrap !== "string" || !KEY_WRAP_TOKEN_RE.test(enc.key_wrap)) {
-    throw new DecryptError("unsupported quarantine key wrapping algorithm");
+    throw new DecryptError(UNSUPPORTED_KEY_WRAP);
   }
   const provider: unknown = enc.provider;
   if (typeof provider !== "object" || provider === null || Array.isArray(provider)) {
@@ -411,34 +412,43 @@ function selectWrappedKey(
   return match.wrapped_key_b64;
 }
 
-export function validateEnvelope(envelope: EncryptedQuarantineEnvelope): void {
+function validateKeyWrap(envelope: EncryptedQuarantineEnvelope): void {
   const enc = envelope.encryption;
-  const pq = envelope.version === PQ_ENVELOPE_VERSION;
-  if (envelope.version !== 1 && envelope.version !== RECIPIENT_ENVELOPE_VERSION && !pq) {
-    throw new DecryptError("unsupported quarantine envelope version");
-  }
-  if (enc.algorithm !== "AES-256-GCM") {
-    throw new DecryptError("unsupported quarantine encryption algorithm");
-  }
-  if (pq) {
+  if (envelope.version === PQ_ENVELOPE_VERSION) {
     if (enc.key_wrap !== HYBRID_KEY_WRAP && enc.key_wrap !== PQ_ONLY_KEY_WRAP) {
-      throw new DecryptError("unsupported quarantine key wrapping algorithm");
+      throw new DecryptError(UNSUPPORTED_KEY_WRAP);
     }
   } else if (enc.provider !== undefined) {
     validateWrapProvider(enc);
   } else if (enc.key_wrap !== "RSA-OAEP-SHA256") {
-    throw new DecryptError("unsupported quarantine key wrapping algorithm");
+    throw new DecryptError(UNSUPPORTED_KEY_WRAP);
   }
-  if (enc.aad !== undefined && enc.aad !== AAD_FORMAT) {
-    throw new DecryptError("unsupported quarantine AAD format");
-  }
-  if (pq) {
+}
+
+function validateEnvelopeRecipients(envelope: EncryptedQuarantineEnvelope): void {
+  const enc = envelope.encryption;
+  if (envelope.version === PQ_ENVELOPE_VERSION) {
     validatePqRecipients(enc);
   } else if (envelope.version === RECIPIENT_ENVELOPE_VERSION) {
     validateRecipients(enc);
   } else if (enc.wrapped_keys !== undefined) {
     throw new DecryptError(INVALID_RECIPIENTS);
   }
+}
+
+export function validateEnvelope(envelope: EncryptedQuarantineEnvelope): void {
+  const enc = envelope.encryption;
+  if (![1, RECIPIENT_ENVELOPE_VERSION, PQ_ENVELOPE_VERSION].includes(envelope.version)) {
+    throw new DecryptError("unsupported quarantine envelope version");
+  }
+  if (enc.algorithm !== "AES-256-GCM") {
+    throw new DecryptError("unsupported quarantine encryption algorithm");
+  }
+  validateKeyWrap(envelope);
+  if (enc.aad !== undefined && enc.aad !== AAD_FORMAT) {
+    throw new DecryptError("unsupported quarantine AAD format");
+  }
+  validateEnvelopeRecipients(envelope);
   if (!QUARANTINE_ID_RE.test(envelope.quarantine_id)) {
     throw new DecryptError("invalid quarantine_id");
   }
@@ -450,6 +460,68 @@ export function validateEnvelope(envelope: EncryptedQuarantineEnvelope): void {
   }
   if (b64ToBytes(enc.tag_b64, "tag_b64").length !== 16) {
     throw new DecryptError("invalid AES-GCM authentication tag length");
+  }
+}
+
+// Unwrap the RSA-wrapped key (or RSA share) of the envelope with the reviewer key.
+async function unwrapRsaKey(
+  enc: EncryptedQuarantineEnvelope["encryption"],
+  privateKey: CryptoKey | null,
+  keyId: string | undefined,
+): Promise<ArrayBuffer> {
+  if (privateKey === null) throw new DecryptError("an RSA decryption key is required");
+  const wrappedKey = selectWrappedKey(enc, keyId);
+  let aesKey: ArrayBuffer;
+  try {
+    aesKey = await crypto.subtle.decrypt(
+      { name: "RSA-OAEP" },
+      privateKey,
+      b64ToBytes(wrappedKey, "wrapped_key_b64").buffer as ArrayBuffer,
+    );
+  } catch {
+    throw new DecryptError("wrong decryption key for this quarantine envelope");
+  }
+  if (aesKey.byteLength !== 32) throw new DecryptError("invalid decrypted quarantine key length");
+  return aesKey;
+}
+
+async function decryptPayload(envelope: EncryptedQuarantineEnvelope, key: CryptoKey): Promise<string> {
+  const enc = envelope.encryption;
+  const ciphertext = b64ToBytes(envelope.ciphertext_b64, "ciphertext_b64");
+  const tag = b64ToBytes(enc.tag_b64, "tag_b64");
+  const combined = new Uint8Array(ciphertext.length + tag.length);
+  combined.set(ciphertext);
+  combined.set(tag, ciphertext.length);
+  try {
+    const buffer = await crypto.subtle.decrypt(
+      {
+        name: "AES-GCM",
+        iv: b64ToBytes(enc.iv_b64, "iv_b64").buffer as ArrayBuffer,
+        additionalData: enc.aad === AAD_FORMAT ? (aad(envelope).buffer as ArrayBuffer) : undefined,
+      },
+      key,
+      combined.buffer,
+    );
+    return new TextDecoder().decode(buffer);
+  } catch {
+    throw new DecryptError("quarantine decryption failed (integrity check)");
+  }
+}
+
+function parseDecryptedJson(plaintext: string): DecryptedQuarantineObject {
+  try {
+    return parseDecrypted(JSON.parse(plaintext));
+  } catch (error) {
+    if (error instanceof DecryptError) throw error;
+    throw new DecryptError("decrypted quarantine object is not valid JSON");
+  }
+}
+
+function checkEnvelopeMetadata(parsed: DecryptedQuarantineObject, envelope: EncryptedQuarantineEnvelope): void {
+  for (const field of ["quarantine_id", "created_at", "reason", "writer_id", "source"] as const) {
+    if (parsed[field] !== envelope[field]) {
+      throw new DecryptError("quarantine envelope metadata mismatch");
+    }
   }
 }
 
@@ -475,69 +547,27 @@ export async function decryptEnvelope(
     );
   }
 
-  const pq = envelope.version === PQ_ENVELOPE_VERSION;
-  if (pq && pqKey === undefined) {
-    throw new DecryptError("this quarantine item needs the ML-KEM key of a security key");
-  }
-  const pqShare = pq && pqKey !== undefined ? await pqShareOf(envelope, pqKey) : null;
-  let aesKey: ArrayBuffer | null = null;
-  if (enc.key_wrap !== PQ_ONLY_KEY_WRAP) {
-    if (privateKey === null) throw new DecryptError("an RSA decryption key is required");
-    const wrappedKey = selectWrappedKey(enc, keyId);
-    try {
-      aesKey = await crypto.subtle.decrypt(
-        { name: "RSA-OAEP" },
-        privateKey,
-        b64ToBytes(wrappedKey, "wrapped_key_b64").buffer as ArrayBuffer,
-      );
-    } catch {
-      throw new DecryptError("wrong decryption key for this quarantine envelope");
+  let pqShare: Uint8Array<ArrayBuffer> | null = null;
+  if (envelope.version === PQ_ENVELOPE_VERSION) {
+    if (pqKey === undefined) {
+      throw new DecryptError("this quarantine item needs the ML-KEM key of a security key");
     }
-    if (aesKey.byteLength !== 32) throw new DecryptError("invalid decrypted quarantine key length");
+    pqShare = await pqShareOf(envelope, pqKey);
+  }
+  const aesKey = enc.key_wrap === PQ_ONLY_KEY_WRAP ? null : await unwrapRsaKey(enc, privateKey, keyId);
+  let key: CryptoKey;
+  if (pqShare !== null) {
+    key = await deriveItemKey(enc.key_wrap, aesKey === null ? null : new Uint8Array(aesKey), pqShare);
+  } else {
+    key = await crypto.subtle.importKey("raw", aesKey as ArrayBuffer, { name: "AES-GCM" }, false, ["decrypt"]);
   }
 
-  const key =
-    pqShare === null
-      ? await crypto.subtle.importKey("raw", aesKey as ArrayBuffer, { name: "AES-GCM" }, false, ["decrypt"])
-      : await deriveItemKey(enc.key_wrap, aesKey === null ? null : new Uint8Array(aesKey), pqShare);
-  const ciphertext = b64ToBytes(envelope.ciphertext_b64, "ciphertext_b64");
-  const tag = b64ToBytes(enc.tag_b64, "tag_b64");
-  const combined = new Uint8Array(ciphertext.length + tag.length);
-  combined.set(ciphertext);
-  combined.set(tag, ciphertext.length);
-
-  let plaintext: string;
-  try {
-    const buffer = await crypto.subtle.decrypt(
-      {
-        name: "AES-GCM",
-        iv: b64ToBytes(enc.iv_b64, "iv_b64").buffer as ArrayBuffer,
-        additionalData: enc.aad === AAD_FORMAT ? (aad(envelope).buffer as ArrayBuffer) : undefined,
-      },
-      key,
-      combined.buffer,
-    );
-    plaintext = new TextDecoder().decode(buffer);
-  } catch {
-    throw new DecryptError("quarantine decryption failed (integrity check)");
-  }
-
+  const plaintext = await decryptPayload(envelope, key);
   if ((await sha256Hex(plaintext)) !== envelope.sha256) {
     throw new DecryptError("quarantine object digest mismatch");
   }
-
-  let parsed: DecryptedQuarantineObject;
-  try {
-    parsed = parseDecrypted(JSON.parse(plaintext));
-  } catch (error) {
-    if (error instanceof DecryptError) throw error;
-    throw new DecryptError("decrypted quarantine object is not valid JSON");
-  }
-  for (const field of ["quarantine_id", "created_at", "reason", "writer_id", "source"] as const) {
-    if (parsed[field] !== envelope[field]) {
-      throw new DecryptError("quarantine envelope metadata mismatch");
-    }
-  }
+  const parsed = parseDecryptedJson(plaintext);
+  checkEnvelopeMetadata(parsed, envelope);
   return parsed;
 }
 
@@ -552,11 +582,7 @@ export async function verifyReviewedObject(
   if ((await sha256Hex(canonicalDecrypted(parsed))) !== envelope.sha256) {
     throw new DecryptError("quarantine object digest mismatch");
   }
-  for (const field of ["quarantine_id", "created_at", "reason", "writer_id", "source"] as const) {
-    if (parsed[field] !== envelope[field]) {
-      throw new DecryptError("quarantine envelope metadata mismatch");
-    }
-  }
+  checkEnvelopeMetadata(parsed, envelope);
   return parsed;
 }
 

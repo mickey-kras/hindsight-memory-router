@@ -75,6 +75,7 @@ UNKNOWN_API_WRITER_REASONS = frozenset({"unknown_api_writer", "openclaw_unknown_
 SUSPICIOUS_PROVIDER_RESPONSE_REASONS = frozenset(
     {"suspicious_provider_response", "openclaw_suspicious_provider_response"}
 )
+_UNSUPPORTED_KEY_WRAP = "unsupported quarantine key wrapping algorithm"
 _INVALID_WRAP_PROVIDER = "invalid quarantine key wrap provider"
 _INVALID_RECIPIENTS = "invalid quarantine recipient wrapped keys"
 _INVALID_PQ_RECIPIENTS = "invalid quarantine ML-KEM recipient wrapped keys"
@@ -565,11 +566,11 @@ def _validate_encryption_metadata(envelope: dict[str, Any], encryption: dict[str
             raise ValueError(message)
     if version == PQ_ENVELOPE_VERSION:
         if encryption.get("key_wrap") not in PQ_KEY_WRAPS:
-            raise ValueError("unsupported quarantine key wrapping algorithm")
+            raise ValueError(_UNSUPPORTED_KEY_WRAP)
     elif "provider" in encryption:
         _validate_wrap_provider(encryption)
     elif encryption.get("key_wrap") != DEFAULT_KEY_WRAP:
-        raise ValueError("unsupported quarantine key wrapping algorithm")
+        raise ValueError(_UNSUPPORTED_KEY_WRAP)
     if encryption.get("aad") not in (None, AAD_FORMAT):
         raise ValueError("unsupported quarantine AAD format")
 
@@ -577,7 +578,7 @@ def _validate_encryption_metadata(envelope: dict[str, Any], encryption: dict[str
 def _validate_wrap_provider(encryption: dict[str, Any]) -> None:
     key_wrap = encryption.get("key_wrap")
     if not isinstance(key_wrap, str) or not KEY_WRAP_TOKEN_RE.fullmatch(key_wrap):
-        raise ValueError("unsupported quarantine key wrapping algorithm")
+        raise ValueError(_UNSUPPORTED_KEY_WRAP)
     provider = encryption["provider"]
     if not isinstance(provider, dict) or set(provider) != {"name", "version"}:
         raise ValueError(_INVALID_WRAP_PROVIDER)
@@ -629,25 +630,26 @@ def _validate_pq_recipients(encryption: dict[str, Any]) -> None:
     if not isinstance(entries, list) or not 0 < len(entries) <= MAX_QUARANTINE_RECIPIENTS:
         raise ValueError(_INVALID_PQ_RECIPIENTS)
     seen: set[str] = set()
+    for entry in entries:
+        seen.add(_validate_pq_recipient(entry, seen))
+
+
+def _validate_pq_recipient(entry: Any, seen: set[str]) -> str:
+    """Validate one ML-KEM recipient entry and return its key id."""
     sizes = {
         ENVELOPE_KEM_FIELD: PQ_CIPHERTEXT_BYTES,
         ENVELOPE_WRAPPED_FIELD: PQ_WRAPPED_SHARE_BYTES,
     }
-    for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {"key_id", *sizes}:
+    if not isinstance(entry, dict) or set(entry) != {"key_id", *sizes}:
+        raise ValueError(_INVALID_PQ_RECIPIENTS)
+    key_id = entry["key_id"]
+    if not isinstance(key_id, str) or not RECIPIENT_KEY_ID_RE.fullmatch(key_id) or key_id in seen:
+        raise ValueError(_INVALID_PQ_RECIPIENTS)
+    for field, size in sizes.items():
+        _validate_base64_field(entry, field)
+        if len(base64.b64decode(entry[field], validate=True)) != size:
             raise ValueError(_INVALID_PQ_RECIPIENTS)
-        key_id = entry["key_id"]
-        if (
-            not isinstance(key_id, str)
-            or not RECIPIENT_KEY_ID_RE.fullmatch(key_id)
-            or key_id in seen
-        ):
-            raise ValueError(_INVALID_PQ_RECIPIENTS)
-        seen.add(key_id)
-        for field, size in sizes.items():
-            _validate_base64_field(entry, field)
-            if len(base64.b64decode(entry[field], validate=True)) != size:
-                raise ValueError(_INVALID_PQ_RECIPIENTS)
+    return key_id
 
 
 def pq_wrap_for(encryption: Mapping[str, Any], key_id: str) -> PqRecipientWrap:

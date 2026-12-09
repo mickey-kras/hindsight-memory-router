@@ -247,6 +247,18 @@ export function needsReviewAgent(detail: QuarantineItemResponse, useAgent: boole
   return detail.encrypted.encryption.provider !== undefined || useAgent;
 }
 
+export type DecryptPath = "local key" | "review agent" | "security key" | "security key and review agent";
+
+// The label of the path that opened an item.
+export function decryptedWithLabel(
+  detail: QuarantineItemResponse,
+  useAgent: boolean,
+  hardwareKeyMode: boolean,
+): DecryptPath {
+  if (!needsReviewAgent(detail, useAgent)) return hardwareKeyMode ? "security key" : "local key";
+  return detail.encrypted.version === PQ_ENVELOPE_VERSION ? "security key and review agent" : "review agent";
+}
+
 // "key" asks a security key for its decrypt key; "local" has a key in the tab.
 export type DecryptMethod = "agent" | "local" | "either" | "key";
 
@@ -277,21 +289,24 @@ export function itemSecurityKeys(detail: QuarantineItemResponse, keys: readonly 
   return keys.filter((key) => recipients.some((entry) => entry.key_id === key.key_id));
 }
 
+function securityKeyOrAgent(detail: QuarantineItemResponse, context: DecryptContext): DecryptMethod {
+  return itemSecurityKeys(detail, context.securityKeys ?? []).length > 0 ? "key" : "agent";
+}
+
+function pqDecryptMethod(detail: QuarantineItemResponse, context: DecryptContext): DecryptMethod {
+  if (!pqUnlockedFor(detail, context)) return securityKeyOrAgent(detail, context);
+  // The hybrid key wrap needs the security key first, then the review agent.
+  return detail.encrypted.encryption.key_wrap === PQ_ONLY_KEY_WRAP ? "local" : "agent";
+}
+
 // The envelope and the session decide the method. "either" means that no key is in the tab yet.
 export function decryptMethod(detail: QuarantineItemResponse, context: DecryptContext): DecryptMethod {
   const encryption = detail.encrypted.encryption;
   if (encryption.provider !== undefined) return "agent";
-  if (isPq(detail)) {
-    // The hybrid key wrap needs the security key first, then the review agent.
-    if (pqUnlockedFor(detail, context)) return encryption.key_wrap === PQ_ONLY_KEY_WRAP ? "local" : "agent";
-    return itemSecurityKeys(detail, context.securityKeys ?? []).length > 0 ? "key" : "agent";
-  }
+  if (isPq(detail)) return pqDecryptMethod(detail, context);
   const recipients = encryption.wrapped_keys;
   const unlocked = context.keyLoaded && recipients?.some((entry) => entry.key_id === context.localKeyId) === true;
-  if (context.hardwareKeyMode) {
-    if (unlocked) return "local";
-    return itemSecurityKeys(detail, context.securityKeys ?? []).length > 0 ? "key" : "agent";
-  }
+  if (context.hardwareKeyMode) return unlocked ? "local" : securityKeyOrAgent(detail, context);
   if (!context.keyLoaded) return "either";
   if (recipients === undefined || context.localKeyId === undefined) return "local";
   return unlocked ? "local" : "agent";
