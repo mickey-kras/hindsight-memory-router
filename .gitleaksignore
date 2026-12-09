@@ -14,3 +14,7 @@ a7bed509e9f61f1b4559e1bfcf08eed152639c48:tests/test_foundations.py:generic-api-k
 
 # Non-secret synthetic quarantine ID in a superseded UI test fixture.
 5d8abfc8812a9330a6df95ff3caca0259b2612a6:ui/tests/e2e/selectionBoundary.tsx:generic-api-key:8
+
+# Non-secret parameter type annotation in a superseded commit of the unmerged
+# branch feat/quarantine-pq-hybrid-wrap; 9e3a899 renamed the parameter.
+a7c53d36b5700d431e85731f43b85cb949d6bfb5:memory_router/envelope.py:generic-api-key:689

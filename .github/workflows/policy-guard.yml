@@ -119,16 +119,16 @@ jobs:
               ".github/scripts/release.test.cjs": "e2c1663ed5aac3a79ee2ccc36668f9f15c935a4467fd17c3fcb7abfdd75b892f",
               ".github/scripts/release-cleanup.cjs": "cbae0f2c04f154a8aaba7a19f72a272cc310618a33fe77c11fc575fec3bc6258",
               ".github/scripts/release-cleanup.test.cjs": "2546f04097deee27b36af8040e66c275d0475646e8e15ea40a4970d8ac103715",
-              ".github/scripts/release-policy.test.py": "c966898487e12d39733f45274d03bfe81287b613ff90d6e21d086e2505a65def",
+              ".github/scripts/release-policy.test.py": "3342798640396473acfcce199709595bc2f263f79fa1d7cd12b258ed148f55c6",
               ".github/scripts/aislop-cli.test.cjs": "8a37cf4335ab7762b86a73bfb7961bf649d6745be3d0ff92b9287f7d1946d6b6",
               ".github/rulesets/protect-release-branches.json": "b3ccb6d485283c3f83c4e39939c38543808c63225f1f419295156b72700a06d7",
               ".github/scripts/publish-image.sh": "6fe248e7de7b69e037d41079841f8698cd1ae54151bfcefcabb154c25ba9b326",
               ".github/scripts/publish-image.test.cjs": "83c3365ee9ba00844cb6bd9322b3030aa092d9da0ee5453044adaa0d8b37661e",
               ".github/workflows/publish.yml": "084524cd4b00d5e53c0084bedb1cf877170ca9e54c28c9a15a987bc081291ac9",
               ".github/workflows/release.yml": "077eb6ae8ba03809c0518d2438ffe9baeb948f20cdd8a98170960ee18da68099",
-              ".github/workflows/ci.yml": "fe71db159e7527a74829bb4970a58dcbe83255bcfbd5cc623f3f9eeb82a85bff",
+              ".github/workflows/ci.yml": "57732452c917089f36d49acc7a0706a133c32d19566af2134cb7099305293927",
               ".github/workflows/docs-ste.yml": "44e4cdcfccfd7868f62565c6962130f1652c579864d92f61af33940e337f6b80",
-              ".github/workflows/aislop.yml": "e2923da0b89c5d90cf767c29114c3f954f76e57f587c31e6d38520335faed9a9",
+              ".github/workflows/aislop.yml": "657ffbcb4e7927370230d6c7bdcc682a17ce9c9bf7f67fc7173b8b65e2c8032a",
               ".github/workflows/codeql.yml": "191f98eeb4e2d2afcfd5bc91b160ea776982c317c41ef1f4aa5eef3d76dfcc7b",
               ".github/workflows/architecture.yml": "542a6d4f5fea1a60c5562c4439af26443cfcdaddd8303fa55b2aa09e6f3cfe09",
               ".github/scripts/report-main-failures.cjs": "652f29115b78eee5f7b56a8043cddda94e9cf7e74cb8559d1398a5c972697222",
@@ -142,7 +142,7 @@ jobs:
               ".aislop/config.yml": "84b68efd7e15737b761473fc195fa9ec15f831b9a1a8e7ac92c8e78fbaabbb19",
               ".semgrep.yml": "df54b5de09f5b4a98c86d5e9dfc6443d6c921bde86fe325ba8eacd2e88a722b4",
               ".gitleaks.toml": "c5ca8909130b7c1c61402fc1bccd9fb4ef74e0c70e0ea31207db7f1a7aaea983",
-              ".gitleaksignore": "55ba75f2f2d014b6b1f8dc69e4536339d6db8b12a634e38859271454b5860e89",
+              ".gitleaksignore": "b28d8951c58dea56475b9a4d76baac74364e8a6ea9121509ab4cadfc71f32208",
             };
             const prValidationPath = [wfDir, 'pr-validation.yml'].join('/');
             const ciPath = [wfDir, 'ci.yml'].join('/');
@@ -532,7 +532,7 @@ jobs:
               validateLock(path, await readFileAtHead(path), await readFileAtHead(path, baseSha), await readFileAtHead(manifest));
             }
 
-            const previousCiDigest = '6a192a630a6bb0a0b18413a46aa02feb75009955b7d6b8c65f8bcc437e8cc97c';
+            const previousCiDigest = 'aaf5e7c1ed72aa1eb0f99c0b8bccb192deada3299210079af400b95a35f63a5b';
             const reviewersPath = '.github/trusted-reviewers.json';
             for (const [path, expected] of Object.entries(releaseProtected)) {
               if (!changed.has(path)) continue;

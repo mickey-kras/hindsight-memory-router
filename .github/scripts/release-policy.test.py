@@ -1350,7 +1350,7 @@ jobs:
             named = {step.get("name"): step for step in steps}
             trusted = named["Check out trusted scanner implementation"]["with"]
             self.assertEqual(trusted["repository"], "mickey-kras/hindsight-memory-router")
-            self.assertEqual(trusted["ref"], "d8c00a9c7ebf00cf9d09028fa638c0103115a916")
+            self.assertEqual(trusted["ref"], "0f6c89d958975953cff7b6586c29f9da5f7c1f18")
             self.assertEqual(trusted["path"], "trusted")
             self.assertFalse(trusted["persist-credentials"])
             candidate = named["Check out candidate source"]["with"]
@@ -1394,7 +1394,7 @@ jobs:
         for filename in ["ci.yml", "aislop.yml"]:
             path = f".github/workflows/{filename}"
             original = (ROOT / path).read_text()
-            for old, new in [("d8c00a9c7ebf00cf9d09028fa638c0103115a916", "${{ github.sha }}"),
+            for old, new in [("0f6c89d958975953cff7b6586c29f9da5f7c1f18", "${{ github.sha }}"),
                              ("repository: mickey-kras/hindsight-memory-router", "repository: attacker/router"),
                              ("path: trusted", "path: candidate")]:
                 with self.subTest(filename=filename, mutation=new):
