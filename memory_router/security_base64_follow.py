@@ -62,16 +62,10 @@ class FollowedPrefixes:
                 else prefix + fragment
             )
             if _readable_base64_prefix(joined.split("=", 1)[0]):
-                if (
-                    len(joined) > MAX_SPLIT_BASE64_FOLLOWED_PREFIX_BYTES
-                    or work_bytes + len(joined) > work_bytes_left
-                ):
-                    lost_payload = True
-                else:
+                if self._extend(joined, preserve, work_bytes_left - work_bytes):
                     work_bytes += len(joined)
-                    preserve(joined)
-                    if "=" not in joined:
-                        self._keep(joined, MAX_SPLIT_BASE64_FOLLOWED_FIELDS)
+                else:
+                    lost_payload = True
             if remaining > 1:
                 self._remaining[prefix] = remaining - 1
                 continue
@@ -82,6 +76,15 @@ class FollowedPrefixes:
             lost_payload = True
             self._remaining.popitem()
         return lost_payload, work_bytes
+
+    def _extend(self, joined: str, preserve: Callable[[str], None], work_bytes_left: int) -> bool:
+        """Keep a readable join. Return False when the bounds cannot hold it."""
+        if len(joined) > MAX_SPLIT_BASE64_FOLLOWED_PREFIX_BYTES or len(joined) > work_bytes_left:
+            return False
+        preserve(joined)
+        if "=" not in joined:
+            self._keep(joined, MAX_SPLIT_BASE64_FOLLOWED_FIELDS)
+        return True
 
     def written_prefix_pending(self) -> bool:
         """Return whether a written prefix still waits for its next part."""
