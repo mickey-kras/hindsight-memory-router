@@ -1,6 +1,15 @@
 #!/usr/bin/env sh
 set -eu
 
+# Scan the commits of this push that no remote has, with the options of the CI scan.
+# CI uses Gitleaks 8.24.3.
+command -v gitleaks >/dev/null || { echo "pre-push: gitleaks is not installed" >&2; exit 1; }
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac
+  gitleaks git . --log-opts="--full-history --text $local_sha --not --remotes" --redact \
+    --ignore-gitleaks-allow --config .gitleaks.toml --gitleaks-ignore-path .gitleaksignore
+done
+
 python -m ruff format --check memory_router tests .github/scripts/sync-sonar-findings.py
 python -m ruff check memory_router tests .github/scripts/sync-sonar-findings.py
 python -m mypy memory_router
