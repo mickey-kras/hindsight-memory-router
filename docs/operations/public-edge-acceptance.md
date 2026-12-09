@@ -1,4 +1,4 @@
-# Public edge acceptance test
+# Acceptance test of the public edge
 
 [Documentation](../README.md) | [Repository](../../README.md)
 
@@ -7,7 +7,7 @@ The test shows that claude.ai and ChatGPT share the `cloud` bank, that a revocat
 
 You need:
 
-- The router, with the edge on and both connectors set up as in [Connect claude.ai and ChatGPT](../integrations/claude-and-chatgpt.md).
+- The router, with the edge on and both connectors prepared as in [Connectors for claude.ai and ChatGPT](../integrations/claude-and-chatgpt.md).
 - Your security key.
 - A machine that is not on the tailnet, for step 1.
 - A marker that is not secret, for example `edge-acceptance-2026-12-09-a`. Use a new marker for each test.
@@ -56,7 +56,7 @@ The access token is valid for 15 minutes.
 2. Recall `<marker>-a` from claude.ai and from ChatGPT.
 
 - [ ] Both clients find the marker without a new consent.
-  If a client asks you to sign in again, it did not use its refresh token. Record which client.
+  If a client asks you to sign in again, it did not use its refresh token. Record the client.
 
 ## 6. Revocation
 

@@ -12,7 +12,7 @@ Configure [authentication and bank grants](security/authentication.md) before yo
 - [Docker and upgrades](deployment/docker.md), [SQLite](deployment/sqlite.md), [PostgreSQL](deployment/postgresql.md) and [clustered deployment](deployment/clustered.md)
 - [Deployment modes](DEPLOYMENT_MODES.md) and [Hindsight connection](providers/hindsight.md)
 - [OpenClaw integration](integrations/openclaw.md)
-- [Connect claude.ai and ChatGPT](integrations/claude-and-chatgpt.md) and [upstream Hindsight](integrations/upstream-hindsight.md)
+- [Connectors for claude.ai and ChatGPT](integrations/claude-and-chatgpt.md) and [upstream Hindsight](integrations/upstream-hindsight.md)
 
 ## Operation and security
 

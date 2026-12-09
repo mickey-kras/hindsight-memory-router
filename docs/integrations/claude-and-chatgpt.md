@@ -1,4 +1,4 @@
-# Connect claude.ai and ChatGPT
+# Connectors for claude.ai and ChatGPT
 
 [Documentation](../README.md) | [Repository](../../README.md)
 
@@ -9,7 +9,7 @@ There is no shared service and no directory listing.
 The connection uses the [public OAuth edge](../security/public-edge.md).
 Each approval needs your security key.
 
-If you run Hindsight without the router, see [Connect upstream Hindsight](upstream-hindsight.md).
+If you run Hindsight without the router, see [Upstream Hindsight without the router](upstream-hindsight.md).
 
 ## Before you start
 
@@ -41,17 +41,21 @@ The MCP server URL is the edge URL followed by `/mcp`, for example `https://rout
 
 claude.ai on the web, the desktop app, and the mobile app share one connector.
 
-1. Add a custom connector:
-   - Free, Pro, Max, or Ultra: go to [Connectors](https://claude.ai/customize/connectors), then select **Add** > **Add custom connector**.
-     The Free plan allows one custom connector.
-   - Team or Enterprise: an Owner adds it in **Organization settings** > **Connectors**.
-     Members cannot add custom connectors.
-2. Enter the MCP server URL, then select **Continue**.
-3. For the sign-in, select **OAuth**.
-   For the OAuth client, select **Automatic registration (DCR)**.
-   The router does not read Claude's client metadata document unless you set `MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS`.
-4. Select **Add**, then **Connect**.
-5. On the consent page, make sure that the host that gets the code is `claude.ai` and that the principal is `claude-ai`.
+On a Team or Enterprise plan, an Owner adds the connector in **Organization settings** > **Connectors**.
+Members cannot add custom connectors.
+On a Free, Pro, Max, or Ultra plan, you add the connector to your account.
+The Free plan allows one custom connector.
+
+1. Go to [Connectors](https://claude.ai/customize/connectors).
+2. Select **Add** > **Add custom connector**.
+3. Enter the MCP server URL.
+4. Select **Continue**.
+5. For the sign-in, select **OAuth**.
+6. For the OAuth client, select **Automatic registration (DCR)**.
+   If you do not set `MEMORY_ROUTER_PUBLIC_EDGE_CIMD_HOSTS`, the router does not read the client metadata document of Claude.
+7. Select **Add**.
+8. Select **Connect**.
+9. On the consent page, make sure that the host that gets the code is `claude.ai` and that the principal is `claude-ai`.
    Then touch the security key and enter the PIN.
 
 Source: [Claude custom connectors](https://claude.com/docs/connectors/custom/add-unlisted).
@@ -61,13 +65,16 @@ Source: [Claude custom connectors](https://claude.com/docs/connectors/custom/add
 Custom MCP servers are available on ChatGPT on the web.
 Workspace permissions decide who can add them.
 
-1. Go to [Plugins](https://chatgpt.com/plugins), select **+**, then **Add custom MCP server**.
-2. Enter a name and the MCP server URL.
-3. For the authentication, select **OAuth**.
+1. Go to [Plugins](https://chatgpt.com/plugins).
+2. Select **+** > **Add custom MCP server**.
+3. Enter a name and the MCP server URL.
+4. For the authentication, select **OAuth**.
    Do not enter client credentials, so that ChatGPT registers itself.
-4. Accept the risk warning, then select **Create as a plugin**.
-5. Install the plugin, then connect it.
-6. On the consent page, make sure that the host that gets the code is `chatgpt.com` and that the principal is `chatgpt`.
+5. Accept the risk warning.
+6. Select **Create as a plugin**.
+7. Install the plugin.
+8. Connect the plugin.
+9. On the consent page, make sure that the host that gets the code is `chatgpt.com` and that the principal is `chatgpt`.
    Then touch the security key and enter the PIN.
 
 ChatGPT asks before each `retain`, because `retain` is a write tool.
