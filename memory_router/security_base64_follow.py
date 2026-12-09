@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from .security_base64_shape import _readable_base64_prefix, _written_base64_prefix
-from .security_provenance import ReviewedText, join
+from .security_provenance import ReviewedText, join, reviewed
 
 # A followed prefix lasts this many later fragments, counted again from each
 # fragment that extends it.
@@ -36,8 +36,15 @@ class FollowedPrefixes:
         if "=" in candidate or len(candidate) > MAX_SPLIT_BASE64_FOLLOWED_PREFIX_BYTES:
             return True
         if viable:
-            self._remaining.setdefault(candidate, MAX_SPLIT_BASE64_FOLLOWED_FIELDS)
+            self._keep(candidate, self._remaining.get(candidate, MAX_SPLIT_BASE64_FOLLOWED_FIELDS))
         return False
+
+    def _keep(self, prefix: str, remaining: int) -> None:
+        # Equal text can come from an approved and an unapproved occurrence. Keep the
+        # unapproved one, as _dedupe_split_candidates does, so its scan is not skipped.
+        if isinstance(prefix, ReviewedText) and not reviewed(prefix):
+            self._remaining.pop(prefix, None)
+        self._remaining[prefix] = remaining
 
     def advance(
         self, fragment: str, preserve: Callable[[str], None], work_bytes_left: int
@@ -64,7 +71,7 @@ class FollowedPrefixes:
                     work_bytes += len(joined)
                     preserve(joined)
                     if "=" not in joined:
-                        self._remaining[joined] = MAX_SPLIT_BASE64_FOLLOWED_FIELDS
+                        self._keep(joined, MAX_SPLIT_BASE64_FOLLOWED_FIELDS)
             if remaining > 1:
                 self._remaining[prefix] = remaining - 1
                 continue
