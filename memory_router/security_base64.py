@@ -9,6 +9,7 @@ import unicodedata
 from collections.abc import Iterable
 from typing import NamedTuple
 
+from .security_base64_follow import FollowedPrefixes
 from .security_base64_shape import (
     _credible_decoded_text,
     _der_private_key,
@@ -16,6 +17,7 @@ from .security_base64_shape import (
     _labelled_digest,
     _looks_encoded,
     _padded_base64,
+    _single_script,
     _token_runs,
     _weak_base64_signal,
 )
@@ -33,11 +35,6 @@ MAX_BASE64_DECODED_BYTES = 16 * 1024
 MAX_SPLIT_BASE64_CANDIDATES = 64
 MAX_SPLIT_BASE64_FIELDS = 256
 MAX_SPLIT_BASE64_SKIPS = 2
-# A credible prefix that used all its skips is followed across this many later
-# fragments, counted again from each fragment that extends it.
-MAX_SPLIT_BASE64_FOLLOWED_FIELDS = 32
-MAX_SPLIT_BASE64_FOLLOWED_PREFIXES = 64
-MAX_SPLIT_BASE64_FOLLOWED_PREFIX_BYTES = 256
 MAX_SPLIT_BASE64_CANDIDATE_BYTES = ((MAX_BASE64_DECODED_BYTES + 2) // 3) * 4
 MAX_SPLIT_BASE64_WORK_BYTES = 512 * 1024
 MAX_SPLIT_BASE64_RECOVERY_MIN_PARTS = 3
@@ -84,42 +81,7 @@ def _split_base64_candidates(  # NOSONAR
     exhausted = False
     unconditional_exhausted = False
     soft_exhausted = False
-    # A credible prefix with no skips left is followed, not dropped: it joins each
-    # later fragment that keeps it readable, so a payload split past the skip limit
-    # is decoded and scanned. Losing a prefix fails closed only when its decoded
-    # text reads as a written payload, or when the bounds cannot hold the prefixes.
-    followed: dict[str, int] = {}
-
-    def follow(fragment: str) -> bool:
-        nonlocal work_bytes
-        lost_payload = False
-        for prefix, remaining in tuple(followed.items()):
-            joined = (
-                join([prefix, fragment])
-                if isinstance(fragment, ReviewedText)
-                else prefix + fragment
-            )
-            if _readable_base64_prefix(joined.split("=", 1)[0]):
-                if (
-                    len(joined) > MAX_SPLIT_BASE64_FOLLOWED_PREFIX_BYTES
-                    or work_bytes + len(joined) > max_work_bytes
-                ):
-                    lost_payload = True
-                else:
-                    work_bytes += len(joined)
-                    preserve_completed(joined)
-                    if "=" not in joined:
-                        followed[joined] = MAX_SPLIT_BASE64_FOLLOWED_FIELDS
-            if remaining > 1:
-                followed[prefix] = remaining - 1
-                continue
-            del followed[prefix]
-            lost_payload |= _written_base64_prefix(prefix)
-        while len(followed) > MAX_SPLIT_BASE64_FOLLOWED_PREFIXES:
-            # Keep the oldest prefixes: a flood of later ones must not evict a payload.
-            lost_payload = True
-            followed.popitem()
-        return lost_payload
+    followed = FollowedPrefixes()
 
     def preserve_completed(value: str) -> None:
         if (
@@ -184,19 +146,22 @@ def _split_base64_candidates(  # NOSONAR
         next_candidates: list[tuple[str, int]] = []
         if not add(next_candidates, fragment, 0):
             break
-        soft_exhausted |= follow(fragment)
+        lost_payload, followed_bytes = followed.advance(
+            fragment, preserve_completed, max_work_bytes - work_bytes
+        )
+        soft_exhausted |= lost_payload
+        work_bytes += followed_bytes
         for candidate, skipped in candidates:
             if deadline is not None and time.monotonic() >= deadline:
                 unconditional_exhausted = True
                 break
             preserved = False
-            if skipped >= MAX_SPLIT_BASE64_SKIPS and _credible_base64_prefix(candidate):
-                if "=" in candidate or len(candidate) > MAX_SPLIT_BASE64_FOLLOWED_PREFIX_BYTES:
-                    soft_exhausted = True
-                elif _viable_base64_prefix(candidate):
-                    # A candidate that is viable only as a lossy decode is a chance
-                    # join. Its clean prefix is a candidate of its own.
-                    followed.setdefault(candidate, MAX_SPLIT_BASE64_FOLLOWED_FIELDS)
+            if (
+                skipped >= MAX_SPLIT_BASE64_SKIPS
+                and _credible_base64_prefix(candidate)
+                and followed.start(candidate, viable=_viable_base64_prefix(candidate))
+            ):
+                soft_exhausted = True
             if "=" not in candidate:
                 combined = (
                     join([candidate, fragment])
@@ -240,7 +205,7 @@ def _split_base64_candidates(  # NOSONAR
         if exhausted:
             break
     # A written prefix still waiting for its next part may continue past this group.
-    soft_exhausted |= any(_written_base64_prefix(prefix) for prefix in followed)
+    soft_exhausted |= followed.written_prefix_pending()
     return (
         list(completed),
         unconditional_exhausted or soft_exhausted or exhausted,
@@ -787,45 +752,6 @@ def _credible_base64_prefix(fragment: str) -> bool:
         and all(char.isalnum() or char.isspace() for char in decoded)
         and _single_script(decoded)
     )
-
-
-def _single_script(decoded: str) -> bool:
-    """Return whether decoded text is all ASCII or has no ASCII letters or digits.
-
-    A prose word that decodes by chance gives an ASCII character next to one
-    stray letter of another script. A written fragment keeps to its script.
-    """
-    ascii_text = sum(1 for char in decoded if char.isascii() and char.isalnum())
-    return ascii_text == 0 or all(char.isascii() for char in decoded)
-
-
-def _complete_quads_text(fragment: str) -> str | None:
-    """Decode the complete Base64 quads of an unpadded prefix as UTF-8 text."""
-    complete_length = len(fragment) - (len(fragment) % 4)
-    if complete_length == 0:
-        return None
-    try:
-        decoded = base64.b64decode(fragment[:complete_length], validate=True)
-        return codecs.getincrementaldecoder("utf-8")().decode(decoded, final=False)
-    except (binascii.Error, UnicodeDecodeError):
-        return None
-
-
-def _readable_base64_prefix(fragment: str) -> bool:
-    """Return whether every complete quad decodes to printable text.
-
-    A followed prefix needs this stricter test than _viable_base64_prefix: a chance
-    join of prose words decodes to control bytes within a few quads.
-    """
-    if len(fragment) < 4:
-        return True
-    text = _complete_quads_text(fragment)
-    return text is not None and all(char.isprintable() or char.isspace() for char in text)
-
-
-def _written_base64_prefix(fragment: str) -> bool:
-    text = _complete_quads_text(fragment)
-    return text is not None and _credible_decoded_text(text)
 
 
 def _advance_base64_prefix(candidate: str, part: str) -> tuple[str, bool, bool]:
