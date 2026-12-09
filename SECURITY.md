@@ -45,9 +45,13 @@ The scanner checks deadlines between scan units. Deadlines do not interrupt a sc
 
 ### Base64
 
-Split reconstruction covers whitespace-, punctuation-, and label-separated chunks, serialized JSON values, dictionary keys, and adjacent key and value fragments. It can skip two fragments within a five-field span. The scan does not drop a credible prefix that used both skips. It follows the prefix for the next 32 fragments. Each fragment that extends the prefix starts this count again. The scan decodes and scans each joined result. Thus, the scan finds a payload that an attacker split across distant fields.
+Split reconstruction covers whitespace-, punctuation-, and label-separated chunks, serialized JSON values, dictionary keys, and adjacent key and value fragments. It can skip two fragments within a five-field span.
 
-Limit exhaustion returns `split_base64_limit`. A lost prefix causes limit exhaustion only when the evidence is strong. Explicit padding is strong evidence. Decoded text of 12 or more ASCII letters that reads as written language is strong evidence. More followed prefixes than the limit also cause limit exhaustion. A short prefix that decodes by chance, such as the word `Memory` or `Slow`, does not. The scan does not join short unpadded parts that are more than 32 fragments apart. Such parts do not cause limit exhaustion.
+The scan does not drop a credible prefix that used both skips. It follows the prefix for the next 32 fragments. Each fragment that extends the prefix starts this count again. The scan decodes and scans each joined result. Thus, the scan finds a payload that an attacker split across distant fields.
+
+Limit exhaustion returns `split_base64_limit`. A lost prefix causes limit exhaustion only when the evidence is strong. Explicit padding is strong evidence. Decoded text of 12 or more ASCII letters that reads as written language is strong evidence. More followed prefixes than the limit also cause limit exhaustion.
+
+A short prefix that decodes by chance, such as the word `Memory` or `Slow`, does not. The scan does not join short unpadded parts that are more than 32 fragments apart. Such parts do not cause limit exhaustion.
 
 Hard Base64 evidence (`=`, `+`, or `/`) fails closed on invalid encoding or UTF-8. Mixed-case tokens with digits are weak hints. For this reason, the scanner ignores valid binary identifiers.
 The scanner decodes padded and unpadded standard Base64 through one nested layer. It does not decode Base64url.
