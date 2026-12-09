@@ -200,6 +200,10 @@ _OPERATION_READ = ResponseObject(
     }
 )
 
+_COUNTED_NAME = ResponseObject({"name": None, "count": None})
+# A memory the summary quotes. Its text keeps the full scan.
+_QUOTED_MEMORY = ResponseObject({"text": None, "time": _TIMESTAMP, "proof_count": None})
+
 RESPONSE_SHAPES: Mapping[FacadeResponseProfile, ResponseObject] = {
     "graph": ResponseObject(
         {
@@ -224,6 +228,24 @@ RESPONSE_SHAPES: Mapping[FacadeResponseProfile, ResponseObject] = {
         {"items": ResponseArray(_MEMORY_LIST_ITEM), "total": None, "limit": None, "offset": None}
     ),
     "operation": _OPERATION_READ,
+    # Hindsight 1.3 bank summary. Names and quoted text keep the full scan.
+    "summary": ResponseObject(
+        {
+            "bank_id": None,
+            "start_date": _TIMESTAMP,
+            "end_date": _TIMESTAMP,
+            "hours": ResponseArray(
+                ResponseObject(
+                    {"time": _TIMESTAMP, "world": None, "experience": None, "observation": None}
+                )
+            ),
+            "documents": None,
+            "harnesses": ResponseArray(_COUNTED_NAME),
+            "entities": ResponseArray(_COUNTED_NAME),
+            "strongest_observation": _QUOTED_MEMORY,
+            "first_memory": _QUOTED_MEMORY,
+        }
+    ),
     "operations": ResponseObject(
         {
             "bank_id": None,

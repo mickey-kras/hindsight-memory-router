@@ -9,6 +9,7 @@ import unicodedata
 from collections.abc import Iterable
 from typing import NamedTuple
 
+from .security_base64_follow import FollowedPrefixes
 from .security_base64_shape import (
     _credible_decoded_text,
     _der_private_key,
@@ -16,6 +17,7 @@ from .security_base64_shape import (
     _labelled_digest,
     _looks_encoded,
     _padded_base64,
+    _single_script,
     _token_runs,
     _weak_base64_signal,
 )
@@ -61,6 +63,7 @@ class _DecodedBase64Candidate(NamedTuple):
     skipped: int
     terminated: bool
     credible: bool
+    padded: bool
 
 
 def _split_base64_candidates(  # NOSONAR
@@ -78,6 +81,7 @@ def _split_base64_candidates(  # NOSONAR
     exhausted = False
     unconditional_exhausted = False
     soft_exhausted = False
+    followed = FollowedPrefixes()
 
     def preserve_completed(value: str) -> None:
         if (
@@ -142,12 +146,21 @@ def _split_base64_candidates(  # NOSONAR
         next_candidates: list[tuple[str, int]] = []
         if not add(next_candidates, fragment, 0):
             break
+        lost_payload, followed_bytes = followed.advance(
+            fragment, preserve_completed, max_work_bytes - work_bytes
+        )
+        soft_exhausted |= lost_payload
+        work_bytes += followed_bytes
         for candidate, skipped in candidates:
             if deadline is not None and time.monotonic() >= deadline:
                 unconditional_exhausted = True
                 break
             preserved = False
-            if skipped >= MAX_SPLIT_BASE64_SKIPS and _credible_base64_prefix(candidate):
+            if (
+                skipped >= MAX_SPLIT_BASE64_SKIPS
+                and _credible_base64_prefix(candidate)
+                and followed.start(candidate, viable=_viable_base64_prefix(candidate))
+            ):
                 soft_exhausted = True
             if "=" not in candidate:
                 combined = (
@@ -191,6 +204,8 @@ def _split_base64_candidates(  # NOSONAR
         candidates = _dedupe_split_candidates(next_candidates)
         if exhausted:
             break
+    # A written prefix still waiting for its next part may continue past this group.
+    soft_exhausted |= followed.written_prefix_pending()
     return (
         list(completed),
         unconditional_exhausted or soft_exhausted or exhausted,
@@ -258,7 +273,9 @@ def _split_decoded_base64_candidates(  # NOSONAR
         next_candidates: list[_DecodedBase64Candidate] = []
         if not add(
             next_candidates,
-            _DecodedBase64Candidate(decoded, decoded, 1, 0, True, fragment_credible),
+            _DecodedBase64Candidate(
+                decoded, decoded, 1, 0, True, fragment_credible, "=" in fragment
+            ),
         ):
             break
         for candidate in candidates:
@@ -278,6 +295,7 @@ def _split_decoded_base64_candidates(  # NOSONAR
                     candidate.skipped,
                     candidate.terminated,
                     candidate.credible or fragment_credible,
+                    candidate.padded or "=" in fragment,
                 ),
             ):
                 exhausted = True
@@ -291,12 +309,22 @@ def _split_decoded_base64_candidates(  # NOSONAR
                     candidate.skipped + 1,
                     candidate.terminated,
                     candidate.credible,
+                    candidate.padded,
                 ),
             ):
                 exhausted = True
                 break
-            if candidate.skipped >= MAX_SPLIT_BASE64_SKIPS and (
-                candidate.credible or fragment_credible
+            # The encoded pass follows a lost prefix. Here a lost candidate fails
+            # closed on explicit padding or on text that reads as a written payload.
+            if (
+                candidate.skipped >= MAX_SPLIT_BASE64_SKIPS
+                and (candidate.credible or fragment_credible)
+                and (
+                    candidate.padded
+                    or "=" in fragment
+                    or _credible_decoded_text(candidate.compact)
+                    or _credible_decoded_text(decoded)
+                )
             ):
                 soft_exhausted = True
         next_candidates.sort(key=lambda value: reviewed(value.compact))
@@ -722,6 +750,7 @@ def _credible_base64_prefix(fragment: str) -> bool:
         and re.search(r"[a-z]", fragment)
         and re.search(r"[A-Z]", fragment)
         and all(char.isalnum() or char.isspace() for char in decoded)
+        and _single_script(decoded)
     )
 
 

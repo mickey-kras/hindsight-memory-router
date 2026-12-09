@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import codecs
 import re
 
 MIN_CREDIBLE_DECODED_LETTERS = 12
@@ -25,6 +26,45 @@ def _credible_decoded_text(text: str) -> bool:
     letters = sum(1 for char in text if char.isascii() and char.isalpha())
     spaced = letters + sum(1 for char in text if char.isspace())
     return letters >= MIN_CREDIBLE_DECODED_LETTERS and spaced * 10 >= len(text) * 7
+
+
+def _single_script(decoded: str) -> bool:
+    """Return whether decoded text is all ASCII or has no ASCII letters or digits.
+
+    A prose word that decodes by chance gives an ASCII character next to one
+    stray letter of another script. A written fragment keeps to its script.
+    """
+    ascii_text = sum(1 for char in decoded if char.isascii() and char.isalnum())
+    return ascii_text == 0 or all(char.isascii() for char in decoded)
+
+
+def _complete_quads_text(fragment: str) -> str | None:
+    """Decode the complete Base64 quads of an unpadded prefix as UTF-8 text."""
+    complete_length = len(fragment) - (len(fragment) % 4)
+    if complete_length == 0:
+        return None
+    try:
+        decoded = base64.b64decode(fragment[:complete_length], validate=True)
+        return codecs.getincrementaldecoder("utf-8")().decode(decoded, final=False)
+    except (binascii.Error, UnicodeDecodeError):
+        return None
+
+
+def _readable_base64_prefix(fragment: str) -> bool:
+    """Return whether every complete quad decodes to printable text.
+
+    A followed prefix needs this stricter test than _viable_base64_prefix: a chance
+    join of prose words decodes to control bytes within a few quads.
+    """
+    if len(fragment) < 4:
+        return True
+    text = _complete_quads_text(fragment)
+    return text is not None and all(char.isprintable() or char.isspace() for char in text)
+
+
+def _written_base64_prefix(fragment: str) -> bool:
+    text = _complete_quads_text(fragment)
+    return text is not None and _credible_decoded_text(text)
 
 
 def _token_runs(value: str) -> tuple[str, ...]:
