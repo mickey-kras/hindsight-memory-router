@@ -39,13 +39,15 @@ It normalizes Unicode, checks bounded standard Base64, and applies explicit rule
 | Other rolling or skip scans | 8,192 windows per value, key, or traversal group |
 | String | 1 MiB, 65,536 non-ASCII code points |
 | Confusable variants | 32 per field or window |
-| Split Base64 | 64 candidates, 256 fragments, 512 KiB candidate work, two skipped fragments |
+| Split Base64 | 64 candidates, 256 fragments, 512 KiB candidate work, two skipped fragments; then 64 followed prefixes of at most 256 characters, each for 32 fragments |
 
 The scanner checks deadlines between scan units. Deadlines do not interrupt a scan unit. Authenticated requests consume quota before scanning. Unknown writers and cheap structural failures do not.
 
 ### Base64
 
-Split reconstruction covers whitespace-, punctuation-, and label-separated chunks, serialized JSON values, dictionary keys, and adjacent key and value fragments. It can skip two fragments within a five-field span. Limit exhaustion returns `split_base64_limit`. This can quarantine benign Base64-like content.
+Split reconstruction covers whitespace-, punctuation-, and label-separated chunks, serialized JSON values, dictionary keys, and adjacent key and value fragments. It can skip two fragments within a five-field span. A credible prefix that used both skips is not dropped: the scan follows it for the next 32 fragments, counted again from each fragment that extends it, and decodes and scans what it joins. Thus, a payload split across fields that are far apart is found, not only reported as a limit.
+
+Limit exhaustion returns `split_base64_limit`. A lost prefix exhausts the limit only on strong evidence: explicit padding, decoded text that reads as written language (12 or more ASCII letters), or more followed prefixes than the limit holds. A short prefix that only decodes by chance, such as the words `Memory` or `Slow`, does not. A payload of short unpadded parts that are more than 32 fragments apart is not reassembled and does not exhaust the limit.
 
 Hard Base64 evidence (`=`, `+`, or `/`) fails closed on invalid encoding or UTF-8. Mixed-case tokens with digits are weak hints. For this reason, the scanner ignores valid binary identifiers.
 The scanner decodes padded and unpadded standard Base64 through one nested layer. It does not decode Base64url.

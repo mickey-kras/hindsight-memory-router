@@ -191,6 +191,12 @@ async def test_facade_releases_small_clean_bank(
         ("memory_list", {"items": {"metadata": {"id": "Project\u200b"}}}),
         ("operations", {"operations": [{"progress": {"detail": {"stage\u200b": 1}}}]}),
         ("operations", {"operations": [{"error_message": "Build stopped\u200b"}]}),
+        ("summary", {"entities": [{"name": "Project\u200b", "count": 1}]}),
+        ("summary", {"harnesses": [{"name": "codex\u200b", "count": 1}]}),
+        ("summary", {"first_memory": {"text": "Build stopped\u200b"}}),
+        ("summary", {"strongest_observation": {"time": _DATE + "\u200b"}}),
+        ("summary", {"hours": [{"time": "N/A\u200b"}]}),
+        ("summary", {"bank_id": "project\u200b"}),
     ],
 )
 def test_facade_profiles_keep_scanning_content(
