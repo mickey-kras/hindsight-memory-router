@@ -11,6 +11,8 @@ It listens on its own port, and Funnel maps only this port to the internet.
 The router port, the admin routes, the console, and the facade routes stay on the tailnet.
 
 Before you enable the edge, do the steps in [router host hardening](host-hardening.md).
+To connect the clients, see [Connectors for claude.ai and ChatGPT](../integrations/claude-and-chatgpt.md).
+After you enable the edge, do the [acceptance test](../operations/public-edge-acceptance.md).
 
 ## What the edge serves
 
