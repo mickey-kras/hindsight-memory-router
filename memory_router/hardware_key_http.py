@@ -44,6 +44,8 @@ from .hardware_key import (
 from .hardware_key_store import (
     CLEANUP_AUDIT_ID,
     CREDENTIAL_AUDIT_ID,
+    PQ_DECRYPT_KEY,
+    RSA_DECRYPT_KEY,
     AuditRecord,
     ConsoleSession,
     DecryptKey,
@@ -52,6 +54,7 @@ from .hardware_key_store import (
 from .intake_admin import ACTION_PATH as INTAKE_ACTION_PATH
 from .intake_admin import ACTIONS as INTAKE_ACTIONS
 from .paths import _decode_path_segment
+from .pq_wrap import decode_pq_public_key, pq_recipient_key_id
 from .repository import QuarantineRepository
 from .request_outcomes import RejectionResponse
 from .timestamps import iso_format, iso_now
@@ -213,6 +216,7 @@ def _mode_state(service: HardwareKeyService) -> Response:
                 {"key_id": recipient.key_id, "attested": recipient.attested}
                 for recipient in service.settings.recipients
             ],
+            "pq_wrap": service.settings.pq_wrap if service.mode else "off",
         }
     )
 
@@ -407,6 +411,7 @@ def _decrypt_key_view(key: DecryptKey) -> dict[str, Any]:
         "key_id": key.key_id,
         "encrypted_private_key": key.encrypted_private_key,
         "created_at": key.created_at,
+        "algorithm": key.algorithm,
     }
 
 
@@ -416,13 +421,22 @@ def _base64url(value: Any, name: str, limit: int) -> str:
     return value
 
 
-def _new_decrypt_key(body: dict[str, Any]) -> DecryptKey:
+def _new_decrypt_key(body: dict[str, Any], algorithm: str) -> DecryptKey:
     reference = body.get("credential")
     if not isinstance(reference, str) or not _CREDENTIAL_REF_RE.fullmatch(reference):
         raise HttpError(400, "invalid_request", "credential must be a credential reference")
+    if body.get("algorithm", RSA_DECRYPT_KEY) != algorithm:
+        raise HttpError(
+            409, "decrypt_key_algorithm", f"a new decrypt key must be a {algorithm} key"
+        )
     public_key = body.get("public_key")
     try:
-        key_id = recipient_key_id(decode_der_public_key(_string(public_key, "public_key")))
+        encoded = _string(public_key, "public_key")
+        key_id = (
+            pq_recipient_key_id(decode_pq_public_key(encoded))
+            if algorithm == PQ_DECRYPT_KEY
+            else recipient_key_id(decode_der_public_key(encoded))
+        )
     except ValueError as exc:
         raise HttpError(400, "invalid_request", str(exc)) from None
     return DecryptKey(
@@ -438,6 +452,7 @@ def _new_decrypt_key(body: dict[str, Any]) -> DecryptKey:
             _MAX_ENCRYPTED_PRIVATE_KEY_LENGTH,
         ),
         created_at=iso_now(),
+        algorithm=algorithm,
     )
 
 
@@ -451,11 +466,17 @@ async def _decrypt_keys(request: Request, deps: ConsoleDeps) -> Response:
     await deps.admin_rate(request.method)
     available = deps.service.decrypt_keys_available
     if request.method == "GET":
-        keys = await deps.service.store.decrypt_keys() if available else []
+        store = deps.service.store
+        keys = (
+            [*await store.decrypt_keys(), *await store.decrypt_keys(PQ_DECRYPT_KEY)]
+            if available
+            else []
+        )
         return _json(
             {
                 "available": available,
                 "rp_id": deps.service.settings.rp_id,
+                "algorithm": deps.service.decrypt_key_algorithm,
                 "keys": [_decrypt_key_view(key) for key in keys],
             }
         )
@@ -466,7 +487,7 @@ async def _decrypt_keys(request: Request, deps: ConsoleDeps) -> Response:
             "security-key decryption needs QUARANTINE_WRAP_PROVIDER=rsa-oaep",
         )
     body = await _object_body(request, deps)
-    key = _new_decrypt_key(body)
+    key = _new_decrypt_key(body, deps.service.decrypt_key_algorithm)
     configured = {recipient.key_id for recipient in deps.service.settings.recipients}
     if key.key_id in configured:
         raise HttpError(409, "decrypt_key_exists", "this public key is a recipient already")
@@ -483,12 +504,17 @@ async def _decrypt_keys(request: Request, deps: ConsoleDeps) -> Response:
     audit = AuditRecord(
         CREDENTIAL_AUDIT_ID,
         "decrypt_key_enabled",
-        {"credential": key.credential_ref, "key_id": key.key_id, "confirmed_by": confirmed},
+        {
+            "credential": key.credential_ref,
+            "key_id": key.key_id,
+            "algorithm": key.algorithm,
+            "confirmed_by": confirmed,
+        },
         f"hardware_key:{confirmed}",
     )
-    await deps.service.store.add_decrypt_key(
-        key, MAX_QUARANTINE_RECIPIENTS - len(configured), audit
-    )
+    # The ML-KEM keys have their own list in the envelope, with the same limit.
+    used = 0 if key.algorithm == PQ_DECRYPT_KEY else len(configured)
+    await deps.service.store.add_decrypt_key(key, MAX_QUARANTINE_RECIPIENTS - used, audit)
     log_admin_action(ENABLE_DECRYPT, AdminActor(credential_ref=confirmed, step_up=True))
     return _json({"enabled": True, **_decrypt_key_view(key)}, status_code=201)
 
@@ -680,10 +706,12 @@ def _decrypt_key_id(body: dict[str, Any], item: dict[str, Any]) -> str | None:
         raise HttpError(400, "invalid_recipient_key_id", "key_id must be a lowercase SHA-256 hex")
     encrypted = item.get("encrypted")
     encryption = encrypted.get("encryption") if isinstance(encrypted, dict) else None
-    wraps = encryption.get("wrapped_keys") if isinstance(encryption, dict) else None
-    if not isinstance(wraps, list) or not any(
-        isinstance(entry, dict) and entry.get("key_id") == key_id for entry in wraps
-    ):
+    wraps = [
+        entry
+        for field in ("wrapped_keys", "pq_wrapped_keys")
+        for entry in (encryption.get(field) or [] if isinstance(encryption, dict) else [])
+    ]
+    if not any(isinstance(entry, dict) and entry.get("key_id") == key_id for entry in wraps):
         raise HttpError(
             409,
             "recipient_key_mismatch",

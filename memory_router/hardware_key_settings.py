@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from ipaddress import ip_address
 from urllib.parse import urlsplit
 
+from .pq_wrap import PqWrapMode
+
 DEFAULT_SESSION_TTL_SECONDS = 900
 MIN_SESSION_TTL_SECONDS = 60
 MAX_SESSION_TTL_SECONDS = 3_600
@@ -33,6 +35,8 @@ class WebAuthnSettings:
     postpone_step_up: bool
     # Checked rsa-oaep recipients; empty with the mode off or with https-sidecar.
     recipients: tuple[RecipientAttestation, ...] = ()
+    # Not "off": new decrypt keys are ML-KEM-768 keys and open version 3 envelopes.
+    pq_wrap: PqWrapMode = "off"
 
 
 def validate_rp_id(value: str) -> str:

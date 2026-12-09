@@ -220,7 +220,8 @@ def test_console_mode_openapi_exposes_only_recipient_key_id_and_attested() -> No
     schemas = spec["components"]["schemas"]
     mode = schemas["ConsoleMode"]
     assert mode["additionalProperties"] is False
-    assert mode["required"] == ["hardware_key_mode", "postpone_step_up", "recipients"]
+    assert mode["required"] == ["hardware_key_mode", "postpone_step_up", "recipients", "pq_wrap"]
+    assert mode["properties"]["pq_wrap"]["enum"] == ["off", "hybrid", "pq-only"]
     assert mode["properties"]["recipients"]["maxItems"] == MAX_QUARANTINE_RECIPIENTS
     assert mode["properties"]["recipients"]["items"] == {
         "$ref": "#/components/schemas/ConsoleRecipient"

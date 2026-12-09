@@ -14,7 +14,9 @@ from .capacity import Capacity
 from .db import Tx
 from .dedupe import request_family_identity, security_event_identity
 from .envelope import (
+    ENVELOPE_PQ_RECIPIENTS_FIELD,
     ENVELOPE_RECIPIENTS_FIELD,
+    _create_prepared_pq_envelope,
     _create_prepared_provider_envelope,
     _create_prepared_recipient_envelope,
     _estimate_prepared_envelope_size,
@@ -24,6 +26,15 @@ from .envelope import (
 )
 from .errors import HttpError
 from .key_wrap import RsaOaepWrapProvider, WrapProvider, provider_envelope_metadata
+from .pq_wrap import (
+    HYBRID_KEY_WRAP,
+    PQ_ONLY_KEY_WRAP,
+    PqRecipientWrap,
+    PqWrapMode,
+    decode_pq_public_key,
+    pq_recipient_key_id,
+    seal_share,
+)
 from .rate_limit import Bucket, Distinct, RateLimitConsumer, RateLimiter
 from .repository import (
     PENDING,
@@ -39,6 +50,20 @@ from .timestamps import iso_format, parse_iso
 
 _DEDUPE_DIGEST_PREFIX_LENGTH = 48
 _MAX_CONCURRENT_WRAPS = 5
+RecipientSource = Callable[[], Awaitable[Sequence[str]]]
+
+
+class _PqRecipients:
+    """The ML-KEM-768 keys of the security keys that open new items."""
+
+    def __init__(self, public_keys: Sequence[str]) -> None:
+        self.source = tuple(public_keys)
+        keys = [decode_pq_public_key(key) for key in public_keys]
+        self._keys = tuple((pq_recipient_key_id(key), key) for key in keys)
+        self.key_ids = tuple(key_id for key_id, _ in self._keys)
+
+    def seal(self, share: bytes) -> tuple[PqRecipientWrap, ...]:
+        return tuple(seal_share(key, key_id, share) for key_id, key in self._keys)
 
 
 def blocked_content_item_id(exception_key: str) -> str:
@@ -79,13 +104,19 @@ class QuarantineStore:
         limits: QuarantineLimits,
         rate_limiter: RateLimiter,
         wrap_provider: WrapProvider | None = None,
-        decrypt_recipients: Callable[[], Awaitable[Sequence[str]]] | None = None,
+        decrypt_recipients: RecipientSource | None = None,
+        pq_wrap: PqWrapMode = "off",
+        pq_recipients: RecipientSource | None = None,
     ) -> None:
         self.public_key = public_key
         self.wrap_provider = wrap_provider or RsaOaepWrapProvider(public_key)
         # Public keys of security-key decrypt recipients; they can change while the router runs.
         self._decrypt_recipients = decrypt_recipients
         self._extended: tuple[tuple[str, ...], RsaOaepWrapProvider] | None = None
+        # ML-KEM keys of security keys. Without one, the router writes the RSA envelopes.
+        self._pq_source = pq_recipients if pq_wrap != "off" else None
+        self._pq_key_wrap = PQ_ONLY_KEY_WRAP if pq_wrap == "pq-only" else HYBRID_KEY_WRAP
+        self._pq: _PqRecipients | None = None
         self.repository = repository
         self.limits = limits
         self.rate_limiter = rate_limiter
@@ -224,12 +255,14 @@ class QuarantineStore:
     def _assert_item_size(self, input_: dict[str, Any], quarantine_id: str) -> _PreparedDecrypted:
         prepared = _prepare_decrypted(self._decrypted(input_, quarantine_id))
         recipient_provider = self._recipient_provider()
+        pq = self._pq_recipients()
         encrypted_bytes = _estimate_prepared_envelope_size(
             prepared,
             self.wrap_provider.wrapped_key_bytes,
-            key_wrap=self.wrap_provider.key_wrap,
+            key_wrap=self._key_wrap(),
             provider=provider_envelope_metadata(self.wrap_provider.envelope_provider()),
             recipients=recipient_provider.recipients if recipient_provider else (),
+            pq_recipients=pq.key_ids if pq else (),
         )
         if encrypted_bytes > self.limits.max_item_bytes:
             raise HttpError(
@@ -248,6 +281,14 @@ class QuarantineStore:
     ) -> dict[str, Any]:
         prepared = prepared or _prepare_decrypted(self._decrypted(input_, quarantine_id))
         recipients = self._recipient_provider()
+        pq = self._pq_recipients()
+        if pq is not None:
+            return await _create_prepared_pq_envelope(
+                prepared,
+                self._pq_key_wrap,
+                recipients.wrap_recipients if recipients else None,
+                pq.seal,
+            )
         if recipients is not None:
             return await _create_prepared_recipient_envelope(prepared, recipients.wrap_recipients)
         return await _create_prepared_provider_envelope(prepared, self.wrap_provider)
@@ -258,12 +299,21 @@ class QuarantineStore:
         if not isinstance(encryption, dict):
             return False
         recipients = self._recipient_provider()
-        if recipients is None and isinstance(self.wrap_provider, RsaOaepWrapProvider):
+        pq = self._pq_recipients()
+        if (
+            recipients is None
+            and pq is None
+            and isinstance(self.wrap_provider, RsaOaepWrapProvider)
+        ):
             # A single-recipient envelope does not record its key. It can be from a replaced key.
             return False
         stored_recipients = encryption.get(ENVELOPE_RECIPIENTS_FIELD, [])
+        stored_pq = encryption.get(ENVELOPE_PQ_RECIPIENTS_FIELD, [])
         return (
-            encryption.get("key_wrap") == self.wrap_provider.key_wrap
+            encryption.get("key_wrap") == self._key_wrap()
+            and isinstance(stored_pq, list)
+            and tuple(entry.get("key_id") for entry in stored_pq if isinstance(entry, dict))
+            == (pq.key_ids if pq else ())
             and encryption.get("provider")
             == provider_envelope_metadata(self.wrap_provider.envelope_provider())
             and isinstance(stored_recipients, list)
@@ -273,6 +323,10 @@ class QuarantineStore:
 
     async def _refresh_recipients(self) -> None:
         """Add the current security-key decrypt recipients to a multi-recipient provider."""
+        if self._pq_source is not None:
+            pq_keys = tuple(await self._pq_source())
+            if self._pq is None or self._pq.source != pq_keys:
+                self._pq = _PqRecipients(pq_keys)
         base = self.wrap_provider
         if (
             self._decrypt_recipients is None
@@ -289,10 +343,25 @@ class QuarantineStore:
 
     def _recipient_provider(self) -> RsaOaepWrapProvider | None:
         # Only the native RSA-OAEP provider with additional recipients writes v2 envelopes.
+        # The ML-KEM-only wrap has no RSA recipients.
         provider = self._extended[1] if self._extended else self.wrap_provider
-        if isinstance(provider, RsaOaepWrapProvider) and provider.recipients:
+        pq_only = self._pq_recipients() is not None and self._pq_key_wrap == PQ_ONLY_KEY_WRAP
+        if isinstance(provider, RsaOaepWrapProvider) and provider.recipients and not pq_only:
             return provider
         return None
+
+    def _pq_recipients(self) -> _PqRecipients | None:
+        """The ML-KEM recipients of a version 3 envelope; None writes the RSA envelopes."""
+        pq = self._pq
+        if pq is None or not pq.key_ids:
+            return None
+        provider = self._extended[1] if self._extended else self.wrap_provider
+        rsa_recipients = isinstance(provider, RsaOaepWrapProvider) and bool(provider.recipients)
+        # The hybrid wrap needs RSA recipients, each with its key id.
+        return pq if rsa_recipients or self._pq_key_wrap == PQ_ONLY_KEY_WRAP else None
+
+    def _key_wrap(self) -> str:
+        return self._pq_key_wrap if self._pq_recipients() else self.wrap_provider.key_wrap
 
     def _build_item(
         self, input_: dict[str, Any], quarantine_id: str, encrypted: dict[str, Any]

@@ -24,6 +24,7 @@ This includes token consoles, consoles with host authentication (`auth: "host"`)
 | `QUARANTINE_HARDWARE_KEY_SESSION_TTL_SECONDS` | `900` | Lifetime of a console session without a confirmed action. Range: `60` to `3600`. The absolute limit is 12 hours from sign-in |
 | `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP` | `false` | When `true`, postpone also needs a new touch |
 | `QUARANTINE_RECIPIENT_ATTESTATIONS` | unset | PIV attestation of each `rsa-oaep` decrypt recipient. With the mode on, each recipient needs one entry. See [Attested decrypt recipients](#attested-decrypt-recipients) |
+| `QUARANTINE_PQ_WRAP` | `off` | `hybrid` or `pq-only` adds an ML-KEM-768 key wrap to each new item. See [Post-quantum key wrap](#post-quantum-key-wrap) |
 
 The router adds the console routes under `/auth/console/` only when you set `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS`.
 Set both values, or neither. Startup fails when you set only one.
@@ -152,6 +153,59 @@ Do a test on each device before you rely on this path.
 
 The router cannot make sure that the stored private key came from a security key.
 It trusts the confirmation of the enrolled key that sent it.
+
+## Post-quantum key wrap
+
+RSA-OAEP does not protect an item from an attacker who stores the encrypted item now and has a quantum computer later.
+`QUARANTINE_PQ_WRAP` adds ML-KEM-768 (FIPS 203) to the key wrap of each new item.
+The setting needs `QUARANTINE_HARDWARE_KEY_MODE=true` and the `rsa-oaep` provider. Startup fails without them.
+
+| Value | Key wrap of a new item | What decrypts an item |
+| --- | --- | --- |
+| `off` | RSA-OAEP-SHA256 | The review agent with a YubiKey, or a security key in the browser |
+| `hybrid` | RSA-OAEP-SHA256 and ML-KEM-768 | A security key in the browser and the review agent with a YubiKey. An item needs the two |
+| `pq-only` | ML-KEM-768 | A security key in the browser |
+
+With `hybrid`, an attacker must break RSA and ML-KEM to read an item.
+The RSA private key stays on the YubiKey, thus an item also needs the hardware token.
+With `pq-only`, the item key does not depend on RSA.
+Use `pq-only` when you do not want an RSA key in the decryption of new items.
+The RSA recipients and their attestations stay in the configuration, because older items and the startup checks need them.
+
+The YubiKey PIV applet has no ML-KEM key. Thus the ML-KEM private key is not on the token.
+The browser makes the ML-KEM key pair and encrypts the 64-byte seed of the key with AES-256-GCM.
+The AES key comes from the PRF output of the security key, as for the RSA decrypt key.
+The router stores the public key and the encrypted seed. It cannot decrypt the seed.
+
+To enable the key wrap:
+
+1. Set `QUARANTINE_PQ_WRAP=hybrid` and start the router again.
+2. Sign in and open **Security keys**.
+3. Select **Enable decryption** for each key. Do this for at least 2 keys, so that the loss of one key does not lock the review.
+4. For `pq-only`, change the setting after step 3 and start the router again.
+
+While no security key has an ML-KEM decrypt key, the router continues to write RSA-OAEP envelopes.
+At startup it then logs `configuration_warning` with the reason `pq-wrap-without-ml-kem-key`.
+A key that has only an RSA decrypt key shows **Enable decryption** again. The new decrypt key is an ML-KEM key.
+
+To decrypt a `hybrid` item:
+
+1. Select **Decrypt with security key** and complete the prompt. The browser opens the ML-KEM share.
+2. Type the review agent credential and decrypt. The console sends the envelope and the ML-KEM share to the agent on the loopback address.
+3. The agent opens the RSA share with the YubiKey and derives the item key from the two shares.
+
+For a `pq-only` item, step 1 decrypts the item. The review agent refuses these items.
+
+These limits apply:
+
+- The router does not encrypt stored items again. An item keeps the key wrap that it got when the router quarantined it.
+- The offline `memory-router-decrypt-quarantine` CLI does not decrypt items that have an ML-KEM key wrap.
+- WebCrypto has no ML-KEM. The tab keeps the ML-KEM private key as bytes in memory until you sign out or close the tab. It is not a key that the browser makes not extractable.
+- If you lose all the security keys that have an ML-KEM decrypt key, you lose the items with an ML-KEM key wrap.
+- The router keeps a maximum of eight ML-KEM decrypt keys. This limit is separate from the RSA recipient limit.
+- The WebAuthn sign-in and the confirmations use the signature algorithms of the security key. These are not post-quantum algorithms. They protect the session, not the stored items.
+
+The format of the envelope is in [Quarantine encryption](quarantine.md#post-quantum-key-wrap-version-3).
 
 ## Move to hardware-only decryption
 

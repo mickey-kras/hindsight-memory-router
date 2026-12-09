@@ -87,13 +87,23 @@ export interface RecipientWrappedKey {
   wrapped_key_b64: string;
 }
 
+// One ML-KEM-768 recipient of a version 3 envelope. key_id is the lowercase hex
+// SHA-256 of the raw encapsulation key. wrapped_key_b64 is the wrapped share.
+export interface PqWrappedKey {
+  key_id: string;
+  kem_ct_b64: string;
+  wrapped_key_b64: string;
+}
+
 // Version 1 envelopes carry wrapped_key_b64; version 2 envelopes carry wrapped_keys.
+// Version 3 envelopes carry pq_wrapped_keys, and wrapped_keys only in the hybrid key wrap.
 export interface EncryptionMetadata {
   algorithm: string;
   key_wrap: string;
   aad?: string;
   wrapped_key_b64?: string;
   wrapped_keys?: RecipientWrappedKey[];
+  pq_wrapped_keys?: PqWrappedKey[];
   iv_b64: string;
   tag_b64: string;
   provider?: WrapProviderMetadata;

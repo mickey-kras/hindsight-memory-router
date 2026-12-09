@@ -16,6 +16,7 @@ import { ArrowLeft, Check, ChevronDown, ChevronUp, Clock, KeyRound, Lock, LockOp
 import { formatBytes } from "../lib/format";
 import { HardwareKeyError, isHardwareSession } from "../lib/hardwareKey";
 import { unlockDecryptKey, type DecryptKeys } from "../lib/prfDecrypt";
+import { PQ_ENVELOPE_VERSION } from "../lib/pqWrap";
 import { itemTitle, metaLine } from "../lib/itemSummary";
 import { describeError, type ErrorText } from "../lib/reviewText";
 import { Banner } from "./Banner";
@@ -86,12 +87,14 @@ export interface ItemPosition {
   readonly onNext?: () => void;
 }
 
-type DecryptPath = "local key" | "review agent" | "security key";
+type DecryptPath = "local key" | "review agent" | "security key" | "security key and review agent";
 
 export interface ImportedKey {
-  readonly key: CryptoKey;
-  // Recipient key id of the imported key; selects its wrap in version 2 envelopes.
+  // null when the tab holds the ML-KEM key of a security key.
+  readonly key: CryptoKey | null;
+  // Recipient key id of the key; selects its wrap in version 2 and 3 envelopes.
   readonly keyId: string;
+  readonly pqSecret?: Uint8Array;
 }
 
 function ItemNavigation({ narrow, position, onClose }: {
@@ -141,6 +144,7 @@ export function ItemDetail({
   const [keyPem, setKeyPem] = useState("");
   const keyRef = useRef<CryptoKey | null>(localKey?.key ?? null);
   const keyIdRef = useRef<string | undefined>(localKey?.keyId);
+  const pqSecretRef = useRef<Uint8Array | undefined>(localKey?.pqSecret);
   const [keyLoaded, setKeyLoaded] = useState(localKey !== null);
   const [decryptedWith, setDecryptedWith] = useState<DecryptPath | null>(null);
   const [agentCredential, setAgentCredential] = useState("");
@@ -226,6 +230,7 @@ export function ItemDetail({
       if (!mounted.current) return;
       keyIdRef.current = keyId;
       keyRef.current = key;
+      pqSecretRef.current = undefined;
       setKeyLoaded(true);
       onKeyImported?.({ key, keyId });
       setKeyPem(""); // drop the PEM text immediately; the CryptoKey is non-extractable
@@ -237,6 +242,7 @@ export function ItemDetail({
   const replaceKey = useCallback(() => {
     keyRef.current = null;
     keyIdRef.current = undefined;
+    pqSecretRef.current = undefined;
     setKeyLoaded(false);
     setDecryptError(null);
     onKeyImported?.(null);
@@ -245,7 +251,8 @@ export function ItemDetail({
   const decryptContext = useCallback(
     () => ({
       hardwareKeyMode,
-      keyLoaded: keyRef.current !== null,
+      keyLoaded: keyRef.current !== null || pqSecretRef.current !== undefined,
+      pqUnlocked: pqSecretRef.current !== undefined,
       ...(keyIdRef.current === undefined ? {} : { localKeyId: keyIdRef.current }),
       securityKeys: securityKeys?.keys ?? [],
     }),
@@ -255,6 +262,8 @@ export function ItemDetail({
   const decrypt = useCallback(async () => {
     if (!detail) return;
     const agentPath = decryptMethod(detail, decryptContext()) !== "local";
+    const pqSecret = pqSecretRef.current;
+    const pqKeyId = keyIdRef.current;
     const generation = selectionGeneration.current;
     setDecryptError(null);
     try {
@@ -264,12 +273,14 @@ export function ItemDetail({
         tokens,
         localKey: keyRef.current,
         localKeyId: keyIdRef.current,
+        ...(pqSecret !== undefined && pqKeyId !== undefined ? { pqKey: { secretKey: pqSecret, keyId: pqKeyId } } : {}),
       });
       if (opened && generation === selectionGeneration.current) {
         decryptKeyIdRef.current = opened.keyId;
         setDecrypted(opened.decrypted);
         const keyPath = hardwareKeyMode ? "security key" : "local key";
-        setDecryptedWith(needsReviewAgent(detail, agentPath) ? "review agent" : keyPath);
+        const agentLabel = detail.encrypted.version === PQ_ENVELOPE_VERSION ? "security key and review agent" : "review agent";
+        setDecryptedWith(needsReviewAgent(detail, agentPath) ? agentLabel : keyPath);
         onDecrypted?.(detail.record, opened.decrypted);
       }
     } catch (error) {
@@ -289,6 +300,7 @@ export function ItemDetail({
       if (!mounted.current) return;
       keyRef.current = unlocked.key;
       keyIdRef.current = unlocked.keyId;
+      pqSecretRef.current = unlocked.pqSecret;
       setKeyLoaded(true);
       onKeyImported?.(unlocked);
     } catch (error) {
@@ -299,8 +311,10 @@ export function ItemDetail({
     }
     // The key stays loaded, but an item selected during the prompt must not get this item's content.
     if (generation !== selectionGeneration.current) return;
+    // The hybrid key wrap also needs the review agent; without its credential the reviewer continues there.
+    if (decryptMethod(detail, decryptContext()) === "agent" && agentCredential.length < 32) return;
     await decrypt();
-  }, [detail, securityKeys, onKeyImported, decrypt]);
+  }, [detail, securityKeys, onKeyImported, decrypt, decryptContext, agentCredential]);
 
   const runAction = useCallback(
     async (action: RunnableAction) => {

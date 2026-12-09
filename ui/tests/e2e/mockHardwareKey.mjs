@@ -171,6 +171,7 @@ export function createHardwareKeyMock(intakeDigest = () => null) {
       key_id: keyId,
       encrypted_private_key: body.encrypted_private_key,
       created_at: new Date().toISOString(),
+      algorithm: "RSA-OAEP-SHA256",
     };
     state.decryptKeys.push(key);
     const item = items.get(REWRAPPED_ITEM);
@@ -247,7 +248,7 @@ export function createHardwareKeyMock(intakeDigest = () => null) {
       return { status: 200, body: options("step_up", canonical(binding), session, only) };
     }
     if (operation === "decrypt-keys" && state.mode) {
-      if (req.method === "GET") return { status: 200, body: { available: true, rp_id: RP_ID, keys: state.decryptKeys } };
+      if (req.method === "GET") return { status: 200, body: { available: true, rp_id: RP_ID, algorithm: "RSA-OAEP-SHA256", keys: state.decryptKeys } };
       if (req.method === "POST") return enableDecrypt(session, body, items);
     }
     if (operation === "credentials" && req.method === "GET") return { status: 200, body: credentialsList() };

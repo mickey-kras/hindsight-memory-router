@@ -16,11 +16,12 @@ vi.mock("../../src/lib/reviewAgent", () => ({ decryptWithReviewAgentKeyId: vi.fn
 vi.mock("../../src/lib/quarantineCrypto", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/quarantineCrypto")>()),
   decryptEnvelope: vi.fn(),
+  pqShareOf: vi.fn(),
 }));
 
 const api = await import("../../src/lib/api");
 const { decryptWithReviewAgentKeyId: decryptWithReviewAgent } = await import("../../src/lib/reviewAgent");
-const { DecryptError, decryptEnvelope } = await import("../../src/lib/quarantineCrypto");
+const { DecryptError, decryptEnvelope, pqShareOf } = await import("../../src/lib/quarantineCrypto");
 const logic = await import("../../src/components/itemDetailLogic");
 
 const TOKENS = { read: "r", review: "rv", cleanup: "c" };
@@ -283,7 +284,7 @@ describe("decryptMethod", () => {
   });
 
   it("asks a security key in hardware-key mode when the item has its decrypt key", () => {
-    const key = (key_id: string) => ({ credential: key_id, credential_id: key_id, key_id, encrypted_private_key: "", created_at: "" });
+    const key = (key_id: string) => ({ credential: key_id, credential_id: key_id, key_id, encrypted_private_key: "", created_at: "", algorithm: "RSA-OAEP-SHA256" as const });
     const on = { hardwareKeyMode: true, keyLoaded: false, securityKeys: [key("p"), key("q")] };
     const fresh = multi("a", "b", "p");
     const old = multi("a", "b");
@@ -302,6 +303,55 @@ describe("decryptMethod", () => {
     expect(logic.securityKeyHint(old, { ...on, securityKeys: [] })).toBeNull();
     expect(logic.securityKeyHint(old, { ...on, hardwareKeyMode: false })).toBeNull();
     expect(logic.securityKeyHint(detailWith("pkcs11"), on)).toBeNull();
+  });
+
+  it("selects the method of a version 3 item", () => {
+    const pq = (keyWrap: string): QuarantineItemResponse =>
+      ({ ...detailWith(), encrypted: { version: 3, encryption: { key_wrap: keyWrap, wrapped_keys: [{ key_id: "r" }], pq_wrapped_keys: [{ key_id: "p" }] } } }) as unknown as QuarantineItemResponse;
+    const key = (key_id: string) => ({ credential: key_id, credential_id: key_id, key_id, encrypted_private_key: "", created_at: "", algorithm: "ML-KEM-768" as const });
+    const on = { hardwareKeyMode: true, keyLoaded: false, securityKeys: [key("p"), key("r")] };
+    const unlocked = { ...on, keyLoaded: true, pqUnlocked: true, localKeyId: "p" };
+    const hybrid = pq("RSA-OAEP-SHA256+ML-KEM-768");
+    const pqOnly = pq("ML-KEM-768");
+    // Only the ML-KEM recipients count: an RSA decrypt key does not open a version 3 item.
+    expect(logic.itemSecurityKeys(hybrid, on.securityKeys).map((entry) => entry.key_id)).toEqual(["p"]);
+    expect(logic.decryptMethod(hybrid, on)).toBe("key");
+    expect(logic.securityKeyHint(hybrid, on)).toContain("then use the review agent");
+    expect(logic.securityKeyHint(pqOnly, on)).toBe("Touch an enrolled security key to decrypt it.");
+    expect(logic.decryptMethod(hybrid, unlocked)).toBe("agent");
+    expect(logic.securityKeyHint(hybrid, unlocked)).toContain("The review agent opens the share of the token");
+    expect(logic.decryptMethod(pqOnly, unlocked)).toBe("local");
+    expect(logic.securityKeyHint(pqOnly, unlocked)).toBeNull();
+    // An RSA key in the tab, or the ML-KEM key of another security key.
+    for (const other of [{ ...on, keyLoaded: true, localKeyId: "r" }, { ...unlocked, localKeyId: "q" }]) {
+      expect(logic.decryptMethod(pqOnly, other)).toBe("key");
+      expect(logic.securityKeyHint(pqOnly, other)).toContain("cannot open this item");
+    }
+    expect(logic.decryptMethod(pqOnly, { ...on, securityKeys: [] })).toBe("agent");
+    expect(logic.securityKeyHint(pqOnly, { ...on, securityKeys: [] })).toBe("No enrolled security key can open this item.");
+  });
+
+  it("decrypts a version 3 item with the ML-KEM key, and the review agent for the hybrid key wrap", async () => {
+    const pq = (keyWrap: string): QuarantineItemResponse =>
+      ({ ...detailWith(), encrypted: { version: 3, encryption: { key_wrap: keyWrap } } }) as unknown as QuarantineItemResponse;
+    const plaintext = decryptedWith({});
+    const pqKey = { secretKey: new Uint8Array(1), keyId: "p" };
+    const options = { useAgent: false, agentCredential: "cred", tokens: TOKENS, localKey: null };
+    await expect(logic.decryptItemWithKeyId(pq("ML-KEM-768"), options)).rejects.toThrow("touch a security key first");
+
+    vi.mocked(decryptEnvelope).mockResolvedValue(plaintext);
+    const pqOnly = pq("ML-KEM-768");
+    await expect(logic.decryptItemWithKeyId(pqOnly, { ...options, pqKey })).resolves.toEqual({ decrypted: plaintext, keyId: "p" });
+    expect(decryptEnvelope).toHaveBeenCalledWith(pqOnly.encrypted, null, undefined, pqKey);
+    expect(decryptWithReviewAgent).not.toHaveBeenCalled();
+
+    const share = new Uint8Array(32);
+    vi.mocked(pqShareOf).mockResolvedValue(share);
+    vi.mocked(decryptWithReviewAgent).mockResolvedValue({ decrypted: plaintext, keyId: "r" });
+    const hybrid = pq("RSA-OAEP-SHA256+ML-KEM-768");
+    await expect(logic.decryptItemWithKeyId(hybrid, { ...options, pqKey })).resolves.toEqual({ decrypted: plaintext, keyId: "r" });
+    expect(decryptWithReviewAgent).toHaveBeenCalledWith(hybrid.encrypted, "cred", share);
+    await expect(logic.decryptItemWithKeyId(hybrid, { ...options, pqKey, tokens: { ...TOKENS, review: "" } })).rejects.toThrow("review token required");
   });
 
   it("uses the review agent when the imported key is not a recipient", () => {

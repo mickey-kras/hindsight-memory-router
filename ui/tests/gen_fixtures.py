@@ -9,6 +9,7 @@ runs can leave the gitignored files for local cleanup or diagnosis.
 """
 
 import asyncio
+import base64
 import json
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import get_args
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = Path(__file__).resolve().parent / "fixtures"
@@ -31,6 +33,7 @@ if len(sys.argv) > 1:
 
 from memory_router.envelope import (  # noqa: E402
     QuarantineReason,
+    _create_prepared_pq_envelope,
     _create_prepared_recipient_envelope,
     _prepare_decrypted,
     canonical_decrypted,
@@ -41,6 +44,12 @@ from memory_router.envelope import (  # noqa: E402
     sha256_hex,
 )
 from memory_router.key_wrap import RsaOaepWrapProvider, WrapProviderInfo  # noqa: E402
+from memory_router.pq_wrap import (  # noqa: E402
+    HYBRID_KEY_WRAP,
+    PQ_ONLY_KEY_WRAP,
+    pq_recipient_key_id,
+    seal_share,
+)
 
 FIXTURE_DIR.mkdir(exist_ok=True)
 
@@ -172,7 +181,11 @@ CONVERSATION_TURNS = [
     ("user", "Move the export to 03:00, after the backup.", "2026-12-03T05:53:05Z"),
     ("action", "Edit", "2026-12-03T05:53:20Z"),
     ("action", "Bash", "2026-12-03T05:53:41Z"),
-    ("assistant", "Done. The export now starts at 03:00 and the dry run passed.", "2026-12-03T05:54:12Z"),
+    (
+        "assistant",
+        "Done. The export now starts at 03:00 and the dry run passed.",
+        "2026-12-03T05:54:12Z",
+    ),
 ]
 CONVERSATION_CASE = {
     "quarantine_id": "q_retain_c0ffee0123456789",
@@ -439,6 +452,34 @@ assert decrypt_envelope(multi_envelope, private_pem) == multi_value
             "outsider": recipient_key_id(outsider_key.public_key()),
         },
         indent=2,
+    )
+)
+
+# Version 3 envelopes: an ML-KEM-768 recipient, with and without the RSA recipients.
+pq_key = MLKEM768PrivateKey.generate()
+pq_key_id = pq_recipient_key_id(pq_key.public_key())
+for name, key_wrap, rsa_recipients in (
+    ("hybrid", HYBRID_KEY_WRAP, multi_provider.wrap_recipients),
+    ("pqonly", PQ_ONLY_KEY_WRAP, None),
+):
+    pq_value = {**multi_value, "quarantine_id": f"q_{name}_0123456789abcdef"}
+    pq_envelope = asyncio.run(
+        _create_prepared_pq_envelope(
+            _prepare_decrypted(pq_value),
+            key_wrap,
+            rsa_recipients,
+            lambda share: [seal_share(pq_key.public_key(), pq_key_id, share)],
+        )
+    )
+    assert (
+        decrypt_envelope(pq_envelope, private_pem if rsa_recipients else None, pq_key) == pq_value
+    )
+    (FIXTURE_DIR / f"{pq_value['quarantine_id']}.envelope.json").write_text(
+        json.dumps(pq_envelope, indent=2)
+    )
+(FIXTURE_DIR / "pq-key.json").write_text(
+    json.dumps(
+        {"seed_b64": base64.b64encode(pq_key.private_bytes_raw()).decode(), "key_id": pq_key_id}
     )
 )
 print("fixtures:", [i["record"]["quarantine_id"] for i in items])

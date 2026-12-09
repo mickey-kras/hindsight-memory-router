@@ -31,9 +31,12 @@ export async function decryptWithReviewAgent(
   return (await decryptWithReviewAgentKeyId(envelope, credential)).decrypted;
 }
 
+// pqShare is the share that a security key opened in a version 3 hybrid envelope.
+// The agent joins it with the RSA share that its token opens.
 export async function decryptWithReviewAgentKeyId(
   envelope: EncryptedQuarantineEnvelope,
   credential: string,
+  pqShare?: Uint8Array,
 ): Promise<AgentDecryption> {
   validateEnvelope(envelope);
   if (credential.length < 32) throw new DecryptError("local review agent credential is required");
@@ -45,7 +48,10 @@ export async function decryptWithReviewAgentKeyId(
         Authorization: `Bearer ${credential}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ envelope }),
+      body: JSON.stringify({
+        envelope,
+        ...(pqShare === undefined ? {} : { pq_share_b64: btoa(String.fromCodePoint(...pqShare)) }),
+      }),
       cache: "no-store",
       credentials: "omit",
     });

@@ -2010,6 +2010,7 @@
                   "required": [
                     "available",
                     "rp_id",
+                    "algorithm",
                     "keys"
                   ],
                   "additionalProperties": false,
@@ -2020,6 +2021,14 @@
                     "rp_id": {
                       "type": "string",
                       "description": "The WebAuthn relying party ID for the PRF credentials."
+                    },
+                    "algorithm": {
+                      "type": "string",
+                      "enum": [
+                        "RSA-OAEP-SHA256",
+                        "ML-KEM-768"
+                      ],
+                      "description": "The algorithm of the decrypt keys that the router accepts now. It is ML-KEM-768 when QUARANTINE_PQ_WRAP is `hybrid` or `pq-only`."
                     },
                     "keys": {
                       "type": "array",
@@ -2053,7 +2062,7 @@
       "post": {
         "operationId": "enableConsoleDecryptKey",
         "summary": "Let a security key decrypt new quarantine items",
-        "description": "The browser makes an RSA key pair and encrypts the private key with a key from the PRF output of the security key. The router stores the public key and the encrypted private key. The private key and the PRF output do not leave the browser. An assertion from the same security key must confirm the request (step-up action `enable_decrypt`). The key decrypts only the items that the router quarantines after this request. The removal of the security key also removes its decrypt key.",
+        "description": "The browser makes a key pair and encrypts the private key with a key from the PRF output of the security key. The key pair is an RSA key pair, or an ML-KEM-768 key pair when QUARANTINE_PQ_WRAP is `hybrid` or `pq-only`. For ML-KEM-768 the browser encrypts the 64-byte seed of the key. The router stores the public key and the encrypted private key. The private key and the PRF output do not leave the browser.\n\nAn assertion from the same security key must confirm the request (step-up action `enable_decrypt`). The key decrypts only the items that the router quarantines after this request. The removal of the security key also removes its decrypt keys.",
         "tags": [
           "Console security keys"
         ],
@@ -2085,7 +2094,7 @@
                   },
                   "public_key": {
                     "type": "string",
-                    "description": "An RSA public key of 2048 to 4096 bits: base64 of the DER SubjectPublicKeyInfo."
+                    "description": "RSA-OAEP-SHA256: an RSA public key of 2048 to 4096 bits, base64 of the DER SubjectPublicKeyInfo. ML-KEM-768: base64 of the 1184-byte encapsulation key."
                   },
                   "encrypted_private_key": {
                     "type": "string",
@@ -2093,6 +2102,15 @@
                   },
                   "step_up": {
                     "$ref": "#/components/schemas/StepUpProof"
+                  },
+                  "algorithm": {
+                    "type": "string",
+                    "enum": [
+                      "RSA-OAEP-SHA256",
+                      "ML-KEM-768"
+                    ],
+                    "default": "RSA-OAEP-SHA256",
+                    "description": "The algorithm of the new key. It must be the algorithm that the list operation gives."
                   }
                 }
               }
@@ -2142,7 +2160,7 @@
             }
           },
           "409": {
-            "description": "The mode is off (hardware_key_mode_off), or the provider is `https-sidecar` (decrypt_keys_unavailable). The security key or the public key has a decrypt key (decrypt_key_exists). The router has no free recipient slot (decrypt_key_limit). Another security key confirmed the request (hardware_key_binding_mismatch).",
+            "description": "The mode is off (hardware_key_mode_off), or the provider is `https-sidecar` (decrypt_keys_unavailable). The security key or the public key has a decrypt key (decrypt_key_exists). The router has no free recipient slot (decrypt_key_limit). Another security key confirmed the request (hardware_key_binding_mismatch). The key is not a key of the algorithm that the router accepts now (decrypt_key_algorithm).",
             "content": {
               "application/json": {
                 "schema": {
@@ -4023,7 +4041,7 @@
       "EncryptionMetadata": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Version 1 envelopes carry one wrapped DEK in wrapped_key_b64. Version 2 envelopes carry wrapped_keys, one RSA-OAEP-SHA256 wrap per configured recipient, and never wrapped_key_b64 or a provider block.",
+        "description": "Version 1 envelopes carry one wrapped DEK in wrapped_key_b64. Version 2 envelopes carry wrapped_keys, one RSA-OAEP-SHA256 wrap per configured recipient, and never wrapped_key_b64 or a provider block. Version 3 envelopes carry pq_wrapped_keys, one ML-KEM-768 entry per security key that has an ML-KEM decrypt key.\n\nThe key wrap RSA-OAEP-SHA256+ML-KEM-768 also has wrapped_keys. The RSA recipients wrap one 32-byte share, and the ML-KEM recipients wrap a second share. HKDF-SHA256 of the two shares gives the DEK. The key wrap ML-KEM-768 has only pq_wrapped_keys, and HKDF-SHA256 of the one share gives the DEK.",
         "required": [
           "algorithm",
           "key_wrap",
@@ -4041,6 +4059,16 @@
             "required": [
               "wrapped_keys"
             ]
+          },
+          {
+            "required": [
+              "pq_wrapped_keys"
+            ],
+            "properties": {
+              "key_wrap": {
+                "const": "ML-KEM-768"
+              }
+            }
           }
         ],
         "properties": {
@@ -4052,9 +4080,11 @@
             "type": "string",
             "enum": [
               "RSA-OAEP-SHA256",
-              "WRAP-SIDECAR"
+              "WRAP-SIDECAR",
+              "RSA-OAEP-SHA256+ML-KEM-768",
+              "ML-KEM-768"
             ],
-            "description": "DEK wrap identifier. RSA-OAEP-SHA256 is the in-process default. An HTTPS wrap sidecar uses WRAP-SIDECAR and must have the provider block."
+            "description": "DEK wrap identifier. RSA-OAEP-SHA256 is the in-process default. An HTTPS wrap sidecar uses WRAP-SIDECAR and must have the provider block. Version 3 envelopes use RSA-OAEP-SHA256+ML-KEM-768 (QUARANTINE_PQ_WRAP=hybrid) or ML-KEM-768 (QUARANTINE_PQ_WRAP=pq-only)."
           },
           "provider": {
             "type": "object",
@@ -4084,7 +4114,7 @@
             "type": "array",
             "minItems": 1,
             "maxItems": 8,
-            "description": "Version 2 only: one DEK wrap for each recipient public key (QUARANTINE_PUBLIC_KEY first, then QUARANTINE_ADDITIONAL_PUBLIC_KEYS in order). The AES-GCM AAD binds the whole list. A review tool picks the entry whose key_id matches the key it holds.",
+            "description": "Version 2: one DEK wrap for each recipient public key (QUARANTINE_PUBLIC_KEY first, then QUARANTINE_ADDITIONAL_PUBLIC_KEYS in order). The AES-GCM AAD binds the whole list. A review tool picks the entry whose key_id matches the key it holds. Version 3 with the key wrap RSA-OAEP-SHA256+ML-KEM-768: each entry wraps the RSA share, not the DEK.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -4102,6 +4132,38 @@
                   "type": "string",
                   "contentEncoding": "base64",
                   "minLength": 1
+                }
+              }
+            }
+          },
+          "pq_wrapped_keys": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "Version 3 only: one entry for each ML-KEM-768 decrypt key of a security key. The AES-GCM AAD binds the whole list.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "key_id",
+                "kem_ct_b64",
+                "wrapped_key_b64"
+              ],
+              "properties": {
+                "key_id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$",
+                  "description": "Lowercase hex SHA-256 of the raw ML-KEM-768 encapsulation key. Unique within the list."
+                },
+                "kem_ct_b64": {
+                  "type": "string",
+                  "contentEncoding": "base64",
+                  "description": "The ML-KEM-768 ciphertext (1088 bytes)."
+                },
+                "wrapped_key_b64": {
+                  "type": "string",
+                  "contentEncoding": "base64",
+                  "description": "The 32-byte share, wrapped with AES-256 key wrap (RFC 3394). The wrapping key is HKDF-SHA256 of the ML-KEM shared secret. The HKDF info binds the key ID and the SHA-256 of the ciphertext."
                 }
               }
             }
@@ -4137,9 +4199,10 @@
             "type": "integer",
             "enum": [
               1,
-              2
+              2,
+              3
             ],
-            "description": "1 for single-wrap envelopes. 2 for multi-recipient envelopes. The router writes them when QUARANTINE_ADDITIONAL_PUBLIC_KEYS has keys."
+            "description": "1 for single-wrap envelopes. 2 for multi-recipient envelopes. The router writes them when QUARANTINE_ADDITIONAL_PUBLIC_KEYS has keys. 3 for envelopes with an ML-KEM-768 key wrap. The router writes them when QUARANTINE_PQ_WRAP is `hybrid` or `pq-only` and a security key has an ML-KEM decrypt key."
           },
           "quarantine_id": {
             "$ref": "#/components/schemas/QuarantineId"
@@ -5142,7 +5205,8 @@
         "required": [
           "hardware_key_mode",
           "postpone_step_up",
-          "recipients"
+          "recipients",
+          "pq_wrap"
         ],
         "properties": {
           "hardware_key_mode": {
@@ -5159,6 +5223,15 @@
             "items": {
               "$ref": "#/components/schemas/ConsoleRecipient"
             }
+          },
+          "pq_wrap": {
+            "type": "string",
+            "enum": [
+              "off",
+              "hybrid",
+              "pq-only"
+            ],
+            "description": "The value of QUARANTINE_PQ_WRAP. It is `off` when hardware-key mode is off."
           }
         }
       },
@@ -5791,7 +5864,8 @@
           "credential_id",
           "key_id",
           "encrypted_private_key",
-          "created_at"
+          "created_at",
+          "algorithm"
         ],
         "additionalProperties": false,
         "properties": {
@@ -5805,7 +5879,7 @@
           "key_id": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "The recipient key ID: the lowercase hex SHA-256 of the DER SubjectPublicKeyInfo."
+            "description": "The recipient key ID: the lowercase hex SHA-256 of the DER SubjectPublicKeyInfo (RSA-OAEP-SHA256) or of the raw encapsulation key (ML-KEM-768)."
           },
           "encrypted_private_key": {
             "type": "string",
@@ -5814,6 +5888,13 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "algorithm": {
+            "type": "string",
+            "enum": [
+              "RSA-OAEP-SHA256",
+              "ML-KEM-768"
+            ]
           }
         }
       },

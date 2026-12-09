@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ImportedKey } from "../../src/components/ItemDetail";
 import type {
   DecryptedQuarantineObject,
   QuarantineItemResponse,
@@ -71,9 +72,9 @@ function mount(
   extra: {
     onReevaluated?: (record: QuarantineItemSummary) => void;
     hardwareKeyMode?: boolean;
-    localKey?: { key: CryptoKey; keyId: string };
+    localKey?: ImportedKey;
     securityKeys?: import("../../src/lib/prfDecrypt").DecryptKeys;
-    onKeyImported?: (imported: { key: CryptoKey; keyId: string } | null) => void;
+    onKeyImported?: (imported: ImportedKey | null) => void;
   } = {},
 ) {
   const props = { item, tokens, onAction: vi.fn(), onClose: vi.fn(), onUnauthorized: vi.fn(), ...extra };
@@ -257,8 +258,8 @@ describe("ItemDetail decryption", () => {
   });
 
   it("decrypts with a security key in hardware-key mode and explains an older item", async () => {
-    const decryptKey = { credential: "c".repeat(64), credential_id: "AQ", key_id: KEY_ID, encrypted_private_key: "AA", created_at: "" };
-    const securityKeys = { available: true, rpId: "localhost", keys: [decryptKey] };
+    const decryptKey = { credential: "c".repeat(64), credential_id: "AQ", key_id: KEY_ID, encrypted_private_key: "AA", created_at: "", algorithm: "RSA-OAEP-SHA256" as const };
+    const securityKeys = { available: true, rpId: "localhost", algorithm: "RSA-OAEP-SHA256" as const, keys: [decryptKey] };
     const withRecipients = (...keyIds: string[]) =>
       ({
         record: summary("retain_request"),
@@ -292,8 +293,8 @@ describe("ItemDetail decryption", () => {
   });
 
   it("does not decrypt when the selection changes during the security key prompt", async () => {
-    const decryptKey = { credential: "c".repeat(64), credential_id: "AQ", key_id: KEY_ID, encrypted_private_key: "AA", created_at: "" };
-    const securityKeys = { available: true, rpId: "localhost", keys: [decryptKey] };
+    const decryptKey = { credential: "c".repeat(64), credential_id: "AQ", key_id: KEY_ID, encrypted_private_key: "AA", created_at: "", algorithm: "RSA-OAEP-SHA256" as const };
+    const securityKeys = { available: true, rpId: "localhost", algorithm: "RSA-OAEP-SHA256" as const, keys: [decryptKey] };
     const withRecipient = (record: QuarantineItemSummary) =>
       ({
         record,
@@ -302,7 +303,7 @@ describe("ItemDetail decryption", () => {
     const second = { ...summary("retain_request"), quarantine_id: "q_2" };
     vi.mocked(api.fetchItem).mockResolvedValueOnce(withRecipient(summary("retain_request")));
     vi.mocked(api.fetchItem).mockResolvedValueOnce(withRecipient(second));
-    let unlock: (value: { key: CryptoKey; keyId: string }) => void = () => {};
+    let unlock: (value: ImportedKey) => void = () => {};
     vi.mocked(prfDecrypt.unlockDecryptKey).mockReturnValueOnce(new Promise((r) => { unlock = r; }));
     const { view, onAction, onClose, onUnauthorized } = mount(summary("retain_request"), "host", { hardwareKeyMode: true, securityKeys });
     fireEvent.click(await screen.findByTestId("decrypt-security-key"));
