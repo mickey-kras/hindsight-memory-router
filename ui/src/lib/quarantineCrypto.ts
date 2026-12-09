@@ -556,10 +556,10 @@ export async function decryptEnvelope(
   }
   const aesKey = enc.key_wrap === PQ_ONLY_KEY_WRAP ? null : await unwrapRsaKey(enc, privateKey, keyId);
   let key: CryptoKey;
-  if (pqShare !== null) {
-    key = await deriveItemKey(enc.key_wrap, aesKey === null ? null : new Uint8Array(aesKey), pqShare);
-  } else {
+  if (pqShare === null) {
     key = await crypto.subtle.importKey("raw", aesKey as ArrayBuffer, { name: "AES-GCM" }, false, ["decrypt"]);
+  } else {
+    key = await deriveItemKey(enc.key_wrap, aesKey === null ? null : new Uint8Array(aesKey), pqShare);
   }
 
   const plaintext = await decryptPayload(envelope, key);
