@@ -139,14 +139,14 @@ Each scan can wait for a slot for up to two seconds.
 The router returns `503` with `Retry-After: 1` when this queue fills or the wait expires.
 Other scans return the same error immediately when all slots are in use.
 
-A facade response of 16 KiB or more is scanned in up to four segments, one in each free slot.
+The router scans a facade response of 16 KiB or more in up to four segments, one in each free slot.
 The first segment uses a slot as one scan does. The other segments use only free slots, and the router keeps one slot free for other requests.
 The segments give the same findings as one scan.
-With a value of `1` or `2`, each response is scanned in one part.
+With a value of `1` or `2`, the router scans each response in one part.
 
 The router keeps the digests of up to 2048 facade responses that had no finding.
-A response with the same bytes, scan options and exceptions is not scanned again.
-A response with a finding is scanned each time. The digests stay in memory and a restart removes them.
+The router does not scan a response again when its bytes, scan options and exceptions are the same.
+The router scans a response with a finding each time. The digests stay in memory and a restart removes them.
 
 The value applies to each router process.
 A host that runs three router processes with the value `4` can run twelve scanner workers.
