@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from itertools import count
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -97,7 +98,8 @@ async def test_identical_blocked_responses_count_on_the_original_records(
 ) -> None:
     await harness.poll()
     first = await harness.rows()
-    assert set(first) == {"blocked_content", "security_event"}
+    # One item holds the content and the findings. No security event is written beside it.
+    assert set(first) == {"blocked_content"}
 
     for _ in range(4):
         await harness.poll()
@@ -107,10 +109,10 @@ async def test_identical_blocked_responses_count_on_the_original_records(
         assert repeated[kind] == {**original, "requarantine_count": 4}
         decrypted = decrypt_envelope(repeated[kind]["encrypted"], harness.private_key)
         assert decrypted["created_at"] == original["created_at"]
-    assert harness.wraps == ["security_event", "blocked_content"]
-    assert await harness.events() == ["quarantined", "quarantined"]
+    assert harness.wraps == ["blocked_content"]
+    assert await harness.events() == ["quarantined"]
     stats = await harness.repository.stats("2026-12-03T11:00:00.000Z")
-    assert stats["pending_items"] == 2 and stats["event_count"] == 2
+    assert stats["pending_items"] == 1 and stats["event_count"] == 1
 
 
 @pytest.mark.parametrize("action", ["approve", "reject"])
@@ -120,14 +122,13 @@ async def test_review_confirmed_before_a_repeat_poll_still_applies(
     await harness.poll()
     admin = harness.admin()
     rows = await harness.rows()
+    assert set(rows) == {"blocked_content"}
     held = await admin.read_item(rows["blocked_content"]["quarantine_id"])
-    audit = await admin.read_item(rows["security_event"]["quarantine_id"])
 
     await harness.poll()
 
     # The hardware-key step-up binds each action to the digest the reviewer read.
     held_actor = AdminActor(credential_ref="key", confirmed_sha256=held["record"]["sha256"])
-    audit_actor = AdminActor(credential_ref="key", confirmed_sha256=audit["record"]["sha256"])
     held_id = held["record"]["quarantine_id"]
     if action == "approve":
         decrypted = decrypt_envelope(held["encrypted"], harness.private_key)
@@ -136,6 +137,27 @@ async def test_review_confirmed_before_a_repeat_poll_still_applies(
     else:
         result = await admin.reject(held_id, held_actor)
         assert result["classification"] == "true_positive"
+
+
+async def test_fallback_event_confirmed_before_a_repeat_poll_can_still_be_rejected(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The router cannot store the content, so the security event is the record.
+    monkeypatch.setattr(
+        "memory_router.blocked_content_review.capture_blocked_content",
+        AsyncMock(return_value=False),
+    )
+    await harness.poll()
+    admin = harness.admin()
+    rows = await harness.rows()
+    assert set(rows) == {"security_event"}
+    audit = await admin.read_item(rows["security_event"]["quarantine_id"])
+
+    await harness.poll()
+
+    repeated = await harness.rows()
+    assert repeated["security_event"] == {**rows["security_event"], "requarantine_count": 1}
+    audit_actor = AdminActor(credential_ref="key", confirmed_sha256=audit["record"]["sha256"])
     assert await admin.reject(audit["record"]["quarantine_id"], audit_actor) == {
         "rejected": True,
         "quarantine_id": audit["record"]["quarantine_id"],
@@ -156,14 +178,12 @@ async def test_different_blocked_response_is_captured_separately(harness: Harnes
     assert [(row["kind"], row["requarantine_count"]) for row in rows] == [
         ("blocked_content", 0),
         ("blocked_content", 0),
-        ("security_event", 0),
-        ("security_event", 0),
     ]
-    assert len({row["sha256"] for row in rows}) == 4
+    assert len({row["sha256"] for row in rows}) == 2
     for original in first.values():
         assert await harness.repository.get(original["quarantine_id"]) == original
-    assert harness.wraps == ["security_event", "blocked_content"] * 2
-    assert len(await harness.events()) == 4
+    assert harness.wraps == ["blocked_content"] * 2
+    assert len(await harness.events()) == 2
 
 
 async def test_changed_evidence_on_one_identity_is_wrapped_and_recorded(
@@ -207,7 +227,8 @@ async def test_single_recipient_repeat_is_wrapped_again(harness: Harness) -> Non
     for kind, original in first.items():
         assert repeated[kind]["sha256"] != original["sha256"]
         decrypt_envelope(repeated[kind]["encrypted"], private)
-    assert len(harness.wraps) == 4
+    assert set(repeated) == {"blocked_content"}
+    assert harness.wraps == ["blocked_content"] * 2
 
 
 async def test_repeat_is_wrapped_again_when_the_recipients_changed(harness: Harness) -> None:
@@ -226,5 +247,6 @@ async def test_repeat_is_wrapped_again_when_the_recipients_changed(harness: Harn
         assert repeated[kind]["requarantine_count"] == 2
         assert repeated[kind]["encrypted"]["version"] == 2
         decrypt_envelope(repeated[kind]["encrypted"], added_private)
-    assert len(harness.wraps) == 4
-    assert await harness.events() == ["quarantined"] * 2 + ["requarantined"] * 2
+    assert set(repeated) == {"blocked_content"}
+    assert harness.wraps == ["blocked_content"] * 2
+    assert await harness.events() == ["quarantined", "requarantined"]

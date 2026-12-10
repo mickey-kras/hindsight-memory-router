@@ -11,6 +11,7 @@ from memory_router.facade_routes import facade_route
 from memory_router.openclaw import OpenClawFacade
 from memory_router.openclaw_contracts import facade_response_scan_input
 from memory_router.security import scan_facade_result
+from tests.fakes import assert_block_stored
 
 ACK = {
     "page_id": "kp-ce44e615a5f84888a27339d1b4349929",
@@ -41,6 +42,7 @@ async def test_create_page_returns_generated_acknowledgement(operation_id: str |
     assert actual == value
     assert value["page_id"] == ACK["page_id"]
     policy.quarantine_security_event.assert_not_awaited()
+    policy.capture_blocked_content.assert_not_awaited()
 
 
 def test_generated_ids_preserve_scan_budgets_and_general_scanner() -> None:
@@ -64,7 +66,7 @@ async def test_generated_identifier_keeps_direct_sensitive_data_detection() -> N
             route=ROUTE, writer_id="openclaw", params={}, body={"name": "Notes"}
         )
     assert blocked.value.code == "hindsight_unsafe_response"
-    policy.quarantine_security_event.assert_awaited_once()
+    assert_block_stored(policy, "suspicious_provider_response", writer_id="openclaw")
 
 
 def test_direct_identifier_scan_keeps_facade_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -144,7 +146,7 @@ async def test_create_page_still_scans_extra_fields(extra: dict[str, object]) ->
             route=ROUTE, writer_id="openclaw", params={}, body={"name": "Notes"}
         )
     assert blocked.value.code == "hindsight_unsafe_response"
-    policy.quarantine_security_event.assert_awaited_once()
+    assert_block_stored(policy, "suspicious_provider_response", writer_id="openclaw")
 
 
 async def test_create_page_keeps_fail_closed_scan_limit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -170,3 +172,4 @@ async def test_create_page_keeps_fail_closed_scan_limit(monkeypatch: pytest.Monk
     assert not blocked.value.headers
     policy.hindsight.openclaw_request.assert_awaited_once()
     policy.quarantine_security_event.assert_not_awaited()
+    policy.capture_blocked_content.assert_not_awaited()

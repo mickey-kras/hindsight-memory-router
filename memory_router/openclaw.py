@@ -6,7 +6,6 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from . import finding_exceptions
-from .blocked_content_review import blocked_content_link
 from .canonical import canonical_json, sha256_hex
 from .errors import HttpError
 from .facade_routes import GRAPH_EDGE_BOUNDS, MAX_FACADE_RESPONSE_BYTES, FacadeRoute
@@ -155,11 +154,9 @@ class OpenClawFacade:
             writer_id, source, "suspicious_request", bank_id, payload, scan
         ):
             return
-        link = blocked_content_link(
-            self.policy, (writer_id, source, "suspicious_request", bank_id), payload, scan
-        )
-        await self._audit(writer_id, "suspicious_request", evidence, scan, source, bank_id, link)
-        await self.policy.capture_blocked_content(
+        # The blocked-content item holds the findings. An event is the record only
+        # when the router cannot store the content.
+        if not await self.policy.capture_blocked_content(
             writer_id,
             source,
             "suspicious_request",
@@ -169,7 +166,8 @@ class OpenClawFacade:
             location=ScanLocation(
                 "recall" if route.request_scan == "recall" else "retain", "/request", evidence
             ),
-        )
+        ):
+            await self._audit(writer_id, "suspicious_request", evidence, scan, source, bank_id)
         raise HttpError(422, "suspicious_content", "request blocked by memory-router policy")
 
     async def _target_bank(
@@ -274,20 +272,6 @@ class OpenClawFacade:
             }
         )
         payload = {"response": value, "context": context}
-        await self._audit(
-            writer_id,
-            "suspicious_provider_response",
-            {"resource": resource, "response": value},
-            response_scan,
-            source,
-            bank_id,
-            blocked_content_link(
-                self.policy,
-                (writer_id, source, "suspicious_provider_response", bank_id),
-                payload,
-                response_scan,
-            ),
-        )
         if await self.policy.blocked_content_allowed(
             writer_id,
             source,
@@ -297,7 +281,7 @@ class OpenClawFacade:
             response_scan,
         ):
             return
-        await self.policy.capture_blocked_content(
+        if not await self.policy.capture_blocked_content(
             writer_id,
             source,
             "suspicious_provider_response",
@@ -305,7 +289,15 @@ class OpenClawFacade:
             payload,
             response_scan,
             location=ScanLocation("facade_response", "/response", value),
-        )
+        ):
+            await self._audit(
+                writer_id,
+                "suspicious_provider_response",
+                {"resource": resource, "response": value},
+                response_scan,
+                source,
+                bank_id,
+            )
         raise HttpError(
             502,
             "hindsight_unsafe_response",
@@ -320,7 +312,6 @@ class OpenClawFacade:
         scan: SafetyResult | None,
         source: str = "openclaw",
         bank_id: str | None = None,
-        link: dict[str, str] | None = None,
     ) -> None:
         try:
             digest = sha256_hex(canonical_json(value))
@@ -344,7 +335,6 @@ class OpenClawFacade:
                             else {}
                         ),
                         "content_sha256": digest,
-                        **(link or {}),
                         "findings": findings,
                     },
                     "scanFindings": audit_scan_findings(scan),
