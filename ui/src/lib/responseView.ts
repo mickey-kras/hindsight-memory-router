@@ -175,22 +175,33 @@ export function splitFlagged(records: readonly ResponseRecord[], findings: reado
 // Before the router stored one item per blocked read, a block also stored a security
 // event with the same reason. The event holds the reason only, so the list folds it
 // under the blocked content that the router stored at the same time.
+// The link between the two is encrypted, so the match is by scope and time. One content
+// item folds one event at most: an event without content of its own stays in the list.
 const PAIR_WINDOW_MS = 5000;
 
 export function pairedEventIds(items: readonly QuarantineItemSummary[]): Set<string> {
-  const contents = items.filter((item) => item.kind === "blocked_content");
   const paired = new Set<string>();
-  for (const event of items) {
-    if (event.kind !== "security_event") continue;
-    const at = Date.parse(event.created_at);
-    const match = contents.some(
-      (content) =>
-        content.reason === event.reason &&
-        content.writer_id === event.writer_id &&
-        content.bank_id === event.bank_id &&
-        Math.abs(Date.parse(content.created_at) - at) <= PAIR_WINDOW_MS,
-    );
-    if (match) paired.add(event.quarantine_id);
+  const events = items.filter((item) => item.kind === "security_event");
+  for (const content of items) {
+    if (content.kind !== "blocked_content") continue;
+    const at = Date.parse(content.created_at);
+    let nearest: QuarantineItemSummary | null = null;
+    let distance = PAIR_WINDOW_MS + 1;
+    for (const event of events) {
+      if (
+        paired.has(event.quarantine_id) ||
+        event.reason !== content.reason ||
+        event.writer_id !== content.writer_id ||
+        event.bank_id !== content.bank_id ||
+        event.source !== content.source
+      ) continue;
+      const gap = Math.abs(Date.parse(event.created_at) - at);
+      if (gap < distance) {
+        nearest = event;
+        distance = gap;
+      }
+    }
+    if (nearest !== null) paired.add(nearest.quarantine_id);
   }
   return paired;
 }

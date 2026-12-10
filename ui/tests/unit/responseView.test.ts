@@ -159,4 +159,14 @@ describe("pairedEventIds", () => {
     ];
     expect([...pairedEventIds(items)]).toEqual(["event"]);
   });
+
+  it("folds one event for one content item, and leaves the other events in the list", () => {
+    const items = [
+      item({ quarantine_id: "no-content", created_at: "2026-01-01T00:00:01.000Z" }),
+      item({ quarantine_id: "event" }),
+      item({ quarantine_id: "content", kind: "blocked_content", created_at: "2026-01-01T00:00:00.016Z" }),
+      item({ quarantine_id: "other-source", source: "recall", created_at: "2026-01-01T00:00:00.010Z" }),
+    ];
+    expect([...pairedEventIds(items)]).toEqual(["event"]);
+  });
 });

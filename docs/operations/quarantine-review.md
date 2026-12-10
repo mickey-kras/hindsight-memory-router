@@ -237,7 +237,7 @@ A decrypted security event shows its fields below **Event**.
 Each item keeps the times of its first hold and its repeats. The row shows the time of the latest repeat, and **Details** lists the stored times.
 
 Older router releases also stored a security event for each blocked read. This event holds the reason only.
-The list folds these events below the blocked content that the router stored at the same time. Select **Show them** to review or dismiss them.
+The list folds one such event below each blocked content item that the router stored at the same time. Select **Show them** to review or dismiss them.
 
 Use **Mark false positive** to approve an exact exception after decryption.
 A later call can use the exception only when its complete content and security context match.
