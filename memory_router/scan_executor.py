@@ -6,7 +6,7 @@ import json
 import logging
 import multiprocessing
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import asdict
@@ -560,20 +560,32 @@ async def scan_facade_response(
 
 
 async def _scan_segments(
-    scan: Any, encoded: bytes, wanted: int, writer_id: str | None, kind: ScanKind
+    scan: Callable[..., Awaitable[SafetyResult]],
+    encoded: bytes,
+    wanted: int,
+    writer_id: str | None,
+    kind: ScanKind,
 ) -> SafetyResult:
     """Scan one response in segments on the free workers, in the order of one scan."""
 
     first = await _admit_scan(writer_id, kind)
-    admissions = [first, *_admit_spare_scans(first[0], wanted - 1)]
-    count = len(admissions)
-    parts = await asyncio.gather(
-        *(
-            scan(encoded, (index, count) if count > 1 else None, admission)
-            for index, admission in enumerate(admissions)
-        ),
-        return_exceptions=True,
-    )
+    # A segment owns its slot from its first step. A request cancelled before that
+    # step still holds the slot here, and releases it.
+    unclaimed = [[admission] for admission in (first, *_admit_spare_scans(first[0], wanted - 1))]
+    count = len(unclaimed)
+
+    async def segment(index: int, holder: list[_Admission]) -> SafetyResult:
+        return await scan(encoded, (index, count) if count > 1 else None, holder.pop())
+
+    try:
+        parts = await asyncio.gather(
+            *(segment(index, holder) for index, holder in enumerate(unclaimed)),
+            return_exceptions=True,
+        )
+    finally:
+        for holder in unclaimed:
+            if holder:
+                _release_scan_capacity(*holder.pop())
     merged = SafetyResult()
     for part in parts:
         if isinstance(part, BaseException):

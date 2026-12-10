@@ -195,3 +195,20 @@ def test_segment_scans_run_together() -> None:
         return await scan_executor.scan_facade_response({"items": _items(300)})
 
     assert not asyncio.run(run()).findings
+
+
+@pytest.mark.asyncio
+async def test_a_request_cancelled_before_its_segments_start_releases_every_slot() -> None:
+    async def unreachable(*args: Any) -> SafetyResult:
+        raise AssertionError("a cancelled segment started")
+
+    task = asyncio.create_task(
+        scan_executor._scan_segments(unreachable, b"{}", 3, None, "response")
+    )
+    # One step: the request takes its slots and schedules the segments.
+    await asyncio.sleep(0)
+    assert scan_executor._SCAN_CAPACITY._value == 1
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert scan_executor._SCAN_CAPACITY._value == scan_executor._SCAN_CONCURRENCY
