@@ -10,7 +10,7 @@ import httpx
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr, ValidationError
 
 from . import metrics
-from .canonical import assert_json_depth, canonical_json, reject_json_constant
+from .canonical import assert_json_depth, canonical_json, clean_json_body, reject_json_constant
 from .errors import HttpError
 from .facade_routes import MAX_FACADE_RESPONSE_BYTES
 from .logging_contract import LimitCheck
@@ -485,7 +485,7 @@ async def _read_response(
         value = json.loads(raw, parse_constant=reject_json_constant)
         _assert_response_depth(value)
         _assert_finite_numbers(value)
-        return value
+        return await clean_json_body(value, len(raw))
     except (ValueError, RecursionError) as exc:
         raise HindsightGatewayError(
             "invalid-response",

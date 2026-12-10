@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
@@ -300,6 +301,11 @@ def _strip_ignorables(  # NOSONAR
             keycap_folded = True
             index += keycap_length
             continue
+        flag_length = _flag_tag_sequence_length(value, index)
+        if flag_length:
+            chars.append(char)
+            index += flag_length
+            continue
         if unicodedata.category(char) == "Cc":
             if char in "\t\n\r":
                 chars.append(char)
@@ -339,6 +345,157 @@ def _strip_ignorables(  # NOSONAR
         chars.append(char)
         index += 1
     return "".join(chars), invisible_removed, modifier_removed, modifier_evasion, keycap_folded
+
+
+_ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_MAX_HIDDEN_PASSES = 4
+
+
+@lru_cache(maxsize=1)
+def _hidden_candidate_pattern() -> re.Pattern[str]:
+    """Match each character that the removal can examine: a control, a format
+    character, a default-ignorable character or a mark. Most text has none."""
+    # Above plane 1, only plane 14 has such characters, and all of them are default-ignorable.
+    ranges: list[list[int]] = []
+    for cp in (*range(0x20000), *range(0xE0000, 0xE1000)):
+        category = unicodedata.category(chr(cp))
+        candidate = (
+            category[0] == "M"
+            or (category == "Cc" and cp not in (0x09, 0x0A))
+            or cp in (0x0640, 0x2800)
+            or _is_default_ignorable(cp, category)
+        )
+        if not candidate:
+            continue
+        if ranges and ranges[-1][1] == cp - 1:
+            ranges[-1][1] = cp
+        else:
+            ranges.append([cp, cp])
+    body = "".join(f"\\U{first:08x}-\\U{last:08x}" for first, last in ranges)
+    return re.compile(f"[{body}]")
+
+
+def remove_hidden_characters(value: str) -> str:
+    """Remove the characters that a reader cannot see and that hide text from a rule.
+
+    These are the characters that canonicalize_content reports as invisible:
+    controls, format and default-ignorable characters, joiners and variation
+    selectors between ASCII-like letters, and marks that break up a word. Of the
+    controls, only the tab and the line feed stay, and a carriage return becomes
+    a line feed. A keycap, an emoji sequence, the three flags that use tag
+    characters and a joiner inside another script stay, with one selector and
+    one joiner for each run.
+    """
+    if "\r" in value:
+        value = value.replace("\r\n", "\n").replace("\r", "\n")
+    if value.isascii():
+        return _ASCII_CONTROL.sub("", value)
+    if _hidden_candidate_pattern().search(value) is None:
+        return value
+    for _ in range(_MAX_HIDDEN_PASSES):
+        cleaned = _strip_hidden_marks(_strip_hidden(value))
+        if cleaned == value:
+            break
+        value = cleaned
+    return value
+
+
+def _strip_hidden(value: str) -> str:
+    chars: list[str] = []
+    left = ""
+    index = 0
+    while index < len(value):
+        kept, index = _hidden_step(value, index, left)
+        if kept:
+            chars.append(kept)
+            left = kept[-1]
+    return "".join(chars)
+
+
+def _strip_hidden_marks(value: str) -> str:
+    """Remove the mark runs that break up a word. An accent that composes stays."""
+    chars: list[str] = []
+    index = 0
+    while index < len(value):
+        keycap_length = _keycap_sequence_length(value, index)
+        if keycap_length or not _is_plain_mark(value[index]):
+            chars.append(value[index : index + (keycap_length or 1)])
+            index += keycap_length or 1
+            continue
+        end, evasion = _mark_run_evasion(value, index)
+        if not evasion or _composes(value[index - 1 : end] if index else ""):
+            chars.append(value[index:end])
+        index = end
+    return "".join(chars)
+
+
+def _is_plain_mark(char: str) -> bool:
+    return unicodedata.category(char).startswith("M") and not 0xFE00 <= ord(char) <= 0xFE0F
+
+
+def _composes(accented: str) -> bool:
+    """Whether a base character and its marks are one letter, such as a decomposed e-acute."""
+    return bool(accented) and not any(
+        _is_plain_mark(char) for char in unicodedata.normalize("NFC", accented)
+    )
+
+
+def _hidden_step(value: str, index: int, left: str) -> tuple[str, int]:
+    """Return the text to keep at index and the index after it."""
+    kept_length = _keycap_sequence_length(value, index) or _flag_tag_sequence_length(value, index)
+    if kept_length:
+        return value[index : index + kept_length], index + kept_length
+    char = value[index]
+    if _is_display_modifier(ord(char)):
+        return _modifier_step(value, index, left)
+    right = value[index + 1] if index + 1 < len(value) else ""
+    return ("" if _is_hidden(char, left, right) else char), index + 1
+
+
+def _modifier_step(value: str, index: int, left: str) -> tuple[str, int]:
+    """Keep a run of joiners and variation selectors unless it divides ASCII-like letters."""
+    end = index + 1
+    while end < len(value) and _is_display_modifier(ord(value[end])):
+        end += 1
+    right = value[end] if end < len(value) else ""
+    if _ascii_like_alnum(left) and _ascii_like_alnum(right):
+        return "", end
+    # A sequence needs one selector and one joiner at most. A longer run can carry data.
+    kept: dict[bool, str] = {}
+    for char in value[index:end]:
+        kept.setdefault(0xFE00 <= ord(char) <= 0xFE0F, char)
+    return "".join(kept.values()), end
+
+
+def _is_hidden(char: str, left: str, right: str) -> bool:
+    cp = ord(char)
+    category = unicodedata.category(char)
+    if category == "Cc":
+        return char not in "\t\n"
+    if cp == 0x0640:
+        return _ascii_like_alnum(left) or _ascii_like_alnum(right)
+    return cp == 0x2800 or _is_default_ignorable(cp, category)
+
+
+def _is_display_modifier(cp: int) -> bool:
+    return cp in {0x200C, 0x200D} or 0xFE00 <= cp <= 0xFE0F
+
+
+def _tags(text: str) -> str:
+    return "".join(chr(0xE0000 + ord(char)) for char in text) + "\U000e007f"
+
+
+# The emoji flags of England, Scotland and Wales. No other tag sequence is an emoji.
+_FLAG_TAG_SEQUENCES = tuple("\U0001f3f4" + _tags(region) for region in ("gbeng", "gbsct", "gbwls"))
+
+
+def _flag_tag_sequence_length(value: str, index: int) -> int:
+    if value[index] != "\U0001f3f4":
+        return 0
+    return next(
+        (len(flag) for flag in _FLAG_TAG_SEQUENCES if value.startswith(flag, index)),
+        0,
+    )
 
 
 def _keycap_sequence_length(value: str, index: int) -> int:

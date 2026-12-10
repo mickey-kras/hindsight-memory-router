@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 from typing import Any
 
 import rfc8785
+
+from .unicode_security import remove_hidden_characters
 
 _MAX_SAFE_INTEGER = (1 << 53) - 1
 _JSON_VALUES_ONLY = "value must contain JSON values only"
@@ -50,6 +53,40 @@ def _rfc8785_safe(value: Any) -> Any:
 def reject_json_constant(value: str) -> None:
     """json.loads parse_constant hook: NaN and Infinity are not JSON."""
     raise ValueError(f"non-finite JSON number is not allowed: {value}")
+
+
+def clean_json(value: Any) -> Any:
+    """Return the JSON value with hidden characters removed from each string and key.
+
+    Call this after the depth check. A key that would collide after the removal stays
+    as it is, and the scan then reports it.
+    """
+    match value:
+        case str():
+            return remove_hidden_characters(value)
+        case list():
+            return [clean_json(entry) for entry in value]
+        case dict():
+            cleaned: dict[Any, Any] = {}
+            for key, entry in value.items():
+                name = remove_hidden_characters(key) if isinstance(key, str) else key
+                if name != key and (name in cleaned or name in value):
+                    name = key
+                cleaned[name] = clean_json(entry)
+            return cleaned
+        case _:
+            return value
+
+
+# A larger body is cleaned in a thread, so the event loop continues to serve requests.
+_INLINE_CLEAN_BYTES = 64 * 1024
+
+
+async def clean_json_body(value: Any, size: int) -> Any:
+    """Clean a parsed JSON body of the given encoded size."""
+    if size <= _INLINE_CLEAN_BYTES:
+        return clean_json(value)
+    return await asyncio.to_thread(clean_json, value)
 
 
 def assert_json_depth(value: Any, *, max_depth: int) -> None:

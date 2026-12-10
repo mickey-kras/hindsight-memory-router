@@ -48,6 +48,7 @@ from .security_base64_shape import MAX_BASE64_DECODED_BYTES as MAX_BASE64_DECODE
 from .security_base64_shape import (
     MAX_SPLIT_BASE64_CANDIDATE_BYTES as MAX_SPLIT_BASE64_CANDIDATE_BYTES,
 )
+from .security_base64_shape import _written_decoded_text
 from .security_models import SafetyFinding as SafetyFinding
 from .security_models import SafetyResult as SafetyResult
 from .security_models import (
@@ -995,7 +996,10 @@ def _scan_split_base64(  # NOSONAR
                     result.add(SafetyFinding(time_limit_match or "time_limit", "span_limit"))
                     return
                 result.transformations.update(transformations)
-                security_rules._add_unicode_findings(result, transformations)
+                # A join of short names decodes by chance to a stray control or
+                # mark. Only a join that reads as written text hides characters.
+                if _written_decoded_text(canonical):
+                    security_rules._add_unicode_findings(result, transformations)
                 try:
                     findings = security_rules._rule_scan(
                         canonical,

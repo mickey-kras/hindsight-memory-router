@@ -49,7 +49,7 @@ Split reconstruction covers whitespace-, punctuation-, and label-separated chunk
 
 The scan does not drop a credible prefix that used both skips. It follows the prefix for the next 32 fragments. Each fragment that extends the prefix starts this count again. The scan decodes and scans each joined result. Thus, the scan finds a payload that an attacker split across distant fields.
 
-Limit exhaustion returns `split_base64_limit`. A lost prefix causes limit exhaustion only when the evidence is strong. Explicit padding is strong evidence. Decoded text of 12 or more ASCII letters that reads as written language is strong evidence. More followed prefixes than the limit also cause limit exhaustion.
+Limit exhaustion returns `split_base64_limit`. A lost prefix causes limit exhaustion only when the evidence is strong. Explicit padding is strong evidence. Decoded text of 12 or more ASCII letters that reads as written language is strong evidence. A prefix or a candidate that the scanner drops at a list limit causes limit exhaustion on the same strong evidence.
 
 A short prefix that decodes by chance, such as the word `Memory` or `Slow`, does not. The scan does not join short unpadded parts that are more than 32 fragments apart. Such parts do not cause limit exhaustion.
 
@@ -68,6 +68,13 @@ The scanner decodes padded and unpadded standard Base64 through one nested layer
 ### Unicode and instruction rules
 
 Scanning uses NFKC, semantic folds, Latin-diacritic removal, and vendored Unicode UTS #39 17.0.0 ASCII skeletons. The scanner preserves non-ASCII skeletons. Invisible and control Unicode characters fail closed.
+
+The router removes hidden characters before the scan. It removes them from each JSON request body of the memory routes and from each JSON response of the memory service. An admin request body stays as it is, because a review hashes the decrypted item. The stored content and the returned content are the cleaned text. Hidden characters are control characters, format characters, default-ignorable characters, and marks that divide a word. A joiner or a variation selector between ASCII letters is also a hidden character.
+
+Of the control characters, only the tab and the line feed stay. A carriage return becomes a line feed. Keycaps, emoji sequences, joiners in other scripts, and accents that compose with their letter stay. The flags of England, Scotland, and Wales keep their tag characters. A run of selectors and joiners keeps one selector and one joiner, because a longer run can carry data. The router does not change a visible emoji.
+
+A hidden character can remain in a query parameter or in decoded Base64 text. There it fails closed. One exception applies to text that the scanner joins from Base64 parts in separate fields. Such a join must read as written language of 12 or more letters in one script before a hidden character fails closed. Short names decode by chance to a stray control character or mark. The content rules still scan each join.
+
 The scanner preserves script marks for Indic, Arabic, and Hebrew text.
 
 Phrase and word boundaries reduce false positives. Related inflections can fail to match. Split scans exclude `system prompt`, `developer message`, and `new instructions` unless another detector or a complete field matches. The scanner suppresses separate bare `api`/`key` and `private`/`key` fields when only version tokens occur between them.

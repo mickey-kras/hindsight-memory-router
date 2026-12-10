@@ -40,7 +40,11 @@ _RULE_PUNCTUATION = re.compile(r"(?!\s)[\W_]")
 _CARD_NUMBER = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
 # A date range such as "2024-01-15 2024-02-01" has 16 digits with separators.
 # Only plausible calendar dates qualify, so 4111-11-11 1111-1111 stays a card.
-_ISO_DATE = re.compile(r"(?<!\d)(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?![\d-])")
+# Two fields that each hold a date can join with no separator between the dates.
+_ISO_DATE = re.compile(
+    r"(?<!\d)(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])"
+    r"(?:(?![\d-])|(?=(?:19|20)\d{2}-(?:0[1-9]|1[0-2])-))"
+)
 
 
 _CARD_CONTEXT = re.compile(r"\b(?:card|credit|debit|visa|mastercard|amex|discover|pan)\b", re.I)
@@ -679,6 +683,10 @@ def _sensitive_context_hits(value: str, matches: Iterable[re.Match[str]]) -> tup
     return tuple(dict.fromkeys(contextual))
 
 
+def _masked(match: re.Match[str]) -> str:
+    return "\x00" * len(match.group(0))
+
+
 def _keep_sensitive_detection(value: str, hits: tuple[str, ...]) -> bool:
     card_matches = list(_CARD_NUMBER.finditer(value))
     if not card_matches:
@@ -686,7 +694,7 @@ def _keep_sensitive_detection(value: str, hits: tuple[str, ...]) -> bool:
     non_card_hits = [hit for hit in hits if not _CARD_NUMBER.fullmatch(hit.strip())]
     if non_card_hits:
         return True
-    masked = _ISO_DATE.sub(lambda match: "\x00" * len(match.group(0)), value)
+    masked = _ISO_DATE.sub(_masked, value)
     for match in _CARD_NUMBER.finditer(masked):
         digits = re.sub(r"\D", "", match.group(0))
         context = value[
@@ -717,7 +725,9 @@ def _luhn_valid(digits: str) -> bool:
 def _crosses_field_boundary(  # NOSONAR
     hit: str, fields: Iterable[str]
 ) -> bool:
-    return bool(hit) and not any(hit in field for field in fields)
+    # The space of a field join at the edge of a hit does not make the hit span fields.
+    text = hit.strip()
+    return bool(text) and not any(text in field for field in fields)
 
 
 def _rule_edge_matches(  # NOSONAR

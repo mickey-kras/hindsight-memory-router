@@ -9,6 +9,7 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 
 from .blocked_exceptions import AUTHORIZATION_CONTEXT, authorization_context
+from .canonical import clean_json_body
 from .errors import HttpError
 from .facade_routes import match_facade_route
 from .hindsight import HindsightGateway
@@ -115,6 +116,15 @@ class AuthenticatedRequestDispatcher:
             return response
         return await self._dispatch_denied(request, pathname, method, principal, route_class)
 
+    async def _memory_body(self, request: Request, **options: Any) -> Any:
+        """Read a body that enters the memory flow, with hidden characters removed.
+
+        An admin body stays as it is: a review hashes the decrypted item.
+        """
+        value = await self.deps.json_body(request, **options)
+        size = len(getattr(request.state, "memory_router_body", None) or b"")
+        return value if value is EMPTY_BODY else await clean_json_body(value, size)
+
     async def _dispatch_bank_list(
         self,
         request: Request,
@@ -206,7 +216,7 @@ class AuthenticatedRequestDispatcher:
             )
             body_limit = principal.limits[scope_limit_operation(scope)].max_body_bytes
             if action == "recall":
-                body = parse_recall_body(await self.deps.json_body(request, max_bytes=body_limit))
+                body = parse_recall_body(await self._memory_body(request, max_bytes=body_limit))
                 self.deps.policy.limits.assert_recall_bounds(body)
                 payload = await self.deps.concurrency(
                     request,
@@ -227,7 +237,7 @@ class AuthenticatedRequestDispatcher:
                     ),
                 )
             else:
-                body = parse_retain_body(await self.deps.json_body(request, max_bytes=body_limit))
+                body = parse_retain_body(await self._memory_body(request, max_bytes=body_limit))
                 self.deps.policy.limits.assert_retain_bounds(body)
                 payload = await self.deps.concurrency(
                     request,
@@ -250,10 +260,10 @@ class AuthenticatedRequestDispatcher:
             elif len(writer.read_banks) == 1:
                 request_outcome(request.scope).bank = writer.read_banks[0]
         if action == "recall":
-            body = parse_recall_body(await self.deps.json_body(request))
+            body = parse_recall_body(await self._memory_body(request))
             self.deps.policy.limits.assert_recall_bounds(body)
             return JSONResponse(await self.deps.policy.recall(writer_id, body))
-        body = parse_retain_body(await self.deps.json_body(request))
+        body = parse_retain_body(await self._memory_body(request))
         self.deps.policy.limits.assert_retain_bounds(body)
         return JSONResponse(await self.deps.policy.retain(writer_id, body))
 
@@ -336,7 +346,7 @@ class AuthenticatedRequestDispatcher:
             if principal is not None
             else None
         )
-        raw = await self.deps.json_body(request, empty_as_none=True, max_bytes=max_bytes)
+        raw = await self._memory_body(request, empty_as_none=True, max_bytes=max_bytes)
         if raw is EMPTY_BODY:
             if requirement == "required":
                 raise HttpError(400, "invalid_request", f"{label} body is required")

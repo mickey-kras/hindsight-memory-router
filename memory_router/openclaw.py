@@ -5,6 +5,7 @@ import logging
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from . import finding_exceptions
 from .blocked_content_review import blocked_content_link
 from .canonical import canonical_json, sha256_hex
 from .errors import HttpError
@@ -18,6 +19,8 @@ from .quarantine_findings import ScanLocation, audit_scan_findings
 from .review_capture import context_digest
 from .scan_executor import scan_facade_response, scan_request, scan_unavailable
 from .security import MAX_FACADE_SCAN_FIELDS, SafetyResult
+from .security_exceptions import ScanException
+from .timestamps import iso_now
 
 logger = logging.getLogger(__name__)
 
@@ -199,6 +202,17 @@ class OpenClawFacade:
             raise HttpError(400, "invalid_request", "items must be an array")
         self.policy.limits.assert_retain_bounds(body)
 
+    async def _read_exceptions(
+        self, reader_id: str, bank_id: str | None, route: FacadeRoute | None
+    ) -> list[ScanException]:
+        """Reviewer exceptions for a read. Other responses apply none."""
+        repository = getattr(self.policy, "repository", None)
+        if route is None or not route.read or repository is None:
+            return []
+        return await finding_exceptions.active_for_read(
+            repository.db, reader_id, bank_id, iso_now()
+        )
+
     async def validate_safe_response(
         self,
         resource: str,
@@ -214,6 +228,7 @@ class OpenClawFacade:
         response_scan = await scan_facade_response(
             value,
             writer_id=writer_id,
+            exceptions=await self._read_exceptions(writer_id, bank_id, route),
             separate_page_ids=bool(
                 route is not None and route.method == "POST" and route.template == "pages"
             ),
