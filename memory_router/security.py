@@ -12,6 +12,7 @@ from . import (
     security_provenance,
     security_rules,
     security_screen,
+    security_window_scan,
     security_windows,
 )
 from .facade_response_structure import (
@@ -258,6 +259,7 @@ def _scan_batched_fields(  # NOSONAR
     # One memo per scan: equal values reuse their direct findings across batches
     # and carry. The split, rolling, and Base64 windows still see every occurrence.
     direct_memo: _DirectScanMemo | None = {} if memoize_direct_scans else None
+    clean_windows: set[tuple[str, bool]] = set()
     carry: list[tuple[str, str, bool]] = []
     split_fields: list[tuple[str, str, bool]] = []
     scanned_fields = 0
@@ -308,6 +310,7 @@ def _scan_batched_fields(  # NOSONAR
             canonical_prefix_fields=len(carry),
             canonical_output=canonicalized,
             direct_memo=direct_memo,
+            clean_windows=clean_windows,
         )
         split_fields.extend(canonicalized[len(carry) :])
         combined.extend(batch_result)
@@ -576,6 +579,7 @@ def _scan_fields(
     canonical_output: list[tuple[str, str, bool]] | None = None,
     reviewed_fields: frozenset[str] = frozenset(),
     direct_memo: _DirectScanMemo | None = None,
+    clean_windows: set[tuple[str, bool]] | None = None,
 ) -> SafetyResult:
     (
         result,
@@ -610,18 +614,22 @@ def _scan_fields(
         ),
         mention_rule_matches=options.mention_rule_matches,
         mention_detector_matches=options.mention_detector_matches,
+        max_rolling_windows=MAX_ROLLING_WINDOWS,
+        max_skip_windows=MAX_SKIP_WINDOWS,
     )
+    if clean_windows is not None:
+        context.clean_windows = clean_windows
     groups = (
         [(key, value) for key, value, is_key in canonical_fields if not is_key],
         [(key, value) for key, value, is_key in canonical_fields if is_key],
         [(key, value) for key, value, _ in canonical_fields],
     )
     for group in groups:
-        _scan_rolling_group(context, group)
+        security_window_scan.scan_rolling_group(context, group)
         if context.limit_reached:
             break
     if not context.limit_reached:
-        _scan_skip_groups(context, groups)
+        security_window_scan.scan_skip_groups(context, groups)
     if (
         scan_split_base64
         and not context.limit_reached
@@ -780,144 +788,6 @@ def _scan_direct_fields(  # NOSONAR
         direct_detector_matches,
         keycap_values,
     )
-
-
-def _scan_window(  # NOSONAR
-    context: _WindowScanContext,
-    key: str,
-    window: str,
-    fragments: list[str],
-    *,
-    skip: bool = False,
-) -> None:
-    if context.limit_reached:
-        return
-    if skip:
-        context.skip_windows += 1
-        count, limit = context.skip_windows, MAX_SKIP_WINDOWS
-    else:
-        context.rolling_windows += 1
-        count, limit = context.rolling_windows, MAX_ROLLING_WINDOWS
-    if count > limit:
-        context.result.add(SafetyFinding("window_limit", "span_limit"))
-        context.limit_reached = True
-        return
-    strip_inword_digits = any(fragment in context.keycap_values for fragment in fragments)
-    cache_key = key, window, strip_inword_digits
-    cached = context.scan_cache.get(cache_key)
-    if cached is None:
-        try:
-            split_findings = security_rules._split_instruction_rule_scan(
-                window,
-                deadline=context.deadline,
-                strip_inword_digits=strip_inword_digits,
-                all_hits=isinstance(window, security_provenance.ReviewedText),
-            )
-            detector_findings = security_rules._amg_scan(
-                f"rolling.{key}",
-                window,
-                operation=context.operation,
-                deadline=context.deadline,
-                all_hits=isinstance(window, security_provenance.ReviewedText),
-            )
-        except UnicodeScanDeadlineExceeded:
-            context.result.add(
-                SafetyFinding(context.time_limit_match or "time_limit", "span_limit")
-            )
-            context.limit_reached = True
-            return
-        context.scan_cache[cache_key] = split_findings, detector_findings
-    else:
-        split_findings, detector_findings = cached
-    for finding in split_findings:
-        if isinstance(
-            window, security_provenance.ReviewedText
-        ) and security_provenance.wholly_reviewed(finding, window):
-            continue
-        if finding.reason == "span_limit":
-            context.result.add(finding)
-            context.limit_reached = True
-            return
-        if (
-            isinstance(window, security_provenance.ReviewedText)
-            or security_mentions.window_rule_is_new(
-                context, finding, window, fragments, strip_inword_digits
-            )
-        ) and not security_rules._bare_secret_name_fragments(finding.matched, fragments):
-            context.result.add(SafetyFinding(finding.matched, "split_instruction"))
-    for finding in detector_findings:
-        if isinstance(window, security_provenance.ReviewedText):
-            if not security_provenance.wholly_reviewed(finding, window):
-                context.result.add(finding)
-            continue
-        if security_mentions.window_detector_is_new(context, finding, window, fragments, key):
-            # The redacted excerpts show the reviewer the value that spans the fields.
-            context.result.add(replace(finding, reason="split_instruction"))
-    if security_rules._deadline_reached(context.result, context.deadline, context.time_limit_match):
-        context.limit_reached = True
-
-
-def _scan_rolling_group(  # NOSONAR
-    context: _WindowScanContext, group: list[tuple[str, str]]
-) -> None:
-    if group and isinstance(group[0][1], security_provenance.ReviewedText):
-        fragments: list[str] = []
-        for key, value in group:
-            fragments.append(value)
-            for marked_window in security_provenance.sequence_windows(
-                fragments, deadline=context.deadline
-            ):
-                _scan_window(context, key, marked_window, fragments)
-            if len(fragments) > 2:
-                for marked_window in security_provenance.sequence_windows(
-                    fragments[-2:], deadline=context.deadline
-                ):
-                    _scan_window(context, key, marked_window, fragments[-2:])
-            if context.limit_reached:
-                return
-        return
-    spaced = ""
-    compact = ""
-    compact_tail = ""
-    fragments = []
-    for key, value in group:
-        if fragments:
-            for window in security_windows._junction_variants(spaced, compact, value):
-                _scan_window(context, key, window, [*fragments, value])
-            for window in security_windows._trim_evasion_variants(
-                fragments[-1], value, deadline=context.deadline
-            ):
-                _scan_window(context, key, window, [fragments[-1], value])
-        spaced = security_windows._bounded_append(spaced, value)
-        compact = security_windows._bounded_utf8_suffix(f"{compact}{value}".encode())
-        if fragments:
-            compact_tail = security_windows._bounded_utf8_suffix(f"{compact_tail}{value}".encode())
-        fragments.append(value)
-        if len(fragments) >= 2:
-            mixed = f"{security_windows._bounded_utf8_prefix(fragments[0].encode())} {compact_tail}"
-            for window in dict.fromkeys((spaced, compact, mixed)):
-                _scan_window(context, key, window, fragments)
-        if context.limit_reached:
-            return
-
-
-def _scan_skip_groups(
-    context: _WindowScanContext, groups: tuple[list[tuple[str, str]], ...]
-) -> None:
-    for group in groups:
-        if not group:
-            continue
-        context.skip_windows = 0
-        for fragments in bounded_skip_fragments([value for _, value in group]):
-            windows = (
-                security_provenance.sequence_windows(fragments, deadline=context.deadline)
-                if isinstance(fragments[0], security_provenance.ReviewedText)
-                else security_windows._sequence_join_variants(fragments, deadline=context.deadline)
-            )
-            for window in windows:
-                _scan_window(context, group[-1][0], window, fragments, skip=True)
-            if context.limit_reached:
-                return
 
 
 def _scan_split_base64(  # NOSONAR

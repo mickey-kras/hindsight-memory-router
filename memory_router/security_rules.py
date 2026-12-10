@@ -4,6 +4,7 @@ import re
 import time
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Mapping
+from functools import lru_cache
 from typing import NamedTuple
 
 from agent_memory_guard.detectors import (
@@ -20,6 +21,7 @@ from agent_memory_guard.detectors.privilege_escalation import (
 )
 from agent_memory_guard.detectors.tool_abuse import TOOL_ABUSE_PATTERNS, UNSAFE_TOOL_OUTPUT_PATTERNS
 
+from . import pattern_gate
 from .security_models import SafetyFinding, SafetyResult
 from .unicode_security import (
     UnicodeScanDeadlineExceeded,
@@ -58,6 +60,39 @@ _DETECTORS = (
     PrivilegeEscalationDetector(),
     ExcessiveAutonomyDetector(),
 )
+
+
+# The pattern tables of the detectors that keep their patterns in module constants.
+_DETECTOR_PATTERN_TABLES: dict[type, tuple[Iterable[tuple[object, ...]], ...]] = {
+    ToolAbuseDetector: (TOOL_ABUSE_PATTERNS, UNSAFE_TOOL_OUTPUT_PATTERNS),
+    PrivilegeEscalationDetector: (ESCALATION_PATTERNS,),
+    ExcessiveAutonomyDetector: (AUTONOMY_PATTERNS,),
+}
+_DETECTORS_WITH_OWN_PATTERNS = (PromptInjectionDetector, SensitiveDataDetector)
+
+
+def _detector_patterns(detector: object) -> list[re.Pattern[str]] | None:
+    """Return every pattern a detector searches, or None for an unknown detector."""
+
+    patterns: list[object]
+    tables = _DETECTOR_PATTERN_TABLES.get(type(detector))
+    if tables is not None:
+        patterns = [entry[0] for table in tables for entry in table]
+    elif type(detector) in _DETECTORS_WITH_OWN_PATTERNS:
+        own = getattr(detector, "_patterns", ())
+        patterns = list(own.values() if isinstance(own, Mapping) else own)
+    else:
+        return None
+    compiled = [pattern for pattern in patterns if isinstance(pattern, re.Pattern)]
+    return compiled if len(compiled) == len(patterns) else None
+
+
+@lru_cache(maxsize=32)
+def _detector_needs(detector: object) -> frozenset[str] | None:
+    """A detector runs only on text that has a substring one of its patterns needs."""
+
+    patterns = _detector_patterns(detector)
+    return None if patterns is None else pattern_gate.combined_needs(patterns)
 
 
 _REASON_MAP = {
@@ -294,7 +329,10 @@ def _append_rule_matches(
     *,
     all_hits: bool = False,
 ) -> None:
+    text = pattern_gate.folded(candidate)
     for pattern, matched, reason in rules:
+        if not pattern_gate.can_match(pattern_gate.pattern_needs(pattern), text):
+            continue
         matches = pattern.finditer(candidate)
         first = next(matches, None)
         hits = () if first is None else (first.group(0),)
@@ -518,9 +556,12 @@ def _amg_scan(  # NOSONAR
     preferred = preferred_confusable_variant(value, deadline=deadline)
     official = official_confusable_variant(value, deadline=deadline)
     for candidate in dict.fromkeys((value, preferred, official)):
+        text = pattern_gate.folded(candidate)
         for detector in _DETECTORS:
             if deadline is not None and time.monotonic() >= deadline:
                 raise UnicodeScanDeadlineExceeded
+            if not pattern_gate.can_match(_detector_needs(detector), text):
+                continue
             detection = detector.inspect(key, candidate, operation=operation)
             if not detection.matched:
                 continue
