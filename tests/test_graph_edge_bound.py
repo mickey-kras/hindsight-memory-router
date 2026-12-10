@@ -12,8 +12,11 @@ from memory_router.facade_response_structure import RESPONSE_SHAPES
 from memory_router.facade_routes import (
     GRAPH_UPSTREAM_RESPONSE_BYTES,
     LIST_FACADE_RESPONSE_BYTES,
+    MAX_ENTITY_GRAPH_EDGES,
+    MAX_ENTITY_GRAPH_LIMIT,
     MAX_GRAPH_EDGES,
     MAX_GRAPH_LIMIT,
+    FacadeResponseProfile,
     facade_route,
 )
 from memory_router.hindsight import HindsightGateway, HindsightGatewayError, hindsight_log_fields
@@ -73,15 +76,51 @@ def dense_graph(nodes: int, edges_per_node: int) -> dict[str, Any]:
     }
 
 
-def _scan_fields(value: Any) -> int:
+def _scan_fields(value: Any, profile: FacadeResponseProfile = "graph") -> int:
     walked = security._walk_strings(  # noqa: SLF001
         value,
         "facade_response",
         include_numbers=False,
         isolated_numbers=True,
-        shape=RESPONSE_SHAPES["graph"],
+        shape=RESPONSE_SHAPES[profile],
     )
     return sum(1 for _ in walked)
+
+
+def dense_entity_graph(nodes: int, edges_per_node: int) -> dict[str, Any]:
+    """An entity graph in the Hindsight 1.3 wire shape, each entity linked to the next ones."""
+    return {
+        "nodes": [
+            {
+                "data": {
+                    "id": _uuid(index),
+                    "label": f"entity {index}",
+                    "mentionCount": index + 1,
+                    "color": "#42a5f5",
+                }
+            }
+            for index in range(nodes)
+        ],
+        "edges": [
+            {
+                "data": {
+                    "id": f"{_uuid(index)}-{_uuid((index + step) % nodes)}",
+                    "source": _uuid(index),
+                    "target": _uuid((index + step) % nodes),
+                    "linkType": "cooccurrence",
+                    "weight": edges_per_node - step + 1,
+                    "color": "#ffd700",
+                    "lineStyle": "solid",
+                    "lastCooccurred": "2026-12-07T18:32:58.552885+00:00",
+                }
+            }
+            for index in range(nodes)
+            for step in range(1, edges_per_node + 1)
+        ],
+        "total_entities": nodes * 5,
+        "total_edges": nodes * edges_per_node * 5,
+        "limit": nodes,
+    }
 
 
 def test_a_small_graph_passes_unchanged() -> None:
@@ -187,9 +226,44 @@ async def test_a_graph_over_the_response_limit_after_the_bound_is_a_client_error
     scan.assert_not_awaited()
 
 
-def test_only_the_graph_reads_more_upstream_bytes_than_it_returns() -> None:
-    assert facade_route("GET", "graph").response_limit_bytes == LIST_FACADE_RESPONSE_BYTES
-    assert facade_route("GET", "graph").upstream_limit_bytes == GRAPH_UPSTREAM_RESPONSE_BYTES
+def test_a_dense_entity_graph_at_the_limit_stays_within_the_scan_field_budget() -> None:
+    graph = dense_entity_graph(MAX_ENTITY_GRAPH_LIMIT, 10)
+
+    bounded = bound_graph_edges(graph, MAX_ENTITY_GRAPH_EDGES)
+
+    assert _scan_fields(graph, "entity_graph") > MAX_FACADE_SCAN_FIELDS
+    assert len(bounded["edges"]) == MAX_ENTITY_GRAPH_EDGES
+    # The entity graph reports the total of the bank, so the router keeps it.
+    assert bounded["total_edges"] == graph["total_edges"]
+    assert _scan_fields(bounded, "entity_graph") < MAX_FACADE_SCAN_FIELDS
+
+
+@pytest.mark.asyncio
+async def test_the_facade_bounds_the_entity_graph(monkeypatch) -> None:
+    graph = dense_entity_graph(MAX_ENTITY_GRAPH_LIMIT, 10)
+    policy = _policy(graph)
+    scan = AsyncMock(return_value=SafetyResult())
+    monkeypatch.setattr(openclaw_module, "scan_facade_response", scan)
+
+    value = await OpenClawFacade(policy).forward(
+        route=facade_route("GET", "entities/graph"),
+        writer_id="openclaw",
+        params={},
+        query=[("limit", "2000"), ("min_count", "1")],
+    )
+
+    assert len(value["edges"]) == MAX_ENTITY_GRAPH_EDGES
+    assert scan.await_args.args[0] is value
+    assert scan.await_args.kwargs["profile"] == "entity_graph"
+    request = policy.hindsight.openclaw_request.await_args
+    assert request.args[2].endswith(f"/entities/graph?limit={MAX_ENTITY_GRAPH_LIMIT}&min_count=1")
+    assert request.kwargs["response_limit"] == GRAPH_UPSTREAM_RESPONSE_BYTES
+
+
+def test_only_the_graphs_read_more_upstream_bytes_than_they_return() -> None:
+    for template in ("graph", "entities/graph"):
+        assert facade_route("GET", template).response_limit_bytes == LIST_FACADE_RESPONSE_BYTES
+        assert facade_route("GET", template).upstream_limit_bytes == GRAPH_UPSTREAM_RESPONSE_BYTES
     route = facade_route("GET", "memories/list")
     assert route.upstream_limit_bytes == route.response_limit_bytes
 

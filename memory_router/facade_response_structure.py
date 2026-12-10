@@ -78,6 +78,17 @@ def _graph_edge_id(value: object) -> bool:
     )
 
 
+def _entity_edge_id(value: object) -> bool:
+    # The entity graph composes its edge IDs from the two entity UUIDs.
+    return (
+        isinstance(value, str)
+        and len(value) == 73
+        and value[36] == "-"
+        and _generated_uuid(value[:36])
+        and _generated_uuid(value[37:])
+    )
+
+
 _MEMORY_FIELDS: dict[str, ResponseShape | None] = {
     "id": _UUID,
     "text": None,
@@ -205,6 +216,66 @@ _COUNTED_NAME = ResponseObject({"name": None, "count": None})
 _QUOTED_MEMORY = ResponseObject({"text": None, "time": _TIMESTAMP, "proof_count": None})
 
 RESPONSE_SHAPES: Mapping[FacadeResponseProfile, ResponseObject] = {
+    # Hindsight 1.3 entity list. Names and metadata keep the full scan.
+    "entities": ResponseObject(
+        {
+            "items": ResponseArray(
+                ResponseObject(
+                    {
+                        "id": _UUID,
+                        "canonical_name": None,
+                        "mention_count": None,
+                        "first_seen": _TIMESTAMP,
+                        "last_seen": _TIMESTAMP,
+                        "metadata": None,
+                    }
+                )
+            ),
+            "total": None,
+            "limit": None,
+            "offset": None,
+        }
+    ),
+    # Hindsight 1.3 entity co-occurrence graph. Labels keep the full scan.
+    "entity_graph": ResponseObject(
+        {
+            "nodes": ResponseArray(
+                ResponseObject(
+                    {
+                        "data": ResponseObject(
+                            {
+                                "id": _UUID,
+                                "label": None,
+                                "mentionCount": None,
+                                "color": _literal("#42a5f5"),
+                            }
+                        )
+                    }
+                )
+            ),
+            "edges": ResponseArray(
+                ResponseObject(
+                    {
+                        "data": ResponseObject(
+                            {
+                                "id": ResponseScalar(_entity_edge_id, scan_directly=True),
+                                "source": _UUID,
+                                "target": _UUID,
+                                "linkType": _literal("cooccurrence"),
+                                "weight": None,
+                                "color": _literal("#ffd700"),
+                                "lineStyle": _literal("solid"),
+                                "lastCooccurred": _TIMESTAMP,
+                            }
+                        )
+                    }
+                )
+            ),
+            "total_entities": None,
+            "total_edges": None,
+            "limit": None,
+        }
+    ),
     "graph": ResponseObject(
         {
             "nodes": ResponseArray(ResponseObject({"data": _GRAPH_NODE})),

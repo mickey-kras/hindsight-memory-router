@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import base64
 import binascii
-import codecs
 import re
 import time
-import unicodedata
 from collections.abc import Iterable
 from typing import NamedTuple
 
 from .security_base64_follow import FollowedPrefixes
 from .security_base64_shape import (
+    MAX_BASE64_DECODED_BYTES,
+    MAX_SPLIT_BASE64_CANDIDATE_BYTES,
+    _alphabet_separator_split_is_suspicious,
     _credible_decoded_text,
+    _decode_base64_fragment,
+    _decoded_text_variants,
     _der_private_key,
     _hard_base64_signal,
     _labelled_digest,
@@ -19,6 +22,7 @@ from .security_base64_shape import (
     _padded_base64,
     _single_script,
     _token_runs,
+    _viable_base64_prefix,
     _weak_base64_signal,
 )
 from .security_models import SafetyFinding, SafetyResult, _EncodedState
@@ -31,11 +35,9 @@ from .unicode_security import (
 )
 
 MAX_BASE64_SPANS = 8
-MAX_BASE64_DECODED_BYTES = 16 * 1024
 MAX_SPLIT_BASE64_CANDIDATES = 64
 MAX_SPLIT_BASE64_FIELDS = 256
 MAX_SPLIT_BASE64_SKIPS = 2
-MAX_SPLIT_BASE64_CANDIDATE_BYTES = ((MAX_BASE64_DECODED_BYTES + 2) // 3) * 4
 MAX_SPLIT_BASE64_WORK_BYTES = 512 * 1024
 MAX_SPLIT_BASE64_RECOVERY_MIN_PARTS = 3
 MAX_SPLIT_BASE64_RECOVERY_PAIR_PARTS = 64
@@ -47,7 +49,6 @@ MIN_SCANNABLE_DECODED_CHARS = 6
 _BASE64_RUN = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9+/=])")
 _BASE64_CHARS = re.compile(r"^[A-Za-z0-9+/=]+$")
 _BASE64_PARTS = re.compile(r"[A-Za-z0-9+/=]+")
-_BASE64_IN_ALPHABET_SEPARATOR = re.compile(r"[+/]+")
 _BASE64_LABEL_AFTER = re.compile(r"\s*:\s+")
 _BASE64_COLON_AFTER = re.compile(r"\s*:")
 _BASE64_JSON_LABEL_AFTER = re.compile(r"[\"']\s*:\s*")
@@ -348,21 +349,6 @@ def _split_decoded_base64_candidates(  # NOSONAR
     )
 
 
-def _decode_base64_fragment(fragment: str) -> str | None:
-    padded = _padded_base64(fragment)
-    if padded is None:
-        return None
-    try:
-        decoded = base64.b64decode(padded, validate=True)
-        if len(decoded) > MAX_BASE64_DECODED_BYTES:
-            return None
-        text = decoded.decode("utf-8", errors="strict")
-    except (binascii.Error, UnicodeDecodeError):
-        return None
-    variants = _decoded_text_variants(text)
-    return variants[0] if variants else None
-
-
 def _lossy_ascii_decoded_text(decoded: bytes) -> str | None:
     """Fold undecodable bytes into sentinel controls so weak-signal payloads stay scannable.
 
@@ -449,23 +435,6 @@ def _lossy_viable_base64_prefix(fragment: str) -> bool:
     except UnicodeDecodeError:
         return _lossy_scannable_ascii(decoded)
     return False
-
-
-def _decoded_text_variants(value: str) -> tuple[str, ...]:
-    """Keep both intra-word and between-word control-byte payloads scannable."""
-    removed: list[str] = []
-    separated: list[str] = []
-    for char in value:
-        if char.isprintable() or char in "\t\n\r":
-            removed.append(char)
-            separated.append(char)
-        else:
-            separated.append(" ")
-    return tuple(
-        dict.fromkeys(
-            candidate for candidate in ("".join(removed), "".join(separated)) if candidate.strip()
-        )
-    )
 
 
 def _joined_base64_decodes_cleanly(joined: str) -> bool:
@@ -775,84 +744,6 @@ def _advance_base64_prefix(candidate: str, part: str) -> tuple[str, bool, bool]:
     if part != combined and _viable_base64_prefix(part):
         return part, False, False
     return "", False, False
-
-
-def _is_decoded_removable_character(char: str) -> bool:
-    """Match characters _decoded_text_variants removes from decoded text.
-
-    Covers control bytes (Cc) and format characters (Cf: zero-width space,
-    joiner/non-joiner, soft hyphen, bidi controls), which _decoded_text_variants
-    strips or separates. Unassigned (Cn), private-use (Co), and surrogate (Cs)
-    codepoints stay non-removable.
-    """
-    codepoint = ord(char)
-    return codepoint < 0x20 or 0x7F <= codepoint <= 0x9F or unicodedata.category(char) == "Cf"
-
-
-def _viable_base64_prefix(fragment: str) -> bool:
-    """Return whether future Base64 bytes can still form scannable UTF-8.
-
-    Viability is judged on the control-and-format-removed variant, consistent
-    with _decoded_text_variants: decoded control bytes (Cc) and format
-    characters (Cf) never kill viability because the removed/separated
-    variants are scanned downstream in _scan_encoded. Other non-printable,
-    non-whitespace characters (unassigned, private-use) and invalid UTF-8
-    still mark the prefix as non-viable garbage.
-    """
-    complete_length = len(fragment) - (len(fragment) % 4)
-    if complete_length == 0:
-        return True
-    prefix = fragment[:complete_length]
-    try:
-        decoded = base64.b64decode(prefix, validate=True)
-        text = codecs.getincrementaldecoder("utf-8")().decode(decoded, final=False)
-    except (binascii.Error, UnicodeDecodeError):
-        return False
-    if all(char.isprintable() or char.isspace() for char in text):
-        return True
-    # Consistent with _decoded_text_variants: control bytes and format
-    # characters mixed into otherwise-scannable text never kill viability,
-    # because the removed and separated variants are scanned downstream in
-    # _scan_encoded. Prefixes decoding to nothing but control or format
-    # characters carry no scannable signal and stay non-viable, as do
-    # unassigned and private-use characters.
-    return any(char.isprintable() or char.isspace() for char in text) and all(
-        char.isprintable() or char.isspace() or _is_decoded_removable_character(char)
-        for char in text
-    )
-
-
-def _alphabet_separator_split_is_suspicious(fragment: str) -> bool:
-    """Return whether in-alphabet separators ("/"/"+") split plausible Base64 parts.
-
-    A fragment that decodes cleanly is legitimate Base64 and never suspicious. An
-    undecodable fragment whose in-alphabet characters separate four or more viable
-    parts (sixteen or more viable characters overall) is a poisoned split payload,
-    not prose: URL/path segments are dictionary words that are not viable prefixes.
-    """
-    if len(fragment) > MAX_SPLIT_BASE64_CANDIDATE_BYTES:
-        return False
-    if _BASE64_IN_ALPHABET_SEPARATOR.search(fragment) is None:
-        return False
-    if _decode_base64_fragment(fragment) is not None:
-        return False
-    viable_parts = [
-        head
-        for part in _BASE64_IN_ALPHABET_SEPARATOR.split(fragment)
-        for head in (part.split("=", 1)[0],)
-        if len(head) >= 2 and _viable_base64_prefix(head)
-    ]
-    if len(viable_parts) >= 4 and sum(len(part) for part in viable_parts) >= 16:
-        return True
-    # A single in-alphabet separator already breaks alignment; if simply removing
-    # the separator characters yields a decodable printable payload, the fragment
-    # is a split payload with separator poisoning rather than prose. Trailing
-    # junk appended after the padding marker must not hide the payload either.
-    stripped = _BASE64_IN_ALPHABET_SEPARATOR.sub("", fragment)
-    if len(stripped) >= 8 and _decode_base64_fragment(stripped) is not None:
-        return True
-    head = stripped.split("=", 1)[0]
-    return head != stripped and len(head) >= 8 and _decode_base64_fragment(head) is not None
 
 
 def _dedupe_split_candidates(values: list[tuple[str, int]]) -> list[tuple[str, int]]:

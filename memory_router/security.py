@@ -24,9 +24,7 @@ from .openclaw_contracts import facade_response_scan_input
 from .recall_identifiers import mask_recall_identifiers
 from .recall_structure import response_keys_view
 from .scan_windows import bounded_skip_fragments
-from .security_base64 import MAX_BASE64_DECODED_BYTES as MAX_BASE64_DECODED_BYTES
 from .security_base64 import MAX_BASE64_SPANS as MAX_BASE64_SPANS
-from .security_base64 import MAX_SPLIT_BASE64_CANDIDATE_BYTES as MAX_SPLIT_BASE64_CANDIDATE_BYTES
 from .security_base64 import MAX_SPLIT_BASE64_CANDIDATES as MAX_SPLIT_BASE64_CANDIDATES
 from .security_base64 import MAX_SPLIT_BASE64_FIELDS as MAX_SPLIT_BASE64_FIELDS
 from .security_base64 import (
@@ -46,6 +44,10 @@ from .security_base64 import (
 )
 from .security_base64 import MAX_SPLIT_BASE64_SKIPS as MAX_SPLIT_BASE64_SKIPS
 from .security_base64 import MAX_SPLIT_BASE64_WORK_BYTES as MAX_SPLIT_BASE64_WORK_BYTES
+from .security_base64_shape import MAX_BASE64_DECODED_BYTES as MAX_BASE64_DECODED_BYTES
+from .security_base64_shape import (
+    MAX_SPLIT_BASE64_CANDIDATE_BYTES as MAX_SPLIT_BASE64_CANDIDATE_BYTES,
+)
 from .security_models import SafetyFinding as SafetyFinding
 from .security_models import SafetyResult as SafetyResult
 from .security_models import (

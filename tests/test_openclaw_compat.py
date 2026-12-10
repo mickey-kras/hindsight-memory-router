@@ -60,7 +60,9 @@ async def test_upstream_tag_filters_preserve_repeated_tags_and_compound_filter(
     )
 
     path = policy.hindsight.openclaw_request.await_args.args[2]
-    assert parse_qsl(urlsplit(path).query) == query
+    # The router adds its limit to an entity graph request that has none.
+    added = [("limit", "200")] if template == "entities/graph" else []
+    assert parse_qsl(urlsplit(path).query) == query + added
     assert path.startswith("/v1/default/banks/physical-main/")
 
 
