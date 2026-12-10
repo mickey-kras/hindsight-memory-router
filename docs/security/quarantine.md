@@ -468,6 +468,7 @@ The database stores at most `QUARANTINE_MAX_SECURITY_EVENTS` security-event item
 At the limit, a new identity removes the oldest security events, first in, first out. The oldest event is the one with the earliest last occurrence.
 The router records a `cleanup` audit event with the reason `security_event_limit` for each removed item, and it logs `quarantine_security_events_evicted`.
 Thus, a flood of new events cannot stop the record of later events. Send the audit events to an external store to keep a longer history.
+
 Repeats refresh or count on an existing identity. SQLite transactions and the capacity lock of PostgreSQL enforce this bound across restarts and replicas.
 `0` removes the limit. Then, the pending limit of the security bucket applies.
 
