@@ -10,6 +10,7 @@ from memory_router import security as security_module
 from memory_router import (
     security_base64,
     security_base64_follow,
+    security_base64_shape,
     security_provenance,
     security_rules,
     security_windows,
@@ -1770,6 +1771,23 @@ def test_a_split_payload_among_short_names_fails_closed() -> None:
 
     assert not lost.safe
     assert not split.safe
+
+
+@pytest.mark.parametrize(
+    ("text", "written"),
+    [
+        ("weather report for monday", True),
+        ("weather report for monday \U0001f642", True),
+        (
+            "\u043f\u043e\u0433\u043e\u0434\u0430 \u043d\u0430 \u0437\u0430\u0432\u0442\u0440\u0430 2026",
+            True,
+        ),
+        ("P IQ \u0643\u0644 v\ub9bd x\u069a abcd efgh", False),
+        ("short text", False),
+    ],
+)
+def test_written_decoded_text_judges_the_script_by_its_letters(text: str, written: bool) -> None:
+    assert security_base64_shape._written_decoded_text(text) is written
 
 
 def test_written_split_base64_with_a_hidden_character_is_blocked() -> None:

@@ -71,7 +71,7 @@ Scanning uses NFKC, semantic folds, Latin-diacritic removal, and vendored Unicod
 
 The router removes hidden characters before the scan. It removes them from each JSON request body and from each JSON response of the memory service. The stored content and the returned content are the cleaned text. Hidden characters are control characters, format characters, default-ignorable characters, and marks that divide a word. A joiner or a variation selector between ASCII letters is also a hidden character.
 
-Of the control characters, only the tab and the line feed stay. A carriage return becomes a line feed. Keycaps, emoji sequences, joiners in other scripts, and accents that compose with their letter stay. A run of selectors and joiners keeps one selector and one joiner, because a longer run can carry data. The router does not change a visible emoji.
+Of the control characters, only the tab and the line feed stay. A carriage return becomes a line feed. Keycaps, emoji sequences, joiners in other scripts, and accents that compose with their letter stay. The flags of England, Scotland, and Wales keep their tag characters. A run of selectors and joiners keeps one selector and one joiner, because a longer run can carry data. The router does not change a visible emoji.
 
 A hidden character can remain in a query parameter or in decoded Base64 text. There it fails closed. One exception applies to text that the scanner joins from Base64 parts in separate fields. Such a join must read as written language of 12 or more letters in one script before a hidden character fails closed. Short names decode by chance to a stray control character or mark. The content rules still scan each join.
 

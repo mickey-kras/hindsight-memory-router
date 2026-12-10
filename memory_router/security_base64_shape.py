@@ -36,15 +36,15 @@ def _written_decoded_text(text: str) -> bool:
     """Whether decoded text reads as written language in one script.
 
     This is _credible_decoded_text without the limit to ASCII letters. A chance
-    join of decoded names mixes ASCII with stray letters of other scripts.
+    join of decoded names mixes ASCII letters with stray letters of other scripts.
     """
-    letters = sum(1 for char in text if char.isalpha())
-    spaced = letters + sum(1 for char in text if char.isspace())
-    return (
-        letters >= MIN_CREDIBLE_DECODED_LETTERS
-        and spaced * 10 >= len(text) * 7
-        and _single_script(text)
-    )
+    letters = [char for char in text if char.isalpha()]
+    spaced = len(letters) + sum(1 for char in text if char.isspace())
+    if len(letters) < MIN_CREDIBLE_DECODED_LETTERS or spaced * 10 < len(text) * 7:
+        return False
+    # The letters decide the script. A symbol such as an emoji does not.
+    ascii_letters = sum(1 for char in letters if char.isascii())
+    return ascii_letters in (0, len(letters))
 
 
 def _single_script(decoded: str) -> bool:

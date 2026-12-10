@@ -300,6 +300,7 @@ The read routes of the Hindsight facade apply each exception that names the bank
 An exception without a bank applies only when its writer reads.
 A read adds no use and writes no audit event.
 Thus content that has an accepted excerpt, such as an entity with the name `Actions:*`, does not block a list page.
+
 A recall does not apply exceptions. It releases or holds each memory with the review of that memory.
 
 The console lists the exceptions on the security-key page.
