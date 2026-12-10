@@ -152,7 +152,7 @@ async def evict_security_events(
     rows = await tx.fetchall(
         tx.select_for_update(
             "SELECT quarantine_id, created_at FROM quarantine_items WHERE kind='security_event' "
-            "ORDER BY updated_at ASC, quarantine_id ASC LIMIT ?"
+            "ORDER BY COALESCE(last_seen_at, updated_at) ASC, quarantine_id ASC LIMIT ?"
         ),
         (min(count - limit + 1, SECURITY_EVENT_EVICTION_BATCH),),
     )

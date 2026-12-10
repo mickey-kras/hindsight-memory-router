@@ -15,7 +15,11 @@ def occurrence_list(raw: object) -> list[str]:
 
 
 async def record_occurrence(tx: Tx, quarantine_id: str, at: str) -> None:
-    """Add one time to an item and keep the latest ones."""
+    """Add one time to an item and keep the latest ones.
+
+    last_seen_at holds the latest time. A review changes updated_at, and a counted
+    repeat does not, so the event limit orders by last_seen_at.
+    """
     row = await tx.fetchone(
         "SELECT occurrences FROM quarantine_items WHERE quarantine_id=?", (quarantine_id,)
     )
@@ -23,6 +27,6 @@ async def record_occurrence(tx: Tx, quarantine_id: str, at: str) -> None:
         return
     times = [*occurrence_list(row.get("occurrences")), at][-MAX_OCCURRENCES:]
     await tx.execute(
-        "UPDATE quarantine_items SET occurrences=? WHERE quarantine_id=?",
-        (",".join(times), quarantine_id),
+        "UPDATE quarantine_items SET occurrences=?, last_seen_at=? WHERE quarantine_id=?",
+        (",".join(times), max(times), quarantine_id),
     )

@@ -214,7 +214,13 @@ class QuarantineStore:
             self._assert_writable(input_, existing)
             capacity = self.capacity
             if _anonymous_auth_failure(input_):
-                capacity = Capacity(capacity.max_pending_items, 0, capacity.max_encrypted_bytes, 0)
+                capacity = Capacity(
+                    capacity.max_pending_items,
+                    0,
+                    capacity.max_encrypted_bytes,
+                    0,
+                    max_security_events=capacity.max_security_events,
+                )
 
             async def charge_current_identity(tx: Tx, current: dict[str, Any] | None) -> None:
                 # Preserve the committed early attempt. If storage now sees a different

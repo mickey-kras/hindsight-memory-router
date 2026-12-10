@@ -465,7 +465,7 @@ Repeats return `409` while the matching item is under review.
 Security-event identities preserve exact producer keys. Their scope includes the writer or principal, the bank, the source, and the reason.
 The database stores at most `QUARANTINE_MAX_SECURITY_EVENTS` security-event items. The default is 10,000, and the count includes reviewed and expired items.
 
-At the limit, a new identity removes the oldest security events, first in, first out. The oldest event is the one with the earliest last occurrence.
+At the limit, a new identity removes the oldest security events, first in, first out. The oldest event is the one with the earliest last occurrence. A review does not change this order.
 The router records a `cleanup` audit event with the reason `security_event_limit` for each removed item, and it logs `quarantine_security_events_evicted`.
 Thus, a flood of new events cannot stop the record of later events. Send the audit events to an external store to keep a longer history.
 

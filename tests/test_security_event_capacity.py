@@ -179,6 +179,54 @@ async def test_event_limit_removes_the_event_seen_longest_ago(
 
 
 @pytest.mark.asyncio
+async def test_event_limit_counts_a_repeat_that_keeps_the_stored_envelope(
+    repository: QuarantineRepository, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = make_store(repository, max_security_events=2)
+    # The stored wrap is current, so a repeat only counts: updated_at stays.
+    monkeypatch.setattr(store, "_wrap_is_current", lambda _envelope: True)
+    first = await store.put({**event("first"), "timestamp": "2026-09-22T00:00:01.000Z"})
+    second = await store.put({**event("second"), "timestamp": "2026-09-22T00:00:02.000Z"})
+    await store.put({**event("first"), "timestamp": "2026-09-22T00:00:03.000Z"})
+    kept = await repository.get(first["quarantine_id"])
+    assert kept is not None and kept["updated_at"] == "2026-09-22T00:00:01.000Z"
+    assert kept["requarantine_count"] == 1
+
+    await store.put({**event("third"), "timestamp": "2026-09-22T00:00:04.000Z"})
+
+    assert await repository.get(second["quarantine_id"]) is None
+    assert await repository.get(first["quarantine_id"]) is not None
+
+
+@pytest.mark.asyncio
+async def test_event_limit_frees_the_bytes_of_the_removed_events(
+    repository: QuarantineRepository,
+) -> None:
+    await make_store(repository).put(event("a"))
+    await make_store(repository).put(event("b"))
+    async with repository.db.transaction() as tx:
+        row = await tx.fetchone("SELECT SUM(encrypted_bytes) used FROM quarantine_items")
+    used = int(row["used"])
+    # The byte limit holds two events and no third one.
+    store = make_store(repository, max_security_events=2, max_encrypted_bytes=used + 16)
+
+    newest = await store.put(event("c"))
+
+    assert await repository.get(newest["quarantine_id"]) is not None
+    assert (await repository.stats(AT))["total_items"] == 2
+
+
+@pytest.mark.asyncio
+async def test_event_limit_applies_to_anonymous_authentication_failures(
+    repository: QuarantineRepository,
+) -> None:
+    store = make_store(repository, max_security_events=2)
+    for index in range(3):
+        await store.put({**event(str(index), None, None), "reason": "auth_failed"})
+    assert (await repository.stats(AT))["total_items"] == 2
+
+
+@pytest.mark.asyncio
 async def test_event_limit_of_zero_keeps_each_event(repository: QuarantineRepository) -> None:
     store = make_store(repository, max_security_events=0, max_pending_items=100)
     for index in range(70):

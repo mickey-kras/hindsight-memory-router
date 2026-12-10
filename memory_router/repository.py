@@ -805,9 +805,12 @@ class QuarantineRepository:
             )
             or {}
         )
-        for evicted in await evict_security_events(tx, item, existing, totals, capacity):
+        removed = await evict_security_events(tx, item, existing, totals, capacity)
+        for evicted in removed:
             details = {"reason": "security_event_limit", "created_at": evicted["created_at"]}
             await insert_event(tx, evicted["quarantine_id"], "cleanup", at, details)
+        if removed:  # The removed events free bytes for the new one.
+            totals = await tx.fetchone(_CAPACITY_TOTALS_SQL[bucket], (at, at)) or {}
         existing_live = _live_in_bucket(existing, bucket, at)
         existing_pending = _is_pending(existing_live)
         next_pending = int(totals.get("pending_count") or 0) - int(existing_pending) + 1
