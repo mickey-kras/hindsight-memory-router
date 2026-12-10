@@ -102,6 +102,9 @@ class _WindowScanContext:
     mention_detector_matches: set[str] = field(default_factory=set)
     # Every hit of a window, scanned once to confirm a mention before it is dropped.
     mention_rescans: dict[tuple[str, str], list[SafetyFinding]] = field(default_factory=dict)
+    # Plain windows that had no finding. A scan without findings does not depend on
+    # the key, so one set serves every batch of a scan.
+    clean_windows: set[tuple[str, bool]] = field(default_factory=set)
 
 
 @dataclass(frozen=True, slots=True)

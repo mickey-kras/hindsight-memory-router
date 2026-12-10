@@ -258,6 +258,7 @@ def _scan_batched_fields(  # NOSONAR
     # One memo per scan: equal values reuse their direct findings across batches
     # and carry. The split, rolling, and Base64 windows still see every occurrence.
     direct_memo: _DirectScanMemo | None = {} if memoize_direct_scans else None
+    clean_windows: set[tuple[str, bool]] = set()
     carry: list[tuple[str, str, bool]] = []
     split_fields: list[tuple[str, str, bool]] = []
     scanned_fields = 0
@@ -308,6 +309,7 @@ def _scan_batched_fields(  # NOSONAR
             canonical_prefix_fields=len(carry),
             canonical_output=canonicalized,
             direct_memo=direct_memo,
+            clean_windows=clean_windows,
         )
         split_fields.extend(canonicalized[len(carry) :])
         combined.extend(batch_result)
@@ -576,6 +578,7 @@ def _scan_fields(
     canonical_output: list[tuple[str, str, bool]] | None = None,
     reviewed_fields: frozenset[str] = frozenset(),
     direct_memo: _DirectScanMemo | None = None,
+    clean_windows: set[tuple[str, bool]] | None = None,
 ) -> SafetyResult:
     (
         result,
@@ -611,6 +614,8 @@ def _scan_fields(
         mention_rule_matches=options.mention_rule_matches,
         mention_detector_matches=options.mention_detector_matches,
     )
+    if clean_windows is not None:
+        context.clean_windows = clean_windows
     groups = (
         [(key, value) for key, value, is_key in canonical_fields if not is_key],
         [(key, value) for key, value, is_key in canonical_fields if is_key],
@@ -803,6 +808,13 @@ def _scan_window(  # NOSONAR
         context.limit_reached = True
         return
     strip_inword_digits = any(fragment in context.keycap_values for fragment in fragments)
+    reviewed = isinstance(window, security_provenance.ReviewedText)
+    if not reviewed and (window, strip_inword_digits) in context.clean_windows:
+        if security_rules._deadline_reached(
+            context.result, context.deadline, context.time_limit_match
+        ):
+            context.limit_reached = True
+        return
     cache_key = key, window, strip_inword_digits
     cached = context.scan_cache.get(cache_key)
     if cached is None:
@@ -827,6 +839,8 @@ def _scan_window(  # NOSONAR
             context.limit_reached = True
             return
         context.scan_cache[cache_key] = split_findings, detector_findings
+        if not reviewed and not split_findings and not detector_findings:
+            context.clean_windows.add((window, strip_inword_digits))
     else:
         split_findings, detector_findings = cached
     for finding in split_findings:
