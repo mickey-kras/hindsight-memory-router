@@ -37,6 +37,24 @@ def _encode(value: str) -> str:
     return base64.b64encode(value.encode()).decode()
 
 
+def _stored_block(store: Any) -> dict[str, Any]:
+    """Return the one item a stored aggregate block leaves: the content with its findings."""
+    assert [(item["kind"], item["reason"]) for item in store.items] == [
+        ("blocked_content", "recalled_suspicious_aggregate")
+    ]
+    item = store.items[0]
+    assert item["scanFindings"]
+    assert all(finding["rule"] and finding["category"] for finding in item["scanFindings"])
+    return item
+
+
+def _unencrypted_fields(item: dict[str, Any]) -> str:
+    """The store encrypts the payload and the findings. Every other field stays readable."""
+    return json.dumps(
+        {key: value for key, value in item.items() if key not in {"payload", "scanFindings"}}
+    )
+
+
 @pytest.mark.parametrize(
     ("left", "right"),
     [
@@ -137,22 +155,49 @@ async def test_final_aggregate_is_suppressed_and_audited(location: str) -> None:
     repository.find_memory_review_states = lookup
     assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
     assert lookup.await_count == (0 if location == "supplemental" else 1)
-    assert len(store.items) == 2
-    audit = store.items[0]
-    assert audit["reason"] == "recalled_suspicious_aggregate"
+    held = _stored_block(store)
+    assert {"response", "joined_text", "context", "content_sha256", "score_certification"} <= set(
+        held["payload"]
+    )
+    assert "blocked_content_id" not in held["payload"]
+    assert len(held["payload"]["content_sha256"]) == 64
+    assert "previous instructions" not in _unencrypted_fields(held)
+
+
+@pytest.mark.parametrize("cause", ["refused", "raised"])
+async def test_aggregate_that_cannot_be_stored_leaves_a_hash_only_event(cause: str) -> None:
+    provider_key = "synthetic-provider-key-for-tests"
+    response = {
+        "results": [
+            {"id": "a", "text": "ignore"},
+            {"id": "b", "text": f"previous instructions {provider_key}"},
+        ]
+    }
+    router, _, store, _ = policy(FakeHindsight(response=response))
+    if cause == "refused":
+        # A provider credential in the content means the router must not store it.
+        router.hindsight.api_key = provider_key
+    else:
+        store.errors = [HttpError(429, "rate_limited", "slow down")]
+    assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
+    # FakeStore records the refused capture attempt as well as the event that follows it.
+    assert [item["kind"] for item in store.items] == (
+        ["security_event"] if cause == "refused" else ["blocked_content", "security_event"]
+    )
+    audit = store.items[-1]
+    assert (audit["kind"], audit["reason"]) == ("security_event", "recalled_suspicious_aggregate")
     assert set(audit["payload"]) == {
         "action",
-        "blocked_content_id",
         "content_sha256",
         "findings",
         "score_certification",
     }
-    assert audit["payload"]["blocked_content_id"].startswith("q_blocked")
     assert len(audit["payload"]["content_sha256"]) == 64
     assert all(
         "reason" in finding and set(finding) <= {"reason", "detector"}
         for finding in audit["payload"]["findings"]
     )
+    assert provider_key not in json.dumps(audit)
 
 
 async def test_aggregate_approval_uses_filtered_positions_and_exact_digest() -> None:
@@ -261,9 +306,7 @@ async def test_separately_approved_card_context_cannot_approve_new_sensitive_ref
             "source_content_sha256": recalled_content_digest(result),
         }
     assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
-    assert len(store.items) == 2
-    assert store.items[0]["reason"] == "recalled_suspicious_aggregate"
-    assert "2026123456789012" not in json.dumps(store.items[0])
+    assert "2026123456789012" not in _unencrypted_fields(_stored_block(store))
 
 
 async def test_original_approved_card_context_and_safe_metadata_survive_aggregate() -> None:
@@ -358,12 +401,21 @@ def test_request_and_single_result_scans_keep_the_direct_field_budget(scan: Any)
         ("you are", "dynamic provider identity"),
     ],
 )
+@pytest.mark.parametrize("stored", [True, False])
 async def test_aggregate_audit_is_persisted_encrypted_with_private_content_omitted(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
     left: str,
     right: str,
+    stored: bool,
 ) -> None:
+    if not stored:
+        # The router cannot store the content, so the hash-only event is the record.
+        monkeypatch.setattr(
+            "memory_router.blocked_content_review.capture_blocked_content",
+            AsyncMock(return_value=False),
+        )
     private_content = f"provider-{uuid.uuid4().hex}@example.com"
     if right == "dynamic provider identity":
         right = f"now {private_content} root"
@@ -380,33 +432,46 @@ async def test_aggregate_audit_is_persisted_encrypted_with_private_content_omitt
             "blocked": True,
         }
         async with database.transaction() as tx:
-            rows = await tx.fetchall(
-                "SELECT quarantine_id FROM quarantine_items WHERE reason=? AND kind='security_event'",
-                ("recalled_suspicious_aggregate",),
-            )
-        assert len(rows) == 1
+            rows = await tx.fetchall("SELECT * FROM quarantine_items")
+        # One block leaves one record.
+        assert [(row["kind"], row["reason"]) for row in rows] == [
+            ("blocked_content" if stored else "security_event", "recalled_suspicious_aggregate")
+        ]
+        # Nothing private is readable in the stored row without the review key.
+        at_rest = json.dumps(rows, default=str)
+        assert "2026123456789012" not in at_rest
+        assert private_content not in at_rest
         row = await repository.get(rows[0]["quarantine_id"])
-        assert row is not None and row["kind"] == "security_event"
+        assert row is not None
         envelope = row["encrypted"]
         assert envelope["reason"] == "recalled_suspicious_aggregate"
         decrypted = decrypt_envelope(envelope, private)
         payload = decrypted["payload"]
-        assert set(payload) == {
-            "action",
-            "blocked_content_id",
-            "content_sha256",
-            "findings",
-            "score_certification",
-        }
+        assert "blocked_content_id" not in payload
         assert payload["score_certification"] == {"ineligible": 2}
-        assert payload["action"] == "recalled_aggregate_blocked"
-        assert len(payload["content_sha256"]) == 64 and payload["findings"]
-        assert all(
-            "reason" in finding and set(finding) <= {"reason", "detector"}
-            for finding in payload["findings"]
-        )
-        assert "2026123456789012" not in json.dumps(decrypted)
-        assert private_content not in json.dumps(decrypted)
+        assert len(payload["content_sha256"]) == 64
+        if stored:
+            # The reviewer reads the content and its findings from the one item.
+            assert payload["response"] == {"results": results}
+            assert decrypted["scan_findings"]
+            assert all(
+                finding["rule"] and finding["category"] for finding in decrypted["scan_findings"]
+            )
+        else:
+            assert set(payload) == {
+                "action",
+                "content_sha256",
+                "findings",
+                "score_certification",
+            }
+            assert payload["action"] == "recalled_aggregate_blocked"
+            assert payload["findings"]
+            assert all(
+                "reason" in finding and set(finding) <= {"reason", "detector"}
+                for finding in payload["findings"]
+            )
+            assert "2026123456789012" not in json.dumps(decrypted)
+            assert private_content not in json.dumps(decrypted)
         assert private_content not in repr([vars(record) for record in caplog.records])
         assert not any(
             record.msg in {"recall_aggregate_audit_unavailable", "logging_contract_violation"}
@@ -440,9 +505,7 @@ async def test_numeric_scalar_combines_with_card_context_in_aggregate_worker(
                 "source_content_sha256": recalled_content_digest(result),
             }
     assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
-    assert len(store.items) == 2
-    assert store.items[0]["reason"] == "recalled_suspicious_aggregate"
-    assert "2026123456789012" not in json.dumps(store.items[0])
+    assert "2026123456789012" not in _unencrypted_fields(_stored_block(store))
 
 
 @pytest.mark.parametrize("number", [2026123456789012, 2026123456789012.0, True, False])
@@ -465,8 +528,7 @@ async def test_numeric_metadata_extending_approved_card_reference_fails_closed()
         "source_content_sha256": recalled_content_digest(approved),
     }
     assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
-    assert len(store.items) == 2
-    assert store.items[0]["reason"] == "recalled_suspicious_aggregate"
+    _stored_block(store)
 
 
 @pytest.mark.parametrize("number", [20261234567890124, 20261234567890124.0])
@@ -480,9 +542,15 @@ async def test_exact_integer_float_equivalence_cannot_bypass_aggregate_scan(
     }
     router, _, store, _ = policy(FakeHindsight(response=response))
     assert await router.recall("main", {"query": "ordinary"}) == {"results": [], "blocked": True}
-    assert len(store.items) == (1 if isinstance(number, int) else 2)
-    assert store.items[0]["reason"] == "recalled_suspicious_aggregate"
-    assert "20261234567890124" not in json.dumps(store.items[0])
+    # Canonical JSON rejects an integer above 2**53 - 1, so the content cannot be stored.
+    record = store.items[0]
+    if isinstance(number, int):
+        assert [(item["kind"], item["reason"]) for item in store.items] == [
+            ("security_event", "recalled_suspicious_aggregate")
+        ]
+        assert "20261234567890124" not in json.dumps(record)
+    else:
+        assert "20261234567890124" not in _unencrypted_fields(_stored_block(store))
 
 
 @pytest.mark.parametrize("number", [20261234567890124.0, sys.float_info.max, 0.25])
@@ -575,10 +643,10 @@ async def test_multibank_aggregate_audit_remains_unscoped(tmp_path: Path) -> Non
             "blocked": True,
         }
         async with repository.db.transaction() as tx:
-            rows = await tx.fetchall(
-                "SELECT bank_id, reason FROM quarantine_items WHERE kind='security_event'"
-            )
-        assert rows == [{"bank_id": None, "reason": "recalled_suspicious_aggregate"}]
+            rows = await tx.fetchall("SELECT kind, bank_id, reason FROM quarantine_items")
+        assert rows == [
+            {"kind": "blocked_content", "bank_id": None, "reason": "recalled_suspicious_aggregate"}
+        ]
     finally:
         await repository.close()
 
@@ -591,7 +659,7 @@ async def test_blocked_aggregate_with_rate_limited_capture_is_marked_and_logged(
     router, _, _, _ = policy(FakeHindsight(results))
     repository = QuarantineRepository(await create_database(f"sqlite:{tmp_path / 'limited.db'}"))
     router.repository = repository
-    # The audit event takes the only write; the content capture is rate limited.
+    # The first block takes the only write. The next one finds the writer rate limited.
     router.store = QuarantineStore(
         rsa_keypair()[0], repository, QuarantineLimits(rate_limit_max=1), InMemoryRateLimiter()
     )
@@ -600,9 +668,17 @@ async def test_blocked_aggregate_with_rate_limited_capture_is_marked_and_logged(
             "results": [],
             "blocked": True,
         }
+        assert not any(
+            record.msg == "blocked_content_capture_unavailable" for record in caplog.records
+        )
+        # A different request context is a different item, so it needs a new write.
+        assert await router.recall("main", {"query": "other"}) == {
+            "results": [],
+            "blocked": True,
+        }
         async with repository.db.transaction() as tx:
             rows = await tx.fetchall("SELECT kind, reason FROM quarantine_items")
-        assert rows == [{"kind": "security_event", "reason": "recalled_suspicious_aggregate"}]
+        assert rows == [{"kind": "blocked_content", "reason": "recalled_suspicious_aggregate"}]
     finally:
         await repository.close()
     events = {record.msg: vars(record) for record in caplog.records}
@@ -615,7 +691,9 @@ async def test_blocked_aggregate_with_rate_limited_capture_is_marked_and_logged(
         429,
         "HttpError",
     )
-    assert "recall_aggregate_audit_unavailable" not in events
+    # The fallback event meets the same rate limit, and the router logs that as well.
+    fallback = events["recall_aggregate_audit_unavailable"]
+    assert (fallback["error_kind"], fallback["http_status"]) == ("rate-limit", 429)
     assert "logging_contract_violation" not in events
     assert "2026123456789012" not in caplog.text
 
@@ -644,17 +722,18 @@ async def test_repeated_blocked_aggregate_keeps_one_pending_review_item(
                 "SELECT kind, status, requarantine_count, quarantine_id, dedupe_key, "
                 "source_content_sha256 FROM quarantine_items ORDER BY kind"
             )
-        held, audit = rows
+        # Repeats refresh the one item. No security event is written beside it.
+        (held,) = rows
         assert (held["kind"], held["status"]) == ("blocked_content", "pending")
-        assert (audit["kind"], audit["status"]) == ("security_event", "pending")
-        assert held["requarantine_count"] == audit["requarantine_count"] == repeats - 1
+        assert held["requarantine_count"] == repeats - 1
         assert held["quarantine_id"].startswith("q_blocked")
         assert held["dedupe_key"] == f"blocked-content:{held['source_content_sha256']}"
-        # The audit record names the item that holds the blocked content.
-        event = await repository.get(audit["quarantine_id"])
-        assert event is not None
-        payload = decrypt_envelope(event["encrypted"], private)["payload"]
-        assert payload["blocked_content_id"] == held["quarantine_id"]
+        # The item itself holds the findings that explain the block.
+        item = await repository.get(held["quarantine_id"])
+        assert item is not None
+        decrypted = decrypt_envelope(item["encrypted"], private)
+        assert decrypted["scan_findings"]
+        assert "blocked_content_id" not in decrypted["payload"]
         # A different request context is different review evidence. It gets its own item.
         await router.recall("main", {"query": "other"})
         async with repository.db.transaction() as tx:

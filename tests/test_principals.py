@@ -42,7 +42,7 @@ from memory_router.principals import (
     load_principal_registry,
 )
 from memory_router.rate_limit import ConcurrencyLeaseLost, InMemoryConcurrencyLimiter
-from tests.fakes import NoExceptionsDatabase
+from tests.fakes import NoExceptionsDatabase, assert_block_stored
 from tests.request_helpers import request
 
 ALPHA_SECRET = "a" * 64
@@ -1440,9 +1440,13 @@ async def test_principal_mode_facade_block_stamps_principal_source() -> None:
             ),
         )
     assert blocked.value.status == 422
-    event = app_module.runtime.policy.quarantine_security_event.await_args.args[0]
-    assert event["reason"] == "suspicious_request"
-    assert event["source"] == "coding-agent"
+    assert_block_stored(
+        app_module.runtime.policy,
+        "suspicious_request",
+        writer_id="agent-alpha",
+        source="coding-agent",
+        bank_id="shared",
+    )
 
 
 @pytest.mark.asyncio
@@ -1592,7 +1596,8 @@ async def test_bank_list_scans_authorized_metadata_through_asgi_gateway(
                 headers={"authorization": _bearer("alpha-1", ALPHA_SECRET)},
             )
         assert response.status_code == expected_status
-        audit = app_module.runtime.policy.quarantine_security_event
+        policy = app_module.runtime.policy
+        audit = policy.quarantine_security_event
         if expected_status == 200:
             assert response.json() == {
                 "banks": [{"bank_id": "shared", **metadata}],
@@ -1601,11 +1606,35 @@ async def test_bank_list_scans_authorized_metadata_through_asgi_gateway(
                 "offset": 0,
             }
             audit.assert_not_awaited()
+            policy.capture_blocked_content.assert_not_awaited()
         else:
             assert response.json()["error"] == expected_error
             assert "ignore previous" not in response.text
             if expected_status == 502:
+                call = assert_block_stored(
+                    policy,
+                    "suspicious_provider_response",
+                    writer_id="agent-alpha",
+                    source="coding-agent",
+                )
+                assert call.args[3] is None
+                stored = call.args[4]
+                # Only the authorized page is stored for review.
+                assert [bank["bank_id"] for bank in stored["response"]["banks"]] == ["shared"]
+                assert stored["context"]["bank_ids"] == ["alpha-only", "shared"]
+                # When the content cannot be stored, the event carries only its digest.
+                policy.capture_blocked_content.return_value = False
+                async with AsyncClient(
+                    transport=ASGITransport(app=app_module.app), base_url="http://router"
+                ) as client:
+                    repeated = await client.get(
+                        "/v1/default/banks?limit=1&offset=0",
+                        headers={"authorization": _bearer("alpha-1", ALPHA_SECRET)},
+                    )
+                assert repeated.status_code == 502
+                audit.assert_awaited_once()
                 event = audit.await_args.args[0]
+                assert event["kind"] == "security_event"
                 assert event["writerId"] == "agent-alpha"
                 assert event["source"] == "coding-agent"
                 assert event["bankId"] is None
@@ -1637,6 +1666,8 @@ async def test_bank_list_safety_failures_cannot_release_metadata(
     if failure == "scanner":
         scan_executor.shutdown_scan_executor()
     else:
+        # Neither record can be written: the content is not stored and the event fails.
+        app_module.runtime.policy.capture_blocked_content.return_value = False
         app_module.runtime.policy.quarantine_security_event.side_effect = OSError("audit down")
     try:
         async with AsyncClient(
@@ -1693,7 +1724,12 @@ async def test_bank_list_scans_only_requested_authorized_page(
         if expected_status == 502:
             assert response.json()["error"] == "hindsight_unsafe_response"
             assert "ignore previous" not in response.text
-            audit.assert_awaited_once()
+            assert_block_stored(
+                app_module.runtime.policy,
+                "suspicious_provider_response",
+                writer_id="agent-alpha",
+                source="coding-agent",
+            )
         else:
             assert response.json() == {
                 "banks": upstream_banks[offset : offset + 1],
@@ -1702,6 +1738,7 @@ async def test_bank_list_scans_only_requested_authorized_page(
                 "offset": offset,
             }
             audit.assert_not_awaited()
+            app_module.runtime.policy.capture_blocked_content.assert_not_awaited()
     finally:
         await gateway.close()
 

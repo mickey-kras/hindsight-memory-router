@@ -30,6 +30,7 @@ from memory_router.limits import HindsightLimitConfig, HindsightLimits
 from memory_router.logging_contract import OPERATIONS
 from memory_router.openclaw import OpenClawFacade
 from memory_router.security import SafetyFinding, SafetyResult
+from tests.fakes import assert_block_stored
 from tests.request_helpers import request
 
 
@@ -411,6 +412,7 @@ async def test_dry_run_extract_uses_batched_retain_request_scan(monkeypatch) -> 
     policy.limits.assert_retain_bounds.assert_called_once_with(body)
     policy.hindsight.openclaw_request.assert_awaited_once()
     policy.quarantine_security_event.assert_not_awaited()
+    policy.capture_blocked_content.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -437,7 +439,7 @@ async def test_dry_run_extract_batched_scan_still_blocks_split_instructions() ->
     assert blocked.value.status == 422
     assert blocked.value.code == "suspicious_content"
     policy.hindsight.openclaw_request.assert_not_awaited()
-    policy.quarantine_security_event.assert_awaited_once()
+    assert_block_stored(policy, "suspicious_request", writer_id="openclaw")
     policy.limits.consume_recall.assert_awaited_once_with("openclaw")
 
 
@@ -702,6 +704,7 @@ async def test_facade_response_allows_independent_padded_base64_values() -> None
 
     assert response.status_code == 200
     policy.quarantine_security_event.assert_not_awaited()
+    policy.capture_blocked_content.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1215,6 +1218,7 @@ async def test_scan_limits_are_operational_failures_without_quarantine(
 
     assert (blocked.value.status, blocked.value.code) == (status, code)
     policy.quarantine_security_event.assert_not_awaited()
+    policy.capture_blocked_content.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1237,6 +1241,7 @@ async def test_read_over_the_scan_field_budget_is_a_client_error(monkeypatch) ->
     assert blocked.value.code == "hindsight_response_too_large"
     assert "request fewer items" in blocked.value.message
     policy.quarantine_security_event.assert_not_awaited()
+    policy.capture_blocked_content.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -1285,6 +1290,8 @@ async def test_scan_keeps_detected_content_unsafe_when_a_limit_also_trips(
     monkeypatch,
 ) -> None:
     policy = _policy({"safe": True})
+    # A scan limit means the router cannot store the content, so the event is the record.
+    policy.capture_blocked_content.return_value = False
     monkeypatch.setattr(
         openclaw_module,
         "scan_facade_response",
@@ -1305,7 +1312,10 @@ async def test_scan_keeps_detected_content_unsafe_when_a_limit_also_trips(
 
     assert blocked.value.status == 502
     assert blocked.value.code == "hindsight_unsafe_response"
+    policy.capture_blocked_content.assert_awaited_once()
     policy.quarantine_security_event.assert_awaited_once()
+    event = policy.quarantine_security_event.await_args.args[0]
+    assert (event["kind"], event["reason"]) == ("security_event", "suspicious_provider_response")
 
 
 @pytest.mark.asyncio
@@ -1320,7 +1330,7 @@ async def test_unsafe_upstream_response_is_blocked_and_audited() -> None:
 
     assert blocked.value.status == 502
     assert blocked.value.code == "hindsight_unsafe_response"
-    policy.quarantine_security_event.assert_awaited_once()
+    assert_block_stored(policy, "suspicious_provider_response", writer_id="openclaw")
 
 
 # Raw/single-encoded dot segments are already collapsed by path normalization.
@@ -1426,7 +1436,7 @@ async def test_facade_rejects_suspicious_request_body() -> None:
     assert blocked.value.status == 422
     assert blocked.value.code == "suspicious_content"
     policy.hindsight.openclaw_request.assert_not_awaited()
-    policy.quarantine_security_event.assert_awaited_once()
+    assert_block_stored(policy, "suspicious_request", writer_id="openclaw")
     policy.limits.consume_retain.assert_awaited_once_with("openclaw")
 
 
@@ -1497,7 +1507,7 @@ async def test_facade_response_blocks_numeric_pan_in_nested_extra(number: int | 
         await app_module.dispatch(path.lstrip("/"), request("GET", path))
 
     assert blocked.value.code == "hindsight_unsafe_response"
-    policy.quarantine_security_event.assert_awaited_once()
+    assert_block_stored(policy, "suspicious_provider_response", writer_id="openclaw")
 
 
 @pytest.mark.parametrize("number", [0.4111111111111111, 42, True, False])
@@ -1512,6 +1522,7 @@ async def test_facade_response_preserves_fractional_scores_and_counters(number: 
     assert response.status_code == 200
     assert _payload(response) == upstream
     policy.quarantine_security_event.assert_not_awaited()
+    policy.capture_blocked_content.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -1616,6 +1627,7 @@ async def test_mental_model_refresh_accepts_empty_upstream_success(
     assert _payload(response) is None
     assert policy.hindsight.openclaw_request.await_args.args[3] == body
     policy.quarantine_security_event.assert_not_awaited()
+    policy.capture_blocked_content.assert_not_awaited()
 
 
 _SUMMARY = "stats/summary"
@@ -1706,6 +1718,7 @@ async def test_a_bank_summary_of_ordinary_names_is_released(seed: int) -> None:
 
     assert response == summary
     policy.quarantine_security_event.assert_not_awaited()
+    policy.capture_blocked_content.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1726,7 +1739,7 @@ async def test_a_summary_with_a_payload_split_across_distant_names_is_held() -> 
         )
 
     assert (blocked.value.status, blocked.value.code) == (502, "hindsight_unsafe_response")
-    policy.quarantine_security_event.assert_awaited_once()
+    assert_block_stored(policy, "suspicious_provider_response", writer_id="openclaw")
 
 
 @pytest.mark.asyncio
@@ -1743,7 +1756,7 @@ async def test_a_summary_with_a_split_base64_payload_is_still_held() -> None:
         )
 
     assert (blocked.value.status, blocked.value.code) == (502, "hindsight_unsafe_response")
-    policy.quarantine_security_event.assert_awaited_once()
+    assert_block_stored(policy, "suspicious_provider_response", writer_id="openclaw")
 
 
 @pytest.mark.asyncio
@@ -1758,6 +1771,8 @@ async def test_a_split_base64_limit_beside_a_real_finding_is_still_held(monkeypa
         AsyncMock(return_value=SafetyResult(findings=findings)),
     )
     policy = _policy({"facts": []})
+    # A scan limit means the router cannot store the content, so the event is the record.
+    policy.capture_blocked_content.return_value = False
 
     with pytest.raises(HttpError) as blocked:
         await OpenClawFacade(policy).forward(
@@ -1768,4 +1783,7 @@ async def test_a_split_base64_limit_beside_a_real_finding_is_still_held(monkeypa
         )
 
     assert blocked.value.code == "hindsight_unsafe_response"
+    policy.capture_blocked_content.assert_awaited_once()
     policy.quarantine_security_event.assert_awaited_once()
+    event = policy.quarantine_security_event.await_args.args[0]
+    assert (event["kind"], event["reason"]) == ("security_event", "suspicious_provider_response")
