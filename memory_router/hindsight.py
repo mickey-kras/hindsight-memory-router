@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import time
 from typing import Any, Literal, NoReturn, cast
 from urllib.parse import quote, urlencode
 
@@ -403,6 +404,7 @@ class HindsightGateway:
             json=body if body is not None else None,
         )
         response: httpx.Response | None = None
+        started = time.monotonic()
         try:
             async with asyncio.timeout(self.timeout_ms / 1000.0):
                 response = await self.client.send(request, stream=True)
@@ -438,6 +440,7 @@ class HindsightGateway:
         except httpx.HTTPError as exc:
             raise HindsightGatewayError("network", operation=operation, method=method) from exc
         finally:
+            metrics.record_hindsight_request(method, time.monotonic() - started)
             if response is not None:
                 await response.aclose()
 

@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import multiprocessing
+import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
@@ -16,7 +17,7 @@ from typing import Any, Literal, cast
 
 from pebble import ProcessExpired, ProcessPool
 
-from . import security_exceptions
+from . import metrics, security_exceptions
 from .errors import HttpError
 from .facade_routes import (
     EXTENDED_RESPONSE_PROFILES,
@@ -55,7 +56,7 @@ _SCAN_QUEUE_MAX = 32
 # A large response is scanned in segments on the free workers. One worker stays free
 # for other requests. A segment is worth its fixed cost only above this size.
 SEGMENT_SCAN_BYTES = 8 * 1024
-MAX_SCAN_SEGMENTS = 4
+MAX_SCAN_SEGMENTS = 8
 # Digests of responses that had no finding. The same bytes, options and exceptions
 # give the same result, so a repeated read does not scan again.
 MAX_CLEAN_RESPONSES = 2048
@@ -307,7 +308,32 @@ def _encoded(value: Any) -> bytes:
     )
 
 
-async def _scan_in_worker(  # NOSONAR
+async def _scan_in_worker(
+    value: Any,
+    *,
+    kind: ScanKind,
+    writer_id: str | None,
+    admission: _Admission | None = None,
+    waited_seconds: float = 0.0,
+    **options: Any,
+) -> SafetyResult:
+    """Scan in a worker slot, and count the wait for the slot and the run in it.
+
+    `waited_seconds` is the wait of a caller that took the slot before this call.
+    """
+
+    started = time.monotonic()
+    admitted = admission or await _admit_scan(writer_id, kind)
+    waited = time.monotonic()
+    try:
+        return await _scan_admitted(
+            value, kind=kind, writer_id=writer_id, admission=admitted, **options
+        )
+    finally:
+        metrics.record_scan(kind, waited_seconds + waited - started, time.monotonic() - waited)
+
+
+async def _scan_admitted(  # NOSONAR
     value: Any,
     *,
     kind: ScanKind,
@@ -321,9 +347,9 @@ async def _scan_in_worker(  # NOSONAR
     exceptions: Sequence[ScanException] = (),
     encoded: bytes | None = None,
     segment: tuple[int, int] | None = None,
-    admission: _Admission | None = None,
+    admission: _Admission,
 ) -> SafetyResult:
-    generation, capacity = admission or await _admit_scan(writer_id, kind)
+    generation, capacity = admission
     try:
         payload = _encoded(value) if encoded is None else encoded
         if kind in {"response", "retain_response"} and len(payload) > max_response_bytes:
@@ -529,9 +555,11 @@ async def scan_facade_response(
         encoded: bytes | None = None,
         segment: tuple[int, int] | None = None,
         admission: _Admission | None = None,
+        waited_seconds: float = 0.0,
     ) -> SafetyResult:
         return await _scan_in_worker(
             value,
+            waited_seconds=waited_seconds,
             exceptions=exceptions,
             kind=kind,
             task_seconds=FACADE_SCAN_TASK_SECONDS,
@@ -562,6 +590,7 @@ async def scan_facade_response(
         ),
     )
     if (clean := _clean_response(digest)) is not None:
+        metrics.record_clean_response_hit()
         return clean
     wanted = min(MAX_SCAN_SEGMENTS, len(encoded) // SEGMENT_SCAN_BYTES)
     if separate_page_ids or wanted < 2 or len(encoded) > max_response_bytes:
@@ -581,14 +610,22 @@ async def _scan_segments(
 ) -> SafetyResult:
     """Scan one response in segments on the free workers, in the order of one scan."""
 
+    started = time.monotonic()
     first = await _admit_scan(writer_id, kind)
+    # The first segment reports the wait of the request for its first slot.
+    waited = time.monotonic() - started
     # A segment owns its slot from its first step. A request cancelled before that
     # step still holds the slot here, and releases it.
     unclaimed = [[admission] for admission in (first, *_admit_spare_scans(first[0], wanted - 1))]
     count = len(unclaimed)
 
     async def segment(index: int, holder: list[_Admission]) -> SafetyResult:
-        return await scan(encoded, (index, count) if count > 1 else None, holder.pop())
+        return await scan(
+            encoded,
+            (index, count) if count > 1 else None,
+            holder.pop(),
+            0.0 if index else waited,
+        )
 
     try:
         parts = await asyncio.gather(
