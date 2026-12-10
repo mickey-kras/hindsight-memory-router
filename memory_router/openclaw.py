@@ -24,6 +24,31 @@ from .timestamps import iso_now
 logger = logging.getLogger(__name__)
 
 
+def _response_context(
+    resource: str,
+    route: FacadeRoute | None,
+    request_context: dict[str, Any] | None,
+    bank_id: str | None,
+    bank_ids: list[str] | None,
+) -> dict[str, Any]:
+    """The context that a reviewer reads with a blocked provider response."""
+    context: dict[str, Any] = {"resource": resource}
+    if route is not None:
+        context.update(_operation_context(route))
+    elif request_context is not None:
+        context.update(
+            {key: request_context[key] for key in ("method", "operation") if key in request_context}
+        )
+    response_bank_ids = [bank_id] if bank_id else []
+    context.update(
+        {
+            "bank_ids": bank_ids if bank_ids is not None else response_bank_ids,
+            "request_sha256": context_digest(request_context or {}),
+        }
+    )
+    return context
+
+
 class OpenClawFacade:
     def __init__(self, policy: Any) -> None:
         self.policy = policy
@@ -253,24 +278,7 @@ class OpenClawFacade:
             )
         if response_scan.safe:
             return
-        context: dict[str, Any] = {"resource": resource}
-        if route is not None:
-            context.update(_operation_context(route))
-        elif request_context is not None:
-            context.update(
-                {
-                    key: request_context[key]
-                    for key in ("method", "operation")
-                    if key in request_context
-                }
-            )
-        response_bank_ids = [bank_id] if bank_id else []
-        context.update(
-            {
-                "bank_ids": bank_ids if bank_ids is not None else response_bank_ids,
-                "request_sha256": context_digest(request_context or {}),
-            }
-        )
+        context = _response_context(resource, route, request_context, bank_id, bank_ids)
         payload = {"response": value, "context": context}
         if await self.policy.blocked_content_allowed(
             writer_id,
