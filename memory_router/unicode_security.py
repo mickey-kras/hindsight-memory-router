@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
@@ -351,6 +352,28 @@ _ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _MAX_HIDDEN_PASSES = 4
 
 
+def _hidden_candidate_pattern() -> re.Pattern[str]:
+    """Match each character that the removal can examine: a control, a format
+    character, a default-ignorable character or a mark. Most text has none."""
+    ranges: list[list[int]] = []
+    for cp in range(sys.maxunicode + 1):
+        category = unicodedata.category(chr(cp))
+        candidate = (
+            category[0] == "M"
+            or (category == "Cc" and cp not in (0x09, 0x0A))
+            or cp in (0x0640, 0x2800)
+            or _is_default_ignorable(cp, category)
+        )
+        if not candidate:
+            continue
+        if ranges and ranges[-1][1] == cp - 1:
+            ranges[-1][1] = cp
+        else:
+            ranges.append([cp, cp])
+    body = "".join(f"\\U{first:08x}-\\U{last:08x}" for first, last in ranges)
+    return re.compile(f"[{body}]")
+
+
 def remove_hidden_characters(value: str) -> str:
     """Remove the characters that a reader cannot see and that hide text from a rule.
 
@@ -366,6 +389,8 @@ def remove_hidden_characters(value: str) -> str:
         value = value.replace("\r\n", "\n").replace("\r", "\n")
     if value.isascii():
         return _ASCII_CONTROL.sub("", value)
+    if _HIDDEN_CANDIDATE.search(value) is None:
+        return value
     for _ in range(_MAX_HIDDEN_PASSES):
         cleaned = _strip_hidden_marks(_strip_hidden(value))
         if cleaned == value:
@@ -391,9 +416,10 @@ def _strip_hidden_marks(value: str) -> str:
     chars: list[str] = []
     index = 0
     while index < len(value):
-        if not _is_plain_mark(value[index]):
-            chars.append(value[index])
-            index += 1
+        keycap_length = _keycap_sequence_length(value, index)
+        if keycap_length or not _is_plain_mark(value[index]):
+            chars.append(value[index : index + (keycap_length or 1)])
+            index += keycap_length or 1
             continue
         end, evasion = _mark_run_evasion(value, index)
         if not evasion or _composes(value[index - 1 : end] if index else ""):
@@ -589,3 +615,6 @@ def _strip_evasive_marks(value: str, *, deadline: float | None = None) -> tuple[
 @lru_cache(maxsize=4_096)
 def _is_default_ignorable(cp: int, category: str) -> bool:
     return category == "Cf" or any(start <= cp <= end for start, end in _DEFAULT_IGNORABLE_RANGES)
+
+
+_HIDDEN_CANDIDATE = _hidden_candidate_pattern()

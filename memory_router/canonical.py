@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import math
 from typing import Any
@@ -75,6 +76,17 @@ def clean_json(value: Any) -> Any:
             return cleaned
         case _:
             return value
+
+
+# A larger body is cleaned in a thread, so the event loop continues to serve requests.
+_INLINE_CLEAN_BYTES = 64 * 1024
+
+
+async def clean_json_body(value: Any, size: int) -> Any:
+    """Clean a parsed JSON body of the given encoded size."""
+    if size <= _INLINE_CLEAN_BYTES:
+        return clean_json(value)
+    return await asyncio.to_thread(clean_json, value)
 
 
 def assert_json_depth(value: Any, *, max_depth: int) -> None:
