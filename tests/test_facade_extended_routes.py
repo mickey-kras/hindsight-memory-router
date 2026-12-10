@@ -119,7 +119,7 @@ def _policy(response: object = None) -> SimpleNamespace:
         (
             "GET",
             "/v1/default/banks/openclaw/entities/graph",
-            "/v1/default/banks/resolved-main/entities/graph",
+            "/v1/default/banks/resolved-main/entities/graph?limit=200",
         ),
         (
             "GET",

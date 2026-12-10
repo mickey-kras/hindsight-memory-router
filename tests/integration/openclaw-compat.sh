@@ -186,7 +186,7 @@ expected = {
     ("GET", "mental-models/page-1/history"): ("", None),
     ("GET", "documents"): ("?time_field=created_at&start_date=2026-09-01T00%3A00%3A00Z&end_date=2026-09-22T00%3A00%3A00Z", None),
     ("POST", "documents/doc-1/reprocess"): ("", {}),
-    ("GET", "entities/graph"): ("", None),
+    ("GET", "entities/graph"): ("?limit=200", None),
     ("POST", "consolidate"): ("", {}),
     ("GET", "directives"): ("", None),
     ("POST", "operations/op-1/retry"): ("", {}),
@@ -238,9 +238,11 @@ assert {event["path"] for event in facade} == routes
 for route in routes:
     queries = [parse_qsl(event["query"].removeprefix("?")) for event in facade if event["path"] == route]
     prefix = [("q", "preferences")] if route == "pages/search" else []
+    # The router adds its limit to an entity graph request that has none.
+    suffix = [("limit", "200")] if route == "entities/graph" else []
     assert queries == [
-        prefix + [("tags", "first"), ("tags", "second"), ("tags_match", "all_strict")],
-        prefix + [("tag_groups", sys.argv[3])],
+        prefix + [("tags", "first"), ("tags", "second"), ("tags_match", "all_strict")] + suffix,
+        prefix + [("tag_groups", sys.argv[3])] + suffix,
     ], route
 assert all(event["bank_id"] == "physical-main" for event in facade)
 PYFILTER

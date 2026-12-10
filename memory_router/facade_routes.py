@@ -7,7 +7,9 @@ from typing import Literal
 BodyMode = Literal["none", "optional", "required"]
 ResponseMode = Literal["object", "array"]
 RequestScanMode = Literal["recall", "retain"]
-FacadeResponseProfile = Literal["graph", "memory_list", "operation", "operations", "summary"]
+FacadeResponseProfile = Literal[
+    "entities", "entity_graph", "graph", "memory_list", "operation", "operations", "summary"
+]
 
 # Facade responses are also bounded by HINDSIGHT_MAX_RESPONSE_BYTES. The safety scan
 # field and time budgets bound scan cost independently of these byte limits.
@@ -19,12 +21,22 @@ MAX_GRAPH_LIMIT = 50
 # The router keeps the strongest edges of each node up to this total. One edge
 # costs 17 scan fields: 50 nodes and 200 edges stay well under the field budget.
 MAX_GRAPH_EDGES = 200
+# The entity graph has short labels and no memory text. One node costs 9 scan
+# fields and one edge costs 17: 200 nodes and 300 edges stay under the field budget.
+MAX_ENTITY_GRAPH_LIMIT = 200
+MAX_ENTITY_GRAPH_EDGES = 300
 # The router reads the upstream graph up to this size, then drops the excess edges.
 GRAPH_UPSTREAM_RESPONSE_BYTES = 4 * 1024 * 1024
+# Profiles whose edges the router bounds before the scan, with the edge bound.
+GRAPH_EDGE_BOUNDS: dict[FacadeResponseProfile | None, int] = {
+    "graph": MAX_GRAPH_EDGES,
+    "entity_graph": MAX_ENTITY_GRAPH_EDGES,
+}
 
 # Response bounds per profile: (response byte limit, cap on the forwarded `limit` query value).
 _DEFAULT_BOUNDS: tuple[int, int | None] = (MAX_FACADE_RESPONSE_BYTES, None)
 _PROFILE_BOUNDS: dict[FacadeResponseProfile | None, tuple[int, int | None]] = {
+    "entity_graph": (LIST_FACADE_RESPONSE_BYTES, MAX_ENTITY_GRAPH_LIMIT),
     "graph": (LIST_FACADE_RESPONSE_BYTES, MAX_GRAPH_LIMIT),
     "memory_list": (LIST_FACADE_RESPONSE_BYTES, None),
 }
@@ -113,7 +125,9 @@ def _route(
         or (method == "POST" and body == "none"),
         response_limit_bytes=response_limit_bytes,
         upstream_limit_bytes=(
-            GRAPH_UPSTREAM_RESPONSE_BYTES if response_profile == "graph" else response_limit_bytes
+            GRAPH_UPSTREAM_RESPONSE_BYTES
+            if response_profile in GRAPH_EDGE_BOUNDS
+            else response_limit_bytes
         ),
         max_limit=max_limit,
         pattern=pattern,
@@ -266,6 +280,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "entities",
         read=True,
         body="none",
+        response_profile="entities",
         query=("limit", "offset", "tags", "tags_match", "tag_groups"),
     ),
     _route(
@@ -273,6 +288,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "entities/graph",
         read=True,
         body="none",
+        response_profile="entity_graph",
         query=("limit", "min_count", "tags", "tags_match", "tag_groups"),
     ),
     _route(

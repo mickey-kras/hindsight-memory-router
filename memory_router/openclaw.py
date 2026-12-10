@@ -8,7 +8,7 @@ from urllib.parse import quote, urlencode
 from .blocked_content_review import blocked_content_link
 from .canonical import canonical_json, sha256_hex
 from .errors import HttpError
-from .facade_routes import MAX_FACADE_RESPONSE_BYTES, MAX_GRAPH_EDGES, FacadeRoute
+from .facade_routes import GRAPH_EDGE_BOUNDS, MAX_FACADE_RESPONSE_BYTES, FacadeRoute
 from .hindsight import HindsightGatewayError
 from .logging import log_event
 from .logging_contract import DETECTORS, LimitCheck
@@ -75,8 +75,9 @@ class OpenClawFacade:
             if route.read and exc.kind == "response-too-large":
                 raise _read_too_large(route, exc) from exc
             raise
-        if route.response_profile == "graph":
-            value = bound_graph_edges(value, MAX_GRAPH_EDGES)
+        max_edges = GRAPH_EDGE_BOUNDS.get(route.response_profile)
+        if max_edges is not None:
+            value = bound_graph_edges(value, max_edges)
             _assert_bounded_graph_size(route, value)
         if value is not None:
             await self._scan_upstream_response(
@@ -462,12 +463,18 @@ def _edge_ends(edge: Any) -> list[str]:
     return [end for end in (data.get("source"), data.get("target")) if isinstance(end, str)]
 
 
+def _total_edges(graph: dict[str, Any], received: int) -> int:
+    # The entity graph reports its own total. The memory graph has none.
+    reported = graph.get("total_edges")
+    return reported if type(reported) is int else received
+
+
 def bound_graph_edges(value: Any, maximum: int) -> Any:
     """Keep at most `maximum` edges of a graph response, the strongest edges of each node first.
 
     Round N takes the N-th strongest edge of each node, so every node keeps its best
     edges before any node gets more. A bounded graph gets `total_edges`, the upstream
-    edge count. An edge without a source or a target node is dropped when the graph is bounded.
+    edge count, unless the upstream graph reports its own total. An edge without a source or a target node is dropped when the graph is bounded.
     """
     if not isinstance(value, dict) or not isinstance(value.get("edges"), list):
         return value
@@ -491,7 +498,7 @@ def bound_graph_edges(value: Any, maximum: int) -> Any:
     return {
         **value,
         "edges": [edge for index, edge in enumerate(edges) if index in kept],
-        "total_edges": len(edges),
+        "total_edges": _total_edges(value, len(edges)),
     }
 
 

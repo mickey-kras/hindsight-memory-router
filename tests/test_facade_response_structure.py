@@ -127,7 +127,51 @@ def provider_responses(has_event_date: bool, has_context: bool) -> dict[str, dic
         }
         for index, operation_type in enumerate(["retain"] * 8 + ["webhook_delivery"])
     ]
+    entities = [
+        {
+            "id": ids[index],
+            "canonical_name": name,
+            "mention_count": index + 1,
+            "first_seen": _DATE,
+            "last_seen": _DATE,
+            "metadata": {},
+        }
+        for index, name in enumerate(("Project", "TypeScript", "GitHub Actions", "API"))
+    ]
+    entity_graph = {
+        "nodes": [
+            {
+                "data": {
+                    "id": entity["id"],
+                    "label": entity["canonical_name"],
+                    "mentionCount": entity["mention_count"],
+                    "color": "#42a5f5",
+                }
+            }
+            for entity in entities
+        ],
+        "edges": [
+            {
+                "data": {
+                    "id": f"{source}-{target}",
+                    "source": source,
+                    "target": target,
+                    "linkType": "cooccurrence",
+                    "weight": 2,
+                    "color": "#ffd700",
+                    "lineStyle": "solid",
+                    "lastCooccurred": _DATE,
+                }
+            }
+            for source, target in combinations(ids[:4], 2)
+        ],
+        "total_entities": 4,
+        "total_edges": 6,
+        "limit": 50,
+    }
     return {
+        "entities": {"items": entities, "total": 4, "limit": 50, "offset": 0},
+        "entities/graph": entity_graph,
         "graph": {
             "nodes": nodes,
             "edges": edges,
@@ -155,6 +199,8 @@ def provider_responses(has_event_date: bool, has_context: bool) -> dict[str, dic
         ("graph", False, False),
         ("memories/list", True, True),
         ("operations", True, True),
+        ("entities", True, True),
+        ("entities/graph", True, True),
     ],
 )
 async def test_facade_releases_small_clean_bank(
@@ -197,6 +243,15 @@ async def test_facade_releases_small_clean_bank(
         ("summary", {"strongest_observation": {"time": _DATE + "\u200b"}}),
         ("summary", {"hours": [{"time": "N/A\u200b"}]}),
         ("summary", {"bank_id": "project\u200b"}),
+        ("entities", {"items": [{"canonical_name": "Project\u200b"}]}),
+        ("entities", {"items": [{"first_seen": _DATE + "\u200b"}]}),
+        ("entities", {"items": [{"metadata": {"stage\u200b": "build"}}]}),
+        ("entities", {"items": [{"id": "Project\u200b"}]}),
+        ("entity_graph", {"nodes": [{"data": {"label": "Project\u200b"}}]}),
+        ("entity_graph", {"nodes": [{"data": {"color": "#42a5f5\u200b"}}]}),
+        ("entity_graph", {"edges": [{"data": {"source": "Project\u200b"}}]}),
+        ("entity_graph", {"edges": [{"data": {"linkType": "cooccurrence\u200b"}}]}),
+        ("entity_graph", {"edges": [{"data": {"lastCooccurred": _DATE + "\u200b"}}]}),
     ],
 )
 def test_facade_profiles_keep_scanning_content(

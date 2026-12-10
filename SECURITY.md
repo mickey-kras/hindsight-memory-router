@@ -53,6 +53,15 @@ Limit exhaustion returns `split_base64_limit`. A lost prefix causes limit exhaus
 
 A short prefix that decodes by chance, such as the word `Memory` or `Slow`, does not. The scan does not join short unpadded parts that are more than 32 fragments apart. Such parts do not cause limit exhaustion.
 
+A payload can use `/` or `+` between its parts. These characters are in the Base64 alphabet, so the parts do not decode as one run. The scan returns `split_base64_limit` when such parts read as an encoded payload:
+
+- Four parts of four or more characters decode to text in one script, with 16 or more characters in total.
+- Four parts in sequence have 16 or more characters in total. Each part decodes to text in one script or has two or three characters.
+- Twelve such parts have 32 or more characters in total, with other parts between them.
+- The text decodes after the scan removes the `/` and `+` characters.
+
+Ordinary file paths and URLs do not match. Most path segments are words that do not decode. A segment such as `Users` decodes by chance to letters of two scripts, and the scan ignores it.
+
 Hard Base64 evidence (`=`, `+`, or `/`) fails closed on invalid encoding or UTF-8. Mixed-case tokens with digits are weak hints. For this reason, the scanner ignores valid binary identifiers.
 The scanner decodes padded and unpadded standard Base64 through one nested layer. It does not decode Base64url.
 
