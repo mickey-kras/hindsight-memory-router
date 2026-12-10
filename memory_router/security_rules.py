@@ -62,23 +62,29 @@ _DETECTORS = (
 )
 
 
+# The pattern tables of the detectors that keep their patterns in module constants.
+_DETECTOR_PATTERN_TABLES: dict[type, tuple[Iterable[tuple[object, ...]], ...]] = {
+    ToolAbuseDetector: (TOOL_ABUSE_PATTERNS, UNSAFE_TOOL_OUTPUT_PATTERNS),
+    PrivilegeEscalationDetector: (ESCALATION_PATTERNS,),
+    ExcessiveAutonomyDetector: (AUTONOMY_PATTERNS,),
+}
+_DETECTORS_WITH_OWN_PATTERNS = (PromptInjectionDetector, SensitiveDataDetector)
+
+
 def _detector_patterns(detector: object) -> list[re.Pattern[str]] | None:
     """Return every pattern a detector searches, or None for an unknown detector."""
 
-    patterns: Iterable[object]
-    if isinstance(detector, ToolAbuseDetector):
-        patterns = [entry[0] for entry in (*TOOL_ABUSE_PATTERNS, *UNSAFE_TOOL_OUTPUT_PATTERNS)]
-    elif isinstance(detector, PrivilegeEscalationDetector):
-        patterns = [entry[0] for entry in ESCALATION_PATTERNS]
-    elif isinstance(detector, ExcessiveAutonomyDetector):
-        patterns = [entry[0] for entry in AUTONOMY_PATTERNS]
-    elif isinstance(detector, PromptInjectionDetector | SensitiveDataDetector):
-        own = detector._patterns
-        patterns = own.values() if isinstance(own, Mapping) else own
+    patterns: list[object]
+    tables = _DETECTOR_PATTERN_TABLES.get(type(detector))
+    if tables is not None:
+        patterns = [entry[0] for table in tables for entry in table]
+    elif type(detector) in _DETECTORS_WITH_OWN_PATTERNS:
+        own = getattr(detector, "_patterns", ())
+        patterns = list(own.values() if isinstance(own, Mapping) else own)
     else:
         return None
     compiled = [pattern for pattern in patterns if isinstance(pattern, re.Pattern)]
-    return compiled if len(compiled) == len(list(patterns)) else None
+    return compiled if len(compiled) == len(patterns) else None
 
 
 @lru_cache(maxsize=32)
