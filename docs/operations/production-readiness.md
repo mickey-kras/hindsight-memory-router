@@ -148,6 +148,20 @@ The router keeps the digests of up to 2048 facade responses that had no finding.
 The router does not scan a response again when its bytes, scan options and exceptions are the same.
 The router scans a response with a finding each time. The digests stay in memory and a restart removes them.
 
+## Extended response shapes
+
+A response shape names the positions of a response that have a generated form: timestamps, generated identifiers and content hashes.
+A value in such a position that has the generated form does not join other fields in the cross-field scan.
+A value that does not have the form keeps the full scan. Free text always keeps the full scan.
+
+The memory list, the entity list, the two graphs, the summary and the operations always use a shape.
+`MEMORY_ROUTER_EXTENDED_RESPONSE_SHAPES=true` adds a shape for four more lists: documents, mental models, directives and audit logs.
+The default is `false`. With the default, the router scans every key and value of these four lists as text.
+
+The setting makes these lists faster to scan. An audit log page scans about 18 times faster and a mental model page about 11 times faster.
+A document page gains less, because most of its fields are client text.
+Client identifiers, names, content, tags and metadata keep the full scan with either value.
+
 The value applies to each router process.
 A host that runs three router processes with the value `4` can run twelve scanner workers.
 

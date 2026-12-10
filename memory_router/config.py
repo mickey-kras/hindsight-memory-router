@@ -149,6 +149,9 @@ class RouterSettings(BaseSettings):
     memory_router_scanner_concurrency: ScannerConcurrency = Field(
         DEFAULT_SCAN_CONCURRENCY, validation_alias="MEMORY_ROUTER_SCANNER_CONCURRENCY"
     )
+    memory_router_extended_response_shapes: ExactBool = Field(
+        False, validation_alias="MEMORY_ROUTER_EXTENDED_RESPONSE_SHAPES"
+    )
     memory_router_token: SecretStr | None = Field(None, validation_alias="MEMORY_ROUTER_TOKEN")
     memory_router_allow_anonymous: ExactBool = Field(
         False, validation_alias="MEMORY_ROUTER_ALLOW_ANONYMOUS"

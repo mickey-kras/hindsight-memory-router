@@ -24,6 +24,7 @@ def stop_scanner_workers_before_coverage_report() -> Iterator[None]:
 def reset_observability_state(caplog: pytest.LogCaptureFixture) -> None:
     scan_executor_module.start_scan_executor()
     scan_executor_module.forget_clean_responses()
+    scan_executor_module.set_extended_response_shapes(False)
     security_models_module._CLEAN_WINDOWS.clear()
     previous_runtime = vars(app_module.runtime).copy()
     previous_admin_tokens = dict(app_module.runtime.admin_tokens)

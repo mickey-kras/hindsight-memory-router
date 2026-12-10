@@ -12,6 +12,7 @@ from .principals import (
     PrincipalRegistry,
 )
 from .request_client import parse_network_labels, set_network_labels
+from .scan_executor import set_extended_response_shapes
 
 
 def build_wrap_provider(settings: RouterSettings) -> WrapProvider | None:
@@ -51,3 +52,10 @@ def capacity_principals(
 
 def apply_network_labels(settings: RouterSettings) -> None:
     set_network_labels(parse_network_labels(settings.memory_router_network_labels))
+
+
+def apply_process_settings(settings: RouterSettings) -> None:
+    """Apply the settings that modules of this process keep as their own state."""
+
+    apply_network_labels(settings)
+    set_extended_response_shapes(settings.memory_router_extended_response_shapes)
