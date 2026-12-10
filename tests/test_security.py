@@ -1720,6 +1720,28 @@ def test_short_names_that_decode_by_chance_to_a_control_stay_safe(names: tuple[s
     assert scan_facade_result(response, profile="entities").safe
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        ["Created on 2026-12-07", "2026-12-07, backup, terminal"],
+        ["Created on 2026-12-07", "context", "2026-12-07 and 2026-12-08"],
+    ],
+)
+def test_joined_dates_are_not_a_card_number(response: list[str]) -> None:
+    assert scan_facade_result(response).safe
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        ["card 4111 1111", "1111 1111"],
+        ["Paid on 2026-12-07 with 4111-1111-1111-1111"],
+    ],
+)
+def test_a_card_number_is_still_blocked(response: list[str]) -> None:
+    assert not scan_facade_result(response).safe
+
+
 _SHORT_NAMES = (
     ("PNG", "9.7 KiB", "77 KB", "W", "SVG", "#1023", "volume", "finding", "keys", "CI", "mail"),
     ("UI", "SVG", "77 KB", "2a1266a9", "Dynamo", "fix/...", "PDF", "Git"),

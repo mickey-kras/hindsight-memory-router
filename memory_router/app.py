@@ -22,7 +22,7 @@ from .auth import (
     admin_token_scope,
     router_authorized,
 )
-from .canonical import assert_json_depth, reject_json_constant
+from .canonical import assert_json_depth, clean_json, reject_json_constant
 from .config import (
     RouterSettings,
     assert_auth_environment,
@@ -533,7 +533,7 @@ async def _json_body(
     except (ValueError, RecursionError) as exc:
         raise HttpError(400, "invalid_json", "invalid JSON body") from exc
     _assert_json_depth(value)
-    return value
+    return clean_json(value)
 
 
 async def _auth_failure_rate(route_group: str) -> None:
