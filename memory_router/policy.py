@@ -278,6 +278,16 @@ class RouterPolicy:
             return True
         blocked_review.log_blocked_aggregate(writer_id, scan)
         scope = (writer_id, source, "recalled_suspicious_aggregate", bank_id)
+        if await blocked_review.capture_blocked_content(
+            self,
+            scope,
+            payload,
+            scan,
+            scanner_policy_digest,
+            location=ScanLocation("recalled_response", "/response", response),
+        ):
+            return False
+        # The router cannot store the content, so an event is the record of the block.
         try:
             await self.quarantine_security_event(
                 {
@@ -290,7 +300,6 @@ class RouterPolicy:
                     "payload": {
                         "action": "recalled_aggregate_blocked",
                         "content_sha256": digest,
-                        **blocked_review.blocked_content_link(self, scope, payload, scan),
                         "score_certification": score_certification,
                         "findings": [
                             {
@@ -309,14 +318,6 @@ class RouterPolicy:
                 {"writer_id": writer_id, "security_category": "recalled_suspicious_aggregate"},
                 exc,
             )
-        await blocked_review.capture_blocked_content(
-            self,
-            scope,
-            payload,
-            scan,
-            scanner_policy_digest,
-            location=ScanLocation("recalled_response", "/response", response),
-        )
         return False
 
     async def _allowed_recall_results(
@@ -552,6 +553,15 @@ class RouterPolicy:
                     for entry_field, entry_key in positions
                 )
             return True
+        if await blocked_review.capture_blocked_content(
+            self,
+            scope,
+            payload,
+            scan,
+            scanner_policy_digest,
+            location=ScanLocation(f"recalled_memory.{field}{key_suffix}", "/entry", value),
+        ):
+            return False
         try:
             await self.quarantine_security_event(
                 {
@@ -567,7 +577,6 @@ class RouterPolicy:
                         "field": field,
                         "entry_key_sha256": sha256_hex(key) if key is not None else None,
                         "content_sha256": digest,
-                        **blocked_review.blocked_content_link(self, scope, payload, scan),
                         "findings": [finding.public() for finding in scan.findings],
                     },
                     "scanFindings": audit_scan_findings(scan),
@@ -584,14 +593,6 @@ class RouterPolicy:
                 },
                 exc,
             )
-        await blocked_review.capture_blocked_content(
-            self,
-            scope,
-            payload,
-            scan,
-            scanner_policy_digest,
-            location=ScanLocation(f"recalled_memory.{field}{key_suffix}", "/entry", value),
-        )
         return False
 
     async def _quarantine_placeholder_or_degrade(
@@ -984,9 +985,9 @@ class RouterPolicy:
         payload: dict[str, Any],
         scan: SafetyResult | None = None,
         location: ScanLocation | None = None,
-    ) -> None:
+    ) -> bool:
         scope = (writer_id, source, reason, bank_id)
-        await blocked_review.capture_blocked_content(
+        return await blocked_review.capture_blocked_content(
             self, scope, payload, scan, scanner_policy_digest, location=location
         )
 

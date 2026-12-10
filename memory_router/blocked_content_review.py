@@ -10,7 +10,6 @@ from .envelope import SUSPICIOUS_PROVIDER_RESPONSE_REASONS
 from .logging import log_event
 from .observability import current_request_id
 from .quarantine_findings import ScanLocation, quarantine_scan_findings
-from .quarantine_store import blocked_content_item_id
 from .review_capture import contains_credentials
 from .security_models import SafetyResult
 
@@ -91,21 +90,6 @@ def blocked_content_key(
     )
 
 
-def blocked_content_link(
-    policy: RouterPolicy,
-    scope: tuple[str, str, str, str | None],
-    payload: dict[str, Any],
-    scan: SafetyResult,
-) -> dict[str, str]:
-    """Return the audit payload field that names the paired blocked-content item."""
-    try:
-        key = policy.blocked_content_key(*scope, payload, scan)
-    except Exception:
-        # The exception lookup and the capture fail for the same cause and log it.
-        return {}
-    return {} if key is None else {"blocked_content_id": blocked_content_item_id(key)}
-
-
 async def capture_blocked_content(
     policy: RouterPolicy,
     scope: tuple[str, str, str, str | None],
@@ -114,7 +98,12 @@ async def capture_blocked_content(
     scanner_policy: Callable[[], str],
     *,
     location: ScanLocation | None = None,
-) -> None:
+) -> bool:
+    """Store the blocked content with its findings as one reviewable item.
+
+    Return False when the router cannot store the content. The caller then records
+    a security event, so the block always leaves a record.
+    """
     writer_id, source, reason, bank_id = scope
     try:
         if scan is not None and any(finding.reason == "span_limit" for finding in scan.findings):
@@ -122,7 +111,7 @@ async def capture_blocked_content(
                 "blocked_content_capture_unavailable",
                 {"error_type": "scan_limit", "security_category": reason},
             )
-            return
+            return False
         context = payload.get("context", {})
         if contains_credentials(payload, getattr(policy.hindsight, "api_key", None)) or context.get(
             "credential_bearing"
@@ -131,7 +120,7 @@ async def capture_blocked_content(
                 "blocked_content_capture_unavailable",
                 {"error_type": "provider_credentials", "security_category": reason},
             )
-            return
+            return False
         exception_key = (
             policy.blocked_content_key(writer_id, source, reason, bank_id, payload, scan)
             if scan is not None
@@ -157,7 +146,7 @@ async def capture_blocked_content(
                         "error_type": "provider_credentials",
                     },
                 )
-                return
+                return False
         review_banks = context.get("bank_ids", [bank_id] if bank_id is not None else [])
         await policy.quarantine_security_event(
             {
@@ -189,3 +178,5 @@ async def capture_blocked_content(
             {"writer_id": writer_id, "security_category": reason},
             exc,
         )
+        return False
+    return True

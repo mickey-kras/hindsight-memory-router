@@ -265,7 +265,11 @@ Use normal quarantine cleanup to remove them.
 The console shows a bounded summary for authentication failures, denied endpoints, and unknown OpenClaw writers without decryption.
 The summary excludes request bodies, credentials, and query values.
 
-A security event for blocked content contains `blocked_content_id`, the ID of the `blocked_content` item that holds the content.
+A blocked read is one `blocked_content` item. The item holds the content and the findings of the scan.
+The router stores a `security_event` for a blocked read only when it cannot store the content.
+This occurs when the scan reached a limit, the content holds a provider credential, or the quarantine refused the item.
+
+Older releases stored a security event for each blocked read. Such an event contains `blocked_content_id`, the ID of the `blocked_content` item that holds the content.
 After decryption, the console shows **Open the blocked content** on the event.
 The button opens that item on its tab.
 If the router did not store the item, or a review or cleanup removed it, the console reports that the item does not exist.

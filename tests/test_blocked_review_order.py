@@ -50,19 +50,15 @@ async def test_review_retains_original_scanned_field_order(
         with pytest.raises(HttpError):
             await facade.forward(route=route, writer_id="main", params={}, body=body)
     held = await pending(router, reason)
-    # The audit record of the block names the item that holds the content.
+    # The held item is the whole record of the block: no security event beside it.
     async with router.repository.db.transaction() as tx:
-        events = await tx.fetchall(
-            "SELECT quarantine_id FROM quarantine_items WHERE kind='security_event' AND reason=?",
-            (reason,),
+        stored = await tx.fetchall(
+            "SELECT kind, quarantine_id FROM quarantine_items WHERE reason=?", (reason,)
         )
-    audits = [await router.repository.get(event["quarantine_id"]) for event in events]
-    assert [
-        decrypt_envelope(audit["encrypted"], private)["payload"]["blocked_content_id"]
-        for audit in audits
-        if audit is not None
-    ] == [held["quarantine_id"]]
+    assert stored == [{"kind": "blocked_content", "quarantine_id": held["quarantine_id"]}]
     decrypted = decrypt_envelope(held["encrypted"], private)
+    assert decrypted["scan_findings"]
+    assert "blocked_content_id" not in decrypted["payload"]
     reviewed = json.loads(decrypted["payload"]["ordered_payload_json"])
     if phase == "supplemental":
         reconstructed = reviewed["entry"]
