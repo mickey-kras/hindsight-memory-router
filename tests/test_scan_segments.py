@@ -238,3 +238,27 @@ def test_the_metrics_count_hindsight_time() -> None:
     rendered = metrics.render()
     assert 'memory_router_hindsight_requests_total{method="GET"} 2' in rendered
     assert 'memory_router_hindsight_milliseconds_total{method="GET"} 750' in rendered
+
+
+@pytest.mark.asyncio
+async def test_the_wait_of_a_large_response_for_its_first_slot_is_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from memory_router import metrics
+
+    admit = scan_executor._admit_scan
+
+    async def slow(writer_id: str | None, kind: Any) -> Any:
+        await asyncio.sleep(0.05)
+        return await admit(writer_id, kind)
+
+    monkeypatch.setattr(scan_executor, "_admit_scan", slow)
+    metrics.reset()
+    await scan_executor.scan_facade_response({"items": _items(400)})
+    rendered = metrics.render()
+    wait = next(
+        int(line.rsplit(" ", 1)[1])
+        for line in rendered.splitlines()
+        if line.startswith('memory_router_scan_wait_milliseconds_total{kind="response"}')
+    )
+    assert 40 <= wait < 150

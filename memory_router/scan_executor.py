@@ -314,9 +314,13 @@ async def _scan_in_worker(
     kind: ScanKind,
     writer_id: str | None,
     admission: _Admission | None = None,
+    waited_seconds: float = 0.0,
     **options: Any,
 ) -> SafetyResult:
-    """Scan in a worker slot, and count the wait for the slot and the run in it."""
+    """Scan in a worker slot, and count the wait for the slot and the run in it.
+
+    `waited_seconds` is the wait of a caller that took the slot before this call.
+    """
 
     started = time.monotonic()
     admitted = admission or await _admit_scan(writer_id, kind)
@@ -326,7 +330,7 @@ async def _scan_in_worker(
             value, kind=kind, writer_id=writer_id, admission=admitted, **options
         )
     finally:
-        metrics.record_scan(kind, waited - started, time.monotonic() - waited)
+        metrics.record_scan(kind, waited_seconds + waited - started, time.monotonic() - waited)
 
 
 async def _scan_admitted(  # NOSONAR
@@ -551,9 +555,11 @@ async def scan_facade_response(
         encoded: bytes | None = None,
         segment: tuple[int, int] | None = None,
         admission: _Admission | None = None,
+        waited_seconds: float = 0.0,
     ) -> SafetyResult:
         return await _scan_in_worker(
             value,
+            waited_seconds=waited_seconds,
             exceptions=exceptions,
             kind=kind,
             task_seconds=FACADE_SCAN_TASK_SECONDS,
@@ -604,14 +610,22 @@ async def _scan_segments(
 ) -> SafetyResult:
     """Scan one response in segments on the free workers, in the order of one scan."""
 
+    started = time.monotonic()
     first = await _admit_scan(writer_id, kind)
+    # The first segment reports the wait of the request for its first slot.
+    waited = time.monotonic() - started
     # A segment owns its slot from its first step. A request cancelled before that
     # step still holds the slot here, and releases it.
     unclaimed = [[admission] for admission in (first, *_admit_spare_scans(first[0], wanted - 1))]
     count = len(unclaimed)
 
     async def segment(index: int, holder: list[_Admission]) -> SafetyResult:
-        return await scan(encoded, (index, count) if count > 1 else None, holder.pop())
+        return await scan(
+            encoded,
+            (index, count) if count > 1 else None,
+            holder.pop(),
+            0.0 if index else waited,
+        )
 
     try:
         parts = await asyncio.gather(

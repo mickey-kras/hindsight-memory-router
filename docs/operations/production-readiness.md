@@ -110,7 +110,7 @@ It must have admin read scope or a principal with a `quarantine.review` grant.
 - Sync runs of the pull sources, by source and outcome (`memory_router_intake_sync_runs_total`).
 - Items of the pull sources, by source and change (`memory_router_intake_sync_items_total`).
 - Safety scans by kind, with the time that they waited for a scanner slot and the time that they ran (`memory_router_scans_total`, `memory_router_scan_wait_milliseconds_total`, `memory_router_scan_run_milliseconds_total`).
-- Clean facade responses that the router did not scan again (`memory_router_clean_response_hits_total`).
+- The clean facade responses that the router did not scan again (`memory_router_clean_response_hits_total`).
 - Requests to Hindsight and their time, by HTTP method (`memory_router_hindsight_requests_total`, `memory_router_hindsight_milliseconds_total`).
 
 Divide a time total by its count to get a mean. A long wait shows too few scanner slots. A long Hindsight time shows a slow upstream query, which no scanner setting changes.
@@ -148,6 +148,7 @@ The router scans a facade response of 16 KiB or more in up to eight segments, on
 The first segment uses a slot as one scan does. The other segments use only free slots, and the router keeps one slot free for other requests.
 The segments give the same findings as one scan.
 With a value of `1` or `2`, the router scans each response in one part.
+
 A higher value lets one response use more segments. Do not set the value above the number of CPU cores that the router can use.
 Each worker process uses about 60 MiB of memory.
 
