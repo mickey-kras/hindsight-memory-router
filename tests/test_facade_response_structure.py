@@ -305,6 +305,27 @@ def test_facade_causal_edge_id_keeps_direct_sensitive_data_detection(kind: str) 
     assert not security.scan_facade_result(response, profile="graph").safe
 
 
+@pytest.mark.parametrize(
+    ("profile", "suffix"), [("graph", "-entity"), ("graph", "-semantic"), ("entity_graph", "")]
+)
+def test_facade_edge_id_does_not_join_digits_of_two_identifiers(profile: str, suffix: str) -> None:
+    # The last digits of the source and the first digit of the target pass the card check.
+    source = "aaaaaaaa-bbbb-4ccc-9123-100000000000"
+    target = "0ddddddd-eeee-4fff-8aaa-aaaaaaaaaaaa"
+    assert not security.scan_facade_result({"text": f"{source}-{target}"}).safe
+    response = {"edges": [{"data": {"id": f"{source}-{target}{suffix}"}}]}
+
+    assert security.scan_facade_result(response, profile=profile).safe
+
+
+def test_facade_entity_edge_id_keeps_direct_sensitive_data_detection() -> None:
+    source = "1f349eb7-383c-4ff6-9043-4b0b928c9142"
+    target = "40000000-0001-4789-8aaa-aaaaaaaaaaaa"
+    response = {"edges": [{"data": {"id": f"{source}-{target}"}}]}
+
+    assert not security.scan_facade_result(response, profile="entity_graph").safe
+
+
 def test_facade_fixed_structure_still_counts_toward_field_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

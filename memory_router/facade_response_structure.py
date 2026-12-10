@@ -19,10 +19,17 @@ class FacadeIdentifier(str):
     """A generated identifier that receives the normal direct scan in isolation."""
 
 
+class FacadeCompositeIdentifier(tuple[FacadeIdentifier, ...]):
+    """Generated identifiers that one value joins. Each one receives its own direct scan."""
+
+
 @dataclass(frozen=True, slots=True)
 class ResponseScalar:
     matches: Callable[[object], bool]
     scan_directly: bool = False
+    # The generated identifiers in a composite value. A direct scan of the full value
+    # reads digits from two identifiers as one number.
+    parts: Callable[[str], tuple[str, ...]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,7 +129,9 @@ _GRAPH_NODE = ResponseObject(
 )
 _GRAPH_EDGE = ResponseObject(
     {
-        "id": ResponseScalar(_graph_edge_id, scan_directly=True),
+        "id": ResponseScalar(
+            _graph_edge_id, scan_directly=True, parts=lambda value: (value[:36], value[37:73])
+        ),
         "source": _UUID,
         "target": _UUID,
         "linkType": _LINK_TYPE,
@@ -347,7 +356,11 @@ RESPONSE_SHAPES: Mapping[FacadeResponseProfile, ResponseObject] = {
                     {
                         "data": ResponseObject(
                             {
-                                "id": ResponseScalar(_entity_edge_id, scan_directly=True),
+                                "id": ResponseScalar(
+                                    _entity_edge_id,
+                                    scan_directly=True,
+                                    parts=lambda value: (value[:36], value[37:]),
+                                ),
                                 "source": _UUID,
                                 "target": _UUID,
                                 "linkType": _literal("cooccurrence"),
