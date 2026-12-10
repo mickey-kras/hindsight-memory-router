@@ -172,6 +172,7 @@ async def test_list_reviewable_has_stable_tiebreaker_and_complete_summary(
         "status": "postponed",
         "postpone_count": 2,
         "requarantine_count": 3,
+        "occurrences": ["2026-01-01T00:00:00.000Z"],
         "encrypted_bytes": len(b'{"v":1,"data":"q_a"}'),
         "expires_at": "2027-01-01T00:00:00.000Z",
         "bank_id": "bank-a",

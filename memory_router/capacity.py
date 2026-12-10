@@ -6,7 +6,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from . import metrics
 from .db import Database, Tx
@@ -17,7 +17,8 @@ from .observability import current_request_id
 from .timestamps import iso_format, parse_iso
 
 logger = logging.getLogger(__name__)
-SECURITY_EVENT_IDENTITY_LIMIT = 64
+# One admission removes at most this many of the oldest security events.
+SECURITY_EVENT_EVICTION_BATCH = 100
 # A principal at or above this share of its pending limit is reported before admission fails.
 PENDING_CAP_WARNING_PERCENT = 80
 type CapacityScope = Literal[
@@ -128,6 +129,50 @@ class Capacity:
     max_pending_reads_per_principal: int = 0
     # Unknown writers share this reserve; with 0 they share the per-writer limit.
     unknown_writer_reserve: int = 0
+    # Stored security events of all states. With 0, there is no limit.
+    max_security_events: int = 0
+
+
+async def evict_security_events(
+    tx: Tx,
+    item: Mapping[str, object],
+    existing: Mapping[str, object] | None,
+    totals: Mapping[str, object],
+    capacity: Capacity,
+) -> list[dict[str, Any]]:
+    """Make room for a new security event: delete the oldest ones, first in, first out.
+
+    A flood of new events cannot stop the record of later events. The caller records
+    each deleted event in the audit trail.
+    """
+    count = int(cast(int, totals.get("security_event_count") or 0))
+    limit = capacity.max_security_events
+    if item["kind"] != "security_event" or existing is not None or limit <= 0 or count < limit:
+        return []
+    rows = await tx.fetchall(
+        tx.select_for_update(
+            "SELECT quarantine_id, created_at FROM quarantine_items WHERE kind='security_event' "
+            "ORDER BY updated_at ASC, quarantine_id ASC LIMIT ?"
+        ),
+        (min(count - limit + 1, SECURITY_EVENT_EVICTION_BATCH),),
+    )
+    for row in rows:
+        await tx.execute(
+            "DELETE FROM quarantine_items WHERE quarantine_id=?", (row["quarantine_id"],)
+        )
+    if rows:
+        log_event(
+            logger,
+            "warning",
+            "quarantine_security_events_evicted",
+            request_id=current_request_id(),
+            operation="quarantine_admission",
+            outcome="degraded",
+            capacity_bucket="security",
+            capacity_requested=count + 1,
+            capacity_limit=limit,
+        )
+    return rows
 
 
 _BUCKET_LABELS: dict[CapacityBucket, str] = {
@@ -261,7 +306,7 @@ async def capacity_usage(db: Database, at: str, capacity: Capacity) -> dict[str,
             {
                 "bucket": bucket,
                 "pending_items": pending,
-                "max_pending_items": capacity.max_pending_items,
+                "max_pending_items": bucket_limit(bucket, capacity),
             }
             for bucket, pending in buckets.items()
         ],
@@ -269,9 +314,16 @@ async def capacity_usage(db: Database, at: str, capacity: Capacity) -> dict[str,
         "max_pending_reads_per_principal": capacity.max_pending_reads_per_principal,
         "unknown_writer_reserve": capacity.unknown_writer_reserve,
         "security_event_identities": int((identities or {}).get("count") or 0),
-        "security_event_identity_limit": SECURITY_EVENT_IDENTITY_LIMIT,
+        "security_event_identity_limit": capacity.max_security_events,
         "principals": principals,
     }
+
+
+def bucket_limit(bucket: str, capacity: Capacity) -> int:
+    """Pending limit of a bucket. The event limit bounds the security bucket when it is set."""
+    if bucket == "security" and capacity.max_security_events > 0:
+        return capacity.max_security_events
+    return capacity.max_pending_items
 
 
 def principals_near_cap(usage: Mapping[str, Any]) -> list[dict[str, Any]]:

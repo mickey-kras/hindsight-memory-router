@@ -9,7 +9,6 @@ import pytest
 from memory_router.auth import AuthFailureAuditor
 from memory_router.db import create_database
 from memory_router.errors import HttpError
-from memory_router.maintenance import cleanup, preview_cleanup
 from memory_router.openclaw import OpenClawFacade
 from memory_router.policy import RouterPolicy
 from memory_router.quarantine_store import QuarantineLimits, QuarantineStore
@@ -76,7 +75,7 @@ async def test_facade_audit_junk_cannot_consume_another_principals_capacity(
 async def test_capacity_warning_omits_unverified_writer(
     repository: QuarantineRepository, caplog: pytest.LogCaptureFixture, reason: str
 ) -> None:
-    store = make_store(repository, max_pending_items=1)
+    store = make_store(repository, max_pending_items=1, max_security_events=0)
     await store.put(event("first"))
     with pytest.raises(HttpError) as full:
         await store.put({**event("second", "untrusted-path", None), "reason": reason})
@@ -135,42 +134,89 @@ async def test_security_events_never_consume_writer_capacity(
 
 
 @pytest.mark.asyncio
-async def test_global_identity_admission_is_atomic_and_survives_restart(tmp_path: Path) -> None:
+async def test_event_limit_removes_the_oldest_events_and_survives_restart(tmp_path: Path) -> None:
     url = f"sqlite:{tmp_path / 'shared.db'}"
+    limits = {"max_pending_items_per_writer": 0, "max_security_events": 64}
     databases = [await create_database(url), await create_database(url)]
-    stores = [
-        make_store(QuarantineRepository(db), max_pending_items_per_writer=0) for db in databases
-    ]
+    stores = [make_store(QuarantineRepository(db), **limits) for db in databases]
     try:
-        outcomes = await asyncio.gather(
-            *(stores[index % 2].put(event(str(index))) for index in range(70)),
-            return_exceptions=True,
-        )
-        failures = [outcome for outcome in outcomes if isinstance(outcome, BaseException)]
-        assert len(failures) == 6
-        assert all(
-            isinstance(error, HttpError)
-            and error.status == 507
-            and error.code == "quarantine_security_event_capacity_exceeded"
-            for error in failures
-        )
+        # Two routers admit events at the same time: each one is stored, and none fails.
+        await asyncio.gather(*(stores[index % 2].put(event(str(index))) for index in range(70)))
+        assert (await stores[0].repository.stats(AT))["total_items"] == 64
     finally:
         await asyncio.gather(*(database.close() for database in databases))
 
     database = await create_database(url)
     try:
-        store = make_store(QuarantineRepository(database), max_pending_items_per_writer=0)
-        with pytest.raises(HttpError) as full:
-            await store.put(event("after-restart"))
-        assert full.value.code == "quarantine_security_event_capacity_exceeded"
-        await store.put(event("0"))
-        selection = await preview_cleanup(store.repository, "all", None, None)
-        assert selection["count"] == 64
-        await cleanup(store.repository, "all", None, None, selection["count"], AT)
-        await store.put(event("after-cleanup"))
-        assert (await store.repository.stats(AT))["total_items"] == 1
+        store = make_store(QuarantineRepository(database), **limits)
+        newest = await store.put(event("after-restart"))
+        assert (await store.repository.stats(AT))["total_items"] == 64
+        assert await store.repository.get(newest["quarantine_id"]) is not None
+        async with database.transaction() as tx:
+            removed = await tx.fetchall(
+                "SELECT details FROM quarantine_events WHERE event_type='cleanup'"
+            )
+        assert len(removed) == 7
+        assert all("security_event_limit" in row["details"] for row in removed)
     finally:
         await database.close()
+
+
+@pytest.mark.asyncio
+async def test_event_limit_removes_the_event_seen_longest_ago(
+    repository: QuarantineRepository,
+) -> None:
+    store = make_store(repository, max_security_events=2)
+    first = await store.put({**event("first"), "timestamp": "2026-09-22T00:00:01.000Z"})
+    second = await store.put({**event("second"), "timestamp": "2026-09-22T00:00:02.000Z"})
+    # A repeat makes the first event the latest one.
+    await store.put({**event("first"), "timestamp": "2026-09-22T00:00:03.000Z"})
+    await store.put({**event("third"), "timestamp": "2026-09-22T00:00:04.000Z"})
+
+    assert await repository.get(second["quarantine_id"]) is None
+    kept = await repository.get(first["quarantine_id"])
+    assert kept is not None and kept["requarantine_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_event_limit_of_zero_keeps_each_event(repository: QuarantineRepository) -> None:
+    store = make_store(repository, max_security_events=0, max_pending_items=100)
+    for index in range(70):
+        await store.put(event(str(index)))
+    assert (await repository.stats(AT))["total_items"] == 70
+
+
+@pytest.mark.asyncio
+async def test_security_events_use_their_own_retention(repository: QuarantineRepository) -> None:
+    store = make_store(repository, item_ttl_days=30, security_event_ttl_days=90)
+    stored_event = await store.put(event("kept-longer"))
+    retain = await store.put(
+        {
+            "timestamp": AT,
+            "kind": "retain_request",
+            "reason": "suspicious_content",
+            "writerId": "alice",
+            "bankId": "alpha",
+            "payload": {"body": "x"},
+        }
+    )
+    rows = [await repository.get(item["quarantine_id"]) for item in (stored_event, retain)]
+    assert [row and row["expires_at"] for row in rows] == [
+        "2026-12-21T00:00:00.000Z",
+        "2026-10-22T00:00:00.000Z",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_held_item_keeps_its_latest_twenty_times(repository: QuarantineRepository) -> None:
+    store = make_store(repository)
+    times = [f"2026-09-22T00:00:{second:02d}.000Z" for second in range(25)]
+    for at in times:
+        stored_event = await store.put({**event("repeat"), "timestamp": at})
+    row = await repository.get(stored_event["quarantine_id"])
+    assert row is not None and row["requarantine_count"] == 24
+    assert row["occurrences"] == times[-20:]
+    assert (await repository.list_reviewable(1, 0, AT))[0]["occurrences"] == times[-20:]
 
 
 @pytest.mark.asyncio

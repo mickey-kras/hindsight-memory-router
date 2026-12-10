@@ -293,28 +293,18 @@ async def verify_capacity(url: str) -> None:
         async with databases[0].transaction(capacity_lock=True) as tx:
             await tx.execute("DELETE FROM quarantine_items")
             await tx.execute("DELETE FROM quarantine_events")
+        limits = QuarantineLimits(
+            max_pending_items_per_writer=0, rate_limit_max=0, max_security_events=64
+        )
         stores = [
-            QuarantineStore(
-                pem,
-                repository,
-                QuarantineLimits(max_pending_items_per_writer=0, rate_limit_max=0),
-                InMemoryRateLimiter(),
-            )
+            QuarantineStore(pem, repository, limits, InMemoryRateLimiter())
             for repository in repositories
         ]
-        results = await asyncio.gather(
-            *(stores[index % 2].put(event(index)) for index in range(70)),
-            return_exceptions=True,
-        )
-        rejected = [value for value in results if isinstance(value, BaseException)]
-        assert len(rejected) == 6, rejected
-        assert all(
-            isinstance(error, HttpError)
-            and error.code == "quarantine_security_event_capacity_exceeded"
-            for error in rejected
-        ), rejected
+        # Two routers admit events at the same time. At the limit, each new event
+        # removes the oldest one, so no admission fails.
+        await asyncio.gather(*(stores[index % 2].put(event(index)) for index in range(70)))
         assert (await repositories[1].stats(AT))["total_items"] == 64
-        # Identity admission includes expired and zero-byte retained audit identities.
+        # The limit counts expired events and reviewed events that hold no content.
         async with databases[0].transaction() as tx:
             await tx.execute("UPDATE quarantine_items SET expires_at=?", (AT,))
             await tx.execute(
@@ -322,17 +312,17 @@ async def verify_capacity(url: str) -> None:
                 "encrypted_envelope=NULL,status='reviewed_blocked' WHERE quarantine_id IN "
                 "(SELECT quarantine_id FROM quarantine_items ORDER BY quarantine_id LIMIT 32)"
             )
-        await expect_capacity(stores[1], event(100), "quarantine_security_event_capacity_exceeded")
+        await stores[1].put(event(100))
+        assert (await repositories[1].stats(AT))["total_items"] == 64
 
     database = await create_database(url)
     try:
         restarted = QuarantineStore(
-            pem,
-            QuarantineRepository(database),
-            QuarantineLimits(max_pending_items_per_writer=0, rate_limit_max=0),
-            InMemoryRateLimiter(),
+            pem, QuarantineRepository(database), limits, InMemoryRateLimiter()
         )
-        await expect_capacity(restarted, event(100), "quarantine_security_event_capacity_exceeded")
+        newest = await restarted.put(event(101))
+        assert await restarted.repository.get(newest["quarantine_id"]) is not None
+        assert (await restarted.repository.stats(AT))["total_items"] == 64
     finally:
         await database.close()
 

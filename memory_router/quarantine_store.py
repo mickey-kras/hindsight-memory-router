@@ -92,8 +92,34 @@ class QuarantineLimits:
     distinct_family_limit_max: int = 10
     requarantine_ops_max: int = 1_000
     item_ttl_days: int = 0
+    # 0 gives security events the TTL of the other items.
+    security_event_ttl_days: int = 0
+    # 0 removes the limit. At the limit, a new event removes the oldest one.
+    max_security_events: int = 10_000
     retain_principals: int = 1
     read_principals: int = 1
+
+
+def quarantine_limits(
+    settings: Any, retain_principals: int, read_principals: int
+) -> QuarantineLimits:
+    return QuarantineLimits(
+        max_item_bytes=settings.quarantine_max_item_bytes,
+        max_pending_items=settings.quarantine_max_pending_items,
+        max_pending_items_per_writer=settings.quarantine_max_pending_items_per_writer,
+        max_pending_items_per_bank=settings.quarantine_max_pending_items_per_bank,
+        max_encrypted_bytes=settings.quarantine_max_encrypted_bytes,
+        rate_limit_max=settings.quarantine_rate_limit_max,
+        rate_limit_window_ms=settings.quarantine_rate_limit_window_ms,
+        rate_limit_global_max=settings.quarantine_rate_limit_global_max,
+        distinct_family_limit_max=settings.quarantine_distinct_family_limit_max,
+        requarantine_ops_max=settings.quarantine_requarantine_ops_max,
+        item_ttl_days=settings.quarantine_item_ttl_days,
+        security_event_ttl_days=settings.quarantine_security_event_ttl_days,
+        max_security_events=settings.quarantine_max_security_events,
+        retain_principals=retain_principals,
+        read_principals=read_principals,
+    )
 
 
 class QuarantineStore:
@@ -131,6 +157,7 @@ class QuarantineStore:
                 limits, max(1, limits.max_pending_items // max(1, limits.read_principals))
             ),
             unknown_writer_reserve=unknown_writer_reserve(limits),
+            max_security_events=limits.max_security_events,
         )
 
     async def _find_existing(
@@ -390,7 +417,10 @@ class QuarantineStore:
             "postpone_count": 0,
             "requarantine_count": 0,
         }
-        if self.limits.item_ttl_days > 0:
+        ttl_days = self.limits.item_ttl_days
+        if input_["kind"] == "security_event" and self.limits.security_event_ttl_days > 0:
+            ttl_days = self.limits.security_event_ttl_days
+        if ttl_days > 0:
             try:
                 created = parse_iso(input_["timestamp"])
             except ValueError as exc:
@@ -399,7 +429,7 @@ class QuarantineStore:
                     "invalid_quarantine_timestamp",
                     "quarantine timestamp must be an ISO timestamp",
                 ) from exc
-            item["expires_at"] = iso_format(created + timedelta(days=self.limits.item_ttl_days))
+            item["expires_at"] = iso_format(created + timedelta(days=ttl_days))
         return item
 
     def _known_identity(self, input_: dict[str, Any], item_exists: bool) -> bool:

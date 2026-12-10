@@ -463,12 +463,17 @@ Thus, with only `QUARANTINE_PUBLIC_KEY`, the router wraps and refreshes the item
 Repeats return `409` while the matching item is under review.
 
 Security-event identities preserve exact producer keys. Their scope includes the writer or principal, the bank, the source, and the reason.
-The database can store at most 64 distinct security-event items, including reviewed and expired items.
+The database stores at most `QUARANTINE_MAX_SECURITY_EVENTS` security-event items. The default is 10,000, and the count includes reviewed and expired items.
 
-New identities return `507 quarantine_security_event_capacity_exceeded` until cleanup removes an item.
-Repeats can refresh or count on an existing identity. SQLite transactions and the capacity lock of PostgreSQL enforce this admission bound across restarts and replicas.
-Existing rows count toward the limit. Pre-upgrade security-event keys do not change and do not combine with new scoped identities.
-Cleanup can be necessary before admission of new identities.
+At the limit, a new identity removes the oldest security events, first in, first out. The oldest event is the one with the earliest last occurrence.
+The router records a `cleanup` audit event with the reason `security_event_limit` for each removed item, and it logs `quarantine_security_events_evicted`.
+Thus, a flood of new events cannot stop the record of later events. Send the audit events to an external store to keep a longer history.
+Repeats refresh or count on an existing identity. SQLite transactions and the capacity lock of PostgreSQL enforce this bound across restarts and replicas.
+`0` removes the limit. Then, the pending limit of the security bucket applies.
+
+Security events expire after `QUARANTINE_SECURITY_EVENT_TTL_DAYS`. The default is 90 days. `0` gives them `QUARANTINE_ITEM_TTL_DAYS`.
+
+Each item keeps the times of its first hold and its repeats in `occurrences`. The router keeps the latest 20 times.
 
 ## Capacity and retention
 

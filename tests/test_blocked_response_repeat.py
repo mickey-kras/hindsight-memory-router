@@ -104,6 +104,8 @@ async def test_identical_blocked_responses_count_on_the_original_records(
 
     repeated = await harness.rows()
     for kind, original in first.items():
+        assert len(repeated[kind].pop("occurrences")) == 5
+        assert original.pop("occurrences") == [original["created_at"]]
         assert repeated[kind] == {**original, "requarantine_count": 4}
         decrypted = decrypt_envelope(repeated[kind]["encrypted"], harness.private_key)
         assert decrypted["created_at"] == original["created_at"]
