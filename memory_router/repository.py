@@ -799,13 +799,7 @@ class QuarantineRepository:
         at: str,
     ) -> None:
         bucket = capacity_bucket(item["kind"], item["reason"])
-        totals = (
-            await tx.fetchone(
-                _CAPACITY_TOTALS_SQL[bucket],
-                (at, at),
-            )
-            or {}
-        )
+        totals = await tx.fetchone(_CAPACITY_TOTALS_SQL[bucket], (at, at)) or {}
         removed = await evict_security_events(tx, item, existing, totals, capacity)
         for evicted in removed:
             details = {"reason": "security_event_limit", "created_at": evicted["created_at"]}
