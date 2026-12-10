@@ -75,7 +75,7 @@ from .repository import QuarantineRepository, parse_queue_filter, parse_queue_pa
 from .request_dispatch import EMPTY_BODY, AuthenticatedRequestDispatcher, DispatchDependencies
 from .request_outcomes import RejectionResponse, RequestOutcomeMiddleware, request_outcome
 from .review_repository import REVIEW_STALE_SECONDS, recover_interrupted
-from .runtime_helpers import apply_network_labels, capacity_principals
+from .runtime_helpers import apply_process_settings, capacity_principals
 from .runtime_helpers import build_wrap_provider as _build_wrap_provider
 from .scan_executor import (
     WAIT_FOR_SCAN_CAPACITY,
@@ -151,7 +151,7 @@ class Runtime:
 
     def configure(self, settings: RouterSettings) -> None:
         self.settings = settings = validate_settings(settings)
-        apply_network_labels(settings)
+        apply_process_settings(settings)
         self._apply_request_settings(settings)
 
     def _apply_request_settings(self, settings: RouterSettings) -> None:

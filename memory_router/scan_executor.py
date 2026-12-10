@@ -18,7 +18,11 @@ from pebble import ProcessExpired, ProcessPool
 
 from . import security_exceptions
 from .errors import HttpError
-from .facade_routes import MAX_FACADE_RESPONSE_BYTES, FacadeResponseProfile
+from .facade_routes import (
+    EXTENDED_RESPONSE_PROFILES,
+    MAX_FACADE_RESPONSE_BYTES,
+    FacadeResponseProfile,
+)
 from .hindsight import _HindsightRecallResult
 from .logging import log_event
 from .observability import current_request_id
@@ -79,6 +83,8 @@ def _new_scan_executor() -> ProcessPool:
 _SCAN_EXECUTOR: ProcessPool | None = None
 _SCAN_EXECUTOR_LOCK = Lock()
 _SCAN_CONCURRENCY = DEFAULT_SCAN_CONCURRENCY
+# Off by default: the extended profiles scan a response as an undeclared one.
+_EXTENDED_RESPONSE_SHAPES = False
 _SCAN_CAPACITY = BoundedSemaphore(value=_SCAN_CONCURRENCY)
 _SCAN_GENERATION = 0
 _SCAN_SHUTDOWN = False
@@ -147,6 +153,11 @@ def _get_scan_executor(expected_generation: int | None = None) -> ProcessPool:
 
 async def _get_scan_executor_async(expected_generation: int) -> ProcessPool:
     return await asyncio.to_thread(_get_scan_executor, expected_generation)
+
+
+def set_extended_response_shapes(enabled: bool) -> None:
+    global _EXTENDED_RESPONSE_SHAPES
+    _EXTENDED_RESPONSE_SHAPES = enabled
 
 
 def start_scan_executor(concurrency: int = DEFAULT_SCAN_CONCURRENCY) -> None:
@@ -511,6 +522,8 @@ async def scan_facade_response(
     exceptions: Sequence[ScanException] = (),
 ) -> SafetyResult:
     kind: ScanKind = "retain_response" if native_retain else "response"
+    if profile in EXTENDED_RESPONSE_PROFILES and not _EXTENDED_RESPONSE_SHAPES:
+        profile = None
 
     async def scan(
         encoded: bytes | None = None,

@@ -64,6 +64,10 @@ _LINK_TYPE = _literal(
 )
 _UUID = ResponseScalar(_generated_uuid, scan_directly=True)
 _TIMESTAMP = ResponseScalar(_timestamp)
+_SHA256_HEX = re.compile("[0-9a-f]{64}")
+_CONTENT_HASH = ResponseScalar(
+    lambda value: isinstance(value, str) and _SHA256_HEX.fullmatch(value) is not None
+)
 
 
 def _graph_edge_id(value: object) -> bool:
@@ -215,7 +219,92 @@ _COUNTED_NAME = ResponseObject({"name": None, "count": None})
 # A memory the summary quotes. Its text keeps the full scan.
 _QUOTED_MEMORY = ResponseObject({"text": None, "time": _TIMESTAMP, "proof_count": None})
 
+
+def _page(item: ResponseObject, **fields: ResponseShape | None) -> ResponseObject:
+    return ResponseObject(
+        {"items": ResponseArray(item), "total": None, "limit": None, "offset": None, **fields}
+    )
+
+
 RESPONSE_SHAPES: Mapping[FacadeResponseProfile, ResponseObject] = {
+    # The four lists below apply only with MEMORY_ROUTER_EXTENDED_RESPONSE_SHAPES.
+    # Hindsight 1.3 audit log list. Actions, transports and metadata keep the full scan.
+    "audit_logs": _page(
+        ResponseObject(
+            {
+                "id": _UUID,
+                "action": None,
+                "transport": None,
+                "bank_id": None,
+                "started_at": _TIMESTAMP,
+                "ended_at": _TIMESTAMP,
+                "duration_ms": None,
+                "metadata": None,
+            }
+        ),
+        bank_id=None,
+    ),
+    # Hindsight 1.3 directive list. Identifiers, names, content and tags keep the full scan.
+    "directives": _page(
+        ResponseObject(
+            {
+                "id": None,
+                "bank_id": None,
+                "name": None,
+                "content": None,
+                "priority": None,
+                "is_active": None,
+                "tags": None,
+                "created_at": _TIMESTAMP,
+                "updated_at": _TIMESTAMP,
+            }
+        )
+    ),
+    # Hindsight 1.3 document list. Client identifiers, parameters, metadata and tags
+    # keep the full scan.
+    "documents": _page(
+        ResponseObject(
+            {
+                "id": None,
+                "bank_id": None,
+                "content_hash": _CONTENT_HASH,
+                "created_at": _TIMESTAMP,
+                "updated_at": _TIMESTAMP,
+                "text_length": None,
+                "memory_unit_count": None,
+                "retain_params": None,
+                "document_metadata": None,
+                "tags": None,
+                "matched_fields": None,
+            }
+        ),
+        total_is_estimate=None,
+    ),
+    # Hindsight 1.3 mental model list. Identifiers, names, queries and content keep
+    # the full scan.
+    "mental_models": _page(
+        ResponseObject(
+            {
+                "id": None,
+                "bank_id": None,
+                "name": None,
+                "source_query": None,
+                "content": None,
+                "tags": None,
+                "max_tokens": None,
+                "trigger": None,
+                "last_refreshed_at": _TIMESTAMP,
+                "last_memory_seen_at": _TIMESTAMP,
+                "last_refresh_failed_at": _TIMESTAMP,
+                "last_full_refreshed_at": _TIMESTAMP,
+                "created_at": _TIMESTAMP,
+                "is_page": None,
+                "is_knowledge_page": None,
+                "reflect_response": None,
+                "is_stale": None,
+            }
+        ),
+    ),
     # Hindsight 1.3 entity list. Names and metadata keep the full scan.
     "entities": ResponseObject(
         {

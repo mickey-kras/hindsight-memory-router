@@ -8,8 +8,22 @@ BodyMode = Literal["none", "optional", "required"]
 ResponseMode = Literal["object", "array"]
 RequestScanMode = Literal["recall", "retain"]
 FacadeResponseProfile = Literal[
-    "entities", "entity_graph", "graph", "memory_list", "operation", "operations", "summary"
+    "audit_logs",
+    "directives",
+    "documents",
+    "entities",
+    "entity_graph",
+    "graph",
+    "memory_list",
+    "mental_models",
+    "operation",
+    "operations",
+    "summary",
 ]
+# Profiles that apply only with MEMORY_ROUTER_EXTENDED_RESPONSE_SHAPES.
+EXTENDED_RESPONSE_PROFILES: frozenset[FacadeResponseProfile] = frozenset(
+    {"audit_logs", "directives", "documents", "mental_models"}
+)
 
 # Facade responses are also bounded by HINDSIGHT_MAX_RESPONSE_BYTES. The safety scan
 # field and time budgets bound scan cost independently of these byte limits.
@@ -146,6 +160,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         read=True,
         body="none",
         strict=True,
+        response_profile="mental_models",
         query=(
             "tags",
             "tags_match",
@@ -252,6 +267,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "documents",
         read=True,
         body="none",
+        response_profile="documents",
         query=(
             "q",
             "tags",
@@ -321,6 +337,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "directives",
         read=True,
         body="none",
+        response_profile="directives",
         query=("tags", "tags_match", "active_only", "limit", "offset"),
     ),
     _route("POST", "directives", read=False, body="required"),
@@ -377,6 +394,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "audit-logs",
         read=True,
         body="none",
+        response_profile="audit_logs",
         query=("action", "transport", "start_date", "end_date", "limit", "offset"),
     ),
     _route("GET", "audit-logs/stats", read=True, body="none", query=("action", "period")),
