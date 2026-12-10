@@ -19,7 +19,7 @@ _constants: Any = import_module("re._constants")
 _parser: Any = import_module("re._parser")
 
 _DIGIT = "\\d"
-_ASCII_DIGIT = re.compile("[0-9]")
+_ASCII_DIGIT = re.compile(r"\d", re.ASCII)
 _REPEATS = (_constants.MAX_REPEAT, _constants.MIN_REPEAT, _constants.POSSESSIVE_REPEAT)
 
 
