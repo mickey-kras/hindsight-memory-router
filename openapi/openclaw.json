@@ -1446,6 +1446,24 @@
               "type": "string"
             },
             "description": "Exclusive ISO datetime upper bound."
+          },
+          {
+            "name": "tag_groups",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "JSON-encoded compound tag filter."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "The next_cursor value of the previous page."
           }
         ],
         "responses": {

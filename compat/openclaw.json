@@ -11,8 +11,8 @@
   "source_blob_shas": {
     "plugin": "96bac22aad3f28e90b5db4542a4d5370755971eb",
     "bank_defaults": "e559899ea6e5902483eb2de0bd95c5646f47dcb0",
-    "client": "a25553462fe8d691a56925d0b32b3978c7c5b2d2",
-    "facade_spec": "ae4f189f62cb41a695516e3b2cb698d4d7d02f41",
+    "client": "78ef0cd142e46b796240296b30d756f78109c303",
+    "facade_spec": "a837a466aabf9c8735513f984979c5fec099679b",
     "memory_provider": "d7037deb856c8ad5d724afec6cc0a09c56b7f672",
     "tools": "1fe7d7f63bd9fd2f361736a3b9936aba1cabc201"
   },
@@ -40,12 +40,13 @@
     "knowledge-base/pages/{page_id}",
     "knowledge-base/search",
     "knowledge-base/tree",
+    "mental-models/search",
     "observations/tree",
     "pages/export",
     "profile",
     "webhooks",
     "webhooks/{webhook_id}/deliveries"
   ],
-  "upstream_version": "1.3.1",
-  "upstream_commit": "931ace5ed911be6e988ed388f115823eb25109f6"
+  "upstream_version": "1.3.2",
+  "upstream_commit": "a37f1f3bc7541195ffbb1492b34d957198475698"
 }

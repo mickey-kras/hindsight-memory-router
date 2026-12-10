@@ -4,6 +4,13 @@
 
 Use the [integrations package](../../integrations/README.md) for per-agent credentials, assigned write and read banks, and HTTPS transport. Follow its [OpenClaw setup](../../integrations/docs/OPENCLAW.md) after creating matching [principal grants](../security/authentication.md).
 
+## Hindsight 1.3.2 compatibility
+
+The router forwards the new `tag_groups` and `cursor` query parameters on `GET /documents`.
+The router scans the `next_cursor` value in the response as content.
+
+The router does not forward the new `GET /mental-models/search` and `POST /memories/get` endpoints.
+
 ## Hindsight 1.3.1 compatibility
 
 The router forwards the new `detail` query parameter on `GET /pages/tree`. The `basic` value does not calculate `is_stale`, so the response is faster.

@@ -489,6 +489,8 @@ async def test_dry_run_extract_rejects_invalid_item_shapes(body: dict[str, objec
         ("POST", "/v1/default/knowledge-banks/openclaw/search"),
         ("POST", "/v1/default/knowledge-banks/openclaw/ingest"),
         ("POST", "/v1/default/knowledge-banks/openclaw/files/ingest"),
+        ("GET", "/v1/default/banks/openclaw/mental-models/search"),
+        ("POST", "/v1/default/banks/openclaw/memories/get"),
     ],
 )
 @pytest.mark.asyncio
