@@ -61,13 +61,16 @@ async def test_unsafe_recall_supplementals_are_suppressed_and_audited() -> None:
     assert response["entities"] == {}
     assert response["source_facts"] == {"f1": {"text": "safe fact"}}
     assert response["trace"] == {}
-    blocked = [
-        item
-        for item in store.items
-        if item["reason"] == "recalled_suspicious_supplemental" and item["kind"] == "security_event"
+    blocked = [item for item in store.items if item["reason"] == "recalled_suspicious_supplemental"]
+    # Each suppressed entry is one reviewable item that holds its findings; no event beside it.
+    assert [item["kind"] for item in blocked] == ["blocked_content"] * 3
+    assert all(item["scanFindings"] for item in blocked)
+    assert all(item["bankId"] == "main" for item in blocked)
+    assert sorted(item["payload"]["field"] for item in blocked) == [
+        "chunks",
+        "entities",
+        "trace",
     ]
-    assert len(blocked) == 3
-    assert all("response" not in item["payload"] for item in blocked)
     assert all("content_sha256" in item["payload"] for item in blocked)
 
 

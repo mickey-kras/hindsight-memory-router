@@ -202,3 +202,29 @@ class FakeRateLimitTx(PostgresTx):
         if "COUNT(*)" in sql:
             return {"count": 0}
         return None
+
+
+def assert_block_stored(
+    policy: Any,
+    reason: str,
+    *,
+    writer_id: str | None = None,
+    source: str | None = None,
+    bank_id: str | None = None,
+) -> Any:
+    """Assert a block was stored as one blocked-content item and no security event.
+
+    Returns the capture call so a test can check the payload and the location.
+    """
+    policy.capture_blocked_content.assert_awaited_once()
+    call = policy.capture_blocked_content.await_args
+    actual_writer, actual_source, actual_reason, actual_bank, payload, scan = call.args
+    assert actual_reason == reason
+    assert writer_id is None or actual_writer == writer_id
+    assert source is None or actual_source == source
+    assert bank_id is None or actual_bank == bank_id
+    assert isinstance(payload, dict) and "context" in payload
+    assert scan is not None and scan.findings, "the stored item must carry the findings"
+    assert call.kwargs["location"] is not None
+    policy.quarantine_security_event.assert_not_awaited()
+    return call

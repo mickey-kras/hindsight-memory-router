@@ -258,7 +258,8 @@ async def test_exception_denials_and_cleanup(
             preview = await preview_cleanup(
                 router.repository, "all", ["recalled_suspicious_aggregate"], None
             )
-            assert preview["count"] == 2
+            # The blocked-content item is the only record of the block.
+            assert preview["count"] == 1
             await cleanup(
                 router.repository,
                 "all",

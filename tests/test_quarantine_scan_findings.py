@@ -313,19 +313,15 @@ def _assert_audit_findings(decrypted: dict[str, Any]) -> None:
     assert all(finding["excerpts"] == [] and "path" not in finding for finding in findings)
 
 
-@pytest.mark.parametrize(
-    "reason",
-    [
-        "recalled_suspicious_aggregate",
-        "recalled_suspicious_supplemental",
-        "suspicious_request",
-        "suspicious_provider_response",
-    ],
-)
-async def test_read_side_security_events_keep_finding_codes(
-    configured: Configured, reason: str
-) -> None:
-    router, _, private = configured
+_READ_SIDE_REASONS = [
+    "recalled_suspicious_aggregate",
+    "recalled_suspicious_supplemental",
+    "suspicious_request",
+    "suspicious_provider_response",
+]
+
+
+async def _block_read(router: Any, reason: str) -> None:
     if reason == "recalled_suspicious_aggregate":
         router.hindsight.response = aggregate_response()
         await router.recall("main", {"query": "ordinary"})
@@ -347,7 +343,43 @@ async def test_read_side_security_events_keep_finding_codes(
                 params={},
                 body={"query": _SUSPICIOUS if request else "ordinary"},
             )
-    _assert_audit_findings(await _decrypted_item(router, private, "security_event", reason))
+
+
+async def _kinds(router: Any, reason: str) -> list[str]:
+    async with router.repository.db.transaction() as tx:
+        rows = await tx.fetchall("SELECT kind FROM quarantine_items WHERE reason=?", (reason,))
+    return [row["kind"] for row in rows]
+
+
+@pytest.mark.parametrize("reason", _READ_SIDE_REASONS)
+async def test_stored_read_side_block_is_one_item_that_holds_the_findings(
+    configured: Configured, reason: str
+) -> None:
+    router, _, private = configured
+    await _block_read(router, reason)
+    # One reviewable item is the whole record: no security event beside it.
+    assert await _kinds(router, reason) == ["blocked_content"]
+    decrypted = await _decrypted_item(router, private, "blocked_content", reason)
+    findings = decrypted["scan_findings"]
+    assert findings
+    assert all(finding["rule"] and finding["category"] for finding in findings)
+    assert "blocked_content_id" not in decrypted["payload"]
+
+
+@pytest.mark.parametrize("reason", _READ_SIDE_REASONS)
+async def test_read_side_security_events_keep_finding_codes(
+    configured: Configured, reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router, _, private = configured
+    # The router cannot store the content, so the security event is the record.
+    capture = AsyncMock(return_value=False)
+    monkeypatch.setattr("memory_router.blocked_content_review.capture_blocked_content", capture)
+    await _block_read(router, reason)
+    capture.assert_awaited_once()
+    assert await _kinds(router, reason) == ["security_event"]
+    decrypted = await _decrypted_item(router, private, "security_event", reason)
+    _assert_audit_findings(decrypted)
+    assert "blocked_content_id" not in decrypted["payload"]
 
 
 async def test_provider_response_without_capture_still_explains_the_block(
