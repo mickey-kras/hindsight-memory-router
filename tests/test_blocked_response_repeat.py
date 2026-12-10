@@ -106,6 +106,9 @@ async def test_identical_blocked_responses_count_on_the_original_records(
 
     repeated = await harness.rows()
     for kind, original in first.items():
+        times = repeated[kind].pop("occurrences")
+        assert len(times) == 5 and repeated[kind].pop("last_seen_at") == times[-1]
+        assert original.pop("occurrences") == [original.pop("last_seen_at")]
         assert repeated[kind] == {**original, "requarantine_count": 4}
         decrypted = decrypt_envelope(repeated[kind]["encrypted"], harness.private_key)
         assert decrypted["created_at"] == original["created_at"]
@@ -156,7 +159,15 @@ async def test_fallback_event_confirmed_before_a_repeat_poll_can_still_be_reject
     await harness.poll()
 
     repeated = await harness.rows()
-    assert repeated["security_event"] == {**rows["security_event"], "requarantine_count": 1}
+    times = repeated["security_event"]["occurrences"]
+    assert len(times) == 2 and repeated["security_event"]["last_seen_at"] == times[-1]
+    # The repeat adds a time and a count. The rest stays as the reviewer read it.
+    assert repeated["security_event"] == {
+        **rows["security_event"],
+        "requarantine_count": 1,
+        "occurrences": times,
+        "last_seen_at": times[-1],
+    }
     audit_actor = AdminActor(credential_ref="key", confirmed_sha256=audit["record"]["sha256"])
     assert await admin.reject(audit["record"]["quarantine_id"], audit_actor) == {
         "rejected": True,

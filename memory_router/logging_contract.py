@@ -93,6 +93,7 @@ EVENTS = frozenset(
         "logging_contract_violation",
         "openclaw_security_audit_failed",
         "quarantine_capacity_rejected",
+        "quarantine_security_events_evicted",
         "quarantine_placeholder_unavailable",
         "quarantine_sweeper_failed",
         "quarantine_write_unavailable",

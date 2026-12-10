@@ -3994,6 +3994,15 @@
             "minimum": 0,
             "description": "Number of repeated submissions for the deduplication identity of this item."
           },
+          "occurrences": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "description": "Times of the first hold and of the repeats of this item, oldest first. The router keeps the latest 20 times."
+          },
           "encrypted_bytes": {
             "type": "integer",
             "minimum": 0

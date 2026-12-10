@@ -250,6 +250,14 @@ class RouterSettings(BaseSettings):
     quarantine_item_ttl_days: NonNegativeInt = Field(
         30, validation_alias="QUARANTINE_ITEM_TTL_DAYS"
     )
+    # Security events stay this long. With 0, they use QUARANTINE_ITEM_TTL_DAYS.
+    quarantine_security_event_ttl_days: NonNegativeInt = Field(
+        90, validation_alias="QUARANTINE_SECURITY_EVENT_TTL_DAYS"
+    )
+    # At this count, a new security event removes the oldest one. With 0, there is no limit.
+    quarantine_max_security_events: NonNegativeInt = Field(
+        10_000, validation_alias="QUARANTINE_MAX_SECURITY_EVENTS"
+    )
     quarantine_expiry_warning_days: NonNegativeInt = Field(
         7, validation_alias="QUARANTINE_EXPIRY_WARNING_DAYS"
     )

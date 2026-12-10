@@ -61,7 +61,7 @@ from .principal_gate import (
     principal_token_present,
 )
 from .principals import PrincipalResolver, PrincipalSession, scope_limit_operation
-from .quarantine_store import QuarantineLimits, QuarantineStore
+from .quarantine_store import QuarantineStore, quarantine_limits
 from .rate_limit import (
     Bucket,
     ConcurrencyLeaseUnavailable,
@@ -255,21 +255,7 @@ class Runtime:
         registry = load_registry(settings.memory_router_registry)
         principal_registry = self.principal_resolver.registry if self.principal_resolver else None
         retain_principals, read_principals = capacity_principals(principal_registry, registry)
-        limits = QuarantineLimits(
-            max_item_bytes=settings.quarantine_max_item_bytes,
-            max_pending_items=settings.quarantine_max_pending_items,
-            max_pending_items_per_writer=settings.quarantine_max_pending_items_per_writer,
-            max_pending_items_per_bank=settings.quarantine_max_pending_items_per_bank,
-            max_encrypted_bytes=settings.quarantine_max_encrypted_bytes,
-            rate_limit_max=settings.quarantine_rate_limit_max,
-            rate_limit_window_ms=settings.quarantine_rate_limit_window_ms,
-            rate_limit_global_max=settings.quarantine_rate_limit_global_max,
-            distinct_family_limit_max=settings.quarantine_distinct_family_limit_max,
-            requarantine_ops_max=settings.quarantine_requarantine_ops_max,
-            item_ttl_days=settings.quarantine_item_ttl_days,
-            retain_principals=retain_principals,
-            read_principals=read_principals,
-        )
+        limits = quarantine_limits(settings, retain_principals, read_principals)
         store = QuarantineStore(
             settings.quarantine_public_key,
             self.repository,

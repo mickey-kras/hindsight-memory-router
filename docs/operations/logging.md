@@ -35,6 +35,7 @@ The record includes an authenticated principal and a bank from trusted configura
 The router includes `body_bytes` only when it receives the complete request body during normal processing, including for invalid JSON.
 
 `quarantine_capacity_rejected` records the limiting scope in `reason`, the projected usage in `capacity_requested`, and the limit in `capacity_limit`.
+`quarantine_security_events_evicted` records the same two counts when a new security event removes the oldest ones.
 The record includes the writer and bank when available.
 
 `admin_action` records `credential_ref` when a security key confirmed the action.
@@ -71,7 +72,7 @@ The `REASONS` set in `memory_router/logging_contract.py` also lists the fixed au
 ## Events
 
 - Level `info`: `application_started`, `hindsight_readiness_recovered`, `intake_sync_completed`, `storage_readiness_recovered`
-- Level `warning`: `authentication_failed`, `bank_unavailable`, `configuration_warning`, `edge_webhook_failed`, `audit_sink_failed`, `facade_scan_failed`, `reference_scan_failed`, `hardware_key_mode_disabled`, `hardware_key_rejected`, `hindsight_readiness_failed`, `hindsight_request_failed`, `intake_pipeline_failed`, `intake_result_withheld`, `intake_sync_failed`, `principal_throttled`, `blocked_content_capture_unavailable`, `recall_aggregate_blocked`, `quarantine_capacity_rejected`, `quarantine_placeholder_unavailable`, `quarantine_write_unavailable`, `readiness_orchestration_failed`, `request_rejected`, `storage_readiness_failed`
+- Level `warning`: `authentication_failed`, `bank_unavailable`, `configuration_warning`, `edge_webhook_failed`, `audit_sink_failed`, `facade_scan_failed`, `reference_scan_failed`, `hardware_key_mode_disabled`, `hardware_key_rejected`, `hindsight_readiness_failed`, `hindsight_request_failed`, `intake_pipeline_failed`, `intake_result_withheld`, `intake_sync_failed`, `principal_throttled`, `blocked_content_capture_unavailable`, `recall_aggregate_blocked`, `quarantine_capacity_rejected`, `quarantine_security_events_evicted`, `quarantine_placeholder_unavailable`, `quarantine_write_unavailable`, `readiness_orchestration_failed`, `request_rejected`, `storage_readiness_failed`
 - Level `error`: `application_start_failed`, `application_stop_failed`, `authentication_audit_failed`, `human_auth_unavailable`, `logging_contract_violation`, `openclaw_security_audit_failed`, `principal_concurrency_release_failed`, `principal_concurrency_unavailable`, `principal_rate_unavailable`, `quarantine_sweeper_failed`, `recall_aggregate_audit_unavailable`, `recall_supplemental_audit_unavailable`, `request_failed`
 - Uvicorn: `runtime_message` with a bounded `reason`. The logger drops the original text.
 

@@ -13,12 +13,13 @@ from .canonical import canonical_json, sha256_hex
 from .capacity import (
     _BUCKET_SQL,
     _CAPACITY_TOTALS_SQL,
-    SECURITY_EVENT_IDENTITY_LIMIT,
     Capacity,
     CapacityBucket,
     capacity_bucket,
     capacity_error,
     capacity_usage,
+    evict_security_events,
+    limited_pending,
     principal_limit,
     quarantine_warnings,
     scoped_pending_count,
@@ -27,6 +28,7 @@ from .db import Database, Tx
 from .dedupe import document_fields
 from .errors import HttpError
 from .logging import log_event
+from .occurrences import occurrence_list, record_occurrence
 from .timestamps import iso_now, parse_iso
 
 logger = logging.getLogger(__name__)
@@ -103,6 +105,7 @@ _SUMMARY_COLUMNS = (
     "status",
     "postpone_count",
     "requarantine_count",
+    "occurrences",
     "encrypted_bytes",
     "expires_at",
     "bank_id",
@@ -302,6 +305,7 @@ def stored(row: dict[str, Any] | None) -> dict[str, Any] | None:
     result["encrypted"] = json.loads(str(envelope)) if envelope is not None else None
     result["postpone_count"] = int(result.get("postpone_count") or 0)
     result["requarantine_count"] = int(result.get("requarantine_count") or 0)
+    result["occurrences"] = occurrence_list(result.get("occurrences"))
     result["reevaluation"] = current_reevaluation(result)
     return result
 
@@ -438,6 +442,7 @@ class QuarantineRepository:
         for row in rows:
             row["postpone_count"] = int(row.get("postpone_count") or 0)
             row["requarantine_count"] = int(row.get("requarantine_count") or 0)
+            row["occurrences"] = occurrence_list(row.get("occurrences"))
             row["reevaluation"] = current_reevaluation(row)
         return [_summary(row) for row in rows]
 
@@ -550,6 +555,8 @@ class QuarantineRepository:
                 await self.insert_item(tx, item)
             else:
                 await self._update_existing(tx, item, existing, mode=mode, at=at)
+            stored_item = existing["quarantine_id"] if existing else item["quarantine_id"]
+            await record_occurrence(tx, stored_item, item["updated_at"])
             if item.get("full_document") and item.get("document_key"):
                 stored_id = existing["quarantine_id"] if existing else item["quarantine_id"]
                 await supersede_document(tx, item["document_key"], at, superseded_by=stored_id)
@@ -608,6 +615,7 @@ class QuarantineRepository:
                 "WHERE quarantine_id=?",
                 (existing["quarantine_id"],),
             )
+            await record_occurrence(tx, existing["quarantine_id"], at)
             return str(existing["sha256"])
 
     async def _update_existing(
@@ -791,14 +799,13 @@ class QuarantineRepository:
         at: str,
     ) -> None:
         bucket = capacity_bucket(item["kind"], item["reason"])
-        totals = (
-            await tx.fetchone(
-                _CAPACITY_TOTALS_SQL[bucket],
-                (at, at),
-            )
-            or {}
-        )
-        self._assert_security_event_capacity(item, existing, totals)
+        totals = await tx.fetchone(_CAPACITY_TOTALS_SQL[bucket], (at, at)) or {}
+        removed = await evict_security_events(tx, item, existing, totals, capacity)
+        for evicted in removed:
+            details = {"reason": "security_event_limit", "created_at": evicted["created_at"]}
+            await insert_event(tx, evicted["quarantine_id"], "cleanup", at, details)
+        if removed:  # The removed events free bytes for the new one.
+            totals = await tx.fetchone(_CAPACITY_TOTALS_SQL[bucket], (at, at)) or {}
         existing_live = _live_in_bucket(existing, bucket, at)
         existing_pending = _is_pending(existing_live)
         next_pending = int(totals.get("pending_count") or 0) - int(existing_pending) + 1
@@ -807,6 +814,8 @@ class QuarantineRepository:
             json.dumps(item["encrypted"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         )
         next_bytes = int(totals.get("encrypted_bytes") or 0) - existing_bytes + item_bytes
+        # The event limit bounds security events. The item limit bounds the other items.
+        next_pending = await limited_pending(tx, item, bucket, next_pending, capacity, at)
         if next_pending > capacity.max_pending_items:
             raise capacity_error(item, "pending", next_pending, capacity.max_pending_items)
         if next_bytes > capacity.max_encrypted_bytes:
@@ -820,18 +829,6 @@ class QuarantineRepository:
             scoped -= 1
         if scoped + 1 > limit:
             raise capacity_error(item, scope, scoped + 1, limit)
-
-    @staticmethod
-    def _assert_security_event_capacity(
-        item: dict[str, Any], existing: dict[str, Any] | None, totals: dict[str, Any]
-    ) -> None:
-        count = int(totals.get("security_event_count") or 0)
-        if (
-            item["kind"] == "security_event"
-            and existing is None
-            and count >= SECURITY_EVENT_IDENTITY_LIMIT
-        ):
-            raise capacity_error(item, "security-event", count + 1, SECURITY_EVENT_IDENTITY_LIMIT)
 
     @staticmethod
     async def _assert_bank_capacity(

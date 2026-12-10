@@ -69,6 +69,8 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `QUARANTINE_REQUARANTINE_OPS_MAX`          |                        `1000` | Requarantine operations in each window                          |
 | `QUARANTINE_RATE_LIMIT_WINDOW_MS`           |                       `60000` | Quarantine rate-limit window                                    |
 | `QUARANTINE_ITEM_TTL_DAYS`                 |                          `30` | TTL of pending and postponed items. `0` disables it             |
+| `QUARANTINE_SECURITY_EVENT_TTL_DAYS`       |                          `90` | TTL of security events. `0` uses the item TTL                   |
+| `QUARANTINE_MAX_SECURITY_EVENTS`           |                       `10000` | Stored security events. A new one removes the oldest            |
 | `QUARANTINE_EXPIRY_WARNING_DAYS`           |                           `7` | Days before expiry that an item counts as a warning. `0` disables it |
 | `QUARANTINE_SWEEP_INTERVAL_SECONDS`        |                        `3600` | Sweep cadence. `0` disables the sweeper                         |
 | `QUARANTINE_EVENT_RETENTION_DAYS`          |                          `90` | Audit-event retention. `0` keeps events forever                 |
