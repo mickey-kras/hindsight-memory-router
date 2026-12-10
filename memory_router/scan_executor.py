@@ -257,6 +257,7 @@ async def _scan_in_worker(  # NOSONAR
     include_numbers: bool = False,
     profile: FacadeResponseProfile | None = None,
     max_response_bytes: int = MAX_FACADE_RESPONSE_BYTES,
+    exceptions: Sequence[ScanException] = (),
 ) -> SafetyResult:
     try:
         if WAIT_FOR_SCAN_CAPACITY.get():
@@ -293,10 +294,11 @@ async def _scan_in_worker(  # NOSONAR
             "reference": scan_reference_payload,
         }[kind]
         if kind in {"response", "retain_response"} and (
-            separate_page_ids or include_numbers or profile is not None
+            separate_page_ids or include_numbers or profile is not None or exceptions
         ):
             scanner = partial(
-                scan_facade_payload,
+                _scan_response_payload,
+                exceptions=[asdict(exception) for exception in exceptions],
                 separate_page_ids=separate_page_ids,
                 include_numbers=include_numbers,
                 profile=profile,
@@ -369,6 +371,24 @@ async def _scan_in_worker(  # NOSONAR
         ) from exc
 
 
+def _scan_response_payload(
+    payload: bytes,
+    *,
+    exceptions: list[dict[str, str]],
+    separate_page_ids: bool,
+    include_numbers: bool,
+    profile: FacadeResponseProfile | None,
+) -> SafetyResult:
+    """Scan a facade response with the exceptions of its bank. A read counts no use."""
+    with security_exceptions.applied(ScanException(**exception) for exception in exceptions):
+        return scan_facade_payload(
+            payload,
+            separate_page_ids=separate_page_ids,
+            include_numbers=include_numbers,
+            profile=profile,
+        )
+
+
 def _scan_request_payload(payload: bytes) -> SafetyResult:
     request = json.loads(payload)
     exceptions = [ScanException(**exception) for exception in request.get("exceptions", ())]
@@ -414,9 +434,11 @@ async def scan_facade_response(
     native_retain: bool = False,
     profile: FacadeResponseProfile | None = None,
     max_response_bytes: int = MAX_FACADE_RESPONSE_BYTES,
+    exceptions: Sequence[ScanException] = (),
 ) -> SafetyResult:
     return await _scan_in_worker(
         value,
+        exceptions=exceptions,
         kind="retain_response" if native_retain else "response",
         task_seconds=FACADE_SCAN_TASK_SECONDS,
         wait_seconds=FACADE_SCAN_WAIT_SECONDS,

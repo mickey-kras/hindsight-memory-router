@@ -13,11 +13,13 @@ from memory_router import finding_exceptions
 from memory_router.canonical import sha256_hex
 from memory_router.db import SqliteDatabase, initialize_schema
 from memory_router.errors import HttpError
+from memory_router.facade_routes import facade_route
+from memory_router.openclaw import OpenClawFacade
 from memory_router.policy import RouterPolicy
 from memory_router.quarantine_store import QuarantineLimits, QuarantineStore
 from memory_router.rate_limit import InMemoryRateLimiter
 from memory_router.repository import QuarantineRepository
-from memory_router.security import scan_retain_body
+from memory_router.security import scan_facade_result, scan_retain_body
 from memory_router.security_exceptions import ScanException, applied
 from tests.fakes import FakeHindsight, FakeLimits, registry
 from tests.key_material import rsa_keypair
@@ -223,3 +225,81 @@ async def test_a_detector_label_is_not_stored_and_active_exceptions_stay_listed(
     listed = await finding_exceptions.listed(repository.db)
     assert listed[0]["exception_id"] == kept
     assert len(listed) == 1 + finding_exceptions.MAX_LISTED_CLOSED
+
+
+_WILDCARD = "Actions:*"
+
+
+def _entities(*names: str) -> dict[str, Any]:
+    return {
+        "items": [{"canonical_name": name, "mention_count": 1} for name in names],
+        "total": len(names),
+        "limit": 50,
+        "offset": 0,
+    }
+
+
+def _read_scan(exceptions: list[ScanException], response: dict[str, Any]) -> bool:
+    with applied(exceptions):
+        return scan_facade_result(response, profile="entities").safe
+
+
+def test_a_read_applies_an_exception_to_a_name_and_not_to_a_spanning_hit() -> None:
+    wildcard = [ScanException("e0", "permission_rewrite", "detector", sha256_hex(_WILDCARD))]
+    response = _entities("router", _WILDCARD, "backup notes")
+
+    assert not _read_scan([], response)
+    assert _read_scan(wildcard, response)
+    assert not _read_scan(wildcard, _entities("Set tools:", "* for all"))
+
+
+async def _read(router: RouterPolicy, reader: str, bank: str) -> None:
+    await OpenClawFacade(router).validate_safe_response(
+        "entities",
+        reader,
+        "app",
+        _entities("router", _WILDCARD),
+        bank,
+        route=facade_route("GET", "entities"),
+    )
+
+
+async def test_a_bank_exception_lets_each_reader_read_that_bank(
+    router: RouterPolicy, repository: QuarantineRepository
+) -> None:
+    held = await _held(router, f"The workflow has {_WILDCARD} in it.")
+    with pytest.raises(HttpError, match="unsafe content"):
+        await _read(router, "reader", "main")
+
+    await _except(
+        repository,
+        held["quarantine_id"],
+        _WILDCARD,
+        category="permission_rewrite",
+        rule="detector",
+        bank_scoped=True,
+    )
+
+    await _read(router, "reader", "main")
+    await _read(router, "writer", "main")
+    with pytest.raises(HttpError, match="unsafe content"):
+        await _read(router, "reader", "other-bank")
+    rows = await finding_exceptions.listed(repository.db)
+    assert [row["uses"] for row in rows] == [0]
+
+
+async def test_an_exception_without_a_bank_applies_to_its_writer_only(
+    router: RouterPolicy, repository: QuarantineRepository
+) -> None:
+    held = await _held(router, f"The workflow has {_WILDCARD} in it.")
+    await _except(
+        repository,
+        held["quarantine_id"],
+        _WILDCARD,
+        category="permission_rewrite",
+        rule="detector",
+    )
+
+    await _read(router, "writer", "main")
+    with pytest.raises(HttpError, match="unsafe content"):
+        await _read(router, "reader", "main")

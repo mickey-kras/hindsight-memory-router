@@ -351,9 +351,13 @@ def remove_hidden_characters(value: str) -> str:
 
     These are the characters that canonicalize_content reports as invisible:
     controls, format and default-ignorable characters, joiners and variation
-    selectors between ASCII-like letters, and marks that break up a word. A
-    keycap, an emoji sequence and a joiner inside another script stay.
+    selectors between ASCII-like letters, and marks that break up a word. Of the
+    controls, only the tab and the line feed stay, and a carriage return becomes
+    a line feed. A keycap, an emoji sequence and a joiner inside another script
+    stay, with one selector and one joiner for each run.
     """
+    if "\r" in value:
+        value = value.replace("\r\n", "\n").replace("\r", "\n")
     if value.isascii():
         return _ASCII_CONTROL.sub("", value)
     for _ in range(_MAX_HIDDEN_PASSES):
@@ -421,15 +425,20 @@ def _modifier_step(value: str, index: int, left: str) -> tuple[str, int]:
     while end < len(value) and _is_display_modifier(ord(value[end])):
         end += 1
     right = value[end] if end < len(value) else ""
-    evasion = _ascii_like_alnum(left) and _ascii_like_alnum(right)
-    return ("" if evasion else value[index:end]), end
+    if _ascii_like_alnum(left) and _ascii_like_alnum(right):
+        return "", end
+    # A sequence needs one selector and one joiner at most. A longer run can carry data.
+    kept: dict[bool, str] = {}
+    for char in value[index:end]:
+        kept.setdefault(0xFE00 <= ord(char) <= 0xFE0F, char)
+    return "".join(kept.values()), end
 
 
 def _is_hidden(char: str, left: str, right: str) -> bool:
     cp = ord(char)
     category = unicodedata.category(char)
     if category == "Cc":
-        return char not in "\t\n\r"
+        return char not in "\t\n"
     if cp == 0x0640:
         return _ascii_like_alnum(left) or _ascii_like_alnum(right)
     return cp == 0x2800 or _is_default_ignorable(cp, category)

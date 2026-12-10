@@ -112,8 +112,13 @@ def covers(finding: SafetyFinding, hits: Iterable[str]) -> bool:
     if state is None or not hits:
         return False
     named = [exception for exception in state.exceptions if exception.names(finding)]
-    digests = {sha256_hex(hit) for hit in hits}
-    if not digests <= {exception.excerpt_sha256 for exception in named}:
+    excepted = {exception.excerpt_sha256 for exception in named}
+    # A hit at the end of a field can take the space of the field join with it.
+    digests = {
+        digest if digest in excepted else sha256_hex(hit.strip())
+        for hit, digest in ((hit, sha256_hex(hit)) for hit in hits)
+    }
+    if not digests <= excepted:
         return False
     state.used.update(e.exception_id for e in named if e.excerpt_sha256 in digests)
     return True

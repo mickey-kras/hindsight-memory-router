@@ -51,6 +51,27 @@ async def active(db: Database, writer_id: str, bank_id: str, at: str) -> list[Sc
     ]
 
 
+async def active_for_read(
+    db: Database, reader_id: str, bank_id: str | None, at: str
+) -> list[ScanException]:
+    """The exceptions a read of one bank applies.
+
+    A reviewer accepted these excerpts for the bank, so content that holds them
+    is readable by each principal that can read the bank. An exception without
+    a bank applies only when its writer reads.
+    """
+    async with db.transaction() as tx:
+        rows = await tx.fetchall(
+            f"{_ACTIVE} AND (bank_id=? OR (bank_id IS NULL AND writer_id=?)) "  # nosec B608  # noqa: S608
+            "ORDER BY created_at LIMIT ?",
+            (at, bank_id, reader_id, MAX_ACTIVE_EXCEPTIONS),
+        )
+    return [
+        ScanException(row["exception_id"], row["category"], row["rule"], row["excerpt_sha256"])
+        for row in rows
+    ]
+
+
 async def scan_retain(
     repository: QuarantineRepository, body: dict[str, Any], writer_id: str, bank_id: str
 ) -> SafetyResult:

@@ -295,6 +295,13 @@ If an exception stops while a scan runs, the router scans the retain again witho
 The audit trail uses the ID `finding_exceptions` for these events: `exception_created`, `exception_used`, and `exception_revoked`.
 The events do not contain the excerpt.
 
+A read of a bank also applies the active exceptions.
+The read routes of the Hindsight facade apply each exception that names the bank, for each principal that reads the bank.
+An exception without a bank applies only when its writer reads.
+A read adds no use and writes no audit event.
+Thus content that has an accepted excerpt, such as an entity with the name `Actions:*`, does not block a list page.
+A recall does not apply exceptions. It releases or holds each memory with the review of that memory.
+
 The console lists the exceptions on the security-key page.
 In hardware-key mode, a touch of an enrolled key confirms each creation and each revocation.
 With the mode off, the admin token for review creates and revokes exceptions.

@@ -20,6 +20,11 @@ _HIDDEN_FINDINGS = {"invisible", "display_modifier_evasion"}
         ("to‍ol", "tool"),
         ("to̶ol", "tool"),
         ("tag\U000e0041s", "tags"),
+        ("one\r\ntwo\rthree", "one\ntwo\nthree"),
+        ("form\x0cfeed\x0b", "formfeed"),
+        ("\U0001f600\ufe0f\ufe01\ufe02\ufe0f", "\U0001f600\ufe0f"),
+        ("\U0001f468\u200d\u200d\u200c\U0001f469", "\U0001f468\u200d\U0001f469"),
+        ("\u2764\ufe0f\u200d\U0001f525", "\u2764\ufe0f\u200d\U0001f525"),
     ],
 )
 def test_hidden_characters_are_removed(value: str, cleaned: str) -> None:
@@ -31,7 +36,7 @@ def test_hidden_characters_are_removed(value: str, cleaned: str) -> None:
     "value",
     [
         "plain text",
-        "tab\tnew\nline\r",
+        "tab\tnew\nline",
         "1️⃣ ok",
         "\U0001f468‍\U0001f469 family",
         "می‌خواهم",

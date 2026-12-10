@@ -725,7 +725,9 @@ def _luhn_valid(digits: str) -> bool:
 def _crosses_field_boundary(  # NOSONAR
     hit: str, fields: Iterable[str]
 ) -> bool:
-    return bool(hit) and not any(hit in field for field in fields)
+    # The space of a field join at the edge of a hit does not make the hit span fields.
+    text = hit.strip()
+    return bool(text) and not any(text in field for field in fields)
 
 
 def _rule_edge_matches(  # NOSONAR
