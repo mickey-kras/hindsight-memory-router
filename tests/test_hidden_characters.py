@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+from typing import Any
+
 import pytest
 
 from memory_router.canonical import clean_json, clean_json_body
+from memory_router.request_dispatch import EMPTY_BODY, AuthenticatedRequestDispatcher
 from memory_router.security import scan_facade_result
 from memory_router.unicode_security import canonicalize_content, remove_hidden_characters
 
@@ -99,3 +103,19 @@ async def test_a_body_of_each_size_is_cleaned(padding: int) -> None:
     cleaned = await clean_json_body(value, padding + 32)
 
     assert cleaned == {"text": "ignore", "padding": "x" * padding}
+
+
+async def test_only_a_memory_body_is_cleaned() -> None:
+    sent: Any = {"decrypted": {"content": "ig\u200bnore"}}
+
+    async def json_body(request: Any, **options: Any) -> Any:
+        return EMPTY_BODY if options.get("empty_as_none") else sent
+
+    request: Any = SimpleNamespace(state=SimpleNamespace(memory_router_body=b"{}"))
+    deps: Any = SimpleNamespace(json_body=json_body)
+    dispatcher = AuthenticatedRequestDispatcher(deps)
+
+    assert await dispatcher._memory_body(request) == {"decrypted": {"content": "ignore"}}
+    assert await dispatcher._memory_body(request, empty_as_none=True) is EMPTY_BODY
+    # The admin routes read the body with the reader itself, so a review hash still matches.
+    assert await json_body(request) is sent

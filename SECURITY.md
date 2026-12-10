@@ -69,7 +69,7 @@ The scanner decodes padded and unpadded standard Base64 through one nested layer
 
 Scanning uses NFKC, semantic folds, Latin-diacritic removal, and vendored Unicode UTS #39 17.0.0 ASCII skeletons. The scanner preserves non-ASCII skeletons. Invisible and control Unicode characters fail closed.
 
-The router removes hidden characters before the scan. It removes them from each JSON request body and from each JSON response of the memory service. The stored content and the returned content are the cleaned text. Hidden characters are control characters, format characters, default-ignorable characters, and marks that divide a word. A joiner or a variation selector between ASCII letters is also a hidden character.
+The router removes hidden characters before the scan. It removes them from each JSON request body of the memory routes and from each JSON response of the memory service. An admin request body stays as it is, because a review hashes the decrypted item. The stored content and the returned content are the cleaned text. Hidden characters are control characters, format characters, default-ignorable characters, and marks that divide a word. A joiner or a variation selector between ASCII letters is also a hidden character.
 
 Of the control characters, only the tab and the line feed stay. A carriage return becomes a line feed. Keycaps, emoji sequences, joiners in other scripts, and accents that compose with their letter stay. The flags of England, Scotland, and Wales keep their tag characters. A run of selectors and joiners keeps one selector and one joiner, because a longer run can carry data. The router does not change a visible emoji.
 

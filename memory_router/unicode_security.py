@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-import sys
 import unicodedata
 from dataclasses import dataclass
 from functools import lru_cache
@@ -352,11 +351,13 @@ _ASCII_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 _MAX_HIDDEN_PASSES = 4
 
 
+@lru_cache(maxsize=1)
 def _hidden_candidate_pattern() -> re.Pattern[str]:
     """Match each character that the removal can examine: a control, a format
     character, a default-ignorable character or a mark. Most text has none."""
+    # Above plane 1, only plane 14 has such characters, and all of them are default-ignorable.
     ranges: list[list[int]] = []
-    for cp in range(sys.maxunicode + 1):
+    for cp in (*range(0x20000), *range(0xE0000, 0xE1000)):
         category = unicodedata.category(chr(cp))
         candidate = (
             category[0] == "M"
@@ -389,7 +390,7 @@ def remove_hidden_characters(value: str) -> str:
         value = value.replace("\r\n", "\n").replace("\r", "\n")
     if value.isascii():
         return _ASCII_CONTROL.sub("", value)
-    if _HIDDEN_CANDIDATE.search(value) is None:
+    if _hidden_candidate_pattern().search(value) is None:
         return value
     for _ in range(_MAX_HIDDEN_PASSES):
         cleaned = _strip_hidden_marks(_strip_hidden(value))
@@ -615,6 +616,3 @@ def _strip_evasive_marks(value: str, *, deadline: float | None = None) -> tuple[
 @lru_cache(maxsize=4_096)
 def _is_default_ignorable(cp: int, category: str) -> bool:
     return category == "Cf" or any(start <= cp <= end for start, end in _DEFAULT_IGNORABLE_RANGES)
-
-
-_HIDDEN_CANDIDATE = _hidden_candidate_pattern()
