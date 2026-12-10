@@ -19,6 +19,7 @@ from .capacity import (
     capacity_error,
     capacity_usage,
     evict_security_events,
+    limited_pending,
     principal_limit,
     quarantine_warnings,
     scoped_pending_count,
@@ -819,9 +820,9 @@ class QuarantineRepository:
             json.dumps(item["encrypted"], separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         )
         next_bytes = int(totals.get("encrypted_bytes") or 0) - existing_bytes + item_bytes
-        # The event limit bounds the security bucket: it removes the oldest events.
-        first_in_first_out = bucket == "security" and capacity.max_security_events > 0
-        if next_pending > capacity.max_pending_items and not first_in_first_out:
+        # The event limit bounds security events. The item limit bounds the other items.
+        next_pending = await limited_pending(tx, item, bucket, next_pending, capacity, at)
+        if next_pending > capacity.max_pending_items:
             raise capacity_error(item, "pending", next_pending, capacity.max_pending_items)
         if next_bytes > capacity.max_encrypted_bytes:
             raise capacity_error(item, "bytes", next_bytes, capacity.max_encrypted_bytes)

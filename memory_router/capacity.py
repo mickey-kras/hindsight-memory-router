@@ -175,6 +175,30 @@ async def evict_security_events(
     return rows
 
 
+async def limited_pending(
+    tx: Tx,
+    item: Mapping[str, object],
+    bucket: CapacityBucket,
+    pending: int,
+    capacity: Capacity,
+    at: str,
+) -> int:
+    """The pending count that the item limit of a bucket checks for a new item.
+
+    With an event limit, first in, first out bounds the security events. The other
+    items of the security bucket, for example a blocked OpenClaw request, keep the
+    item limit, and the events do not use it.
+    """
+    if bucket != "security" or capacity.max_security_events <= 0:
+        return pending
+    if item["kind"] == "security_event":
+        return 0
+    events = await tx.fetchone(
+        _PENDING_SCOPE_PREFIX + f"kind='security_event' AND {_BUCKET_SQL['security']}", (at,)
+    )
+    return pending - int(cast(int, (events or {}).get("count") or 0))
+
+
 _BUCKET_LABELS: dict[CapacityBucket, str] = {
     "write": "blocked writes",
     "read": "blocked reads",

@@ -472,6 +472,8 @@ Thus, a flood of new events cannot stop the record of later events. Send the aud
 Repeats refresh or count on an existing identity. SQLite transactions and the capacity lock of PostgreSQL enforce this bound across restarts and replicas.
 `0` removes the limit. Then, the pending limit of the security bucket applies.
 
+The event limit applies to security events only. The other items of the security bucket, for example a blocked OpenClaw request, keep the pending limit, and the events do not use it.
+
 Security events expire after `QUARANTINE_SECURITY_EVENT_TTL_DAYS`. The default is 90 days. `0` gives them `QUARANTINE_ITEM_TTL_DAYS`.
 
 Each item keeps the times of its first hold and its repeats in `occurrences`. The router keeps the latest 20 times.

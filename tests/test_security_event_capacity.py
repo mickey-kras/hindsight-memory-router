@@ -226,6 +226,37 @@ async def test_event_limit_applies_to_anonymous_authentication_failures(
     assert (await repository.stats(AT))["total_items"] == 2
 
 
+def blocked_request(text: str) -> dict[str, Any]:
+    return {
+        "timestamp": AT,
+        "kind": "blocked_content",
+        "reason": "suspicious_content",
+        "writerId": "alice",
+        "bankId": "alpha",
+        "payload": {"request": {"query": text}},
+    }
+
+
+@pytest.mark.asyncio
+async def test_event_limit_keeps_the_item_limit_for_other_security_items(
+    repository: QuarantineRepository,
+) -> None:
+    store = make_store(
+        repository, max_security_events=10, max_pending_items=2, max_pending_items_per_writer=0
+    )
+    # The events are more than the item limit. They do not use it.
+    for index in range(5):
+        await store.put(event(str(index)))
+    await store.put(blocked_request("first"))
+    await store.put(blocked_request("second"))
+
+    with pytest.raises(HttpError) as error:
+        await store.put(blocked_request("third"))
+
+    assert error.value.code == "quarantine_capacity_exceeded"
+    await store.put(event("still-recorded"))
+
+
 @pytest.mark.asyncio
 async def test_event_limit_of_zero_keeps_each_event(repository: QuarantineRepository) -> None:
     store = make_store(repository, max_security_events=0, max_pending_items=100)
