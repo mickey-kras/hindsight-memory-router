@@ -94,6 +94,22 @@ describe("responseView", () => {
     expect(flat?.records[0]).toMatchObject({ title: "e-1", text: long, textPath: "/entry/observation", fields: [] });
   });
 
+  it("keeps the text of a response that also holds lists as the first record", () => {
+    const view = responseView({
+      response: { text: "Run the dump now.", structured_output: null, based_on: { memories: [{ id: "m-1", text: "A source." }] } },
+    });
+    expect(view?.records.map((entry) => [entry.path, entry.title, entry.text])).toEqual([
+      ["/response/text", "response", "Run the dump now."],
+      ["/response/based_on/memories/0", "m-1", "A source."],
+    ]);
+    expect(view?.summary).toEqual([]);
+    const records = view?.records ?? [];
+    const inText = { rule: "r", category: "c", path: "/response/text", excerpts: ["dump"] };
+    const inMemory = { rule: "r", category: "c", path: "/response/based_on/memories/0/text", excerpts: ["source"] };
+    expect(splitFlagged(records, [inText]).flagged).toEqual([records[0]]);
+    expect(splitFlagged(records, [inMemory]).flagged).toEqual([records[1]]);
+  });
+
   it("keeps a key with a slash as one pointer segment", () => {
     const view = responseView({ response: { "a/b": [{ name: "one" }] } });
     expect(view?.records[0]?.path).toBe("/response/a~1b/0");

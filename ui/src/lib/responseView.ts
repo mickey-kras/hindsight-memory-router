@@ -120,6 +120,17 @@ function collect(value: unknown, path: string, group: string, out: ResponseRecor
   }
 }
 
+// The main text of a response that also holds lists, for example the answer of a reflect
+// call above its source memories. Its path is the path of the text, so only a finding
+// in that text marks it.
+function ownText(root: unknown, source: string): ResponseRecord | null {
+  if (!isObject(root)) return null;
+  const scalars = Object.fromEntries(Object.entries(root).filter(([, entry]) => scalarText(entry) !== null));
+  const made = record(scalars, `/${source}`, source, 0);
+  if (made.text === null || made.textPath === null) return null;
+  return { ...made, path: made.textPath, title: source };
+}
+
 // The blocked part of a payload as records. null when the payload has no such part.
 export function responseView(payload: unknown): ResponseView | null {
   if (!isObject(payload)) return null;
@@ -131,7 +142,16 @@ export function responseView(payload: unknown): ResponseView | null {
   if (isObject(root) && !hasList(root)) {
     // One object without a list, for example a single memory or page: it is the only record.
     records.push(record(root, `/${source}`, source, 0));
-  } else collect(root, `/${source}`, source, records, summary, 0);
+  } else {
+    collect(root, `/${source}`, source, records, summary, 0);
+    const own = ownText(root, source);
+    if (own !== null) {
+      // The text of the response is a record, so a finding and the search can reach it.
+      records.unshift(own);
+      const used = new Set([own.title, ...own.fields.map((field) => field.label), ...TEXT_KEYS]);
+      return { source, records, summary: summary.filter((field) => !used.has(field.label)) };
+    }
+  }
   return { source, records, summary };
 }
 
