@@ -53,6 +53,8 @@ export interface QuarantineItemSummary {
   status: QuarantineStatus;
   postpone_count: number;
   requarantine_count: number;
+  // Times of the first hold and of the repeats, oldest first. The router keeps the latest 20.
+  occurrences?: string[];
   encrypted_bytes?: number;
   expires_at?: string;
   bank_id?: string;

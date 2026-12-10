@@ -283,6 +283,7 @@ export function Details({ record, decrypted }: DetailsProps) {
     { label: record.kind === "security_event" ? "Repeats" : "Held again", value: String(record.requarantine_count) },
   ];
   if (record.encrypted_bytes !== undefined) counters.push({ label: "Encrypted size", value: formatBytes(record.encrypted_bytes) });
+  const seen = (record.occurrences ?? []).length > 1 ? [...(record.occurrences ?? [])].reverse() : [];
   const hashes: Field[] = [{ label: "SHA-256", value: record.sha256 }];
   if (record.source_memory_id) hashes.push({ label: "Source memory", value: record.source_memory_id });
   if (record.source_content_sha256) hashes.push({ label: "Source content SHA-256", value: record.source_content_sha256 });
@@ -309,6 +310,21 @@ export function Details({ record, decrypted }: DetailsProps) {
             </div>
           ))}
           <Rows fields={counters} />
+          {seen.length > 0 && (
+            <div className="contents" data-testid="occurrences">
+              <dt className="text-muted">Seen at</dt>
+              <dd>
+                <ul className="flex flex-col">
+                  {seen.map((iso) => (
+                    <li key={iso}>
+                      <time dateTime={iso}>{formatTime(iso)}</time> <span className="text-muted">({timeAgo(iso)})</span>
+                    </li>
+                  ))}
+                </ul>
+                {record.requarantine_count + 1 > seen.length && <span className="text-muted">The router keeps the latest {seen.length} times.</span>}
+              </dd>
+            </div>
+          )}
           <Rows fields={hashes} mono />
           <Rows fields={request} />
           {decrypted && <Rows fields={technicalFields(decrypted.payload)} />}

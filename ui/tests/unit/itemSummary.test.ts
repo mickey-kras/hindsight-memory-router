@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { clockTime, formatCountdown, formatTime } from "../../src/lib/format";
-import { expiresInDays, itemTitle, metaLine, repeatText, rowText } from "../../src/lib/itemSummary";
+import { expiresInDays, itemTitle, lastSeen, metaLine, repeatText, rowText } from "../../src/lib/itemSummary";
 import type { DecryptedQuarantineObject, QuarantineItemSummary } from "../../src/lib/types";
 
 const DAY = 86_400_000;
@@ -79,6 +79,12 @@ describe("row and meta lines", () => {
     expect(repeatText(record())).toBeNull();
     expect(repeatText(record({ requarantine_count: 2 }))).toBe("Held again ×2");
     expect(repeatText(record({ kind: "security_event", requarantine_count: 2 }))).toBe("Seen ×3");
+  });
+
+  it("gives the time of the latest repeat only when the item has one", () => {
+    expect(lastSeen(record())).toBeNull();
+    expect(lastSeen(record({ occurrences: ["2026-12-03T05:54:20Z"] }))).toBeNull();
+    expect(lastSeen(record({ occurrences: ["2026-12-03T05:54:20Z", "2026-12-04T01:00:00Z"] }))).toBe("2026-12-04T01:00:00Z");
   });
 });
 

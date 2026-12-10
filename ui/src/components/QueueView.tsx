@@ -3,7 +3,8 @@ import { ChevronDown, ChevronRight, CircleCheck, Clock, Database, Filter, Lock, 
 import type { QuarantineItemSummary, QuarantineKind, ReviewReason } from "../lib/types";
 import { MAX_BULK_ITEMS } from "../lib/api";
 import { formatBytes, formatTime, KIND_LABEL, REASON_LABEL, REASON_TONE, sentence, shortId, STATUS_LABEL, timeAgo, writerLabel } from "../lib/format";
-import { expiresInDays, repeatText, rowText } from "../lib/itemSummary";
+import { expiresInDays, lastSeen, repeatText, rowText } from "../lib/itemSummary";
+import { pairedEventIds } from "../lib/responseView";
 import { Button, CARD, Chip, Segmented } from "./ui";
 
 // The list of one review list: a status toggle, filters as chips, groups by
@@ -225,7 +226,14 @@ function Flags({ item, expiryWindowDays }: Readonly<{ item: QuarantineItemSummar
       </Chip>,
     );
   }
-  if (repeat) flags.push(<Chip key="repeat" icon={Repeat}>{repeat}</Chip>);
+  const last = lastSeen(item);
+  if (repeat) {
+    flags.push(
+      <Chip key="repeat" icon={Repeat} title={last ? `last ${formatTime(last)}` : undefined}>
+        {last ? `${repeat} · last ${timeAgo(last)}` : repeat}
+      </Chip>,
+    );
+  }
   if (item.status !== "pending" && item.status !== "postponed") {
     flags.push(<Chip key="status" tone="warn" title={item.status}>{sentence(STATUS_LABEL[item.status])}</Chip>);
   }
@@ -349,16 +357,20 @@ export function QueueView({
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
 
+  // The reason records of older blocked reads fold under their blocked content.
+  const paired = useMemo(() => pairedEventIds(items), [items]);
+  const [showPaired, setShowPaired] = useState(false);
   const filtered = useMemo(() => {
     const list = items.filter(
       (item) =>
+        (showPaired || !paired.has(item.quarantine_id)) &&
         (filters.kind === "" || item.kind === filters.kind) &&
         (filters.reason === "" || REASON_LABEL[item.reason] === filters.reason) &&
         (filters.writer === "" || writerLabel(item) === filters.writer),
     );
     const direction = order === "oldest" ? 1 : -1;
     return list.sort((a, b) => direction * a.created_at.localeCompare(b.created_at));
-  }, [items, filters, order]);
+  }, [items, filters, order, paired, showPaired]);
 
   // Groups in order of their first item; items in age order within a group.
   const groups = useMemo<Group[]>(() => {
@@ -471,6 +483,14 @@ export function QueueView({
   return (
     <div data-testid="queue" className="flex min-w-0 flex-col gap-3">
       {toolbar}
+      {paired.size > 0 && (
+        <p data-testid="paired-events" className="text-sm text-muted">
+          {showPaired ? `${paired.size} reason records of older blocked reads are in the list.` : `${paired.size} reason records of older blocked reads are folded under their blocked content.`}{" "}
+          <button type="button" onClick={() => setShowPaired(!showPaired)} className="font-medium text-brand-fg hover:underline">
+            {showPaired ? "Fold them" : "Show them"}
+          </button>
+        </p>
+      )}
       {bulkGroup !== null && groups.length > 1 && (
         <p data-testid="bulk-scope-note" className="text-xs text-muted">
           Bulk review takes one group at a time: one kind, reason, and writer. Clear the selection to pick another group.

@@ -268,3 +268,18 @@ describe("Details", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "failed" })).toBeDefined());
   });
 });
+
+describe("occurrence times", () => {
+  it("lists the times of the repeats, newest first, and says when the router kept fewer", () => {
+    const occurrences = ["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z", "2026-01-03T00:00:00Z"];
+    render(createElement(Details, { record: record({ requarantine_count: 5, occurrences }), decrypted: null }));
+    const seen = screen.getByTestId("occurrences");
+    expect([...seen.querySelectorAll("time")].map((time) => time.getAttribute("dateTime"))).toEqual([...occurrences].reverse());
+    expect(seen.textContent).toContain("The router keeps the latest 3 times.");
+  });
+
+  it("shows no list for an item without a repeat", () => {
+    render(createElement(Details, { record: record({ requarantine_count: 0, occurrences: ["2026-01-01T00:00:00Z"] }), decrypted: null }));
+    expect(screen.queryByTestId("occurrences")).toBeNull();
+  });
+});
