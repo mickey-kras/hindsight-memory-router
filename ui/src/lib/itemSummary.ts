@@ -82,3 +82,10 @@ export function repeatText(record: QuarantineItemSummary): string | null {
   if (record.requarantine_count <= 0) return null;
   return record.kind === "security_event" ? `Seen ×${record.requarantine_count + 1}` : `Held again ×${record.requarantine_count}`;
 }
+
+// The time of the latest repeat. null for an item without a repeat, and for one stored before the router kept the times.
+export function lastSeen(record: QuarantineItemSummary): string | null {
+  const times = record.occurrences ?? [];
+  const last = times.at(-1);
+  return times.length > 1 && last !== undefined ? last : null;
+}
