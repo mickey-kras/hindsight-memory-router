@@ -5,6 +5,7 @@ from collections.abc import Iterable, Iterator
 
 from . import security_provenance
 from .facade_response_structure import (
+    FacadeCompositeIdentifier,
     FacadeIdentifier,
     FacadeStructuralField,
     ResponseArray,
@@ -59,6 +60,8 @@ def _leaf_spellings(
             security_provenance.ReviewedText(spelling, value.origin)
             for spelling in _numeric_spellings(value.value, integral_fractions)
         ]
+    if isinstance(value, FacadeCompositeIdentifier):
+        return value
     if isinstance(value, str):
         return (value,)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -94,7 +97,11 @@ def _numeric_spellings(value: int | float, integral_fractions: bool = False) -> 
 def _typed_scalar(value: object, shape: ResponseShape | None) -> object:
     if not (isinstance(value, str) and isinstance(shape, ResponseScalar) and shape.matches(value)):
         return value
-    return FacadeIdentifier(value) if shape.scan_directly else FacadeStructuralField(value)
+    if not shape.scan_directly:
+        return FacadeStructuralField(value)
+    if shape.parts is not None:
+        return FacadeCompositeIdentifier(FacadeIdentifier(part) for part in shape.parts(value))
+    return FacadeIdentifier(value)
 
 
 def _walk_children(value: object, path: str, shape: ResponseShape | None) -> Iterator[_ScanNode]:
