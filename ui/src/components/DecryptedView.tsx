@@ -10,6 +10,7 @@ import {
   highlight,
   metadataMismatches,
   onlyCreatedAtDiffers,
+  requestSummary,
   type ContentCard,
   type Needle,
   type TranscriptLine,
@@ -20,7 +21,6 @@ import { Chip, Section } from "./ui";
 import { FieldList, Highlighted, marked } from "./contentParts";
 import { ResponseRecords } from "./ResponseRecords";
 import { responseView } from "../lib/responseView";
-import { requestSummary } from "../lib/payloadView";
 
 // Long content starts collapsed. Search and "Show all" open it.
 const COLLAPSE_CHARS = 2000;

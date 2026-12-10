@@ -222,6 +222,7 @@ An item from an unknown writer still needs a registered writer before approval.
 `blocked_content` items hold bounded blocked recall and OpenClaw content for inspection.
 The console shows the exact decrypted payload, its source context, and aggregate joined text.
 The joined text is not a source memory.
+
 The console shows a blocked response as records: one record for each memory, entity, graph node, graph edge, or table row.
 The records that a finding names come first, and the console marks the matched text in them.
 A split instruction has no matched text in one field. For it, the console marks the records that hold a word of the rule.
