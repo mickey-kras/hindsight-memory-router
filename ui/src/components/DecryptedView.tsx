@@ -10,57 +10,21 @@ import {
   highlight,
   metadataMismatches,
   onlyCreatedAtDiffers,
+  requestSummary,
   type ContentCard,
-  type Field,
   type Needle,
   type TranscriptLine,
 } from "../lib/payloadView";
 import { extractOrderedPayload } from "./itemDetailLogic";
 import { Banner } from "./Banner";
 import { Chip, Section } from "./ui";
+import { FieldList, Highlighted, marked } from "./contentParts";
+import { ResponseRecords } from "./ResponseRecords";
+import { responseView } from "../lib/responseView";
 
 // Long content starts collapsed. Search and "Show all" open it.
 const COLLAPSE_CHARS = 2000;
 const COLLAPSE_LINES = 30;
-
-const MARK_CLASS = {
-  finding: "rounded-sm bg-warn/30 px-0.5 font-mono text-fg",
-  search: "rounded-sm bg-brand/30 text-fg",
-} as const;
-
-const marked = (value: string, needles: readonly Needle[]): boolean =>
-  highlight(value, needles).some((segment) => segment.kind !== null);
-
-// Renders text only: no HTML, Markdown, links, or images.
-function Highlighted({ value, needles }: Readonly<{ value: string; needles: readonly Needle[] }>) {
-  return (
-    <>
-      {highlight(value, needles).map((segment) =>
-        segment.kind === null ? (
-          <span key={segment.start}>{segment.text}</span>
-        ) : (
-          <mark key={segment.start} title={segment.mark ?? undefined} data-kind={segment.kind} className={MARK_CLASS[segment.kind]}>
-            {segment.text}
-          </mark>
-        ),
-      )}
-    </>
-  );
-}
-
-function FieldList({ fields }: Readonly<{ fields: readonly Field[] }>) {
-  if (fields.length === 0) return null;
-  return (
-    <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
-      {fields.map((entry) => (
-        <div key={entry.label} className="contents">
-          <dt className="text-muted">{entry.label}</dt>
-          <dd className="break-words">{entry.value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
 
 const BUBBLE_CLASS = {
   user: "self-end border border-brand/40 bg-brand/12",
@@ -197,10 +161,14 @@ export function DecryptedView({ decryptedWith = null, record, decrypted }: Props
   const cards = contentCards(decrypted.payload);
   const orderedPayload = record.kind === "blocked_content" ? extractOrderedPayload(decrypted) : null;
   const findings = decrypted.scan_findings ?? [];
+  // A blocked read shows its response as records. A security event shows its fields.
+  const view = record.kind === "blocked_content" ? responseView(decrypted.payload) : null;
+  const eventFields = record.kind === "security_event" ? requestSummary(decrypted.payload, record) : [];
+  const empty = cards.length === 0 && orderedPayload === null && eventFields.length === 0 && (view === null || view.records.length === 0);
   const mismatchText = mismatches.map((entry) => `${entry.label}: ${entry.value}`).join("; ");
   return (
     <Section
-      title="Content"
+      title={record.kind === "security_event" ? "Event" : "Content"}
       icon={MessageSquare}
       testId="content"
       aside={
@@ -219,20 +187,28 @@ export function DecryptedView({ decryptedWith = null, record, decrypted }: Props
           <Banner kind="error" text={`Decrypted metadata differs from the stored record: ${mismatchText}`} />
         )
       )}
-      {orderedPayload !== null && (
-        <div>
-          <h4 className="mb-1 text-sm font-medium">Original field order under review</h4>
-          <pre data-testid="ordered-payload" className="mono max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-page p-3 text-xs">
-            {orderedPayload}
-          </pre>
-        </div>
-      )}
+      {view !== null && view.records.length > 0 && <ResponseRecords view={view} findings={findings} />}
       {cards.map((entry) => (
         <ContentCardView key={entry.path} entry={entry} findings={findings} />
       ))}
-      {cards.length === 0 && orderedPayload === null && (
-        <p className="text-muted">This item has no text content. Details has the decrypted fields.</p>
+      {eventFields.length > 0 && (
+        <div data-testid="event-fields">
+          <FieldList fields={eventFields} />
+        </div>
       )}
+      {orderedPayload !== null && (
+        <details data-testid="ordered-payload-details" className="group rounded-lg border border-line">
+          <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm">
+            <ChevronRight aria-hidden="true" className="size-4 text-muted transition group-open:rotate-90" />
+            <span className="font-medium">Original field order under review</span>
+            <span className="text-muted">raw JSON</span>
+          </summary>
+          <pre data-testid="ordered-payload" className="mono max-h-80 overflow-auto whitespace-pre-wrap break-words border-t border-line bg-page p-3 text-xs">
+            {orderedPayload}
+          </pre>
+        </details>
+      )}
+      {empty && <p className="text-muted">This item has no content to show. Details has the decrypted fields.</p>}
     </Section>
   );
 }

@@ -222,9 +222,22 @@ An item from an unknown writer still needs a registered writer before approval.
 `blocked_content` items hold bounded blocked recall and OpenClaw content for inspection.
 The console shows the exact decrypted payload, its source context, and aggregate joined text.
 The joined text is not a source memory.
-Inspect **Original field order under review** before approval.
+
+The console shows a blocked response as records: one record for each memory, entity, graph node, graph edge, or table row.
+The records that a finding names come first, and the console marks the matched text in them.
+A split instruction has no matched text in one field. For it, the console marks the records that hold a word of the rule.
+Select **Show the other records** to read the rest of the response. The search reads all records.
+
+Open **Original field order under review** before approval.
 This raw JSON preserves the sequence used by the scanner.
-The formatted payload can sort object keys.
+The records can show fields in a different sequence.
+
+A decrypted security event shows its fields below **Event**.
+
+Each item keeps the times of its first hold and its repeats. The row shows the time of the latest repeat, and **Details** lists the stored times.
+
+Older router releases also stored a security event for each blocked read. This event holds the reason only.
+The list folds one such event below each blocked content item that the router stored at the same time. Select **Show them** to review or dismiss them.
 
 Use **Mark false positive** to approve an exact exception after decryption.
 A later call can use the exception only when its complete content and security context match.

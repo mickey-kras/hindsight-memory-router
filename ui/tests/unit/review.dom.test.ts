@@ -213,6 +213,31 @@ describe("QueueView", () => {
     expect(screen.getByTestId("row-q_security_0123456789abcdef").textContent).toContain("Not signed in");
   });
 
+  it("folds the reason record of an older blocked read under its blocked content", () => {
+    const read = { reason: "suspicious_provider_response" as const, bank_id: "cloud" };
+    const listed = [
+      item("q_event", { ...read, kind: "security_event", created_at: "2026-01-01T00:00:00.000Z" }),
+      item("q_content", { ...read, kind: "blocked_content", created_at: "2026-01-01T00:00:00.016Z" }),
+      item("q_alone", { ...read, kind: "security_event", created_at: "2026-01-02T00:00:00.000Z" }),
+    ];
+    render(createElement(QueueView, { ...base, items: listed }));
+    expect(rows()).toEqual(["row-q_content", "row-q_alone"]);
+    expect(screen.getByTestId("paired-events").textContent).toContain("1 reason records of older blocked reads are folded");
+    fireEvent.click(screen.getByRole("button", { name: "Show them" }));
+    expect(rows()).toEqual(["row-q_event", "row-q_alone", "row-q_content"]);
+    fireEvent.click(screen.getByRole("button", { name: "Fold them" }));
+    expect(rows()).toEqual(["row-q_content", "row-q_alone"]);
+  });
+
+  it("shows the time of the latest repeat on the row", () => {
+    const seen = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    render(createElement(QueueView, {
+      ...base,
+      items: [item("q_a", { requarantine_count: 1, occurrences: ["2026-01-01T00:00:00Z", seen] })],
+    }));
+    expect(screen.getByTestId("row-q_a").textContent).toContain("Held again ×1 · last 2h ago");
+  });
+
   it("shows an encrypted row by its kind until the item is decrypted", () => {
     render(createElement(QueueView, { ...base, items: [item("q_a")] }));
     expect(summaries()).toEqual(["Encrypted · retain"]);
