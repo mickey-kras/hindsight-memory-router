@@ -32,6 +32,21 @@ def _credible_decoded_text(text: str) -> bool:
     return letters >= MIN_CREDIBLE_DECODED_LETTERS and spaced * 10 >= len(text) * 7
 
 
+def _written_decoded_text(text: str) -> bool:
+    """Whether decoded text reads as written language in one script.
+
+    This is _credible_decoded_text without the limit to ASCII letters. A chance
+    join of decoded names mixes ASCII with stray letters of other scripts.
+    """
+    letters = sum(1 for char in text if char.isalpha())
+    spaced = letters + sum(1 for char in text if char.isspace())
+    return (
+        letters >= MIN_CREDIBLE_DECODED_LETTERS
+        and spaced * 10 >= len(text) * 7
+        and _single_script(text)
+    )
+
+
 def _single_script(decoded: str) -> bool:
     """Return whether decoded text is all ASCII or has no ASCII letters or digits.
 

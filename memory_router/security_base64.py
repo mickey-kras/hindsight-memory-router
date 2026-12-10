@@ -329,14 +329,17 @@ def _split_decoded_base64_candidates(  # NOSONAR
             ):
                 soft_exhausted = True
         next_candidates.sort(key=lambda value: reviewed(value.compact))
-        unique = dict.fromkeys(next_candidates)
-        if len(unique) > MAX_SPLIT_BASE64_CANDIDATES and any(
-            candidate.credible for candidate in unique
+        ranked = sorted(
+            dict.fromkeys(next_candidates), key=lambda value: (-len(value.compact), value.skipped)
+        )
+        candidates = ranked[:MAX_SPLIT_BASE64_CANDIDATES]
+        # A dropped candidate fails closed on the same evidence as a lost one.
+        # Short names decode by chance and fill the list with one-character text.
+        if any(
+            candidate.credible and (candidate.padded or _credible_decoded_text(candidate.compact))
+            for candidate in ranked[MAX_SPLIT_BASE64_CANDIDATES:]
         ):
             soft_exhausted = True
-        candidates = sorted(unique, key=lambda value: (-len(value.compact), value.skipped))[
-            :MAX_SPLIT_BASE64_CANDIDATES
-        ]
         if exhausted:
             break
     return (

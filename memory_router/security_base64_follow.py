@@ -73,8 +73,10 @@ class FollowedPrefixes:
             lost_payload |= _written_base64_prefix(prefix)
         while len(self._remaining) > MAX_SPLIT_BASE64_FOLLOWED_PREFIXES:
             # Keep the oldest prefixes: a flood of later ones must not evict a payload.
-            lost_payload = True
-            self._remaining.popitem()
+            # A dropped prefix fails closed on the same evidence as one that used
+            # all its fields. Short names give many chance prefixes of a few characters.
+            prefix, _ = self._remaining.popitem()
+            lost_payload |= _written_base64_prefix(prefix)
         return lost_payload, work_bytes
 
     def _extend(self, joined: str, preserve: Callable[[str], None], work_bytes_left: int) -> bool:
