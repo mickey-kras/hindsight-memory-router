@@ -17,7 +17,20 @@ ITEMS_EXPIRING_SOON = "memory_router_quarantine_items_expiring_soon"
 INTAKE_SYNC_RUNS_TOTAL = "memory_router_intake_sync_runs_total"
 INTAKE_SYNC_ITEMS_TOTAL = "memory_router_intake_sync_items_total"
 
+SCANS_TOTAL = "memory_router_scans_total"
+SCAN_WAIT_MS_TOTAL = "memory_router_scan_wait_milliseconds_total"
+SCAN_RUN_MS_TOTAL = "memory_router_scan_run_milliseconds_total"
+CLEAN_RESPONSE_HITS_TOTAL = "memory_router_clean_response_hits_total"
+HINDSIGHT_REQUESTS_TOTAL = "memory_router_hindsight_requests_total"
+HINDSIGHT_MS_TOTAL = "memory_router_hindsight_milliseconds_total"
+
 _DEFINITIONS = (
+    (SCANS_TOTAL, "counter", "Safety scans by kind. A segment of a response counts as one scan."),
+    (SCAN_WAIT_MS_TOTAL, "counter", "Time that safety scans waited for a scanner slot, by kind."),
+    (SCAN_RUN_MS_TOTAL, "counter", "Time that safety scans ran in a scanner slot, by kind."),
+    (CLEAN_RESPONSE_HITS_TOTAL, "counter", "Clean facade responses served without a new scan."),
+    (HINDSIGHT_REQUESTS_TOTAL, "counter", "Requests to Hindsight by HTTP method."),
+    (HINDSIGHT_MS_TOTAL, "counter", "Time of the requests to Hindsight by HTTP method."),
     (AUTH_FAILURES_TOTAL, "counter", "Authentication failures by route class."),
     (RATE_LIMITED_TOTAL, "counter", "HTTP 429 rate-limit responses by route class."),
     (
@@ -111,6 +124,23 @@ def record_intake_sync(source: str, outcome: str, counts: Mapping[str, int]) -> 
                 _values[key] = _values.get(key, 0) + count
 
 
+def record_scan(kind: str, wait_seconds: float, run_seconds: float) -> None:
+    labels = (("kind", kind),)
+    _add(SCANS_TOTAL, labels, 1)
+    _add(SCAN_WAIT_MS_TOTAL, labels, round(wait_seconds * 1000))
+    _add(SCAN_RUN_MS_TOTAL, labels, round(run_seconds * 1000))
+
+
+def record_clean_response_hit() -> None:
+    _add(CLEAN_RESPONSE_HITS_TOTAL, (), 1)
+
+
+def record_hindsight_request(method: str, seconds: float) -> None:
+    labels = (("method", method),)
+    _add(HINDSIGHT_REQUESTS_TOTAL, labels, 1)
+    _add(HINDSIGHT_MS_TOTAL, labels, round(seconds * 1000))
+
+
 def render() -> str:
     with _lock:
         snapshot = sorted(_values.items())
@@ -130,9 +160,13 @@ def reset() -> None:
 
 
 def _increment(name: str, labels: tuple[tuple[str, str], ...]) -> None:
+    _add(name, labels, 1)
+
+
+def _add(name: str, labels: tuple[tuple[str, str], ...], amount: int) -> None:
     with _lock:
         key = (name, labels)
-        _values[key] = _values.get(key, 0) + 1
+        _values[key] = _values.get(key, 0) + amount
 
 
 def _label_text(labels: tuple[tuple[str, str], ...]) -> str:
