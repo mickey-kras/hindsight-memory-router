@@ -8,6 +8,7 @@ import pytest
 import memory_router.app as app_module
 import memory_router.logging as logging_module
 import memory_router.scan_executor as scan_executor_module
+import memory_router.security_models as security_models_module
 from memory_router import probes
 
 
@@ -22,6 +23,8 @@ def stop_scanner_workers_before_coverage_report() -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def reset_observability_state(caplog: pytest.LogCaptureFixture) -> None:
     scan_executor_module.start_scan_executor()
+    scan_executor_module.forget_clean_responses()
+    security_models_module._CLEAN_WINDOWS.clear()
     previous_runtime = vars(app_module.runtime).copy()
     previous_admin_tokens = dict(app_module.runtime.admin_tokens)
     app_module.runtime.auth_prefilter = app_module.InMemoryRateLimiter()

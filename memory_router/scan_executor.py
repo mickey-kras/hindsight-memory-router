@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import multiprocessing
-from collections.abc import Sequence
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import asdict
@@ -46,6 +48,15 @@ FACADE_SCAN_WAIT_SECONDS = FACADE_SCAN_TASK_SECONDS + 1.0
 WAIT_FOR_SCAN_CAPACITY: ContextVar[bool] = ContextVar("wait_for_scan_capacity", default=False)
 _SCAN_QUEUE_TIMEOUT = 2.0
 _SCAN_QUEUE_MAX = 32
+# A large response is scanned in segments on the free workers. One worker stays free
+# for other requests. A segment is worth its fixed cost only above this size.
+SEGMENT_SCAN_BYTES = 8 * 1024
+MAX_SCAN_SEGMENTS = 4
+# Digests of responses that had no finding. The same bytes, options and exceptions
+# give the same result, so a repeated read does not scan again.
+MAX_CLEAN_RESPONSES = 2048
+_CLEAN_RESPONSES: OrderedDict[bytes, frozenset[str]] = OrderedDict()
+_CLEAN_RESPONSES_LOCK = Lock()
 
 
 class _ScannerShutdown(RuntimeError):
@@ -246,19 +257,10 @@ def _abandon_scan(future: Any) -> None:
         future.cancel()
 
 
-async def _scan_in_worker(  # NOSONAR
-    value: Any,
-    *,
-    kind: ScanKind,
-    task_seconds: float,
-    wait_seconds: float,
-    writer_id: str | None,
-    separate_page_ids: bool = False,
-    include_numbers: bool = False,
-    profile: FacadeResponseProfile | None = None,
-    max_response_bytes: int = MAX_FACADE_RESPONSE_BYTES,
-    exceptions: Sequence[ScanException] = (),
-) -> SafetyResult:
+_Admission = tuple[int, BoundedSemaphore]
+
+
+async def _admit_scan(writer_id: str | None, kind: ScanKind) -> _Admission:
     try:
         if WAIT_FOR_SCAN_CAPACITY.get():
             generation = _scan_generation()
@@ -273,11 +275,46 @@ async def _scan_in_worker(  # NOSONAR
         raise scan_unavailable(
             f"{kind} safety scanner is busy", error_kind="capacity", writer_id=writer_id, kind=kind
         )
-    generation, capacity = admission
+    return admission
+
+
+def _admit_spare_scans(generation: int, wanted: int) -> list[_Admission]:
+    """Take free scan slots for more segments, and leave one slot free."""
+
+    taken: list[_Admission] = []
+    with suppress(_ScannerShutdown):
+        while len(taken) <= wanted and (admission := _acquire_scan_capacity(generation)):
+            taken.append(admission)
+    if taken:
+        _release_scan_capacity(*taken.pop())
+    return taken
+
+
+def _encoded(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode(
+        "utf-8"
+    )
+
+
+async def _scan_in_worker(  # NOSONAR
+    value: Any,
+    *,
+    kind: ScanKind,
+    task_seconds: float,
+    wait_seconds: float,
+    writer_id: str | None,
+    separate_page_ids: bool = False,
+    include_numbers: bool = False,
+    profile: FacadeResponseProfile | None = None,
+    max_response_bytes: int = MAX_FACADE_RESPONSE_BYTES,
+    exceptions: Sequence[ScanException] = (),
+    encoded: bytes | None = None,
+    segment: tuple[int, int] | None = None,
+    admission: _Admission | None = None,
+) -> SafetyResult:
+    generation, capacity = admission or await _admit_scan(writer_id, kind)
     try:
-        payload = json.dumps(
-            value, ensure_ascii=False, separators=(",", ":"), allow_nan=False
-        ).encode("utf-8")
+        payload = _encoded(value) if encoded is None else encoded
         if kind in {"response", "retain_response"} and len(payload) > max_response_bytes:
             raise scan_unavailable(
                 "response exceeded safety scan limits",
@@ -294,7 +331,11 @@ async def _scan_in_worker(  # NOSONAR
             "reference": scan_reference_payload,
         }[kind]
         if kind in {"response", "retain_response"} and (
-            separate_page_ids or include_numbers or profile is not None or exceptions
+            separate_page_ids
+            or include_numbers
+            or profile is not None
+            or exceptions
+            or segment is not None
         ):
             scanner = partial(
                 _scan_response_payload,
@@ -302,6 +343,7 @@ async def _scan_in_worker(  # NOSONAR
                 separate_page_ids=separate_page_ids,
                 include_numbers=include_numbers,
                 profile=profile,
+                segment=segment,
             )
         future = executor.schedule(
             scanner,
@@ -378,6 +420,7 @@ def _scan_response_payload(
     separate_page_ids: bool,
     include_numbers: bool,
     profile: FacadeResponseProfile | None,
+    segment: tuple[int, int] | None = None,
 ) -> SafetyResult:
     """Scan a facade response with the exceptions of its bank. A read counts no use."""
     with security_exceptions.applied(ScanException(**exception) for exception in exceptions):
@@ -386,6 +429,7 @@ def _scan_response_payload(
             separate_page_ids=separate_page_ids,
             include_numbers=include_numbers,
             profile=profile,
+            segment=segment,
         )
 
 
@@ -425,6 +469,36 @@ async def scan_request(
     )
 
 
+def _response_digest(encoded: bytes, options: object) -> bytes:
+    digest = hashlib.sha256(repr(options).encode("utf-8"))
+    digest.update(b"\0")
+    digest.update(encoded)
+    return digest.digest()
+
+
+def _clean_response(digest: bytes) -> SafetyResult | None:
+    with _CLEAN_RESPONSES_LOCK:
+        transformations = _CLEAN_RESPONSES.get(digest)
+        if transformations is None:
+            return None
+        _CLEAN_RESPONSES.move_to_end(digest)
+    return SafetyResult(transformations=set(transformations))
+
+
+def _remember_clean_response(digest: bytes, result: SafetyResult) -> None:
+    if result.findings or result.waived:
+        return
+    with _CLEAN_RESPONSES_LOCK:
+        _CLEAN_RESPONSES[digest] = frozenset(result.transformations)
+        while len(_CLEAN_RESPONSES) > MAX_CLEAN_RESPONSES:
+            _CLEAN_RESPONSES.popitem(last=False)
+
+
+def forget_clean_responses() -> None:
+    with _CLEAN_RESPONSES_LOCK:
+        _CLEAN_RESPONSES.clear()
+
+
 async def scan_facade_response(
     value: Any,
     *,
@@ -436,18 +510,88 @@ async def scan_facade_response(
     max_response_bytes: int = MAX_FACADE_RESPONSE_BYTES,
     exceptions: Sequence[ScanException] = (),
 ) -> SafetyResult:
-    return await _scan_in_worker(
-        value,
-        exceptions=exceptions,
-        kind="retain_response" if native_retain else "response",
-        task_seconds=FACADE_SCAN_TASK_SECONDS,
-        wait_seconds=FACADE_SCAN_WAIT_SECONDS,
-        writer_id=writer_id,
-        separate_page_ids=separate_page_ids,
-        include_numbers=include_numbers,
-        profile=profile,
-        max_response_bytes=max_response_bytes,
+    kind: ScanKind = "retain_response" if native_retain else "response"
+
+    async def scan(
+        encoded: bytes | None = None,
+        segment: tuple[int, int] | None = None,
+        admission: _Admission | None = None,
+    ) -> SafetyResult:
+        return await _scan_in_worker(
+            value,
+            exceptions=exceptions,
+            kind=kind,
+            task_seconds=FACADE_SCAN_TASK_SECONDS,
+            wait_seconds=FACADE_SCAN_WAIT_SECONDS,
+            writer_id=writer_id,
+            separate_page_ids=separate_page_ids,
+            include_numbers=include_numbers,
+            profile=profile,
+            max_response_bytes=max_response_bytes,
+            encoded=encoded,
+            segment=segment,
+            admission=admission,
+        )
+
+    try:
+        encoded = _encoded(value)
+    except Exception:  # noqa: BLE001 - the worker path reports the failure.
+        return await scan()
+    digest = _response_digest(
+        encoded,
+        (
+            kind,
+            separate_page_ids,
+            include_numbers,
+            profile,
+            max_response_bytes,
+            sorted(repr(asdict(exception)) for exception in exceptions),
+        ),
     )
+    if (clean := _clean_response(digest)) is not None:
+        return clean
+    wanted = min(MAX_SCAN_SEGMENTS, len(encoded) // SEGMENT_SCAN_BYTES)
+    if separate_page_ids or wanted < 2 or len(encoded) > max_response_bytes:
+        result = await scan(encoded)
+    else:
+        result = await _scan_segments(scan, encoded, wanted, writer_id, kind)
+    _remember_clean_response(digest, result)
+    return result
+
+
+async def _scan_segments(
+    scan: Callable[..., Awaitable[SafetyResult]],
+    encoded: bytes,
+    wanted: int,
+    writer_id: str | None,
+    kind: ScanKind,
+) -> SafetyResult:
+    """Scan one response in segments on the free workers, in the order of one scan."""
+
+    first = await _admit_scan(writer_id, kind)
+    # A segment owns its slot from its first step. A request cancelled before that
+    # step still holds the slot here, and releases it.
+    unclaimed = [[admission] for admission in (first, *_admit_spare_scans(first[0], wanted - 1))]
+    count = len(unclaimed)
+
+    async def segment(index: int, holder: list[_Admission]) -> SafetyResult:
+        return await scan(encoded, (index, count) if count > 1 else None, holder.pop())
+
+    try:
+        parts = await asyncio.gather(
+            *(segment(index, holder) for index, holder in enumerate(unclaimed)),
+            return_exceptions=True,
+        )
+    finally:
+        for holder in unclaimed:
+            if holder:
+                _release_scan_capacity(*holder.pop())
+    merged = SafetyResult()
+    for part in parts:
+        if isinstance(part, BaseException):
+            raise part
+        merged.extend(part)
+    return merged
 
 
 def _scan_recalled_payload(payload: bytes) -> SafetyResult:

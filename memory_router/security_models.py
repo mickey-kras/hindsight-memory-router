@@ -82,6 +82,19 @@ class _QueryWindowContext:
     )
 
 
+# The clean windows of this worker process. Short windows repeat across responses:
+# type names, dates and tags. The set empties when it is full.
+MAX_CLEAN_WINDOWS = 50_000
+MAX_CLEAN_WINDOW_CHARS = 160
+_CLEAN_WINDOWS: set[tuple[str, bool]] = set()
+
+
+def shared_clean_windows() -> set[tuple[str, bool]]:
+    if len(_CLEAN_WINDOWS) >= MAX_CLEAN_WINDOWS:
+        _CLEAN_WINDOWS.clear()
+    return _CLEAN_WINDOWS
+
+
 @dataclass(slots=True)
 class _WindowScanContext:
     result: SafetyResult
@@ -106,8 +119,8 @@ class _WindowScanContext:
     max_rolling_windows: int = 8_192
     max_skip_windows: int = 8_192
     # Plain windows that had no finding. A scan without findings does not depend on
-    # the key, so one set serves every batch of a scan.
-    clean_windows: set[tuple[str, bool]] = field(default_factory=set)
+    # the key, the request or its exceptions, so one set serves the worker process.
+    clean_windows: set[tuple[str, bool]] = field(default_factory=lambda: shared_clean_windows())
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +147,8 @@ class _DirectScanOptions:
     reviewed_fields: frozenset[str]
     # Only for isolated encoded state: a shared state makes the result order-dependent.
     direct_memo: _DirectScanMemo | None = None
+    # Only normalize the fields. Another segment of a parallel scan owns their findings.
+    canonical_only: bool = False
     # Output: rules and detectors that a field only mentions, for the window scan.
     mention_rule_matches: set[str] = field(default_factory=set)
     mention_detector_matches: set[str] = field(default_factory=set)

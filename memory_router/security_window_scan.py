@@ -6,7 +6,7 @@ from dataclasses import replace
 
 from . import security_mentions, security_provenance, security_rules, security_windows
 from .scan_windows import bounded_skip_fragments
-from .security_models import SafetyFinding, _WindowScanContext
+from .security_models import MAX_CLEAN_WINDOW_CHARS, SafetyFinding, _WindowScanContext
 from .unicode_security import UnicodeScanDeadlineExceeded
 
 
@@ -62,7 +62,12 @@ def scan_window(  # NOSONAR
             context.limit_reached = True
             return
         context.scan_cache[cache_key] = split_findings, detector_findings
-        if not reviewed and not split_findings and not detector_findings:
+        if (
+            not reviewed
+            and not split_findings
+            and not detector_findings
+            and len(window) <= MAX_CLEAN_WINDOW_CHARS
+        ):
             context.clean_windows.add((window, strip_inword_digits))
     else:
         split_findings, detector_findings = cached

@@ -4,6 +4,7 @@ import json
 import time
 from collections.abc import Iterable, Iterator
 from dataclasses import replace
+from itertools import islice
 from typing import Any
 
 from . import (
@@ -180,6 +181,7 @@ def scan_facade_result(
     separate_page_ids: bool = False,
     include_numbers: bool = False,
     profile: FacadeResponseProfile | None = None,
+    segment: tuple[int, int] | None = None,
 ) -> SafetyResult:
     """Scan facade responses in bounded batches.
 
@@ -222,6 +224,7 @@ def scan_facade_result(
             deadline_seconds=max(0.0, deadline - time.monotonic()),
             time_limit_match="facade_time_limit",
             carry_window_bytes=MAX_SPLIT_WINDOW_BYTES,
+            segment=segment,
         )
     )
     security_rules._deadline_reached(combined, deadline, "facade_time_limit")
@@ -234,12 +237,14 @@ def scan_facade_payload(
     separate_page_ids: bool = False,
     include_numbers: bool = False,
     profile: FacadeResponseProfile | None = None,
+    segment: tuple[int, int] | None = None,
 ) -> SafetyResult:
     return scan_facade_result(
         json.loads(payload),
         separate_page_ids=separate_page_ids,
         include_numbers=include_numbers,
         profile=profile,
+        segment=segment,
     )
 
 
@@ -253,13 +258,25 @@ def _scan_batched_fields(  # NOSONAR
     time_limit_match: str | None = None,
     carry_window_bytes: int = 0,
     memoize_direct_scans: bool = True,
+    segment: tuple[int, int] | None = None,
 ) -> SafetyResult:
     combined = SafetyResult()
     fields = iter(source)
+    # One segment of a parallel scan owns the batches from `first` to `last`. It only
+    # normalizes the batches before them, for the carry. The last segment also owns
+    # the field limit and the scan of all fields for split Base64.
+    first, last, final = 0, None, True
+    if segment is not None:
+        pending = list(islice(fields, max_fields + 1))
+        batches = -(-min(len(pending), max_fields) // FACADE_SCAN_BATCH_FIELDS)
+        index, count = segment
+        first, final = batches * index // count, index == count - 1
+        last = None if final else batches * (index + 1) // count
+        fields = iter(pending)
+    number = -1
     # One memo per scan: equal values reuse their direct findings across batches
     # and carry. The split, rolling, and Base64 windows still see every occurrence.
     direct_memo: _DirectScanMemo | None = {} if memoize_direct_scans else None
-    clean_windows: set[tuple[str, bool]] = set()
     carry: list[tuple[str, str, bool]] = []
     split_fields: list[tuple[str, str, bool]] = []
     scanned_fields = 0
@@ -279,6 +296,9 @@ def _scan_batched_fields(  # NOSONAR
         return combined
 
     while True:
+        number += 1
+        if last is not None and number >= last:
+            return combined
         batch: list[tuple[str, str, bool]] = []
         for _ in range(FACADE_SCAN_BATCH_FIELDS):
             if deadline is not None and time.monotonic() >= deadline:
@@ -310,13 +330,15 @@ def _scan_batched_fields(  # NOSONAR
             canonical_prefix_fields=len(carry),
             canonical_output=canonicalized,
             direct_memo=direct_memo,
-            clean_windows=clean_windows,
+            canonical_only=number < first,
         )
         split_fields.extend(canonicalized[len(carry) :])
-        combined.extend(batch_result)
+        if number >= first:
+            combined.extend(batch_result)
         if time_limit_match is not None and any(
             finding.matched == time_limit_match for finding in batch_result.findings
         ):
+            combined.add(SafetyFinding(time_limit_match, "span_limit"))
             return combined
         carry = security_windows.reassembly_carry(
             canonicalized, FACADE_SCAN_CARRY_VALUES, FACADE_SCAN_BATCH_FIELDS, carry_window_bytes
@@ -579,7 +601,7 @@ def _scan_fields(
     canonical_output: list[tuple[str, str, bool]] | None = None,
     reviewed_fields: frozenset[str] = frozenset(),
     direct_memo: _DirectScanMemo | None = None,
-    clean_windows: set[tuple[str, bool]] | None = None,
+    canonical_only: bool = False,
 ) -> SafetyResult:
     (
         result,
@@ -598,8 +620,11 @@ def _scan_fields(
             canonical_output=canonical_output,
             reviewed_fields=reviewed_fields,
             direct_memo=direct_memo,
+            canonical_only=canonical_only,
         ),
     )
+    if canonical_only:
+        return result
     context = _WindowScanContext(
         result,
         canonical_fields,
@@ -617,8 +642,6 @@ def _scan_fields(
         max_rolling_windows=MAX_ROLLING_WINDOWS,
         max_skip_windows=MAX_SKIP_WINDOWS,
     )
-    if clean_windows is not None:
-        context.clean_windows = clean_windows
     groups = (
         [(key, value) for key, value, is_key in canonical_fields if not is_key],
         [(key, value) for key, value, is_key in canonical_fields if is_key],
@@ -700,7 +723,7 @@ def _scan_direct_fields(  # NOSONAR
                     options.canonical_output.append((key, canonical, is_key))
             if "keycap" in transformations:
                 keycap_values.add(canonical)
-            if security_provenance.reviewed(canonical):
+            if options.canonical_only or security_provenance.reviewed(canonical):
                 continue
             first_new = len(result.findings)
             security_rules._add_unicode_findings(result, transformations)
