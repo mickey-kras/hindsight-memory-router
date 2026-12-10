@@ -272,11 +272,13 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
             "q",
             "tags",
             "tags_match",
+            "tag_groups",
             "time_field",
             "start_date",
             "end_date",
             "limit",
             "offset",
+            "cursor",
         ),
     ),
     _route("GET", _DOCUMENT_PATH, read=True, body="none"),
@@ -438,7 +440,14 @@ def facade_route(method: str, template: str) -> FacadeRoute:
     raise KeyError(f"no facade route for {method} {template!r}")
 
 
+# Hindsight 1.3.2 static reads that the router denies. Without this list, a parametrized
+# sibling route would forward them with the static segment as an identifier.
+_DENIED_STATIC_READS = re.compile(r"/v1/default/banks/[^/]+/mental-models/search")
+
+
 def match_facade_route(method: str, pathname: str) -> tuple[FacadeRoute, re.Match[str]] | None:
+    if method == "GET" and _DENIED_STATIC_READS.fullmatch(pathname) is not None:
+        return None
     for route in FACADE_ROUTES:
         if route.method != method:
             continue
