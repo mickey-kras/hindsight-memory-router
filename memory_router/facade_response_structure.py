@@ -71,6 +71,11 @@ _LINK_TYPE = _literal(
 )
 _UUID = ResponseScalar(_generated_uuid, scan_directly=True)
 _TIMESTAMP = ResponseScalar(_timestamp)
+# A count gets a direct scan by itself: token counts side by side read as a card number.
+_COUNT = ResponseScalar(
+    lambda value: isinstance(value, int) and not isinstance(value, bool) and value >= 0,
+    scan_directly=True,
+)
 _SHA256_HEX = re.compile("[0-9a-f]{64}")
 _CONTENT_HASH = ResponseScalar(
     lambda value: isinstance(value, str) and _SHA256_HEX.fullmatch(value) is not None
@@ -401,6 +406,20 @@ RESPONSE_SHAPES: Mapping[FacadeResponseProfile, ResponseObject] = {
         {"items": ResponseArray(_MEMORY_LIST_ITEM), "total": None, "limit": None, "offset": None}
     ),
     "operation": _OPERATION_READ,
+    # Hindsight 1.3 retain acknowledgment. Unknown fields keep the full scan.
+    "retain": ResponseObject(
+        {
+            "success": None,
+            "bank_id": None,
+            "items_count": _COUNT,
+            "async": None,
+            "operation_id": _UUID,
+            "operation_ids": ResponseArray(_UUID),
+            "usage": ResponseObject(
+                {"input_tokens": _COUNT, "output_tokens": _COUNT, "total_tokens": _COUNT}
+            ),
+        }
+    ),
     # Hindsight 1.3 bank summary. Names and quoted text keep the full scan.
     "summary": ResponseObject(
         {

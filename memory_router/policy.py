@@ -132,7 +132,11 @@ class RouterPolicy:
         # After the write: never queue a replay or advise a retry when the ack cannot return.
         try:
             response_scan = await scan_facade_response(
-                value, writer_id=identity, include_numbers=True, native_retain=True
+                value,
+                writer_id=identity,
+                include_numbers=True,
+                native_retain=True,
+                profile="retain",
             )
         except HttpError as exc:
             raise HindsightGatewayError(
@@ -146,7 +150,12 @@ class RouterPolicy:
                 and all(finding.matched in limits for finding in response_scan.findings)
                 else "unsafe-response"
             )
-            raise HindsightGatewayError(kind, operation="retain", method="POST")
+            # The rule name only: a finding's matched text can hold content.
+            detector = next(
+                (f.detector for f in response_scan.findings if f.detector),
+                next((f.reason for f in response_scan.findings), None),
+            )
+            raise HindsightGatewayError(kind, operation="retain", method="POST", detector=detector)
         return value
 
     async def recall(

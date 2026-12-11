@@ -87,6 +87,7 @@ class HindsightGatewayError(HttpError):
         limit_check: LimitCheck | None = None,
         response_bytes: int | None = None,
         response_limit: int | None = None,
+        detector: str | None = None,
     ) -> None:
         code = {
             "timeout": "hindsight_timeout",
@@ -122,6 +123,8 @@ class HindsightGatewayError(HttpError):
         self.limit_check = limit_check
         self.response_bytes = response_bytes
         self.response_limit = response_limit
+        # The scanner rule of an unsafe response. The log keeps known names only.
+        self.detector = detector
 
     def details(self) -> dict[str, Any]:
         details: dict[str, Any] = {"error_kind": self.kind, "status": self.status}
@@ -535,4 +538,5 @@ def hindsight_log_fields(error: HindsightGatewayError) -> dict[str, Any]:
         "limit_check": error.limit_check,
         "response_bytes": error.response_bytes,
         "response_limit": error.response_limit,
+        "detector": error.detector,
     }

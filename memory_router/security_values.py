@@ -95,6 +95,14 @@ def _numeric_spellings(value: int | float, integral_fractions: bool = False) -> 
 
 
 def _typed_scalar(value: object, shape: ResponseShape | None) -> object:
+    if (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and isinstance(shape, ResponseScalar)
+        and shape.matches(value)
+    ):
+        # A count at a fixed position gets its direct scan, without joining its neighbours.
+        return _isolated_numeric_spelling(value)
     if not (isinstance(value, str) and isinstance(shape, ResponseScalar) and shape.matches(value)):
         return value
     if not shape.scan_directly:

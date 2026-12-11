@@ -18,6 +18,7 @@ FacadeResponseProfile = Literal[
     "mental_models",
     "operation",
     "operations",
+    "retain",
     "summary",
 ]
 # Profiles that apply only with MEMORY_ROUTER_EXTENDED_RESPONSE_SHAPES.
