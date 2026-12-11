@@ -189,6 +189,7 @@ async def _act(
             await tx.execute("DELETE FROM intake_envelopes WHERE document_id=?", (document_id,))
         if action == "remove":
             await tx.execute("DELETE FROM intake_operations WHERE document_id=?", (document_id,))
+            await tx.execute("DELETE FROM intake_parts WHERE document_id=?", (document_id,))
         details = {"document_id": document_id, "from": row["status"], "to": status}
         await insert_event(tx, INTAKE_AUDIT_ID, f"intake_{status}", at, details, actor=actor.label)
     pipeline.wake()

@@ -95,6 +95,9 @@ SCHEMA = [
     # The Hindsight operations of the last publish of each document.
     """CREATE TABLE IF NOT EXISTS intake_operations (
  document_id TEXT PRIMARY KEY, operation_ids TEXT NOT NULL)""",
+    # The number of Hindsight documents that the publishes of each document wrote.
+    """CREATE TABLE IF NOT EXISTS intake_parts (
+ document_id TEXT PRIMARY KEY, parts INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_status ON intake_documents(status, received_at)",
     """CREATE TABLE IF NOT EXISTS intake_pull_items (
  source_id TEXT NOT NULL, external_id TEXT NOT NULL, document_id TEXT NOT NULL,

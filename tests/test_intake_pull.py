@@ -278,7 +278,7 @@ async def test_an_edited_page_replaces_the_published_version(
     target, body = bank.retains[-1]
     item = body["items"][0]
     assert target == "docs-bank"
-    assert item["document_id"] == document_id
+    assert item["document_id"] == f"{document_id}#00000"
     assert item["update_mode"] == "replace"
     assert "Second version." in item["content"]
     assert {"kind:pull", "source:docs", "contributor:librarian"} <= set(item["tags"])
@@ -328,6 +328,7 @@ async def test_a_missing_page_is_removed_after_the_set_number_of_runs(
     assert bank.deletes == [
         "/v1/default/banks/docs-bank/documents/"
         + document_id.replace(":", "%3A").replace("/", "%2F")
+        + "%2300000"
     ]
     assert await _status(database, document_id) == "removed"
     assert len(await _rows(database, "intake_pull_items")) == 2
