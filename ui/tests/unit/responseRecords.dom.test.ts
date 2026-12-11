@@ -69,6 +69,14 @@ describe("blocked read as records", () => {
     expect(screen.getByText(/The findings name no single record/)).toBeTruthy();
   });
 
+  it("marks full words only for a split instruction", () => {
+    const nodes = { nodes: [{ id: "n-1", text: "Use youtube.readonly for now." }, { id: "n-2", text: "A plain node." }] };
+    view(blocked([{ rule: "you are now", category: "split_instruction", excerpts: [] }], nodes));
+    const flagged = within(screen.getByTestId("flagged-records")).getAllByTestId("response-record");
+    expect(flagged).toHaveLength(1);
+    expect([...flagged[0]!.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual(["now"]);
+  });
+
   it("keeps the raw JSON closed under the records", () => {
     view(blocked([]));
     const details = screen.getByTestId<HTMLDetailsElement>("ordered-payload-details");

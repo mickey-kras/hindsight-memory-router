@@ -157,39 +157,83 @@ export function responseView(payload: unknown): ResponseView | null {
 
 const within = (inner: string, outer: string): boolean => inner === outer || inner.startsWith(`${outer}/`);
 
-function holds(entry: ResponseRecord, excerpt: string): boolean {
-  const needle = excerpt.toLowerCase();
-  if (needle === "") return false;
-  return [entry.title, entry.text ?? "", ...entry.fields.map((field) => field.value)].some((value) => value.toLowerCase().includes(needle));
+const recordValues = (entry: ResponseRecord): string[] => [entry.title, entry.text ?? "", ...entry.fields.map((field) => field.value)];
+
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+
+// True when the value holds the word as a full word: "you" is not in "youtube".
+export function hasWord(value: string, word: string): boolean {
+  const lower = value.toLowerCase();
+  const target = word.toLowerCase();
+  if (target === "") return false;
+  for (let at = lower.indexOf(target); at !== -1; at = lower.indexOf(target, at + 1)) {
+    const before = at === 0 ? "" : lower[at - 1]!;
+    const after = lower[at + target.length] ?? "";
+    if (!WORD_CHAR.test(before) && !WORD_CHAR.test(after)) return true;
+  }
+  return false;
 }
 
-// The text that marks a finding in a record: its excerpts. A split instruction has no
-// excerpt in one field, so the words of its rule mark the records that can hold a part of it.
-export function findingTerms(finding: QuarantineScanFinding): string[] {
-  if (finding.excerpts.length > 0) return finding.excerpts;
+// A finding that points at a record, with the text that marks it in that record.
+export interface RecordMark {
+  readonly finding: QuarantineScanFinding;
+  readonly terms: readonly string[];
+  // True when each term marks full words only.
+  readonly words: boolean;
+}
+
+const holdsText = (entry: ResponseRecord, term: string): boolean =>
+  term !== "" && recordValues(entry).some((value) => value.toLowerCase().includes(term.toLowerCase()));
+
+const holdsWord = (entry: ResponseRecord, word: string): boolean => recordValues(entry).some((value) => hasWord(value, word));
+
+// The words of a split instruction. The scanner joins them from more than one field,
+// so no field holds the full text of the rule or of its excerpt.
+export function splitWords(finding: QuarantineScanFinding): string[] {
   if (finding.category !== "split_instruction") return [];
-  return finding.rule.split(/\s+/).filter((word) => word.length >= 3);
+  const source = finding.excerpts.length > 0 ? finding.excerpts.join(" ") : finding.rule;
+  const words = [...new Set(source.toLowerCase().split(/\s+/).filter((word) => word !== ""))];
+  const long = words.filter((word) => word.length >= 3);
+  return long.length > 0 ? long : words;
 }
 
-// The findings that point at a record: by their path, or, without one, by text that the record holds.
-export function recordFindings(entry: ResponseRecord, findings: readonly QuarantineScanFinding[]): QuarantineScanFinding[] {
-  return findings.filter((finding) =>
-    finding.path === undefined
-      ? findingTerms(finding).some((term) => holds(entry, term))
-      : within(finding.path, entry.path) || within(entry.path, finding.path),
-  );
+// The records that one finding points at. In order: the records at its path, the records
+// that hold an excerpt, the records that hold all words of a split instruction, and the
+// records that hold one of those words.
+function marksOf(finding: QuarantineScanFinding, records: readonly ResponseRecord[]): Array<[ResponseRecord, RecordMark]> {
+  const byText = (found: readonly ResponseRecord[]): Array<[ResponseRecord, RecordMark]> =>
+    found.map((entry) => [entry, { finding, terms: finding.excerpts, words: false }]);
+  if (finding.path !== undefined) {
+    const path = finding.path;
+    return byText(records.filter((entry) => within(path, entry.path) || within(entry.path, path)));
+  }
+  const withExcerpt = records.filter((entry) => finding.excerpts.some((excerpt) => holdsText(entry, excerpt)));
+  if (withExcerpt.length > 0) return byText(withExcerpt);
+  const words = splitWords(finding);
+  if (words.length === 0) return [];
+  const all = records.filter((entry) => words.every((word) => holdsWord(entry, word)));
+  const found = all.length > 0 ? all : records.filter((entry) => words.some((word) => holdsWord(entry, word)));
+  return found.map((entry) => [entry, { finding, terms: words, words: true }]);
 }
 
 export interface FlaggedRecords {
   readonly flagged: readonly ResponseRecord[];
   readonly rest: readonly ResponseRecord[];
+  // The findings of each flagged record, by the path of the record.
+  readonly marks: ReadonlyMap<string, readonly RecordMark[]>;
 }
 
 // The records that a finding points at come first; the reviewer reads them before the rest.
 export function splitFlagged(records: readonly ResponseRecord[], findings: readonly QuarantineScanFinding[]): FlaggedRecords {
-  const flagged = records.filter((entry) => recordFindings(entry, findings).length > 0);
-  const marked = new Set(flagged);
-  return { flagged, rest: records.filter((entry) => !marked.has(entry)) };
+  const marks = new Map<string, RecordMark[]>();
+  for (const finding of findings) {
+    for (const [entry, mark] of marksOf(finding, records)) marks.set(entry.path, [...(marks.get(entry.path) ?? []), mark]);
+  }
+  return {
+    flagged: records.filter((entry) => marks.has(entry.path)),
+    rest: records.filter((entry) => !marks.has(entry.path)),
+    marks,
+  };
 }
 
 // Before the router stored one item per blocked read, a block also stored a security
