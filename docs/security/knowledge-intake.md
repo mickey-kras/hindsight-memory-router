@@ -335,12 +335,15 @@ The worker renews its claim after each retain batch, so the router does not take
 ## Publication
 
 The `librarian` principal writes each approved document to the bank of its source, and only to that bank.
-Each chunk is one memory with the document ID of the document.
+Each chunk is one Hindsight document. Its ID is the document ID, then `#` and the chunk number in five digits.
+The metadata field `intake_document` has the document ID.
 The tags are `source:`, `contributor:`, `sha256:`, `format:`, and `kind:upload` or `kind:pull`.
 The contributor of a pulled document is `librarian`.
 
 The router sends the chunks in batches within the retain limits of the router.
-The first batch replaces the document in the bank, and the next batches append to it.
+Each chunk replaces the Hindsight document with the same ID.
+Hindsight does not accept an asynchronous batch in which two items have the same document ID, so the chunks do not share one.
+When a document publishes again with fewer chunks, the router deletes the chunks that are left.
 If one chunk is larger than the byte limit of a retain, the document changes to `failed`, and the router sends nothing.
 Hindsight processes each batch asynchronously.
 The audit event `intake_published` gives the operation IDs of the batches.

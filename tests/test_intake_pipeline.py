@@ -139,6 +139,10 @@ class FakeBank:
     async def retain(self, bank: str, body: dict[str, Any]) -> dict[str, Any]:
         if self.retain_error is not None and len(self.retains) >= self.fail_after:
             raise self.retain_error
+        ids = [item["document_id"] for item in body["items"]]
+        if body.get("async") and len(ids) != len(set(ids)):
+            # Hindsight refuses an asynchronous batch with a repeated document ID.
+            raise HindsightGatewayError("http", upstream_status=400, operation="retain")
         self.retains.append((bank, body))
         if self.ack_without_id:
             return {"success": True}
@@ -353,7 +357,7 @@ async def test_an_auto_source_publishes_to_its_own_bank(
     assert item == {
         "content": "Rivers flow downhill.",
         "context": "Reference document: Rivers",
-        "document_id": document_id,
+        "document_id": f"{document_id}#00000",
         "tags": [
             "source:notes",
             "contributor:ann-1",
@@ -366,6 +370,7 @@ async def test_an_auto_source_publishes_to_its_own_bank(
             "router_source": "intake",
             "router_decision": "approved",
             "router_target_bank": "notes-bank",
+            "intake_document": document_id,
             "intake_chunk": "0",
         },
         "update_mode": "replace",
@@ -465,17 +470,50 @@ async def test_a_file_that_does_not_convert_fails_with_a_reason(
     assert item["error"] == "the PDF cannot be read"
 
 
-async def test_publishing_batches_replace_then_append(
+async def test_each_chunk_is_one_document_with_its_own_id(
     database: SqliteDatabase, bank: FakeBank
 ) -> None:
     text = "\n\n".join(f"Paragraph {index}. " + "word " * 700 for index in range(5))
     document_id = await _upload(database, "notes", text.encode())
     await _pipeline(database, bank, HindsightLimitConfig(max_retain_items=2)).run_once()
     assert await _status(database, document_id) == "published"
-    modes = [[item["update_mode"] for item in body["items"]] for _, body in bank.retains]
-    assert modes == [["replace", "replace"], ["append", "append"], ["append"]]
+    items = [item for _, body in bank.retains for item in body["items"]]
+    assert [len(body["items"]) for _, body in bank.retains] == [2, 2, 1]
+    assert all(body["async"] is True for _, body in bank.retains)
+    assert {item["update_mode"] for item in items} == {"replace"}
+    assert [item["document_id"] for item in items] == [
+        f"{document_id}#{index:05d}" for index in range(5)
+    ]
+    assert {item["metadata"]["intake_document"] for item in items} == {document_id}
+    # Removal deletes each chunk document.
+    pipeline = _pipeline(database, bank)
+    await pipeline.remove("notes-bank", document_id, "published")
+    assert bank.deletes == [
+        "/v1/default/banks/notes-bank/documents/"
+        + f"{document_id}#{index:05d}".replace(":", "%3A").replace("#", "%23")
+        for index in range(5)
+    ]
     order = [item["metadata"]["intake_chunk"] for _, body in bank.retains for item in body["items"]]
     assert order == ["0", "1", "2", "3", "4"]
+
+
+async def test_a_shorter_publish_of_the_same_document_deletes_the_extra_chunks(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    text = "\n\n".join(f"Paragraph {index}. " + "word " * 700 for index in range(3))
+    document_id = await _upload(database, "notes", text.encode())
+    pipeline = _pipeline(database, bank)
+    await pipeline.run_once()
+    document = await pipeline.document(document_id)
+    assert document is not None and bank.deletes == []
+    # A pulled page keeps its document ID when its content changes.
+    await pipeline._retain("notes-bank", document, ["Short now."])
+    assert [path.rsplit("%23", 1)[1] for path in bank.deletes] == ["00001", "00002"]
+    async with database.transaction() as tx:
+        row = await tx.fetchone(
+            "SELECT parts FROM intake_parts WHERE document_id=?", (document_id,)
+        )
+    assert row is not None and row["parts"] == 1
 
 
 async def test_a_new_version_supersedes_the_old_one(
@@ -490,7 +528,9 @@ async def test_a_new_version_supersedes_the_old_one(
         "superseded",
         "published",
     )
-    assert bank.deletes == [f"/v1/default/banks/notes-bank/documents/upload%3Anotes%3A{first[13:]}"]
+    assert bank.deletes == [
+        f"/v1/default/banks/notes-bank/documents/upload%3Anotes%3A{first[13:]}%2300000"
+    ]
     async with database.transaction() as tx:
         envelopes = await tx.fetchall("SELECT document_id FROM intake_envelopes")
     assert [row["document_id"] for row in envelopes] == [second]
@@ -579,7 +619,9 @@ async def test_publishing_supersedes_the_whole_chain_of_versions(
     statuses = [await _status(database, d) for d in (first, second, third)]
     assert statuses == ["superseded", "rejected", "published"]
     # The published first version leaves the bank even though the rejected second one is between.
-    assert bank.deletes == [f"/v1/default/banks/notes-bank/documents/upload%3Anotes%3A{first[13:]}"]
+    assert bank.deletes == [
+        f"/v1/default/banks/notes-bank/documents/upload%3Anotes%3A{first[13:]}%2300000"
+    ]
 
 
 async def test_publishing_waits_for_the_retain_of_the_older_version(
@@ -623,8 +665,17 @@ async def test_removing_a_missing_document_from_the_bank_is_done(
     database: SqliteDatabase, bank: FakeBank
 ) -> None:
     pipeline = _pipeline(database, bank)
+    # Without a recorded part, the bank has nothing of the document.
+    await pipeline.remove_from_bank("knowledge", "upload:books:x")
+    assert bank.deletes == []
+    parts = "INSERT INTO intake_parts(document_id, parts) VALUES('upload:books:x', 2)"
+    async with database.transaction() as tx:
+        await tx.execute(parts)
     bank.delete_status = 404
     await pipeline.remove_from_bank("knowledge", "upload:books:x")
+    async with database.transaction() as tx:
+        assert await tx.fetchone("SELECT parts FROM intake_parts") is None
+        await tx.execute(parts)
     bank.delete_status = 500
     with pytest.raises(HindsightGatewayError):
         await pipeline.remove_from_bank("knowledge", "upload:books:x")
@@ -814,7 +865,7 @@ async def test_an_older_version_never_publishes_after_a_newer_one(
         )
     await pipeline.run_once()
     assert await _status(database, first) == "superseded"
-    assert [body["items"][0]["document_id"] for _, body in bank.retains] == [second]
+    assert [body["items"][0]["document_id"] for _, body in bank.retains] == [f"{second}#00000"]
 
 
 async def test_removing_a_partly_published_document_deletes_its_batches(
@@ -830,7 +881,8 @@ async def test_removing_a_partly_published_document_deletes_its_batches(
     assert len(bank.retains) == 1
     removed = await _admin(pipeline, "POST", f"/admin/intake/documents/{document_id}/remove", {})
     assert _json(removed)["status"] == "removed"
-    assert bank.status_reads == ["op-1"] and len(bank.deletes) == 1
+    # Removal deletes each chunk document of the attempt, also the ones not sent yet.
+    assert bank.status_reads == ["op-1"] and len(bank.deletes) == 3
 
 
 async def test_a_retry_waits_for_and_keeps_the_batches_of_the_failed_attempt(
@@ -928,7 +980,7 @@ async def test_the_worker_does_not_publish_a_document_while_it_is_removed(
     bank.on_status = race
     removed = await _admin(pipeline, "POST", f"/admin/intake/documents/{document_id}/remove", {})
     assert _json(removed)["status"] == "removed"
-    assert "removing" in seen and len(bank.retains) == 1 and len(bank.deletes) == 1
+    assert "removing" in seen and len(bank.retains) == 1 and len(bank.deletes) == 3
 
 
 async def test_a_stopped_removal_can_be_removed_again_after_the_lease(
