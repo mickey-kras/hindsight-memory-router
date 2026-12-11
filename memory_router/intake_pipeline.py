@@ -120,6 +120,20 @@ def utc_now() -> str:
     return iso_format(datetime.now(UTC))
 
 
+def failure_fields(error: Exception) -> dict[str, Any]:
+    """What an operator needs to find the cause of a failed pass: no document text."""
+    if not isinstance(error, HindsightGatewayError):
+        return {}
+    fields: dict[str, Any] = {"error_kind": error.kind, "error_code": error.code}
+    if error.upstream_status is not None:
+        fields["upstream_status"] = error.upstream_status
+    if error.context.get("operation"):
+        fields["operation"] = error.context["operation"]
+    if error.context.get("method"):
+        fields["upstream_method"] = error.context["method"]
+    return fields
+
+
 class IntakePipeline:
     def __init__(
         self,
@@ -156,7 +170,9 @@ class IntakePipeline:
                 await self.recover()
                 await self.run_once()
             except Exception as exc:  # noqa: BLE001 - the loop logs and retries on the next tick
-                log_event(_LOG, "warning", "intake_pipeline_failed", error=exc)
+                log_event(
+                    _LOG, "warning", "intake_pipeline_failed", error=exc, **failure_fields(exc)
+                )
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), POLL_SECONDS)
             self._wake.clear()

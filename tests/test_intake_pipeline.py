@@ -26,7 +26,14 @@ from memory_router.hindsight import HindsightGateway, HindsightGatewayError
 from memory_router.intake_admin import intake_admin_response
 from memory_router.intake_config import IntakeConfig
 from memory_router.intake_convert import ConversionError, Converted, convert
-from memory_router.intake_pipeline import CHUNK_CHARS, CLAIM_LEASE, IntakePipeline, chunks, utc_now
+from memory_router.intake_pipeline import (
+    CHUNK_CHARS,
+    CLAIM_LEASE,
+    IntakePipeline,
+    chunks,
+    failure_fields,
+    utc_now,
+)
 from memory_router.intake_uploads import INTAKE_AUDIT_ID, IntakeUploads
 from memory_router.limits import HindsightLimitConfig, _string_value_bytes
 from memory_router.rate_limit import InMemoryRateLimiter
@@ -582,6 +589,49 @@ async def test_removing_a_missing_document_from_the_bank_is_done(
     bank.delete_status = 500
     with pytest.raises(HindsightGatewayError):
         await pipeline.remove_from_bank("knowledge", "upload:books:x")
+
+
+def test_a_failed_pass_logs_the_upstream_status_and_operation() -> None:
+    error = HindsightGatewayError("http", upstream_status=422, operation="retain", method="POST")
+    assert failure_fields(error) == {
+        "error_kind": "http",
+        "error_code": "hindsight_http_error",
+        "upstream_status": 422,
+        "operation": "retain",
+        "upstream_method": "POST",
+    }
+    assert failure_fields(HindsightGatewayError("network")) == {
+        "error_kind": "network",
+        "error_code": "hindsight_unavailable",
+    }
+    assert failure_fields(RuntimeError("secret text")) == {}
+
+
+async def test_the_background_task_logs_why_a_pass_failed(
+    database: SqliteDatabase, bank: FakeBank, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logged: list[tuple[str, dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "memory_router.intake_pipeline.log_event",
+        lambda _logger, _level, event, **fields: logged.append((event, fields)),
+    )
+    error = HindsightGatewayError("http", upstream_status=422, operation="retain", method="POST")
+    bank.retain_error = error
+    pipeline = _pipeline(database, bank)
+    pipeline.start()
+    try:
+        await _upload(database, "notes", b"Rivers flow downhill.")
+        pipeline.wake()
+        for _ in range(200):
+            if logged:
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        await pipeline.aclose()
+    event, fields = logged[0]
+    assert event == "intake_pipeline_failed"
+    assert fields == {"error": error, **failure_fields(error)}
+    assert fields["upstream_status"] == 422
 
 
 async def test_the_background_task_reviews_on_wake(
