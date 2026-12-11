@@ -42,7 +42,14 @@ export interface Needle {
   readonly text: string;
   readonly title: string;
   readonly kind: "finding" | "search";
+  // True when the needle marks full words only: "you" does not mark a part of "youtube".
+  readonly word?: boolean;
 }
+
+const WORD_CHAR = /[\p{L}\p{N}_]/u;
+
+const fullWord = (lower: string, start: number, end: number): boolean =>
+  !(start > 0 && WORD_CHAR.test(lower[start - 1]!)) && !(end < lower.length && WORD_CHAR.test(lower[end]!));
 
 type JsonObject = Record<string, unknown>;
 
@@ -331,6 +338,7 @@ export function highlight(value: string, needles: readonly Needle[]): Segment[] 
     const target = needle.text.toLowerCase();
     if (target === "") continue;
     for (let at = lower.indexOf(target); at !== -1; at = lower.indexOf(target, at + target.length)) {
+      if (needle.word && !fullWord(lower, at, at + target.length)) continue;
       ranges.push({ start: at, end: at + target.length, needle });
     }
   }

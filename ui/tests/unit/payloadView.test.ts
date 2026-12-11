@@ -268,6 +268,12 @@ describe("highlight", () => {
   it("returns the text as is without needles", () => {
     expect(highlight("abc", [])).toEqual([{ start: 0, text: "abc", mark: null, kind: null }]);
   });
+
+  it("marks full words only for a word needle", () => {
+    const segments = highlight("youtube and you", [{ text: "you", title: "rule", kind: "finding", word: true }]);
+    expect(segments.filter((segment) => segment.kind !== null).map((segment) => segment.start)).toEqual([12]);
+  });
+
 });
 
 describe("findings", () => {

@@ -4,19 +4,20 @@ import type { QuarantineScanFinding } from "../lib/types";
 import { plural } from "../lib/format";
 import { type Needle } from "../lib/payloadView";
 import { findingText } from "../lib/reviewText";
-import { findingTerms, recordFindings, splitFlagged, type ResponseRecord, type ResponseView } from "../lib/responseView";
+import { splitFlagged, type RecordMark, type ResponseRecord, type ResponseView } from "../lib/responseView";
 import { Chip } from "./ui";
 import { FieldList, Highlighted } from "./contentParts";
 
 // The other records of a response open in steps, so a long list does not fill the page.
 const REST_STEP = 25;
+const NO_MARKS: readonly RecordMark[] = [];
 
-function needlesOf(findings: readonly QuarantineScanFinding[], query: string): Needle[] {
-  const marks = findings.flatMap((finding) =>
-    findingTerms(finding).map((excerpt) => ({ text: excerpt, title: `${finding.rule} (${finding.category})`, kind: "finding" as const })),
+function needlesOf(marks: readonly RecordMark[], query: string): Needle[] {
+  const needles: Needle[] = marks.flatMap((mark) =>
+    mark.terms.map((text) => ({ text, title: `${mark.finding.rule} (${mark.finding.category})`, kind: "finding" as const, word: mark.words })),
   );
   const search = query.trim();
-  return search ? [...marks, { text: search, title: "search match", kind: "search" as const }] : marks;
+  return search ? [...needles, { text: search, title: "search match", kind: "search" as const }] : needles;
 }
 
 function matches(entry: ResponseRecord, query: string): boolean {
@@ -28,10 +29,10 @@ function matches(entry: ResponseRecord, query: string): boolean {
 }
 
 // One memory, entity, graph node, graph edge or table row. Renders text only.
-function RecordCard({ entry, findings, query }: Readonly<{ entry: ResponseRecord; findings: readonly QuarantineScanFinding[]; query: string }>) {
-  const own = recordFindings(entry, findings);
-  const needles = needlesOf(own, query);
-  const flagged = own.length > 0;
+function RecordCard({ entry, marks, query }: Readonly<{ entry: ResponseRecord; marks: readonly RecordMark[]; query: string }>) {
+  const own = marks.map((mark) => mark.finding);
+  const needles = needlesOf(marks, query);
+  const flagged = marks.length > 0;
   return (
     <li
       data-testid="response-record"
@@ -79,7 +80,7 @@ interface Props {
 export function ResponseRecords({ view, findings }: Props) {
   const [query, setQuery] = useState("");
   const [shown, setShown] = useState(0);
-  const { flagged, rest } = splitFlagged(view.records, findings);
+  const { flagged, rest, marks } = splitFlagged(view.records, findings);
   const searching = query.trim() !== "";
   const flaggedShown = flagged.filter((entry) => matches(entry, query));
   const restMatches = rest.filter((entry) => matches(entry, query));
@@ -113,13 +114,13 @@ export function ResponseRecords({ view, findings }: Props) {
       )}
       <ul data-testid="flagged-records" className="flex flex-col gap-2">
         {flaggedShown.map((entry) => (
-          <RecordCard key={entry.path} entry={entry} findings={findings} query={query} />
+          <RecordCard key={entry.path} entry={entry} marks={marks.get(entry.path) ?? NO_MARKS} query={query} />
         ))}
       </ul>
       {restShown.length > 0 && (
         <ul data-testid="other-records" className="flex flex-col gap-2">
           {restShown.map((entry) => (
-            <RecordCard key={entry.path} entry={entry} findings={findings} query={query} />
+            <RecordCard key={entry.path} entry={entry} marks={marks.get(entry.path) ?? NO_MARKS} query={query} />
           ))}
         </ul>
       )}

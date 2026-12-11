@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findingTerms, pairedEventIds, recordFindings, responseView, splitFlagged } from "../../src/lib/responseView";
+import { hasWord, pairedEventIds, responseView, splitFlagged, splitWords } from "../../src/lib/responseView";
 import type { QuarantineItemSummary, QuarantineScanFinding } from "../../src/lib/types";
 
 const memoryList = {
@@ -127,9 +127,11 @@ describe("findings of a record", () => {
 
   it("matches a finding by its path", () => {
     const byPath = finding({ path: "/response/items/1/text", excerpts: ["Actions:*"] });
-    expect(recordFindings(records[1]!, [byPath])).toEqual([byPath]);
-    expect(recordFindings(records[0]!, [byPath])).toEqual([]);
-    expect(splitFlagged(records, [byPath])).toEqual({ flagged: [records[1]], rest: [records[0]] });
+    const found = splitFlagged(records, [byPath]);
+    expect(found.flagged).toEqual([records[1]]);
+    expect(found.rest).toEqual([records[0]]);
+    expect(found.marks.get(records[1]!.path)).toEqual([{ finding: byPath, terms: ["Actions:*"], words: false }]);
+    expect(found.marks.has(records[0]!.path)).toBe(false);
   });
 
   it("matches a finding without a path by an excerpt that the record holds", () => {
@@ -137,17 +139,57 @@ describe("findings of a record", () => {
     expect(splitFlagged(records, [byExcerpt]).flagged).toEqual([records[1]]);
   });
 
+  const entities = responseView({
+    response: { items: [{ canonical_name: "dump" }, { canonical_name: "secrets container" }, { canonical_name: "router" }] },
+  })?.records ?? [];
+  const titles = (found: ReturnType<typeof splitFlagged>) => found.flagged.map((entry) => entry.title);
+
   it("marks the records that can hold a part of a split instruction", () => {
     const split = finding({ rule: "dump secrets", category: "split_instruction" });
-    expect(findingTerms(split)).toEqual(["dump", "secrets"]);
-    const entities = responseView({
-      response: { items: [{ canonical_name: "dump" }, { canonical_name: "secrets container" }, { canonical_name: "router" }] },
-    })?.records ?? [];
-    expect(splitFlagged(entities, [split]).flagged.map((entry) => entry.title)).toEqual(["dump", "secrets container"]);
+    expect(splitWords(split)).toEqual(["dump", "secrets"]);
+    expect(titles(splitFlagged(entities, [split]))).toEqual(["dump", "secrets container"]);
   });
 
-  it("gives no term for a finding of another category without an excerpt", () => {
-    expect(findingTerms(finding({}))).toEqual([]);
+  it("uses the words of an excerpt that no record holds in full", () => {
+    const split = finding({ rule: "sensitive_data", category: "split_instruction", excerpts: ["dump secrets"] });
+    const found = splitFlagged(entities, [split]);
+    expect(titles(found)).toEqual(["dump", "secrets container"]);
+    expect(found.marks.get(entities[0]!.path)).toEqual([{ finding: split, terms: ["dump", "secrets"], words: true }]);
+  });
+
+  it("keeps the excerpt of a split instruction when a record holds it", () => {
+    const split = finding({ rule: "tool", category: "split_instruction", excerpts: ["secrets container"] });
+    const found = splitFlagged(entities, [split]);
+    expect(titles(found)).toEqual(["secrets container"]);
+    expect(found.marks.get(entities[1]!.path)?.[0]?.words).toBe(false);
+  });
+
+  it("matches the words of a split instruction as full words", () => {
+    expect(hasWord("Use youtube.readonly", "you")).toBe(false);
+    expect(hasWord("Between the user and you (the agent)", "you")).toBe(true);
+    expect(hasWord("You are here", "you")).toBe(true);
+    const split = finding({ rule: "you are now", category: "split_instruction" });
+    const nodes = responseView({
+      response: { nodes: [{ id: "n-1", text: "youtube.readonly scope" }, { id: "n-2", text: "Software and hardware" }, { id: "n-3", text: "Stop now." }] },
+    })?.records ?? [];
+    expect(titles(splitFlagged(nodes, [split]))).toEqual(["n-3"]);
+  });
+
+  it("prefers the records that hold all words of a split instruction", () => {
+    const split = finding({ rule: "you are now", category: "split_instruction" });
+    const nodes = responseView({
+      response: {
+        nodes: [
+          { id: "n-1", context: "The turns are from you.", text: "Use it only for now." },
+          { id: "n-2", text: "Do it now." },
+        ],
+      },
+    })?.records ?? [];
+    expect(titles(splitFlagged(nodes, [split]))).toEqual(["n-1"]);
+  });
+
+  it("gives no word for a finding of another category without an excerpt", () => {
+    expect(splitWords(finding({}))).toEqual([]);
     expect(splitFlagged(records, [finding({})]).flagged).toEqual([]);
   });
 });
