@@ -90,6 +90,7 @@ def _view(row: dict[str, Any]) -> dict[str, Any]:
     return {
         **row,
         "chunks": review.get("chunks"),
+        "hidden_characters_removed": review.get("hidden_characters_removed", 0),
         "error": review.get("error"),
         "findings": findings,
         "blocking": any(finding.get("blocking") for finding in findings),

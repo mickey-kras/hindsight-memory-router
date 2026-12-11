@@ -56,7 +56,7 @@ These findings block a document:
 
 - Credentials and personal identifiers, such as PEM blocks, token prefixes, and card numbers.
 - High-entropy strings of 32 or more characters with mixed case and digits.
-- Invisible characters and encoded payloads.
+- Invisible characters in a title, and encoded payloads.
 - Text that speaks to an AI agent, such as `assistant:` turns, role tags, chat template tokens, and tool-call markup.
 - A scan that did not complete.
 
@@ -290,6 +290,11 @@ The converters are:
 The text of a document can have no more than 8 MiB.
 The router stores no plaintext.
 It converts the envelope again for each preview and each publication.
+
+The router removes hidden characters from the converted text, as it does for a write and a read.
+Examples are zero-width characters, soft hyphens, and control characters. A PDF list bullet without a Unicode value can become a control character.
+The scan, the preview, and the bank get the cleaned text.
+The `hidden_characters_removed` value of a document gives the number of removed characters, and the console shows it.
 
 ## Review
 

@@ -39,6 +39,7 @@ from .repository import insert_event
 from .scan_executor import scan_reference_fields
 from .security_models import SafetyFinding
 from .timestamps import iso_format
+from .unicode_security import remove_hidden_characters
 
 CHUNK_CHARS = 4_000
 SCAN_BATCH = 32
@@ -81,6 +82,8 @@ class Document:
 class Text:
     chunks: list[str]
     hidden_text: bool
+    # The number of characters that the router removed from the converted text.
+    hidden_characters_removed: int = 0
 
 
 def chunks(text: str) -> list[str]:
@@ -232,10 +235,13 @@ class IntakePipeline:
         else:
             file, format_ = self._uploaded(document, base64.b64decode(row["envelope"]))
         converted = await convert(format_, file)
-        parts = chunks(converted.text)
+        # The same rule as for a write and a read: the router removes hidden characters,
+        # and the scan and the bank get the cleaned text.
+        cleaned = await asyncio.to_thread(remove_hidden_characters, converted.text)
+        parts = chunks(cleaned)
         if not parts:
             raise ConversionError("the file has no text")
-        return Text(parts, converted.hidden_text)
+        return Text(parts, converted.hidden_text, len(converted.text) - len(cleaned))
 
     def _pulled(self, document: Document, data: bytes) -> bytes:
         try:
@@ -275,7 +281,11 @@ class IntakePipeline:
         held = any(finding["blocking"] for finding in findings)
         source = next(s for s in self.config.sources if s.id == document.source_id)
         status = "approved" if source.review == "auto" and not held else "pending_review"
-        review = {"chunks": len(text.chunks), "findings": findings}
+        review = {
+            "chunks": len(text.chunks),
+            "findings": findings,
+            "hidden_characters_removed": text.hidden_characters_removed,
+        }
         await self._settle(document, status, review)
 
     async def _scan(self, title: str, text: Text) -> list[dict[str, Any]]:
