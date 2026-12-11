@@ -1797,7 +1797,7 @@ diff --git a/package-lock.json b/npm-shrinkwrap.json
 similarity index 72%
 rename from package-lock.json
 rename to npm-shrinkwrap.json
-index db7c1f9..a97cfab 100644
+index db7c1f9..0751309 100644
 --- a/package-lock.json
 +++ b/npm-shrinkwrap.json
 @@ -1,4 +1,4 @@
@@ -1805,14 +1805,14 @@ index db7c1f9..a97cfab 100644
 -  "name": "@vectorize-io/hindsight-coding-agents",
 -  "version": "0.8.2",
 +  "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+  "version": "0.8.32",
++  "version": "0.8.33",
    "lockfileVersion": 3,
 @@ -7,4 +7,12 @@
      "": {
 -      "name": "@vectorize-io/hindsight-coding-agents",
 -      "version": "0.8.2",
 +      "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+      "version": "0.8.32",
++      "version": "0.8.33",
 +      "dependencies": {
 +        "@modelcontextprotocol/sdk": "^1.32.1",
 +        "@napi-rs/keyring": "2.1.2",
@@ -2777,9 +2777,9 @@ index db7c1f9..a97cfab 100644
 -      "version": "9.0.1",
 -      "resolved": "https://registry.npmjs.org/@npmcli/promise-spawn/-/promise-spawn-9.0.1.tgz",
 -      "integrity": "sha512-OLUaoqBuyxeTqUvjA3FZFiXUfYC1alp3Sa99gW3EUDz3tZ3CbXDdcZ7qWKBzicrJleIgucoWamWH1saAmH/l2Q==",
-+      "version": "9.0.2",
-+      "resolved": "https://registry.npmjs.org/@npmcli/promise-spawn/-/promise-spawn-9.0.2.tgz",
-+      "integrity": "sha512-h7b1j0egrruBm/32eVA6/zMw5VJxxaB3vT+uVGGQ4SAAMrQVFHNuzL4+EAXn66j+huj0jApINc1fW3fC+kVoeA==",
++      "version": "9.0.3",
++      "resolved": "https://registry.npmjs.org/@npmcli/promise-spawn/-/promise-spawn-9.0.3.tgz",
++      "integrity": "sha512-86sDiFasOLpEf+gfe3QzaHeaEpdxpNt4JYjaLV9aRuBtUtXMAOvlPArGCGnNc/DX35etzvpK8L9vaoJc45xqQw==",
        "dev": true,
 @@ -1788,5 +1765,5 @@
      "node_modules/@opencode-ai/plugin": {
@@ -2820,14 +2820,14 @@ index db7c1f9..a97cfab 100644
 -      "version": "2.0.3",
 -      "resolved": "https://registry.npmjs.org/@opencode/ai/-/ai-2.0.3.tgz",
 -      "integrity": "sha512-SqrFdmgwCDWug95v7vpkT8asd64i/iimK67BVzvuCbtLfzWdUljzp3No4ytHXyVqLt/XkdyOuJA/NoGrDM8muw==",
-+      "version": "2.4.5",
-+      "resolved": "https://registry.npmjs.org/@opencode/ai/-/ai-2.4.5.tgz",
-+      "integrity": "sha512-RgG3uVyOAbq2d3wzWb4zULydn6fke7iVuuAQyf+GdtnWFMItuwvXGYnhI5PDvH7xKQtrZyYPVPLY+ESnX78a5g==",
++      "version": "2.4.6",
++      "resolved": "https://registry.npmjs.org/@opencode/ai/-/ai-2.4.6.tgz",
++      "integrity": "sha512-z8J7FTWaT/rgLMrByro0cHzOty5Vbtvc+Y9U6UbWi46f8eA4emEBl4p7Hd9Ou4Wl19YbqrBKNfUeXstXi9tvEA==",
        "dev": true,
 @@ -1844,3 +1811,3 @@
          "@aws-sdk/credential-providers": "3.1057.0",
 -        "@opencode/schema": "2.0.3",
-+        "@opencode/schema": "2.4.5",
++        "@opencode/schema": "2.4.6",
          "@smithy/eventstream-codec": "4.2.14",
 @@ -1848,4 +1815,4 @@
          "aws4fetch": "1.0.20",
@@ -2856,9 +2856,9 @@ index db7c1f9..a97cfab 100644
 -      "version": "2.0.3",
 -      "resolved": "https://registry.npmjs.org/@opencode/plugin/-/plugin-2.0.3.tgz",
 -      "integrity": "sha512-4xLLwi9PnUXHtfvsxVe7oVhRl/q8VRIFQS4Lfh3yjClfymIfyfX5/jCSwSbgTf5NgdrNGr20OPcjONZvCTPznA==",
-+      "version": "2.4.5",
-+      "resolved": "https://registry.npmjs.org/@opencode/plugin/-/plugin-2.4.5.tgz",
-+      "integrity": "sha512-rRScN3OJL6H8fSGXzFARnjATf4Z056kFrU/7/+HmQXquS3t1qObdB0q1HWoKQCrElfSUfVVwRqFs382y0HlIAQ==",
++      "version": "2.4.6",
++      "resolved": "https://registry.npmjs.org/@opencode/plugin/-/plugin-2.4.6.tgz",
++      "integrity": "sha512-jOwSD0LluQPURyMmiBhWUbRFOoo0x9aX+eDncfObeCyPpPOaOXgxA7qFOe1nsoFlzd6Ug/laYmXVqRZ3x0V2vg==",
        "dev": true,
 @@ -1870,17 +1833,18 @@
        "dependencies": {
@@ -2872,11 +2872,11 @@ index db7c1f9..a97cfab 100644
 -        "effect": "4.0.0-rc.112",
 -        "zod": "4.1.8"
 +        "@ai-sdk/provider": "3.0.19",
-+        "@opencode/ai": "2.4.5",
-+        "@opencode/client": "2.4.5",
-+        "@opencode/protocol": "2.4.5",
-+        "@opencode/schema": "2.4.5",
-+        "@opencode/util": "2.4.5",
++        "@opencode/ai": "2.4.6",
++        "@opencode/client": "2.4.6",
++        "@opencode/protocol": "2.4.6",
++        "@opencode/schema": "2.4.6",
++        "@opencode/util": "2.4.6",
 +        "effect": "4.1.0"
        },
        "peerDependencies": {
@@ -2884,7 +2884,7 @@ index db7c1f9..a97cfab 100644
 -        "@opentui/core": ">=0.5.10",
 -        "@opentui/solid": ">=0.5.10",
 -        "solid-js": ">=1.9.0"
-+        "@opencode/theme": "2.4.5",
++        "@opencode/theme": "2.4.6",
 +        "@opentui/core": ">=0.8.0",
 +        "@opentui/solid": ">=0.8.0",
 +        "electron": "*",
@@ -2925,16 +2925,16 @@ index db7c1f9..a97cfab 100644
 -      "version": "2.0.3",
 -      "resolved": "https://registry.npmjs.org/@opencode/client/-/client-2.0.3.tgz",
 -      "integrity": "sha512-b+LcpMI131fXnGqf+O+9Y33H4XmwAkQibfYvtpEOROftkTpkcMj3R7WW/wGl2VTBNTZECAk2Yd+TACTzzAwk0A==",
-+      "version": "2.4.5",
-+      "resolved": "https://registry.npmjs.org/@opencode/client/-/client-2.4.5.tgz",
-+      "integrity": "sha512-RSWFOP5I2EvG2FkIUp8n4Qu2sjG1pt8kb6HaAMU/KgWVWrsxjP/Xx6tzrdxKx5oGJG9go087ug4LwxdWuoXqEw==",
++      "version": "2.4.6",
++      "resolved": "https://registry.npmjs.org/@opencode/client/-/client-2.4.6.tgz",
++      "integrity": "sha512-MNpNdiSHRPC21TZRH8OJZUA4GCBXD4gob2cQcqRIzIWB7dSefUT8Nhs/bKJxGqdnQhQNnkdpco/S61+1Wv074g==",
        "dev": true,
 @@ -1908,7 +1894,7 @@
        "dependencies": {
 -        "@opencode/protocol": "2.0.3",
 -        "@opencode/schema": "2.0.3"
-+        "@opencode/protocol": "2.4.5",
-+        "@opencode/schema": "2.4.5"
++        "@opencode/protocol": "2.4.6",
++        "@opencode/schema": "2.4.6"
        },
        "peerDependencies": {
 -        "effect": "4.0.0-rc.112",
@@ -2970,15 +2970,15 @@ index db7c1f9..a97cfab 100644
 -      "version": "2.0.3",
 -      "resolved": "https://registry.npmjs.org/@opencode/protocol/-/protocol-2.0.3.tgz",
 -      "integrity": "sha512-DNHbkLDTuAyMsmVdnjuKulcfoDbllW2dxt4W19r2aJEYvswJpEO9168CSK6Sjbx1FOh/B9yL7SQgoDRMd4K5Vw==",
-+      "version": "2.4.5",
-+      "resolved": "https://registry.npmjs.org/@opencode/protocol/-/protocol-2.4.5.tgz",
-+      "integrity": "sha512-3/RERxIP5cK001eJu69ydQG6G0wljILNgabcM47wSpsZ8eZSt50Px/HODQCkzdS0oYgccb8WlodyxBksU/8Gag==",
++      "version": "2.4.6",
++      "resolved": "https://registry.npmjs.org/@opencode/protocol/-/protocol-2.4.6.tgz",
++      "integrity": "sha512-o+z4ni6H9qN/lJtdDtuJIHyE1xuohVju0uW8Fp34liAOc1kj1TO0nUpgFo82qy+ugx40eBmA8W3UVuV5fu7h3A==",
        "dev": true,
 @@ -1952,4 +1924,4 @@
        "dependencies": {
 -        "@opencode/schema": "2.0.3",
 -        "effect": "4.0.0-rc.112"
-+        "@opencode/schema": "2.4.5",
++        "@opencode/schema": "2.4.6",
 +        "effect": "4.1.0"
        }
 @@ -1957,16 +1929,12 @@
@@ -3001,9 +3001,9 @@ index db7c1f9..a97cfab 100644
 -      "version": "2.0.3",
 -      "resolved": "https://registry.npmjs.org/@opencode/schema/-/schema-2.0.3.tgz",
 -      "integrity": "sha512-thPeBbqw4+SkZ/0LOuqfahSRGuWogRa/wwfIVyiQYsoE0vzLx8XUpHQ+FSUWkdz6llDtP0+ZsyBqXUMpXmPgbg==",
-+      "version": "2.4.5",
-+      "resolved": "https://registry.npmjs.org/@opencode/schema/-/schema-2.4.5.tgz",
-+      "integrity": "sha512-NdBSz9TDD7SdBYnCkESqCu9s8KC21CGDBsE1rYvwW6rfAEc10OGcHseHg9niWttSeiTMihujE8mtkwgv00o/3Q==",
++      "version": "2.4.6",
++      "resolved": "https://registry.npmjs.org/@opencode/schema/-/schema-2.4.6.tgz",
++      "integrity": "sha512-FmkW8XxovSyCf8bbtJWPCGc20cEb29T+hM0E1Fgmf1HjQWDoC87PWDFgCSA+w8Q6+/tbNVgagB+l0RjgEzTMTg==",
        "dev": true,
 @@ -1975,3 +1943,3 @@
          "@standard-schema/spec": "1.1.0",
@@ -3030,9 +3030,9 @@ index db7c1f9..a97cfab 100644
 -      "version": "2.0.3",
 -      "resolved": "https://registry.npmjs.org/@opencode/util/-/util-2.0.3.tgz",
 -      "integrity": "sha512-6DQyOUtJW0kU6pLBEpncIyUH1nmXa8Z2jcsBEYummKmHCwZaiIkBowjWMGWKsV4G42IPMP1jYUMfD9hTRmX+RA==",
-+      "version": "2.4.5",
-+      "resolved": "https://registry.npmjs.org/@opencode/util/-/util-2.4.5.tgz",
-+      "integrity": "sha512-CXwdQ7TnWEId6RAc9r7IBUULlpnHjWzNo+eA8Lpbf9SFCgh659VtpfFUK0dnyzs96Lj0tsK7ZUz9tTws0nkxXQ==",
++      "version": "2.4.6",
++      "resolved": "https://registry.npmjs.org/@opencode/util/-/util-2.4.6.tgz",
++      "integrity": "sha512-iAtZE0uUzmyKcH7caLp6ezx0QZQ+Uq58GJF6D4cS4RKfkLJd2Ku37NdCx3VriVV1uddh7MQM4CglUqXklS3awQ==",
        "dev": true,
 @@ -1996,14 +1960,8 @@
        "dependencies": {
@@ -3139,7 +3139,7 @@ index db7c1f9..a97cfab 100644
 +      "resolved": "https://registry.npmjs.org/@effect/platform-node-shared/-/platform-node-shared-4.1.0.tgz",
 +      "integrity": "sha512-uYQfFRoxWLo8fIhiSeBcmz/R1ooOfE3HF3cWHFgxz82tZMk2Wn02BGABcdLmaAch9VpDLbtWnuhSxNyBsGMUFg==",
        "dev": true,
-@@ -2089,428 +1999,50 @@
+@@ -2089,422 +1999,47 @@
        "dependencies": {
 -        "@types/ws": "^8.18.1",
 -        "ws": "^8.21.3"
@@ -3213,11 +3213,7 @@ index db7c1f9..a97cfab 100644
 -      "version": "13.0.5",
 -      "resolved": "https://registry.npmjs.org/glob/-/glob-13.0.5.tgz",
 -      "integrity": "sha512-BzXxZg24Ibra1pbQ/zE7Kys4Ua1ks7Bn6pKLkVPZ9FZe4JQS6/Q7ef3LG1H+k7lUf5l4T3PLSyYyYJVYUvfgTw==",
-+    "node_modules/@redis/client": {
-+      "version": "6.4.0",
-+      "resolved": "https://registry.npmjs.org/@redis/client/-/client-6.4.0.tgz",
-+      "integrity": "sha512-XEFSX0W1BUVFwtWC41vk5P/U5CqvacBWypFbmYHdF1gJeIYWWmEzsM2R5mPb+65SdODFQk7xuuMPFP6s1t9nhw==",
-       "dev": true,
+-      "dev": true,
 -      "license": "BlueOak-1.0.0",
 -      "dependencies": {
 -        "minimatch": "^10.2.1",
@@ -3589,14 +3585,16 @@ index db7c1f9..a97cfab 100644
 -      "version": "6.2.1",
 -      "resolved": "https://registry.npmjs.org/@redis/client/-/client-6.2.1.tgz",
 -      "integrity": "sha512-LzxBY7SIBvvJiyCgcaJZZakE3fJrZZ++i24+EDW9fKpCl68D35uJcKFpZZwCfOoG9WZTbyZlMzMeM0gtOAMU9Q==",
--      "dev": true,
--      "license": "MIT",
--      "peer": true,
++    "node_modules/@redis/client": {
++      "version": "6.4.0",
++      "resolved": "https://registry.npmjs.org/@redis/client/-/client-6.4.0.tgz",
++      "integrity": "sha512-XEFSX0W1BUVFwtWC41vk5P/U5CqvacBWypFbmYHdF1gJeIYWWmEzsM2R5mPb+65SdODFQk7xuuMPFP6s1t9nhw==",
+       "dev": true,
+@@ -2512,5 +2047,2 @@
+       "peer": true,
 -      "dependencies": {
 -        "cluster-key-slot": "1.1.2"
 -      },
-+      "license": "MIT",
-+      "peer": true,
        "engines": {
 @@ -2532,5 +2064,5 @@
      "node_modules/@redis/json": {
@@ -4192,8 +4190,9 @@ index db7c1f9..a97cfab 100644
 -        "msw": "^2.4.9",
 +        "msw": "^2.4.9 || ^3.0.0",
          "vite": "^6.0.0 || ^7.0.0 || ^8.0.0"
-@@ -3326,38 +3147,11 @@
-         },
+@@ -3325,39 +3146,12 @@
+           "optional": true
+-        },
 -        "vite": {
 -          "optional": true
 -        }
@@ -4224,6 +4223,7 @@ index db7c1f9..a97cfab 100644
 -      },
 -      "funding": {
 -        "url": "https://opencollective.com/vitest"
++        },
 +        "vite": {
 +          "optional": true
 +        }
@@ -4434,9 +4434,9 @@ index db7c1f9..a97cfab 100644
 -      "version": "2.1.7",
 -      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-2.1.7.tgz",
 -      "integrity": "sha512-uZbew1NqdmPDTMJ8ah1y+b+9QEJrfkXFk3RcTQw3X0jW/xRUvFKsg1CfQdSYGdTbXZWExtU3J3ccxtnfw1Fi0g==",
-+      "version": "5.1.2",
-+      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.1.2.tgz",
-+      "integrity": "sha512-ELhY3JEerIBbhgW+rh0/8glkZAaMqn1x3BAvp3yTULSEGozMK/5PT6WTdBgsdvJqwwmv7MAQNOydfYbvK1Vgfw==",
++      "version": "5.1.4",
++      "resolved": "https://registry.npmjs.org/brace-expansion/-/brace-expansion-5.1.4.tgz",
++      "integrity": "sha512-67xbBmHsLUybwUsV3GakzDq/IcaE7bdwqj3BVasf47RkxthHS8jWUTDVydoODGiIUJbsgqDlII9SAIA83YlfHQ==",
        "dev": true,
 @@ -3639,3 +3432,6 @@
        "dependencies": {
@@ -5455,9 +5455,9 @@ index db7c1f9..a97cfab 100644
 -      "resolved": "https://registry.npmjs.org/package-json-from-dist/-/package-json-from-dist-1.0.1.tgz",
 -      "integrity": "sha512-UEZIS3/by4OC8vL3P2dTXRETpebLI2NiI5vIrjaD/5UtrkFX/tNbwjTSRAGC/+7CAo2pIcBaRgWmcBBHcsaCIw==",
 +    "node_modules/p-map": {
-+      "version": "7.1.1",
-+      "resolved": "https://registry.npmjs.org/p-map/-/p-map-7.1.1.tgz",
-+      "integrity": "sha512-6Lh3jQPLthYujSrlw6ccWXBGZTkoTCz27Hd92g79LH/kjAbgoEu0t442cCCNbegPSJsA0lwDX8z0bcKtkpA32g==",
++      "version": "7.1.2",
++      "resolved": "https://registry.npmjs.org/p-map/-/p-map-7.1.2.tgz",
++      "integrity": "sha512-pwkZBFsy3HUZPeQjWLqYeSxW7tZS+3sCitdRIaEgnib19IJOsZIlNfsKr7yHr9pYpJQTbTkzboRLvngjgjv7ag==",
        "dev": true,
 -      "license": "BlueOak-1.0.0"
 +      "license": "MIT",
@@ -7047,7 +7047,7 @@ index db7c1f9..a97cfab 100644
 -      "dev": true,
        "license": "ISC",
 diff --git a/package.json b/package.json
-index 93436a9..a98d5b7 100644
+index 93436a9..e0a8b21 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,8 +1,8 @@
@@ -7055,7 +7055,7 @@ index 93436a9..a98d5b7 100644
 -  "name": "@vectorize-io/hindsight-coding-agents",
 -  "version": "0.8.2",
 +  "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+  "version": "0.8.32",
++  "version": "0.8.33",
    "repository": {
      "type": "git",
 -    "url": "https://github.com/vectorize-io/hindsight.git",
