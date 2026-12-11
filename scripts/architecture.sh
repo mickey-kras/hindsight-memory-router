@@ -30,10 +30,24 @@ esac
 
 IMAGE="structurizr/structurizr:${VERSION}-playwright@${DIGEST}"
 
+# A registry can fail for a short time: try again before the run fails.
+PULL_ATTEMPTS="${ARCHITECTURE_PULL_ATTEMPTS:-4}"
+PULL_WAIT_SECONDS="${ARCHITECTURE_PULL_WAIT_SECONDS:-15}"
+
 pull_image() {
+  local attempt
   printf 'architecture: Structurizr %s (%s)\n' "$VERSION" "$PLATFORM"
-  docker pull --platform "$PLATFORM" "$IMAGE" >/dev/null ||
-    die "Failed to download or verify Structurizr image $IMAGE."
+  for ((attempt = 1; attempt <= PULL_ATTEMPTS; attempt += 1)); do
+    if docker pull --platform "$PLATFORM" "$IMAGE" >/dev/null; then
+      return
+    fi
+    if ((attempt < PULL_ATTEMPTS)); then
+      printf 'architecture: image download %s of %s failed; next try in %s seconds\n' \
+        "$attempt" "$PULL_ATTEMPTS" "$((attempt * PULL_WAIT_SECONDS))" >&2
+      sleep "$((attempt * PULL_WAIT_SECONDS))"
+    fi
+  done
+  die "Failed to download or verify Structurizr image $IMAGE."
 }
 
 run_structurizr() {

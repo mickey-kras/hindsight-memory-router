@@ -1244,6 +1244,43 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
         for path in [".github/scripts/analyzer-artifact.py", ".github/scripts/analyzer-artifact.test.py"]:
             self.assertTrue(policy({path: (ROOT / path).read_text() + "\n# unreviewed change\n"}))
 
+    def test_a_partial_rerun_names_its_cause_before_the_analyzer_downloads(self):
+        steps = yaml.safe_load((ROOT / MAIN).read_text())["jobs"]["sonar"]["steps"]
+        names = [step.get("name") for step in steps]
+        find = steps[names.index("Find analyzer reports of this attempt")]
+        require = steps[names.index("Require analyzer reports of this attempt")]
+        identity = "analyzers-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}"
+        self.assertEqual(find["with"]["pattern"], "*-" + identity)
+        self.assertNotIn("name", find["with"])
+        self.assertNotIn("run-id", find["with"])
+        self.assertEqual(require["env"]["SUFFIX"], identity)
+        self.assertIn("for kind in python ui integrations; do", require["run"])
+        self.assertIn("Select Re-run all jobs", require["run"])
+        self.assertIn("exit 1", require["run"])
+        for step in [find, require]:
+            self.assertNotIn("continue-on-error", step)
+            self.assertNotIn("if", step)
+        # The check adds a message only: the bound downloads and verifications stay after it.
+        self.assertLess(names.index(require["name"]), names.index("Download python analyzer reports"))
+        self.assertNotIn(str(find["with"]["path"]), [str(step.get("with", {}).get("path")) for step in steps if step is not find])
+
+    def test_the_semgrep_wait_uses_the_image_of_the_gate_and_replaces_no_result(self):
+        steps = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]["security"]["steps"]
+        names = [step.get("name") for step in steps]
+        wait = steps[names.index("Wait for the Semgrep image")]
+        gate = steps[names.index("Semgrep")]
+        self.assertEqual(names.index("Semgrep"), names.index(wait["name"]) + 1)
+        image = [line for line in gate["run"].splitlines() if line.startswith("SEMGREP_IMAGE=")]
+        self.assertEqual(len(image), 1)
+        self.assertRegex(image[0], r"@sha256:[0-9a-f]{64}\"$")
+        self.assertEqual(wait["run"].splitlines()[0], image[0])
+        self.assertNotIn("semgrep scan", wait["run"])
+        self.assertNotIn("docker run", wait["run"])
+        self.assertTrue(wait["run"].rstrip().endswith("exit 1"))
+        for step in [wait, gate]:
+            self.assertNotIn("continue-on-error", step)
+            self.assertNotIn("if", step)
+
     def test_coverage_verifier_and_tests_are_protected(self):
         for path in [".github/scripts/coverage-artifact.py", ".github/scripts/coverage-artifact.test.py"]:
             with self.subTest(path=path):
