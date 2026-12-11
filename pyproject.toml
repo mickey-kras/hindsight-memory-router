@@ -27,7 +27,7 @@ dependencies = [
   "rfc8785==0.1.4",
   "starlette==1.10.0",
   "structlog==26.1.0",
-  "uvicorn==0.55.0",
+  "uvicorn==0.56.0",
   "webauthn==3.0.1",
 ]
 
