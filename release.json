@@ -1,0 +1,47 @@
+{
+  "schema": 3,
+  "version": "0.3.9",
+  "base": "1a895728062e2ba640525e3d3d282cbbfda756a1",
+  "preparation_run": 48720031287,
+  "publication_run": 48720031287,
+  "hindsight": {
+    "version": "1.3.2",
+    "sha": "a37f1f3bc7541195ffbb1492b34d957198475698",
+    "image": "ghcr.io/vectorize-io/hindsight:1.3.2@sha256:ca6b4698ea4ce9f1df45cd539fa3f558939ac4a6e6917af0f4c5c0603ec94272"
+  },
+  "router": {
+    "version": "0.1.37",
+    "source": "sha256:4273f33b5d55a9bac4a9eb9e47eb15180af364924d72b3545d61f55e34162b6c"
+  },
+  "ui": {
+    "version": "0.2.13",
+    "source": "sha256:05244d57afc5263649ca8409ab2245f95a0c5efa8d3e7b65702cd1b5a163d611"
+  },
+  "packages": [
+    {
+      "name": "@mickey-kras/hindsight-memory-router-openclaw",
+      "path": "integrations/packages/mickey-kras-hindsight-memory-router-openclaw-0.14.31.tgz",
+      "version": "0.14.31",
+      "sha256": "185efca49ab84c4ceb2eb05a3e6f8203f57839c3bac2dd181a15973bfbc316eb"
+    },
+    {
+      "name": "@mickey-kras/hindsight-memory-router-coding-agents",
+      "path": "integrations/packages/mickey-kras-hindsight-memory-router-coding-agents-0.8.32.tgz",
+      "version": "0.8.32",
+      "sha256": "900ecdff5922db4fd5b0cc3691b6828b86c165781ea95b8bbd04744d7f449d2f"
+    }
+  ],
+  "integration_upstreams": {
+    "openclaw": {
+      "version": "1.0.0",
+      "sha": "a5a619b5ca59c5c39e0f96be6f7a31fabd136bd5",
+      "path": "hindsight-integrations/openclaw"
+    },
+    "coding_agents": {
+      "version": "0.8.2",
+      "sha": "a5a619b5ca59c5c39e0f96be6f7a31fabd136bd5",
+      "path": "hindsight-integrations/coding-agents"
+    }
+  },
+  "nix_openclaw": "732a5ca9b8fd0ebc31ecef8c19ca1f848436a0b4"
+}
