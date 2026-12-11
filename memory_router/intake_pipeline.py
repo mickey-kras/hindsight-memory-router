@@ -508,7 +508,8 @@ class IntakePipeline:
             # Keep the largest count, so removal also finds the parts of a failed attempt.
             await tx.execute(
                 "INSERT INTO intake_parts(document_id, parts) VALUES(?,?) ON CONFLICT(document_id) "
-                "DO UPDATE SET parts=MAX(intake_parts.parts, excluded.parts)",
+                "DO UPDATE SET parts=CASE WHEN excluded.parts > intake_parts.parts "
+                "THEN excluded.parts ELSE intake_parts.parts END",
                 (document.document_id, len(parts)),
             )
         for batch in batches:
