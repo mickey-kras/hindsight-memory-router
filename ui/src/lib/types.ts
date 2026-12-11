@@ -341,6 +341,8 @@ export interface IntakeDocument {
   received_at: string;
   updated_at: string;
   chunks: number | null;
+  // Hidden characters that the router removed from the converted text.
+  hidden_characters_removed?: number;
   // Why the conversion failed.
   error: string | null;
   findings: IntakeFinding[];

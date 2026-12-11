@@ -6205,6 +6205,10 @@
             ],
             "description": "The number of text chunks after conversion."
           },
+          "hidden_characters_removed": {
+            "type": "integer",
+            "description": "The number of hidden characters that the router removed from the converted text."
+          },
           "error": {
             "type": [
               "string",

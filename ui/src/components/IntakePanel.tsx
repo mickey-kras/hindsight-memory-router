@@ -162,6 +162,9 @@ function DocumentFacts({ document }: Readonly<{ document: IntakeDocument }>) {
       <Fact label="Received" value={formatTime(document.received_at)} />
       <Fact label="Updated" value={formatTime(document.updated_at)} />
       <Fact label="Chunks" value={document.chunks === null ? "not converted" : String(document.chunks)} />
+      {(document.hidden_characters_removed ?? 0) > 0 && (
+        <Fact label="Hidden characters removed" value={String(document.hidden_characters_removed)} />
+      )}
       <Fact label="Contributor key" value={document.contributor} mono />
       <Fact label="Document ID" value={document.document_id} mono />
       <Fact label="File SHA-256" value={document.file_sha256} mono />

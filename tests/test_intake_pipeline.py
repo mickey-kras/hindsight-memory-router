@@ -378,6 +378,45 @@ async def test_an_auto_source_publishes_to_its_own_bank(
     ]
 
 
+async def test_hidden_characters_are_removed_before_the_scan_and_the_publication(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    # A PDF list bullet can convert to a control character; a zero-width space can sit in a word.
+    file = "Steps:\n \x82 Pan the view.\n \x8f Zoom\u200b in.".encode()
+    document_id = await _upload(database, "notes", file)
+    pipeline = _pipeline(database, bank)
+    await pipeline.run_once()
+    assert await _status(database, document_id) == "published"
+    [(_, body)] = bank.retains
+    assert body["items"][0]["content"] == "Steps:\nPan the view.\nZoom in."
+    detail = _json(await _admin(pipeline, "GET", f"/admin/intake/documents/{document_id}"))
+    assert (detail["hidden_characters_removed"], detail["findings"]) == (3, [])
+    assert detail["preview"] == "Steps:\nPan the view.\nZoom in."
+
+
+async def test_a_document_without_hidden_characters_reports_none(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    await _upload(database, "books", b"A calm chapter about rivers.")
+    pipeline = _pipeline(database, bank)
+    await pipeline.run_once()
+    listed = _json(await _admin(pipeline, "GET", "/admin/intake/documents"))
+    assert listed["items"][0]["hidden_characters_removed"] == 0
+
+
+async def test_text_that_hidden_characters_split_is_still_blocked(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    hidden = BLOCKING.replace("<tool>", "<to\u200bol>").replace("search", "sea\u00adrch")
+    document_id = await _upload(database, "notes", hidden.encode())
+    pipeline = _pipeline(database, bank)
+    await pipeline.run_once()
+    assert await _status(database, document_id) == "pending_review"
+    assert bank.retains == []
+    detail = _json(await _admin(pipeline, "GET", f"/admin/intake/documents/{document_id}"))
+    assert (detail["blocking"], detail["hidden_characters_removed"]) == (True, 2)
+
+
 @pytest.mark.parametrize(
     ("file", "header", "rule"),
     [
