@@ -123,6 +123,11 @@ def utc_now() -> str:
     return iso_format(datetime.now(UTC))
 
 
+def part_id(document_id: str, index: int) -> str:
+    """The Hindsight document ID of one chunk: unique in a batch, stable between attempts."""
+    return f"{document_id}#{index:05d}"
+
+
 def failure_fields(error: Exception) -> dict[str, Any]:
     """What an operator needs to find the cause of a failed pass: no document text."""
     if not isinstance(error, HindsightGatewayError):
@@ -481,7 +486,10 @@ class IntakePipeline:
         return False
 
     async def _retain(self, bank: str, document: Document, parts: list[str]) -> list[str]:
-        """Send the chunks in bounded batches: the first replaces, the rest append."""
+        """Send the chunks in bounded batches: each chunk is one Hindsight document.
+
+        Hindsight refuses an asynchronous batch in which two items have the same document ID.
+        """
         tags = [
             f"source:{document.source_id}",
             f"contributor:{document.contributor}",
@@ -493,9 +501,18 @@ class IntakePipeline:
         operations = await self._operations(document.document_id)
         # Size every batch before the first one goes, so a chunk over the limit sends nothing.
         batches = list(self._batches(bank, document, parts, tags))
-        for number, batch in enumerate(batches):
-            for item in batch:
-                item["update_mode"] = "append" if number else "replace"
+        async with self.db.transaction() as tx:
+            row = await tx.fetchone(
+                "SELECT parts FROM intake_parts WHERE document_id=?", (document.document_id,)
+            )
+            # Keep the largest count, so removal also finds the parts of a failed attempt.
+            await tx.execute(
+                "INSERT INTO intake_parts(document_id, parts) VALUES(?,?) ON CONFLICT(document_id) "
+                "DO UPDATE SET parts=CASE WHEN excluded.parts > intake_parts.parts "
+                "THEN excluded.parts ELSE intake_parts.parts END",
+                (document.document_id, len(parts)),
+            )
+        for batch in batches:
             ack = await self.hindsight.retain(bank, {"items": batch, "async": True})
             operation = ack.get("operation_id")
             # Without its operation ID, removal could not wait for the queued write.
@@ -515,6 +532,15 @@ class IntakePipeline:
                     "WHERE document_id=? AND status='publishing'",
                     (utc_now(), document.document_id),
                 )
+        # A shorter version of the same document leaves no chunk of the longer one.
+        await self._delete_parts(
+            bank, document.document_id, len(parts), int(row["parts"]) if row else 0
+        )
+        async with self.db.transaction() as tx:
+            await tx.execute(
+                "UPDATE intake_parts SET parts=? WHERE document_id=?",
+                (len(parts), document.document_id),
+            )
         return operations
 
     def _batches(
@@ -525,16 +551,16 @@ class IntakePipeline:
             item = {
                 "content": part,
                 "context": f"Reference document: {document.title}"[:500],
-                "document_id": document.document_id,
+                "document_id": part_id(document.document_id, index),
                 "tags": tags,
                 "metadata": {
                     "router_writer_id": LIBRARIAN,
                     "router_source": "intake",
                     "router_decision": "approved",
                     "router_target_bank": bank,
+                    "intake_document": document.document_id,
                     "intake_chunk": str(index),
                 },
-                # The longest mode, so the size check holds for each batch that is sent.
                 "update_mode": "replace",
             }
             if _string_value_bytes({"items": [item]}) > self.limits.max_retain_content_bytes:
@@ -589,15 +615,27 @@ class IntakePipeline:
             raise
 
     async def remove_from_bank(self, bank: str, document_id: str) -> None:
-        path = f"/v1/default/banks/{quote(bank, safe='')}/documents/{quote(document_id, safe='')}"
-        try:
-            await self.hindsight.openclaw_request(
-                "intake_delete_document", "DELETE", path, allow_empty_response=True
+        """Delete each Hindsight document that the publishes of the document wrote."""
+        async with self.db.transaction() as tx:
+            row = await tx.fetchone(
+                "SELECT parts FROM intake_parts WHERE document_id=?", (document_id,)
             )
-        except HindsightGatewayError as exc:
-            # A document that is not in the bank is already removed.
-            if exc.upstream_status != 404:
-                raise
+        await self._delete_parts(bank, document_id, 0, int(row["parts"]) if row else 0)
+        async with self.db.transaction() as tx:
+            await tx.execute("DELETE FROM intake_parts WHERE document_id=?", (document_id,))
+
+    async def _delete_parts(self, bank: str, document_id: str, start: int, stop: int) -> None:
+        for index in range(start, stop):
+            part = quote(part_id(document_id, index), safe="")
+            path = f"/v1/default/banks/{quote(bank, safe='')}/documents/{part}"
+            try:
+                await self.hindsight.openclaw_request(
+                    "intake_delete_document", "DELETE", path, allow_empty_response=True
+                )
+            except HindsightGatewayError as exc:
+                # A document that is not in the bank is already removed.
+                if exc.upstream_status != 404:
+                    raise
 
 
 def _distinct(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
