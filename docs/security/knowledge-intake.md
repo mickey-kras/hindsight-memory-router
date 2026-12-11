@@ -14,7 +14,7 @@ Set `MEMORY_ROUTER_INTAKE_SOURCES` to the path of a YAML file:
 
 ```yaml
 sources:
-  - id: friends-books
+  - id: library
     kind: upload
     review: manual
     bank: knowledge
@@ -24,7 +24,7 @@ sources:
 contributors:
   - key_id: ann-2026
     public_key: <base64 raw Ed25519 public key>
-    sources: [friends-books]
+    sources: [library]
     expires_at: 2027-06-30T00:00:00Z
 ```
 
@@ -108,11 +108,11 @@ Put the contributor public key in the `contributors` list.
 A contributor seals each file and sends the envelope:
 
 ```bash
-memory-router-intake seal book.epub --source friends-books --key-id ann-2026 \
-  --signing-key ann.pem --intake-public-key <base64> --title "A Book" \
-  --meta author="Ann Writer" --meta isbn=978-0-00-000000-0 --out book.hmri
-curl --data-binary @book.hmri -H 'Content-Type: application/octet-stream' \
-  https://intake.example/v1/intake/sources/friends-books/uploads
+memory-router-intake seal document.epub --source library --key-id ann-2026 \
+  --signing-key ann.pem --intake-public-key <base64> --title "A Document" \
+  --meta author="Ann Writer" --meta isbn=978-0-00-000000-0 --out document.hmri
+curl --data-binary @document.hmri -H 'Content-Type: application/octet-stream' \
+  https://intake.example/v1/intake/sources/library/uploads
 ```
 
 The tool encrypts the file with HPKE (X25519, HKDF-SHA256, ChaCha20-Poly1305) to the intake key.
