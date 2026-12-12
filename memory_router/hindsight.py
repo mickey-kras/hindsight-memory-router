@@ -4,6 +4,7 @@ import asyncio
 import json
 import math
 import time
+from collections.abc import Sequence
 from typing import Any, Literal, NoReturn, cast
 from urllib.parse import quote, urlencode
 
@@ -87,6 +88,7 @@ class HindsightGatewayError(HttpError):
         limit_check: LimitCheck | None = None,
         response_bytes: int | None = None,
         response_limit: int | None = None,
+        detector: str | None = None,
     ) -> None:
         code = {
             "timeout": "hindsight_timeout",
@@ -122,6 +124,8 @@ class HindsightGatewayError(HttpError):
         self.limit_check = limit_check
         self.response_bytes = response_bytes
         self.response_limit = response_limit
+        # The scanner rule of an unsafe response. The log keeps known names only.
+        self.detector = detector
 
     def details(self) -> dict[str, Any]:
         details: dict[str, Any] = {"error_kind": self.kind, "status": self.status}
@@ -522,6 +526,21 @@ def _declared_length(response: httpx.Response) -> int | None:
     return int(content_length) if len(content_length) <= 18 else 10**18
 
 
+def retain_acknowledgment_error(findings: Sequence[Any] | None) -> HindsightGatewayError:
+    """Return the error for a retain acknowledgment that got no scan or did not pass it."""
+    limits = {"facade_field_limit", "facade_time_limit"}
+    if findings is None or (findings and all(finding.matched in limits for finding in findings)):
+        return HindsightGatewayError("response-scan-unavailable", operation="retain", method="POST")
+    # The rule name only: a finding's matched text can hold content.
+    detector = next(
+        (finding.detector for finding in findings if finding.detector),
+        next((finding.reason for finding in findings), None),
+    )
+    return HindsightGatewayError(
+        "unsafe-response", operation="retain", method="POST", detector=detector
+    )
+
+
 def hindsight_log_fields(error: HindsightGatewayError) -> dict[str, Any]:
     return {
         "request_id": current_request_id(),
@@ -535,4 +554,5 @@ def hindsight_log_fields(error: HindsightGatewayError) -> dict[str, Any]:
         "limit_check": error.limit_check,
         "response_bytes": error.response_bytes,
         "response_limit": error.response_limit,
+        "detector": error.detector,
     }

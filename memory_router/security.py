@@ -22,7 +22,7 @@ from .facade_response_structure import (
     FacadeStructuralField,
 )
 from .facade_routes import FacadeResponseProfile, facade_route
-from .openclaw_contracts import facade_response_scan_input
+from .openclaw_contracts import _generated_uuid, facade_response_scan_input
 from .recall_identifiers import mask_recall_identifiers
 from .recall_structure import response_keys_view
 from .scan_windows import bounded_skip_fragments
@@ -679,7 +679,7 @@ def _scan_direct_fields(  # NOSONAR
     direct_detector_matches: set[str] = set()
     keycap_values: set[str] = set()
     direct_encoded_state = _EncodedState()
-    scanned_values: set[tuple[str, bool]] = set()
+    scanned_values: set[tuple[str, bool, bool]] = set()
     reviewed_origins = {key: index + 1 for index, key in enumerate(sorted(options.reviewed_fields))}
     for index, (key, raw, is_key) in enumerate(fields):
         if options.deadline is not None and time.monotonic() >= options.deadline:
@@ -727,7 +727,10 @@ def _scan_direct_fields(  # NOSONAR
                 continue
             first_new = len(result.findings)
             security_rules._add_unicode_findings(result, transformations)
-            signature = canonical, is_key
+            # A generated UUID at an identifier position does not stand in for the same
+            # text in another field: that field gets its own direct scan.
+            generated_id = isinstance(raw, FacadeIdentifier) and _generated_uuid(str(raw))
+            signature = canonical, is_key, generated_id
             if signature in scanned_values:
                 continue
             scanned_values.add(signature)
@@ -761,6 +764,12 @@ def _scan_direct_fields(  # NOSONAR
             mention = security_mentions.MentionScan(key, canonical, is_key, strip_inword_digits)
             held_rules = mention.held_rules(rule_findings, options)
             held_detectors = mention.held_detectors(detector_findings, options)
+            if generated_id:
+                # In a canonical UUID only the card pattern can match: 16 digits of the
+                # first three groups pass the card check by chance (1 in about 5,000).
+                held_detectors = [
+                    finding for finding in held_detectors if finding.detector != "sensitive_data"
+                ]
             for finding in held_rules:
                 result.add(finding)
                 direct_rule_matches.add(finding.matched)

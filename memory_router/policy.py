@@ -12,7 +12,12 @@ from .blocked_exceptions import ordered_content_digest, scanner_policy_digest
 from .canonical import sha256_hex
 from .dedupe import document_fields, replacement_document_id, request_dedupe_key
 from .errors import QUARANTINE_ERRORS, HttpError
-from .hindsight import HindsightGateway, HindsightGatewayError, recall_score_certification
+from .hindsight import (
+    HindsightGateway,
+    HindsightGatewayError,
+    recall_score_certification,
+    retain_acknowledgment_error,
+)
 from .limits import HindsightLimits
 from .logging import log_event
 from .models import RecallResponse, WriterRegistry
@@ -132,21 +137,16 @@ class RouterPolicy:
         # After the write: never queue a replay or advise a retry when the ack cannot return.
         try:
             response_scan = await scan_facade_response(
-                value, writer_id=identity, include_numbers=True, native_retain=True
+                value,
+                writer_id=identity,
+                include_numbers=True,
+                native_retain=True,
+                profile="retain",
             )
         except HttpError as exc:
-            raise HindsightGatewayError(
-                "response-scan-unavailable", operation="retain", method="POST"
-            ) from exc
+            raise retain_acknowledgment_error(None) from exc
         if not response_scan.safe:
-            limits = {"facade_field_limit", "facade_time_limit"}
-            kind: Literal["response-scan-unavailable", "unsafe-response"] = (
-                "response-scan-unavailable"
-                if response_scan.findings
-                and all(finding.matched in limits for finding in response_scan.findings)
-                else "unsafe-response"
-            )
-            raise HindsightGatewayError(kind, operation="retain", method="POST")
+            raise retain_acknowledgment_error(response_scan.findings)
         return value
 
     async def recall(
