@@ -285,6 +285,25 @@ async def test_the_tool_names_each_refusal_and_warns_before_the_key_expires(
         )
         assert accepted is False and text in lines[0]
         assert lines[-1].startswith("warning: your key is expired")
+    # A network failure on a later file keeps the results of the earlier files.
+    books = [tmp_path / name for name in ("first.epub", "other.epub", "last.epub")]
+    for book in books:
+        book.write_bytes(_epub(book.stem))
+    sent: list[int] = []
+
+    def flaky(*_: object) -> intake_client.Reply:
+        sent.append(1)
+        if len(sent) == 2:
+            raise intake_client.ClientError("cannot reach the intake at https://intake.example")
+        return intake_client.Reply(202, {})
+
+    lines, accepted = intake_client.send(books, home, source="docs", poster=flaky)
+    assert accepted is False and len(sent) == 2
+    assert lines[:3] == [
+        "first.epub: accepted",
+        "other.epub: not sent: cannot reach the intake at https://intake.example",
+        "last.epub: not tried",
+    ]
     assert "expires in 4 days" in str(
         intake_client.expiry_warning(profile, NOW.replace(day=1) + timedelta(hours=1))
     )

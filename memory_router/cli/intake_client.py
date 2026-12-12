@@ -353,7 +353,8 @@ def send(
 ) -> tuple[list[str], bool]:
     """Seal and upload each file. Returns one line for each file, and True if all were accepted.
 
-    Every file is read and checked first, so a file without a title sends nothing.
+    Every file is read and checked first, so a file without a title sends nothing. A network
+    failure stops the batch: the lines show the earlier results and the files that were not sent.
     """
     profile = load_profile(folder)
     target = _source(profile, source)
@@ -375,7 +376,7 @@ def send(
     lines: list[str] = []
     accepted = True
     renewed = False
-    for item in prepared:
+    for index, item in enumerate(prepared):
         envelope = seal(
             item.file,
             item.header,
@@ -384,7 +385,14 @@ def send(
             signing_key=signing_key,
             intake_key=intake_key,
         )
-        reply = poster(url, envelope, "application/octet-stream")
+        try:
+            reply = poster(url, envelope, "application/octet-stream")
+        except ClientError as exc:
+            # Keep the results of the earlier files: the router has them already.
+            accepted = False
+            lines.append(f"{item.path.name}: not sent: {exc}")
+            lines.extend(f"{later.path.name}: not tried" for later in prepared[index + 1 :])
+            break
         ok = reply.status == 202
         accepted = accepted and ok
         lines.append(f"{item.path.name}: {_result(reply)}")
