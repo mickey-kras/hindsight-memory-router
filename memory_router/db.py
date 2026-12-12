@@ -99,6 +99,11 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS intake_parts (
  document_id TEXT PRIMARY KEY, parts INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_status ON intake_documents(status, received_at)",
+    # One-time enrolment tokens (#1176), stored as a hash only.
+    """CREATE TABLE IF NOT EXISTS intake_invites (
+ token_hash TEXT PRIMARY KEY, invite_id TEXT NOT NULL, display_name TEXT NOT NULL,
+ sources TEXT NOT NULL, key_days INTEGER, created_at TEXT NOT NULL, created_by TEXT NOT NULL,
+ expires_at TEXT NOT NULL, used_at TEXT)""",
     # Contributor keys that the admin API enrolled (#1175). A revoked row stays, so its
     # key ID and its key cannot enroll again.
     """CREATE TABLE IF NOT EXISTS intake_contributors (

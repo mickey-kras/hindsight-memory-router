@@ -25,6 +25,7 @@ import type {
   IntakeContributorAction,
   IntakeContributorList,
   IntakeContributorResult,
+  IntakeInvite,
   IntakeDocumentDetail,
   IntakeDocumentList,
   IntakePullSourceList,
@@ -296,6 +297,19 @@ export async function changeIntakeContributor(
   return request(intakeContributorPath(keyId, action), "review", tokens, {
     method: "POST",
     body: await withStepUp(tokens, confirm, {}),
+  });
+}
+
+// Makes a one-time invite for a new contributor. A hardware-key session confirms the name and the sources.
+export async function createIntakeInvite(
+  tokens: AdminSession,
+  displayName: string,
+  sources: readonly string[],
+): Promise<IntakeInvite> {
+  const body = { display_name: displayName, sources: [...sources] };
+  return request("/admin/intake/invites", "review", tokens, {
+    method: "POST",
+    body: await withStepUp(tokens, { action: "intake_contributor_invite", ...body }, body),
   });
 }
 

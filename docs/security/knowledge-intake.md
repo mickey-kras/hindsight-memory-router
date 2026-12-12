@@ -96,16 +96,67 @@ The intake has an X25519 key pair, and the router reads its private key from a P
 Set `MEMORY_ROUTER_INTAKE_KEY_FILE` to the path of this file.
 The router does not start with an intake source and no key file.
 
-Make the keys with the `memory-router-intake` tool:
+Make the intake key with the `memory-router-intake` tool:
 
 ```bash
 memory-router-intake keygen intake --out /secrets/intake.pem
-memory-router-intake keygen contributor --out ann.pem
 ```
 
-Each command writes a private key with mode 0600 and prints the public key.
-Give the intake public key to each contributor.
-Enroll the contributor public key. See [contributor keys](#contributor-keys).
+The command writes the private key with mode 0600 and prints the public key.
+
+### Invite, join, and send
+
+An invite is the short procedure to add a contributor.
+Set `MEMORY_ROUTER_INTAKE_URL` to the base URL that contributors use, for example `https://intake.example`.
+Then the operator selects **Invite** in the Contributors section of the Intake page.
+The operator gives a display name and one or more upload sources.
+The page shows one invite string, one time.
+
+The invite string contains the intake URL, the intake public key, the source IDs, and a one-time token.
+The token is a secret until the contributor uses it, so send the invite in a private message.
+The router stores only a hash of the token.
+An invite expires after 24 hours, and it enrolls one key.
+
+The contributor installs the tool and runs two commands:
+
+```bash
+memory-router-intake join <invite>
+memory-router-intake send document.epub
+```
+
+The `join` command makes the signing key on the machine of the contributor.
+It sends only the public key and the token to the router.
+The router enrolls the key for the sources of the invite, and it sets the [key lifetime](#key-lifetime).
+The command writes the key and a profile with mode 0600.
+The folder is `~/.config/memory-router-intake`, or `%APPDATA%\memory-router-intake` on Windows.
+The `--home` option or `MEMORY_ROUTER_INTAKE_HOME` selects a different folder.
+
+The `send` command seals each file and uploads it.
+It reads the title, the author, and the ISBN from the metadata of an EPUB or a PDF file.
+If a file has no title, the command stops before it sends a file, and it asks for `--title`.
+The `--meta key=value` option adds or replaces metadata.
+The `--source` option is necessary only for a key with more than one source.
+
+For each file, the command prints one result in plain words.
+The possible results include a duplicate, a file that is too large, a wrong format, a rate limit, and an expired key.
+The command also prints a warning when the key expires in 14 days or less.
+The `status` command shows the profile and the expiry, and it never shows the private key.
+
+The enrolment route is `POST /v1/intake/enrolments`.
+It takes no router token, because the invite token gives the authority.
+An unknown, used, or expired token gets the same 403 `intake_invite_rejected` response.
+The router limits requests with a token that is not valid to 60 in one hour.
+In hardware-key mode, an invite needs a security key assertion that binds the display name and the sources.
+The router writes the `intake_invite_created` audit event, and then `intake_contributor_enrolled` with the invite ID as the actor.
+
+### Manual keys
+
+The `keygen` and `seal` commands stay available for scripts.
+The operator can also enroll a public key directly. See [contributor keys](#contributor-keys).
+
+```bash
+memory-router-intake keygen contributor --out ann.pem
+```
 
 A contributor seals each file and sends the envelope:
 
@@ -156,6 +207,7 @@ The admin API has these routes:
 | Route | Action |
 | --- | --- |
 | `GET /admin/intake/contributors` | Lists the keys with their sources, state, expiry, and uploads. |
+| `POST /admin/intake/invites` | Makes a one-time invite: `display_name`, `sources`, and optional `key_days` and `expires_in_hours`. |
 | `POST /admin/intake/contributors` | Enrolls a key: `key_id`, `public_key`, `sources`, and an optional `display_name`. |
 | `POST /admin/intake/contributors/{key_id}/renew` | Sets the expiry to the lifetime from now. The key does not change. |
 | `POST /admin/intake/contributors/{key_id}/revoke` | Stops the key at once. |
@@ -448,6 +500,7 @@ Each action writes an audit event with the actor.
 The Contributors section of the Intake page shows each key with its state and its expiry.
 It shows a warning for a key that expires in 14 days or less, and for an expired key.
 The operator can renew or revoke a database key there.
+The **Invite** action makes an invite for a new contributor.
 
 ## Limitations
 

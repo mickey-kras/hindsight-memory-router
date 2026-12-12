@@ -20,6 +20,7 @@ from .admin import AdminActor
 from .errors import HttpError
 from .intake_contributors import CONTRIBUTORS_PATH, contributors_response
 from .intake_convert import ConversionError
+from .intake_invites import INVITES_PATH, IntakeInvites
 from .intake_pipeline import (
     INTAKE_AUDIT_ID,
     IntakePipeline,
@@ -215,12 +216,16 @@ async def intake_admin_response(
     pipeline: IntakePipeline | None,
     scheduler: PullScheduler | None,
     json_body: JsonBody,
+    invites: IntakeInvites | None = None,
 ) -> Response | None:
     if not pathname.startswith(PREFIX):
         return None
     method = request.method
     if pipeline is None:
         raise HttpError(404, "admin_endpoint_not_found", "knowledge intake is not configured")
+    if pathname == INVITES_PATH and method == "POST" and invites is not None:
+        created = await invites.create(await json_body(request), actor.label)
+        return JSONResponse(created, status_code=201, headers={"Cache-Control": "no-store"})
     if pathname.startswith(CONTRIBUTORS_PATH):
         body = await json_body(request) if method == "POST" else None
         response = await contributors_response(

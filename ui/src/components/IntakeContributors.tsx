@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
-import { KeyRound, RotateCw, Trash2 } from "lucide-react";
-import { changeIntakeContributor, hasScope, listIntakeContributors, sessionExpired, type AdminSession } from "../lib/api";
+import { Copy, KeyRound, RotateCw, Trash2, UserPlus } from "lucide-react";
+import {
+  changeIntakeContributor,
+  createIntakeInvite,
+  hasScope,
+  listIntakeContributors,
+  sessionExpired,
+  type AdminSession,
+} from "../lib/api";
 import {
   CONTRIBUTOR_STATE_LABEL,
   CONTRIBUTOR_STATE_TONE,
@@ -9,7 +16,7 @@ import {
   intakeNotConfigured,
 } from "../lib/intake";
 import { formatTime, plural, timeAgo } from "../lib/format";
-import type { IntakeContributor, IntakeContributorAction } from "../lib/types";
+import type { IntakeContributor, IntakeContributorAction, IntakeInvite } from "../lib/types";
 import { Button, Chip, Section } from "./ui";
 
 // The contributor keys of the Intake page (#1175): the expiry of each key, a
@@ -125,9 +132,163 @@ function ContributorRow({ contributor, busy, canReview, onAct }: RowProps) {
   );
 }
 
-// Renders nothing while it loads, and when the router has no contributor.
+interface InviteProps {
+  readonly session: AdminSession;
+  readonly sources: readonly string[];
+  readonly canReview: boolean;
+  readonly onStart: () => void;
+  readonly onError: (err: unknown, fallback: string) => void;
+  readonly onChanged?: () => void;
+}
+
+const FIELD = "rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-brand";
+
+// The Invite action (#1176): one string that enrolls one contributor key.
+// The page shows the string one time. It is a secret until the contributor uses it.
+function InviteForm({ session, sources, canReview, onStart, onError, onChanged }: InviteProps) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  // With one source there is nothing to choose.
+  const [chosen, setChosen] = useState<readonly string[]>(sources.length === 1 ? sources : []);
+  const [busy, setBusy] = useState(false);
+  const [invite, setInvite] = useState<IntakeInvite | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const create = async () => {
+    setBusy(true);
+    onStart();
+    try {
+      setInvite(await createIntakeInvite(session, name.trim(), chosen));
+      setCopied(false);
+      setName("");
+      onChanged?.();
+    } catch (err) {
+      onError(err, "could not make the invite");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const copy = async () => {
+    if (invite === null) return;
+    try {
+      await navigator.clipboard.writeText(invite.invite);
+      setCopied(true);
+    } catch {
+      // Without clipboard access the operator selects the text.
+      setCopied(false);
+    }
+  };
+
+  const toggle = (source: string) =>
+    setChosen((now) => (now.includes(source) ? now.filter((id) => id !== source) : [...now, source]));
+
+  if (!open) {
+    return (
+      <div className="pt-3">
+        <Button
+          size="sm"
+          icon={UserPlus}
+          disabled={!canReview}
+          title={canReview ? "" : "review token required"}
+          data-testid="intake-invite-open"
+          onClick={() => setOpen(true)}
+        >
+          Invite
+        </Button>
+      </div>
+    );
+  }
+  if (invite !== null) {
+    return (
+      <div className="flex flex-col gap-2 pt-3 text-sm" data-testid="intake-invite-result">
+        <p>
+          Send this invite to the contributor in a private message. It works one time, until{" "}
+          <time dateTime={invite.expires_at}>{formatTime(invite.expires_at)}</time>. The page does not show it again.
+        </p>
+        <textarea
+          readOnly
+          rows={4}
+          value={invite.invite}
+          aria-label="invite"
+          data-testid="intake-invite-string"
+          className={`${FIELD} break-all font-mono text-xs`}
+          onFocus={(event) => event.target.select()}
+        />
+        <p className="text-xs text-muted">
+          The contributor runs: <code>memory-router-intake join &lt;invite&gt;</code>
+        </p>
+        <div className="flex gap-2">
+          <Button size="sm" icon={Copy} data-testid="intake-invite-copy" onClick={() => void copy()}>
+            {copied ? "Copied" : "Copy"}
+          </Button>
+          <Button
+            size="sm"
+            data-testid="intake-invite-done"
+            onClick={() => {
+              setInvite(null);
+              setOpen(false);
+            }}
+          >
+            Done
+          </Button>
+        </div>
+      </div>
+    );
+  }
+  const ready = name.trim() !== "" && chosen.length > 0 && !busy;
+  return (
+    <form
+      className="flex flex-col gap-3 pt-3 text-sm"
+      data-testid="intake-invite-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (ready) void create();
+      }}
+    >
+      <label className="flex flex-col gap-1">
+        <span>Display name</span>
+        <input
+          value={name}
+          maxLength={100}
+          autoComplete="off"
+          disabled={busy}
+          data-testid="intake-invite-name"
+          className={FIELD}
+          onChange={(event) => setName(event.target.value)}
+        />
+      </label>
+      <fieldset className="flex flex-wrap gap-3">
+        <legend className="pb-1">Sources</legend>
+        {sources.map((source) => (
+          <label key={source} className="flex items-center gap-1.5">
+            <input
+              type="checkbox"
+              disabled={busy}
+              checked={chosen.includes(source)}
+              data-testid={`intake-invite-source-${source}`}
+              onChange={() => toggle(source)}
+            />
+            <span>{source}</span>
+          </label>
+        ))}
+      </fieldset>
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" tone="primary" disabled={!ready} data-testid="intake-invite-create">
+          Create invite
+        </Button>
+        <Button size="sm" disabled={busy} data-testid="intake-invite-cancel" onClick={() => setOpen(false)}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+// Renders nothing while it loads, and when the router has no contributor and no upload source.
 export function ContributorsSection({ session, onStart, onError, onNotice, onChanged }: Props) {
   const [contributors, setContributors] = useState<IntakeContributor[] | null>(null);
+  const [sources, setSources] = useState<readonly string[]>([]);
   const [busy, setBusy] = useState(false);
   // A new value loads the contributors again.
   const [version, setVersion] = useState(0);
@@ -137,7 +298,9 @@ export function ContributorsSection({ session, onStart, onError, onNotice, onCha
     let current = true;
     listIntakeContributors(session).then(
       (result) => {
-        if (current) setContributors(result.items);
+        if (!current) return;
+        setContributors(result.items);
+        setSources(result.upload_sources ?? []);
       },
       (err: unknown) => {
         if (!current) return;
@@ -168,7 +331,7 @@ export function ContributorsSection({ session, onStart, onError, onNotice, onCha
     setVersion((value) => value + 1);
   };
 
-  if (contributors === null || contributors.length === 0) return null;
+  if (contributors === null || (contributors.length === 0 && sources.length === 0)) return null;
   const canReview = hasScope(session, "review");
   const attention = contributors.filter(contributorNeedsAttention).length;
   return (
@@ -197,6 +360,16 @@ export function ContributorsSection({ session, onStart, onError, onNotice, onCha
           />
         ))}
       </ul>
+      {sources.length > 0 && (
+        <InviteForm
+          session={session}
+          sources={sources}
+          canReview={canReview}
+          onStart={onStart}
+          onError={onError}
+          onChanged={onChanged}
+        />
+      )}
     </Section>
   );
 }

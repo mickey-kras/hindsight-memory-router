@@ -54,6 +54,8 @@ EXPECTED_ROUTES = {
     "/admin/intake/contributors": {"get", "post"},
     "/admin/intake/contributors/{key_id}/renew": {"post"},
     "/admin/intake/contributors/{key_id}/revoke": {"post"},
+    "/admin/intake/invites": {"post"},
+    "/v1/intake/enrolments": {"post"},
     "/admin/connectors": {"get"},
     "/admin/connectors/families/{family_id}/revoke": {"post"},
     "/admin/connectors/revoke-all": {"post"},
@@ -152,6 +154,8 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
             "memory_router/intake_http.py",
             "memory_router/intake_admin.py",
             "memory_router/intake_contributors.py",
+            "memory_router/intake_invites.py",
+            "memory_router/intake.py",
             "memory_router/connectors_admin.py",
         )
     )
@@ -205,6 +209,8 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
         "/admin/intake/contributors": 'pathname == CONTRIBUTORS_PATH and method == "POST"',
         "/admin/intake/contributors/{key_id}/renew": 'match.group(2) == "renew"',
         "/admin/intake/contributors/{key_id}/revoke": "else directory.revoke",
+        "/admin/intake/invites": 'pathname == INVITES_PATH and method == "POST"',
+        "/v1/intake/enrolments": "pathname == ENROLMENTS_PATH",
         "/admin/connectors": 'method == "GET" and pathname == PREFIX',
         "/admin/connectors/families/{family_id}/revoke": "REVOKE_PATH.fullmatch(pathname)",
         "/admin/connectors/revoke-all": "pathname == REVOKE_ALL_PATH",
