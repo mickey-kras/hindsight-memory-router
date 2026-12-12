@@ -122,6 +122,7 @@ A successful write-back resets the failure count.
 One write-back request contains a maximum of 256 KiB of session text.
 A larger write-back uses more than one request. The first request replaces the document with the first turns. Each request after that appends the next turns.
 If the `Stop` hook has no time for all requests, the next `Stop` continues from the last accepted turn.
+The hook tracks the last eight accepted operations. If the server still works on all of them, the remaining requests wait for the next `Stop`.
 
 If Memory Router refuses a request because of its size (HTTP 413), the hook divides the request size by two and writes the session again. The minimum request size is 16 KiB.
 A turn that is larger than one request becomes consecutive turns with the same role and time.

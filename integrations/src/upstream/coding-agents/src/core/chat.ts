@@ -153,12 +153,12 @@ const LOST_OP_STATUSES = new Set(["failed", "cancelled", "error"]);
  * Settle the cursor's accepted-but-unconfirmed operations (#5251). Returns the cursor to plan from —
  * marked `dirty` when one of them failed, so the plan replaces and re-sends the turns it carried —
  * and the ids still worth checking next time. Fail-open: an op whose status cannot be read stays
- * tracked, never counts as failed.
+ * tracked, never counts as failed. `unread` reports that there was one.
  */
 async function settleOps(
   client: HindsightClient,
   cursor: RetainCursor
-): Promise<{ cursor: RetainCursor; ops: string[] }> {
+): Promise<{ cursor: RetainCursor; ops: string[]; unread: boolean }> {
   const ops = cursor.ops ?? [];
   const statuses = await Promise.all(
     ops.map(async (id) => {
@@ -180,7 +180,7 @@ async function settleOps(
   );
   const lost = statuses.some((s) => LOST_OP_STATUSES.has(s));
   const open = ops.filter((_, i) => !["completed", "not_found"].includes(statuses[i]));
-  return { cursor: lost ? { ...cursor, dirty: true } : cursor, ops: lost ? [] : open };
+  return { cursor: lost ? { ...cursor, dirty: true } : cursor, ops: lost ? [] : open, unread: statuses.includes("") };
 }
 
 /** Retry window for a caller that did not supply one — a long-lived host with no external clock. */
@@ -538,8 +538,9 @@ async function writeSession(
     Boolean(cursors) && (cursor?.appendSupported === true || (await supportsAppend(client)));
   // Only an append can build on a lost write; a replace already re-sends everything.
   let ops: string[] = [];
+  let unread = false;
   if (appendSupported && cursor?.ops?.length && !cursor.dirty)
-    ({ cursor, ops } = await settleOps(client, cursor));
+    ({ cursor, ops, unread } = await settleOps(client, cursor));
   // A write-back larger than one request goes out in rounds (#1185). Each round writes the turns
   // that fit one part and confirms the cursor there: the first round of a replace replaces the
   // document with its first turns, and each later round is an ordinary append. A round that runs out
@@ -580,6 +581,11 @@ async function writeSession(
     const from = plan.mode === "replace" ? 0 : plan.mode === "append" ? plan.fromTurn : turns.length;
     const head = plan.mode === "replace" ? [JSON.stringify(withRefId(refId, [], startTs)[0])] : [];
     const { end, lines } = takeTurns(turns, from, appendSupported ? partBytes : Infinity, head);
+    // More parts follow this one, and the server still works on every operation that the cursor
+    // tracks: one more would drop the oldest before its outcome is known. The rest waits for the
+    // next write-back, which also keeps a long recovery from flooding the server. Statuses that
+    // cannot be read do not hold the write-back: `settleOps` fails open.
+    if (plan.mode === "append" && end < turns.length && ops.length >= MAX_CURSOR_OPS && !unread) return;
     // A replace in parts gets a new salt for its operation ids and for those of the appends after
     // it. Its parts repeat the bytes of an earlier replace of the same session, and the server
     // collapses an operation id that it has already seen: without the salt, a second recovery
@@ -715,6 +721,13 @@ async function writeSession(
     cursor = cursors.read(sessionId);
     // A store that did not keep the position cannot carry the next round.
     if (cursor?.turns !== end || cursor.dirty) return;
+    // Check the tracked operations before the next round can drop one. A lost one starts the
+    // document again.
+    if (ops.length >= MAX_CURSOR_OPS) {
+      ({ cursor, ops, unread } = await settleOps(client, cursor));
+      if (cursor.dirty) continue;
+      if (Date.now() + REQUEST_BUDGET_MS > retryUntil) return;
+    }
     resume = end;
   }
 }

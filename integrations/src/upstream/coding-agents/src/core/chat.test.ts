@@ -12,7 +12,7 @@ import {
   retainLiveSession,
   type TransportTurn,
 } from "./chat";
-import { MAX_CURSOR_PATHS, PENDING_MAX_AGE_MS, RETAIN_PART_MAX_BYTES, memoryCursorStore, type RetainCursorStore } from "./retain-cursor";
+import { MAX_CURSOR_OPS, MAX_CURSOR_PATHS, PENDING_MAX_AGE_MS, RETAIN_PART_MAX_BYTES, memoryCursorStore, type RetainCursorStore } from "./retain-cursor";
 import { RouterRequestError } from "@memory-router/shared/router-transport";
 import { log } from "./log";
 
@@ -717,6 +717,42 @@ describe("retainLiveSession — incremental write-back", () => {
       const before = retain.mock.calls.length;
       await write(client, [...long, ...long.map((_, i) => big(400 + i))], cursors);
       for (const call of retain.mock.calls.slice(before)) expect(wire(call[0])).toBeLessThanOrEqual(64 * 1024);
+    });
+
+    it("checks the operations of earlier parts before the cursor drops them", async () => {
+      const { retain, client } = stubClient();
+      const status = new Map<string, string>();
+      Object.assign(client, {
+        bankUrl: (s: string) => s,
+        req: vi.fn(async (_m: string, url: string) => {
+          const id = url.split("/").pop()!;
+          return new Response(JSON.stringify({ status: status.get(id) ?? "pending" }));
+        }),
+      });
+      const cursors = memoryCursorStore();
+      const longer = Array.from({ length: 1_500 }, (_, i) => big(i));
+      const idOf = (call: number) => retain.mock.calls[call][5].operationId as string;
+
+      // The server works on all tracked operations: the rest waits.
+      await write(client, longer, cursors);
+      expect(retain).toHaveBeenCalledTimes(MAX_CURSOR_OPS);
+      const held = cursors.read("s1")!;
+      expect(held.ops).toEqual(retain.mock.calls.map((call) => call[5].operationId));
+      expect(held.turns).toBeLessThan(1_500);
+      await write(client, longer, cursors);
+      expect(retain).toHaveBeenCalledTimes(MAX_CURSOR_OPS);
+
+      // Completed operations make room, and the write-back continues from its position.
+      for (let i = 0; i < 4; i++) status.set(idOf(i), "completed");
+      await write(client, longer, cursors);
+      expect(retain).toHaveBeenCalledTimes(MAX_CURSOR_OPS + 4);
+      expect(retain.mock.calls.at(-1)?.[5].updateMode).toBe("append");
+
+      // A lost operation of an earlier part starts the document again.
+      status.set(idOf(4), "failed");
+      await write(client, longer, cursors);
+      expect(retain.mock.calls[MAX_CURSOR_OPS + 4][5].updateMode).toBeUndefined();
+      expect(retain.mock.calls[MAX_CURSOR_OPS + 4][0]).toBe(retain.mock.calls[0][0]);
     });
 
     it("fails with the cause when the server cannot take appends", async () => {

@@ -8651,7 +8651,7 @@ index 0000000..23f282e
 +  expect(current).toContain("Managed setup and updates");
 +});
 diff --git a/src/core/chat.test.ts b/src/core/chat.test.ts
-index 8fe5792..1f3d480 100644
+index 8fe5792..8796685 100644
 --- a/src/core/chat.test.ts
 +++ b/src/core/chat.test.ts
 @@ -1,2 +1,4 @@
@@ -8663,7 +8663,7 @@ index 8fe5792..1f3d480 100644
 @@ -12,3 +14,300 @@ import {
  } from "./chat";
 -import { PENDING_MAX_AGE_MS, memoryCursorStore, type RetainCursorStore } from "./retain-cursor";
-+import { MAX_CURSOR_PATHS, PENDING_MAX_AGE_MS, RETAIN_PART_MAX_BYTES, memoryCursorStore, type RetainCursorStore } from "./retain-cursor";
++import { MAX_CURSOR_OPS, MAX_CURSOR_PATHS, PENDING_MAX_AGE_MS, RETAIN_PART_MAX_BYTES, memoryCursorStore, type RetainCursorStore } from "./retain-cursor";
 +import { RouterRequestError } from "@memory-router/shared/router-transport";
 +import { log } from "./log";
 +
@@ -8987,7 +8987,7 @@ index 8fe5792..1f3d480 100644
 +    } finally { rmSync(dir, { recursive: true, force: true }); }
 +  });
    it("upserts the JSONL transcript under conversation:<id> with the unified conversation strategy", async () => {
-@@ -273,2 +594,141 @@ describe("retainLiveSession — incremental write-back", () => {
+@@ -273,2 +594,177 @@ describe("retainLiveSession — incremental write-back", () => {
  
 +  describe("a write-back larger than one request (#1185)", () => {
 +    const START = "2026-01-01T00:00:00Z";
@@ -9116,6 +9116,42 @@ index 8fe5792..1f3d480 100644
 +      for (const call of retain.mock.calls.slice(before)) expect(wire(call[0])).toBeLessThanOrEqual(64 * 1024);
 +    });
 +
++    it("checks the operations of earlier parts before the cursor drops them", async () => {
++      const { retain, client } = stubClient();
++      const status = new Map<string, string>();
++      Object.assign(client, {
++        bankUrl: (s: string) => s,
++        req: vi.fn(async (_m: string, url: string) => {
++          const id = url.split("/").pop()!;
++          return new Response(JSON.stringify({ status: status.get(id) ?? "pending" }));
++        }),
++      });
++      const cursors = memoryCursorStore();
++      const longer = Array.from({ length: 1_500 }, (_, i) => big(i));
++      const idOf = (call: number) => retain.mock.calls[call][5].operationId as string;
++
++      // The server works on all tracked operations: the rest waits.
++      await write(client, longer, cursors);
++      expect(retain).toHaveBeenCalledTimes(MAX_CURSOR_OPS);
++      const held = cursors.read("s1")!;
++      expect(held.ops).toEqual(retain.mock.calls.map((call) => call[5].operationId));
++      expect(held.turns).toBeLessThan(1_500);
++      await write(client, longer, cursors);
++      expect(retain).toHaveBeenCalledTimes(MAX_CURSOR_OPS);
++
++      // Completed operations make room, and the write-back continues from its position.
++      for (let i = 0; i < 4; i++) status.set(idOf(i), "completed");
++      await write(client, longer, cursors);
++      expect(retain).toHaveBeenCalledTimes(MAX_CURSOR_OPS + 4);
++      expect(retain.mock.calls.at(-1)?.[5].updateMode).toBe("append");
++
++      // A lost operation of an earlier part starts the document again.
++      status.set(idOf(4), "failed");
++      await write(client, longer, cursors);
++      expect(retain.mock.calls[MAX_CURSOR_OPS + 4][5].updateMode).toBeUndefined();
++      expect(retain.mock.calls[MAX_CURSOR_OPS + 4][0]).toBe(retain.mock.calls[0][0]);
++    });
++
 +    it("fails with the cause when the server cannot take appends", async () => {
 +      const { retain, client } = stubClient(false);
 +      retain.mockRejectedValue(new RouterRequestError(413, 0, "payload_too_large"));
@@ -9129,7 +9165,7 @@ index 8fe5792..1f3d480 100644
 +  });
 +
    it("replaces on the first write, then appends only the new turns", async () => {
-@@ -723 +1183,23 @@ describe("retainLiveSession — incremental write-back", () => {
+@@ -723 +1219,23 @@ describe("retainLiveSession — incremental write-back", () => {
  });
 +
 +
@@ -9154,7 +9190,7 @@ index 8fe5792..1f3d480 100644
 +  });
 +});
 diff --git a/src/core/chat.ts b/src/core/chat.ts
-index 8d60c72..c7f333c 100644
+index 8d60c72..2f4cb36 100644
 --- a/src/core/chat.ts
 +++ b/src/core/chat.ts
 @@ -1 +1,4 @@
@@ -9191,12 +9227,27 @@ index 8d60c72..c7f333c 100644
 +  } catch (error) {
 +    if (error instanceof AccessDeniedError) throw error;
      return false;
+@@ -137,3 +155,3 @@ const LOST_OP_STATUSES = new Set(["failed", "cancelled", "error"]);
+  * and the ids still worth checking next time. Fail-open: an op whose status cannot be read stays
+- * tracked, never counts as failed.
++ * tracked, never counts as failed. `unread` reports that there was one.
+  */
+@@ -142,3 +160,3 @@ async function settleOps(
+   cursor: RetainCursor
+-): Promise<{ cursor: RetainCursor; ops: string[] }> {
++): Promise<{ cursor: RetainCursor; ops: string[]; unread: boolean }> {
+   const ops = cursor.ops ?? [];
 @@ -156,3 +174,4 @@ async function settleOps(
          return String(((await r.json()) as { status?: unknown }).status ?? "").toLowerCase();
 -      } catch {
 +      } catch (error) {
 +        if (error instanceof AccessDeniedError) throw error;
          return "";
+@@ -163,3 +182,3 @@ async function settleOps(
+   const open = ops.filter((_, i) => !["completed", "not_found"].includes(statuses[i]));
+-  return { cursor: lost ? { ...cursor, dirty: true } : cursor, ops: lost ? [] : open };
++  return { cursor: lost ? { ...cursor, dirty: true } : cursor, ops: lost ? [] : open, unread: statuses.includes("") };
+ }
 @@ -169,2 +188,85 @@ const DEFAULT_RETRY_WINDOW_MS = 60_000;
  
 +/** Bytes that `text` adds to a request body: UTF-8, escaped as a JSON string. */
@@ -9407,8 +9458,11 @@ index 8d60c72..c7f333c 100644
 +    throw new Error("A transcript reader is required to preserve contributed rollouts");
 +  }
    // A "yes" is remembered on the cursor: hook harnesses run a fresh process per Stop, so without it
-@@ -337,129 +542,178 @@ async function writeSession(
-     ({ cursor, ops } = await settleOps(client, cursor));
+@@ -335,131 +540,193 @@ async function writeSession(
+   let ops: string[] = [];
++  let unread = false;
+   if (appendSupported && cursor?.ops?.length && !cursor.dirty)
+-    ({ cursor, ops } = await settleOps(client, cursor));
 -  const plan = planRetain(turns, cursor, {
 -    appendSupported,
 -    bank: client.bank,
@@ -9431,6 +9485,7 @@ index 8d60c72..c7f333c 100644
 -  // anything new — the document only ever grows in transcript order.
 -  const outbox = plan.mode === "replace" ? [] : (cursor?.pending ?? []);
 -  if (plan.mode === "skip" && !outbox.length) return;
++    ({ cursor, ops, unread } = await settleOps(client, cursor));
 +  // A write-back larger than one request goes out in rounds (#1185). Each round writes the turns
 +  // that fit one part and confirms the cursor there: the first round of a replace replaces the
 +  // document with its first turns, and each later round is an ordinary append. A round that runs out
@@ -9506,6 +9561,11 @@ index 8d60c72..c7f333c 100644
 +    const from = plan.mode === "replace" ? 0 : plan.mode === "append" ? plan.fromTurn : turns.length;
 +    const head = plan.mode === "replace" ? [JSON.stringify(withRefId(refId, [], startTs)[0])] : [];
 +    const { end, lines } = takeTurns(turns, from, appendSupported ? partBytes : Infinity, head);
++    // More parts follow this one, and the server still works on every operation that the cursor
++    // tracks: one more would drop the oldest before its outcome is known. The rest waits for the
++    // next write-back, which also keeps a long recovery from flooding the server. Statuses that
++    // cannot be read do not hold the write-back: `settleOps` fails open.
++    if (plan.mode === "append" && end < turns.length && ops.length >= MAX_CURSOR_OPS && !unread) return;
 +    // A replace in parts gets a new salt for its operation ids and for those of the appends after
 +    // it. Its parts repeat the bytes of an earlier replace of the same session, and the server
 +    // collapses an operation id that it has already seen: without the salt, a second recovery
@@ -9706,6 +9766,13 @@ index 8d60c72..c7f333c 100644
 +    cursor = cursors.read(sessionId);
 +    // A store that did not keep the position cannot carry the next round.
 +    if (cursor?.turns !== end || cursor.dirty) return;
++    // Check the tracked operations before the next round can drop one. A lost one starts the
++    // document again.
++    if (ops.length >= MAX_CURSOR_OPS) {
++      ({ cursor, ops, unread } = await settleOps(client, cursor));
++      if (cursor.dirty) continue;
++      if (Date.now() + REQUEST_BUDGET_MS > retryUntil) return;
++    }
 +    resume = end;
    }
 diff --git a/src/core/config.ts b/src/core/config.ts
