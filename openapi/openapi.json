@@ -2934,7 +2934,7 @@
       "post": {
         "operationId": "approveIntakeDocument",
         "summary": "Approve an intake document",
-        "description": "The document must be pending_review. The librarian then publishes it to the bank of its source. In hardware-key mode, the action needs a step-up bound to intake_approve, the document ID, and the file SHA-256. A document in another state returns 409 intake_state_conflict.",
+        "description": "The document must be pending_review. The librarian then publishes it to the bank of its source. In hardware-key mode, the action needs a step-up bound to intake_approve, the document ID, and the file SHA-256. With replaces, the document becomes the new version of a matched document, and the step-up also binds that value. A document in another state returns 409 intake_state_conflict.",
         "tags": [
           "Knowledge intake"
         ],
@@ -5956,6 +5956,10 @@
           "source_id": {
             "type": "string",
             "description": "The upload source of an operator upload (intake_upload). The request also names expected_sha256."
+          },
+          "replaces": {
+            "$ref": "#/components/schemas/IntakeDocumentId",
+            "description": "The matched document that an approval replaces (intake_approve)."
           }
         }
       },
@@ -6605,7 +6609,7 @@
           "blocking",
           "chunk"
         ],
-        "description": "A finding of the reference scan. It holds no document text.",
+        "description": "A finding of the reference scan, or a duplicate_text finding of the text comparison. It holds no document text.",
         "properties": {
           "rule": {
             "type": "string"
@@ -6629,6 +6633,42 @@
               "null"
             ],
             "description": "The chunk with the finding. The value is null for the title or the whole file."
+          },
+          "match": {
+            "$ref": "#/components/schemas/IntakeMatch"
+          }
+        }
+      },
+      "IntakeMatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "document_id",
+          "title",
+          "status",
+          "similarity",
+          "exact"
+        ],
+        "description": "Only on a duplicate_text finding: a document of the same bank with the same text or almost the same text. Such a finding does not block an approval.",
+        "properties": {
+          "document_id": {
+            "$ref": "#/components/schemas/IntakeDocumentId"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "similarity": {
+            "type": "integer",
+            "minimum": 50,
+            "maximum": 100,
+            "description": "The estimated share of the text that the two documents have in common, in percent."
+          },
+          "exact": {
+            "type": "boolean",
+            "description": "True when the two texts have the same words in the same sequence."
           }
         }
       },
@@ -6816,6 +6856,10 @@
           "step_up": {
             "$ref": "#/components/schemas/StepUpProof",
             "description": "Necessary in hardware-key mode."
+          },
+          "replaces": {
+            "$ref": "#/components/schemas/IntakeDocumentId",
+            "description": "Only with approve: a matched document of the review. This document becomes its new version, and the publication removes the matched document from the bank. A value that is not a match of the review returns 409 intake_match_not_found."
           }
         }
       },

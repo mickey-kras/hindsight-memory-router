@@ -154,6 +154,37 @@ async def _detail(pipeline: IntakePipeline, document_id: str) -> Response:
     return JSONResponse({**view, **preview}, headers={"Cache-Control": "no-store"})
 
 
+async def _replaced(
+    pipeline: IntakePipeline, body: dict[str, Any], row: dict[str, Any], action: str
+) -> str | None:
+    """The matched document that an approval replaces, or None for a separate document.
+
+    Only a match of the review can be replaced, and only by this explicit action. Thus an
+    upload alone never replaces a document of another contributor. In hardware-key mode the
+    assertion binds `replaces`, because the gate reads it from the same body.
+    """
+    replaces = body.get("replaces")
+    if replaces is None:
+        return None
+    if action != "approve" or not isinstance(replaces, str):
+        raise HttpError(400, "invalid_request", "replaces is valid only with approve")
+    matched = {
+        finding["match"]["document_id"]
+        for finding in row["findings"]
+        if isinstance(finding.get("match"), dict)
+    }
+    if replaces not in matched:
+        raise HttpError(409, "intake_match_not_found", "the review has no match with this ID")
+    if row["supersedes"] is not None:
+        raise HttpError(
+            409, "intake_state_conflict", "the document already replaces an earlier version"
+        )
+    target = await pipeline.document(replaces)
+    if target is None or target.status in ("removed", "removing", "rejected"):
+        raise HttpError(409, "intake_match_not_found", "the matched document is not there")
+    return replaces
+
+
 async def _act(
     pipeline: IntakePipeline, body: Any, document_id: str, action: str, actor: AdminActor
 ) -> Response:
@@ -166,6 +197,7 @@ async def _act(
         raise HttpError(409, "intake_document_changed", "the document changed before confirmation")
     if row["status"] not in _FROM[action]:
         raise HttpError(409, "intake_state_conflict", f"cannot {action} a {row['status']} document")
+    replaces = await _replaced(pipeline, body, row, action)
     claimed = row["status"]
     if action == "remove":
         source = next(s for s in pipeline.config.sources if s.id == row["source_id"])
@@ -184,9 +216,10 @@ async def _act(
     at = utc_now()
     async with pipeline.db.transaction() as tx:
         if not await tx.fetchone(
-            "UPDATE intake_documents SET status=?, updated_at=? "
+            # A replacement makes the matched document the earlier version of this one (#1182).
+            "UPDATE intake_documents SET status=?, updated_at=?, supersedes=COALESCE(?, supersedes) "
             "WHERE document_id=? AND status=? RETURNING document_id",
-            (status, at, document_id, claimed),
+            (status, at, replaces, document_id, claimed),
         ):
             raise HttpError(409, "intake_state_conflict", "the document changed meanwhile")
         if action != "approve":
@@ -195,6 +228,8 @@ async def _act(
             await tx.execute("DELETE FROM intake_operations WHERE document_id=?", (document_id,))
             await tx.execute("DELETE FROM intake_parts WHERE document_id=?", (document_id,))
         details = {"document_id": document_id, "from": row["status"], "to": status}
+        if replaces is not None:
+            details["replaces"] = replaces
         await insert_event(tx, INTAKE_AUDIT_ID, f"intake_{status}", at, details, actor=actor.label)
     pipeline.wake()
     return JSONResponse({"document_id": document_id, "status": status})

@@ -6,6 +6,9 @@ import type { Tone } from "./format";
 import { ApiError } from "./http";
 import type {
   IntakeActionName,
+  IntakeDocument,
+  IntakeFinding,
+  IntakeMatch,
   IntakeContributor,
   IntakeContributorAction,
   IntakeContributorState,
@@ -110,6 +113,20 @@ export function intakeNotConfigured(err: unknown): boolean {
 }
 
 // The router decodes the segment, so a source ID can never add a path segment or a query.
+// The documents with the same text that the review found, best match first.
+export function intakeMatches(findings: readonly IntakeFinding[]): IntakeMatch[] {
+  return findings.flatMap((finding) => (finding.match ? [finding.match] : []));
+}
+
+// A replacement applies to a document that waits for review and has no earlier version.
+export function canReplaceMatch(document: Pick<IntakeDocument, "status" | "supersedes">): boolean {
+  return document.status === "pending_review" && document.supersedes === null;
+}
+
+export function matchText(match: IntakeMatch): string {
+  return match.exact ? "the same text as" : `${match.similarity}% the same text as`;
+}
+
 export function intakeUploadPath(sourceId: string): string {
   return `/admin/intake/sources/${encodeURIComponent(sourceId)}/uploads`;
 }
