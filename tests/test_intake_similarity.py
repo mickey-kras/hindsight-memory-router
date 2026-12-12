@@ -297,6 +297,15 @@ async def test_two_workers_that_review_the_same_text_find_the_document_of_the_ot
     assert seen == ["converting"]
     assert [match["document_id"] for match in await _matches(one, first)] == [second]
     assert await _status(database, first) == await _status(database, second) == "pending_review"
+    # Each document names the other. Only one of them can replace the other.
+    path = "/admin/intake/documents/{}/approve"
+    await _admin(one, "POST", path.format(first), {"replaces": second})
+    with pytest.raises(HttpError) as error:
+        await _admin(one, "POST", path.format(second), {"replaces": first})
+    assert (error.value.status, error.value.code) == (409, "intake_state_conflict")
+    await one.run_once()
+    assert await _status(database, first) == "published"
+    assert await _status(database, second) == "superseded"
 
 
 async def test_a_new_version_of_the_same_edition_is_not_a_match(

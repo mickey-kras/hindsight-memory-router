@@ -182,6 +182,9 @@ async def _replaced(
     target = await pipeline.document(replaces)
     if target is None or target.status in ("removed", "removing", "rejected"):
         raise HttpError(409, "intake_match_not_found", "the matched document is not there")
+    if row["document_id"] in {earlier for earlier, _ in await pipeline._ancestors(target)}:
+        # The match is already a later version of this document: no chain goes in a circle.
+        raise HttpError(409, "intake_state_conflict", "the match already replaces this document")
     async with pipeline.db.transaction() as tx:
         taken = await tx.fetchone(
             "SELECT document_id FROM intake_documents WHERE supersedes=? AND document_id<>? "
