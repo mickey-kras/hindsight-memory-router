@@ -10,6 +10,7 @@ vi.mock("../../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/api")>()),
   listIntakeContributors: vi.fn(),
   changeIntakeContributor: vi.fn(),
+  createIntakeInvite: vi.fn(),
 }));
 
 const api = await import("../../src/lib/api");
@@ -116,6 +117,56 @@ describe("ContributorsSection", () => {
     renderSection({ read: "r", review: "", cleanup: "" });
     const renew = await screen.findByTestId("intake-contributor-renew-carol-1");
     expect((renew as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("makes an invite for a name and sources, and shows the string one time", async () => {
+    vi.mocked(api.listIntakeContributors).mockResolvedValue({ items: [], upload_sources: ["books", "docs"] });
+    vi.mocked(api.createIntakeInvite).mockResolvedValue({
+      invite_id: "ab12",
+      invite: "mri1.example",
+      expires_at: "2026-12-02T00:00:00Z",
+    });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    renderSection();
+    fireEvent.click(await screen.findByTestId("intake-invite-open"));
+    const create = screen.getByTestId<HTMLButtonElement>("intake-invite-create");
+    // A name and one source or more are necessary.
+    expect(create.disabled).toBe(true);
+    fireEvent.change(screen.getByTestId("intake-invite-name"), { target: { value: "  Carol Reader " } });
+    expect(create.disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("intake-invite-source-docs"));
+    fireEvent.click(screen.getByTestId("intake-invite-source-books"));
+    fireEvent.click(screen.getByTestId("intake-invite-source-books"));
+    fireEvent.click(create);
+    await waitFor(() => expect(api.createIntakeInvite).toHaveBeenCalledWith(TOKENS, "Carol Reader", ["docs"]));
+    const shown = await screen.findByTestId<HTMLTextAreaElement>("intake-invite-string");
+    expect(shown.value).toBe("mri1.example");
+    expect(screen.getByTestId("intake-invite-result").textContent).toContain("memory-router-intake join");
+    fireEvent.click(screen.getByTestId("intake-invite-copy"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("mri1.example"));
+    await waitFor(() => expect(screen.getByTestId("intake-invite-copy").textContent).toBe("Copied"));
+    fireEvent.click(screen.getByTestId("intake-invite-done"));
+    expect(screen.queryByTestId("intake-invite-string")).toBeNull();
+    expect(screen.getByTestId("intake-invite-open")).toBeTruthy();
+  });
+
+  it("selects the only source, keeps the form after a refusal, and needs a review token", async () => {
+    vi.mocked(api.listIntakeContributors).mockResolvedValue({ items: [CAROL], upload_sources: ["books"] });
+    const refused = new ApiError(409, "intake_url_not_configured", "set MEMORY_ROUTER_INTAKE_URL to make invites");
+    vi.mocked(api.createIntakeInvite).mockRejectedValue(refused);
+    const { unmount } = renderSection();
+    fireEvent.click(await screen.findByTestId("intake-invite-open"));
+    fireEvent.change(screen.getByTestId("intake-invite-name"), { target: { value: "Dan" } });
+    fireEvent.submit(screen.getByTestId("intake-invite-form"));
+    await waitFor(() => expect(handlers.onError).toHaveBeenCalledWith(refused, "could not make the invite"));
+    expect(api.createIntakeInvite).toHaveBeenCalledWith(TOKENS, "Dan", ["books"]);
+    expect(screen.getByTestId("intake-invite-form")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("intake-invite-cancel"));
+    expect(screen.queryByTestId("intake-invite-form")).toBeNull();
+    unmount();
+    renderSection({ read: "r", review: "", cleanup: "" });
+    expect((await screen.findByTestId<HTMLButtonElement>("intake-invite-open")).disabled).toBe(true);
   });
 
   it("renders nothing without contributors, and stays quiet when the router has no intake", async () => {

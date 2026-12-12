@@ -116,6 +116,9 @@ class ContributorDirectory:
             )
         return _key(row) if row else None
 
+    def upload_sources(self) -> list[str]:
+        return [source.id for source in self.config.sources if isinstance(source, UploadSource)]
+
     def lifetime(self, sources: list[str]) -> timedelta:
         """The shortest lifetime of the sources: an override, or the default of the install."""
         days = [
@@ -158,14 +161,14 @@ class ContributorDirectory:
 
     async def enroll(self, body: Any, actor: str, now: datetime | None = None) -> dict[str, Any]:
         at = now or datetime.now(UTC)
-        key, display_name = self._candidate(body)
+        key, display_name = self.candidate(body)
         expires = at + self.lifetime(list(key.sources))
         async with self.db.transaction() as tx:
-            await self._insert(tx, key, display_name, at, expires, actor)
-            await _audit(tx, "enrolled", at, key.key_id, actor, expires, list(key.sources))
+            await self.insert(tx, key, display_name, at, expires, actor)
+            await audit_event(tx, "enrolled", at, key.key_id, actor, expires, list(key.sources))
         return {"key_id": key.key_id, "expires_at": iso_format(expires)}
 
-    def _candidate(self, body: Any) -> tuple[ContributorKey, str | None]:
+    def candidate(self, body: Any) -> tuple[ContributorKey, str | None]:
         """A validated enrolment. The error names the field only, as for the source file."""
         if not isinstance(body, dict):
             raise HttpError(400, "invalid_request", "the body must be an object")
@@ -196,7 +199,7 @@ class ContributorDirectory:
         key = ContributorKey(parsed.key_id, public_key, sources, None, "database")
         return key, display_name.strip() if display_name else None
 
-    async def _insert(
+    async def insert(
         self,
         tx: Tx,
         key: ContributorKey,
@@ -243,7 +246,7 @@ class ContributorDirectory:
                 "UPDATE intake_contributors SET expires_at=? WHERE key_id=? AND revoked_at IS NULL",
                 (iso_format(expires), key_id),
             )
-            await _audit(tx, "renewed", at, key_id, actor, expires)
+            await audit_event(tx, "renewed", at, key_id, actor, expires)
         return {"key_id": key_id, "expires_at": iso_format(expires)}
 
     async def revoke(self, key_id: str, actor: str, now: datetime | None = None) -> dict[str, Any]:
@@ -256,7 +259,7 @@ class ContributorDirectory:
                 (iso_format(at), actor, key_id),
             ):
                 raise not_found()
-            await _audit(tx, "revoked", at, key_id, actor)
+            await audit_event(tx, "revoked", at, key_id, actor)
         return {"key_id": key_id, "revoked_at": iso_format(at)}
 
 
@@ -287,7 +290,7 @@ def _view(entry: dict[str, Any], uploads: dict[str, Any] | None, at: datetime) -
     }
 
 
-async def _audit(
+async def audit_event(
     tx: Tx,
     outcome: str,
     at: datetime,
@@ -323,7 +326,8 @@ async def contributors_response(
     """The contributor routes of the admin API, or None for another intake route."""
     method = request.method
     if pathname == CONTRIBUTORS_PATH and method == "GET":
-        return JSONResponse({"items": await directory.list()}, headers=_NO_STORE)
+        listed = {"items": await directory.list(), "upload_sources": directory.upload_sources()}
+        return JSONResponse(listed, headers=_NO_STORE)
     if pathname == CONTRIBUTORS_PATH and method == "POST":
         result = await directory.enroll(body, actor.label)
         return JSONResponse(result, status_code=201, headers=_NO_STORE)

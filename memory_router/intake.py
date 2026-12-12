@@ -15,6 +15,7 @@ from .intake_admin import JsonBody, intake_admin_response
 from .intake_config import IntakeConfig, PullSource, assert_read_only_banks, load_intake_config
 from .intake_contributors import ContributorDirectory
 from .intake_http import PREFIX, upload_response
+from .intake_invites import ENROLMENTS_PATH, IntakeInvites, enrolment_response
 from .intake_pipeline import IntakePipeline
 from .intake_scheduler import PullScheduler
 from .intake_uploads import IntakeUploads, configured_uploads, load_intake_key
@@ -30,6 +31,7 @@ class Intake:
     pipeline: IntakePipeline | None = None
     scheduler: PullScheduler | None = None
     contributors: ContributorDirectory | None = None
+    invites: IntakeInvites | None = None
 
     @property
     def banks(self) -> frozenset[str]:
@@ -67,7 +69,17 @@ def configured_intake(
     pipeline = IntakePipeline(config, db, key, hindsight, limits, contributors)
     pulls = [source for source in config.sources if isinstance(source, PullSource)]
     scheduler = PullScheduler(pulls, db, key.public_key(), pipeline) if pulls else None
-    return Intake(config, uploads, pipeline, scheduler, contributors)
+    invites = (
+        IntakeInvites(
+            contributors,
+            key.public_key(),
+            backend.create_limiter(),
+            settings.memory_router_intake_url,
+        )
+        if uploads is not None
+        else None
+    )
+    return Intake(config, uploads, pipeline, scheduler, contributors, invites)
 
 
 async def intake_response(
@@ -75,6 +87,8 @@ async def intake_response(
 ) -> Response | None:
     if not pathname.startswith(PREFIX) or intake is None or intake.uploads is None:
         return None
+    if pathname == ENROLMENTS_PATH and intake.invites is not None:
+        return await enrolment_response(request, intake.invites)
     response = await upload_response(request, pathname, intake.uploads)
     if intake.pipeline is not None and response.status_code < 300:
         intake.pipeline.wake()
@@ -90,4 +104,7 @@ async def intake_admin(
 ) -> Response | None:
     pipeline = None if intake is None else intake.pipeline
     scheduler = None if intake is None else intake.scheduler
-    return await intake_admin_response(request, pathname, actor, pipeline, scheduler, json_body)
+    invites = None if intake is None else intake.invites
+    return await intake_admin_response(
+        request, pathname, actor, pipeline, scheduler, json_body, invites
+    )

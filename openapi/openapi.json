@@ -2733,6 +2733,89 @@
         }
       }
     },
+    "/v1/intake/enrolments": {
+      "post": {
+        "operationId": "enrollWithIntakeInvite",
+        "summary": "Enroll a contributor key with an invite",
+        "description": "The contributor tool sends the token of an invite and a new Ed25519 public key. The private key stays on the machine of the contributor. The router enrolls the key for the sources of the invite and sets its expiry. The invite then stops. The route uses no router token: the invite token gives the authority. An unknown, used, or expired token gets one answer, and the answer does not show if a token exists.",
+        "tags": [
+          "Knowledge intake"
+        ],
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntakeEnrolmentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The router enrolled the key. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeEnrolment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The public key is not a valid Ed25519 key (invalid_request). The invite stays valid.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The router has no valid invite for this token, or the body is not valid (intake_invite_rejected).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A contributor has this public key (intake_contributor_exists).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is more than 1024 bytes (payload_too_large).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests with a token that is not valid in the last hour (intake_rate_limited).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/admin/intake/documents": {
       "get": {
         "operationId": "listIntakeDocuments",
@@ -3358,6 +3441,64 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/intake/invites": {
+      "post": {
+        "operationId": "createIntakeInvite",
+        "summary": "Make an invite for a contributor",
+        "description": "Makes a one-time invite for a display name and one or more upload sources. The invite string contains the intake URL, the intake public key, the source IDs, and a token. The router stores a hash of the token, and this response is the only place that shows the invite. The contributor tool uses the invite to enroll a key with the `enrollWithIntakeInvite` operation. Without MEMORY_ROUTER_INTAKE_URL the route returns 409 intake_url_not_configured. In hardware-key mode, the action needs a step-up bound to intake_contributor_invite, the display name, and the sources.",
+        "tags": [
+          "Knowledge intake"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntakeInviteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The invite. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeInvite"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
           },
           "429": {
             "$ref": "#/components/responses/AdminRateLimited"
@@ -5610,6 +5751,7 @@
               "intake_reject",
               "intake_remove",
               "intake_contributor_enroll",
+              "intake_contributor_invite",
               "intake_contributor_renew",
               "intake_contributor_revoke",
               "connector_revoke",
@@ -5686,7 +5828,11 @@
             "items": {
               "type": "string"
             },
-            "description": "The sources of the enrolment (intake_contributor_enroll)."
+            "description": "The sources of the enrolment or the invite (intake_contributor_enroll, intake_contributor_invite)."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "The display name of the invite (intake_contributor_invite)."
           }
         }
       },
@@ -6821,7 +6967,8 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "items"
+          "items",
+          "upload_sources"
         ],
         "properties": {
           "items": {
@@ -6829,6 +6976,13 @@
             "items": {
               "$ref": "#/components/schemas/IntakeContributor"
             }
+          },
+          "upload_sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The IDs of the upload sources. An invite or an enrolment can name them."
           }
         }
       },
@@ -6894,6 +7048,113 @@
             "type": "string",
             "format": "date-time",
             "description": "After a revocation."
+          }
+        }
+      },
+      "IntakeInviteRequest": {
+        "type": "object",
+        "required": [
+          "display_name",
+          "sources"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "sources": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "string"
+            },
+            "description": "The IDs of upload sources."
+          },
+          "key_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "The lifetime of the key. The default is the lifetime of the sources."
+          },
+          "expires_in_hours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 168,
+            "default": 24,
+            "description": "The time before the invite expires."
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode."
+          }
+        }
+      },
+      "IntakeInvite": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "invite_id",
+          "invite",
+          "expires_at"
+        ],
+        "properties": {
+          "invite_id": {
+            "type": "string",
+            "description": "The ID of the invite in the audit events. It is not a secret."
+          },
+          "invite": {
+            "type": "string",
+            "description": "The invite string for the contributor tool. It is a secret until the contributor uses it."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "IntakeEnrolmentRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "token",
+          "public_key"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "minLength": 20,
+            "maxLength": 100,
+            "description": "The token of the invite."
+          },
+          "public_key": {
+            "type": "string",
+            "description": "The raw Ed25519 public key, base64."
+          }
+        }
+      },
+      "IntakeEnrolment": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key_id",
+          "sources",
+          "expires_at"
+        ],
+        "properties": {
+          "key_id": {
+            "$ref": "#/components/schemas/IntakeContributorKeyId"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
