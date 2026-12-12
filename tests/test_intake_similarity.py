@@ -17,7 +17,7 @@ from memory_router.db import SqliteDatabase
 from memory_router.errors import HttpError
 from memory_router.hindsight import HindsightGateway
 from memory_router.intake_config import IntakeConfig
-from memory_router.intake_pipeline import IntakePipeline
+from memory_router.intake_pipeline import IntakePipeline, duplicate_view
 from memory_router.intake_similarity import (
     SKETCH_SIZE,
     decode_sketch,
@@ -190,6 +190,14 @@ async def test_the_same_epub_with_changed_metadata_is_an_exact_text_match(
     assert [row["bank"] for row in stored] == ["knowledge", "knowledge"]
     # Fingerprints only: no word of the book is in the registry.
     assert not re.search(r"word\d", json.dumps([dict(row) for row in stored]))
+
+
+def test_only_an_exact_match_shows_100_percent() -> None:
+    row = {"document_id": "upload:books:1", "title": "A Field Guide", "status": "published"}
+    # The sketch can show two texts with a small difference as equal.
+    assert duplicate_view(1.0, {**row, "exact": False})["match"]["similarity"] == 99
+    assert duplicate_view(0.937, {**row, "exact": False})["match"]["similarity"] == 93
+    assert duplicate_view(1.0, {**row, "exact": True})["match"]["similarity"] == 100
 
 
 async def test_the_same_book_as_epub_and_as_pdf_is_a_near_match(

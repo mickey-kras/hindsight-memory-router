@@ -6664,7 +6664,7 @@
             "type": "integer",
             "minimum": 50,
             "maximum": 100,
-            "description": "The estimated share of the text that the two documents have in common, in percent."
+            "description": "The estimated share of the text that the two documents have in common, in percent. Only an exact match gives 100."
           },
           "exact": {
             "type": "boolean",

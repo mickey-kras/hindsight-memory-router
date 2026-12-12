@@ -145,8 +145,9 @@ def duplicate_view(score: float, row: dict[str, Any]) -> dict[str, Any]:
             "document_id": row["document_id"],
             "title": row["title"],
             "status": row["status"],
-            # Percent. 100 with `exact` means the same words in the same sequence.
-            "similarity": int(score * 100),
+            # Percent. Only an exact match is 100: the sketch is an estimate, and it can
+            # show two texts with a small difference as equal.
+            "similarity": 100 if row["exact"] else min(99, int(score * 100)),
             "exact": bool(row["exact"]),
         },
     }
