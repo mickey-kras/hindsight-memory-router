@@ -2737,7 +2737,7 @@
       "post": {
         "operationId": "enrollWithIntakeInvite",
         "summary": "Enroll a contributor key with an invite",
-        "description": "The contributor tool sends the token of an invite and a new Ed25519 public key. The private key stays on the machine of the contributor. The router enrolls the key for the sources of the invite and sets its expiry. The invite then stops. The route uses no router token: the invite token gives the authority. An unknown, used, or expired token gets one answer, so a caller cannot test tokens.",
+        "description": "The contributor tool sends the token of an invite and a new Ed25519 public key. The private key stays on the machine of the contributor. The router enrolls the key for the sources of the invite and sets its expiry. The invite then stops. The route uses no router token: the invite token gives the authority. An unknown, used, or expired token gets one answer. Thus the answer does not show if a token exists.",
         "tags": [
           "Knowledge intake"
         ],
