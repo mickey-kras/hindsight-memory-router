@@ -163,6 +163,28 @@ jobs:
       - name: Verify authoritative coverage
         run: python .github/scripts/coverage-artifact.py restore "$RUNNER_TEMP/coverage-evidence"
 
+      # After "Re-run failed jobs", the reports have the number of an earlier attempt.
+      # This step gives the cause before the downloads below fail without one.
+      - name: Find analyzer reports of this attempt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: '*-analyzers-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}'
+          path: ${{ runner.temp }}/analyzer-attempt-check
+      - name: Require analyzer reports of this attempt
+        env:
+          REPORTS: ${{ runner.temp }}/analyzer-attempt-check
+          SUFFIX: analyzers-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          missing=''
+          for kind in python ui integrations; do
+            [ -f "$REPORTS/$kind-$SUFFIX/manifest.json" ] || missing="$missing $kind"
+          done
+          rm -rf "$REPORTS"
+          if [ -n "$missing" ]; then
+            echo "AnalyzerEvidenceError: run attempt $GITHUB_RUN_ATTEMPT has no analyzer reports for:$missing. A job from an earlier attempt made them. Select Re-run all jobs." >&2
+            exit 1
+          fi
+
       - name: Download python analyzer reports
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:

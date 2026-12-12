@@ -24,6 +24,19 @@ Canceled workflows stop their reports, even if another job failed before cancell
 Canceled and skipped jobs never create issues or trigger log downloads. Failures, timeouts,
 startup failures and action-required conclusions stay reportable on all other workflows.
 
+## Registry failures and reruns
+
+The architecture job and the Semgrep step download pinned images.
+Each of them tries the download again before the job fails, because an image registry can fail for a short time.
+
+GitHub gives a number to each try of a run.
+SonarQube reads the analyzer reports that the Python, UI and integrations jobs made in the same try.
+After **Re-run failed jobs**, those jobs do not run again, and their reports have the number of the earlier try.
+The SonarQube job then stops with `AnalyzerEvidenceError` and gives the kinds of report that it did not find.
+Select **Re-run all jobs** on the main run to get a new SonarQube result.
+
+## Reporter failures
+
 If the reporting job itself fails, rerun it to recover the report. For a canceled workflow,
 rerun validation to get a completed result. GitHub outages or unavailable issue-write
 permissions make a manual recovery necessary.

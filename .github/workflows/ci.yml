@@ -781,6 +781,22 @@ jobs:
           name: gitleaks-${{ inputs.candidate_sha || github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/reports/gitleaks.sarif
           if-no-files-found: error
+      # The registry can fail for a short time. This step waits for it, so the gate below
+      # does not fail on an outage. It runs no scan and replaces no result.
+      - name: Wait for the Semgrep image
+        run: |
+          SEMGREP_IMAGE="semgrep/semgrep:1.172.0@sha256:65dcd4408adda7c183a6b4550cb1e9b19f7f627a6fbb7e0559bd466bedc44d7b"
+          for attempt in 1 2 3 4; do
+            if docker pull "$SEMGREP_IMAGE"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 4 ]; then
+              echo "Semgrep image download $attempt of 4 failed; next try in $((attempt * 15)) seconds" >&2
+              sleep "$((attempt * 15))"
+            fi
+          done
+          echo 'Semgrep image download failed 4 times' >&2
+          exit 1
       - name: Semgrep
         run: |
           SEMGREP_IMAGE="semgrep/semgrep:1.172.0@sha256:65dcd4408adda7c183a6b4550cb1e9b19f7f627a6fbb7e0559bd466bedc44d7b"
