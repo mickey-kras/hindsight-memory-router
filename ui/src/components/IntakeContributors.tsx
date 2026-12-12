@@ -31,6 +31,8 @@ interface Props {
   readonly onNotice: (text: string) => void;
   // An action was confirmed; the confirmation renewed a hardware-key session.
   readonly onChanged?: () => void;
+  // The upload sources of the router, for the Upload section of the page.
+  readonly onSources?: (sources: readonly string[]) => void;
 }
 
 const ACTION_LABEL: Record<IntakeContributorAction, string> = { renew: "Renew", revoke: "Revoke" };
@@ -286,7 +288,7 @@ function InviteForm({ session, sources, canReview, onStart, onError, onChanged }
 }
 
 // Renders nothing while it loads, and when the router has no contributor and no upload source.
-export function ContributorsSection({ session, onStart, onError, onNotice, onChanged }: Props) {
+export function ContributorsSection({ session, onStart, onError, onNotice, onChanged, onSources }: Props) {
   const [contributors, setContributors] = useState<IntakeContributor[] | null>(null);
   const [sources, setSources] = useState<readonly string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -301,6 +303,7 @@ export function ContributorsSection({ session, onStart, onError, onNotice, onCha
         if (!current) return;
         setContributors(result.items);
         setSources(result.upload_sources ?? []);
+        onSources?.(result.upload_sources ?? []);
       },
       (err: unknown) => {
         if (!current) return;
@@ -312,7 +315,7 @@ export function ContributorsSection({ session, onStart, onError, onNotice, onCha
     return () => {
       current = false;
     };
-  }, [session, version, onError]);
+  }, [session, version, onError, onSources]);
 
   const act = async (contributor: IntakeContributor, action: IntakeContributorAction) => {
     const id = contributor.key_id;

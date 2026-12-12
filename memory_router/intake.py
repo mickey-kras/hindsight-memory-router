@@ -105,6 +105,7 @@ async def intake_admin(
     pipeline = None if intake is None else intake.pipeline
     scheduler = None if intake is None else intake.scheduler
     invites = None if intake is None else intake.invites
+    uploads = None if intake is None else intake.uploads
     return await intake_admin_response(
-        request, pathname, actor, pipeline, scheduler, json_body, invites
+        request, pathname, actor, pipeline, scheduler, json_body, invites, uploads
     )

@@ -21,6 +21,7 @@ from .errors import HttpError
 from .intake_contributors import CONTRIBUTORS_PATH, contributors_response
 from .intake_convert import ConversionError
 from .intake_invites import INVITES_PATH, IntakeInvites
+from .intake_operator import OPERATOR_UPLOAD_PATH, upload_fields, upload_header
 from .intake_pipeline import (
     INTAKE_AUDIT_ID,
     IntakePipeline,
@@ -29,6 +30,7 @@ from .intake_pipeline import (
     utc_now,
 )
 from .intake_scheduler import PullScheduler
+from .intake_uploads import IntakeUploads, too_large
 from .repository import insert_event
 
 # The router's bounded body reader, which also returns a body the step-up gate already read.
@@ -209,6 +211,26 @@ async def _sync(scheduler: PullScheduler | None, source_id: str, actor: AdminAct
     return JSONResponse({"source_id": source_id, "status": "scheduled"}, status_code=202)
 
 
+async def _operator_upload(
+    request: Request, source_id: str, actor: AdminActor, uploads: IntakeUploads
+) -> Response:
+    """The body is the file. The router holds it in memory only until it seals it."""
+    source = uploads.upload_source(source_id)
+    fields = upload_fields(upload_header(request))
+    if actor.confirmed_sha256 not in (None, fields.sha256):
+        raise HttpError(409, "intake_document_changed", "the file is not the confirmed file")
+    length = request.headers.get("content-length")
+    if length and length.isdigit() and int(length) > source.max_bytes:
+        raise too_large()
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > source.max_bytes:
+            raise too_large()
+    result = await uploads.operator_upload(source.id, bytes(body), fields, actor.label)
+    return JSONResponse(result, status_code=202, headers={"Cache-Control": "no-store"})
+
+
 async def intake_admin_response(
     request: Request,
     pathname: str,
@@ -217,12 +239,17 @@ async def intake_admin_response(
     scheduler: PullScheduler | None,
     json_body: JsonBody,
     invites: IntakeInvites | None = None,
+    uploads: IntakeUploads | None = None,
 ) -> Response | None:
     if not pathname.startswith(PREFIX):
         return None
     method = request.method
     if pipeline is None:
         raise HttpError(404, "admin_endpoint_not_found", "knowledge intake is not configured")
+    if method == "POST" and (upload := OPERATOR_UPLOAD_PATH.fullmatch(pathname)) is not None:
+        if uploads is None:
+            raise HttpError(404, "intake_source_not_found", "no upload source with this id")
+        return await _operator_upload(request, upload.group(1), actor, uploads)
     if pathname == INVITES_PATH and method == "POST" and invites is not None:
         created = await invites.create(await json_body(request), actor.label)
         return JSONResponse(created, status_code=201, headers={"Cache-Control": "no-store"})

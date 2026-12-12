@@ -7,7 +7,14 @@
 import { apiUrl, resolveUiConfig } from "./config";
 import { confirmWithKey, isHardwareSession, type HardwareSession, type StepUpRequest } from "./hardwareKey";
 import { ApiError, sendJson } from "./http";
-import { intakeContributorPath, intakeDocumentPath, intakeSourceSyncPath } from "./intake";
+import {
+  encodeUploadHeader,
+  intakeContributorPath,
+  intakeDocumentPath,
+  intakeSourceSyncPath,
+  intakeUploadPath,
+  sha256Hex,
+} from "./intake";
 
 import type {
   BulkApproveItem,
@@ -26,6 +33,8 @@ import type {
   IntakeContributorList,
   IntakeContributorResult,
   IntakeInvite,
+  IntakeUploadFields,
+  IntakeUploadResult,
   IntakeDocumentDetail,
   IntakeDocumentList,
   IntakePullSourceList,
@@ -310,6 +319,31 @@ export async function createIntakeInvite(
   return request("/admin/intake/invites", "review", tokens, {
     method: "POST",
     body: await withStepUp(tokens, { action: "intake_contributor_invite", ...body }, body),
+  });
+}
+
+// Sends one file of the operator to an upload source. The body is the file, and a header holds
+// the fields. A hardware-key session confirms the source and the SHA-256 of the file.
+export async function uploadIntakeFile(
+  tokens: AdminSession,
+  sourceId: string,
+  file: File,
+  fields: IntakeUploadFields = {},
+): Promise<IntakeUploadResult> {
+  const data = await file.arrayBuffer();
+  const sha256 = await sha256Hex(data);
+  const header: Record<string, unknown> = { filename: file.name, sha256, ...fields };
+  if (isHardwareSession(tokens)) {
+    header.step_up = await confirmWithKey(tokens, {
+      action: "intake_upload",
+      source_id: sourceId,
+      expected_sha256: sha256,
+    });
+  }
+  return request(intakeUploadPath(sourceId), "review", tokens, {
+    method: "POST",
+    body: data,
+    headers: { "Content-Type": "application/octet-stream", "X-Intake-Upload": encodeUploadHeader(header) },
   });
 }
 
