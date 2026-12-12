@@ -28,6 +28,10 @@
  *   - failed op          a write the server accepted whose operation later FAILED (see `ops`): its
  *                        turns never reached the document, so appending after them leaves a gap.
  *
+ * A replace larger than one request (`RETAIN_PART_MAX_BYTES`) replaces the document with the first
+ * turns that fit, and the cursor then stands at those turns: the rest follow as ordinary appends,
+ * in the same write-back while time remains and in later ones otherwise (#1185).
+ *
  * An APPEND that fails does NOT fall back to replace, because that fallback is what made a single
  * outage cost a full re-extraction on every subsequent Stop for the life of the session (#3989).
  * Its bytes are buffered in `pending` instead and replayed on the next write-back, unchanged and
@@ -62,6 +66,15 @@ export const PENDING_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 /** Past this much buffered content a replace costs about the same as the replay and is simpler, so
  *  the buffer stops growing and the cursor falls back to it. Also bounds the cursor file. */
 export const PENDING_MAX_BYTES = 256 * 1024;
+
+/**
+ * Largest part of one write-back request, as the bytes that the content adds to the request body.
+ * Memory Router refuses a body over 1 MiB (`MEMORY_ROUTER_MAX_BODY_BYTES`) and a retain whose strings
+ * exceed 512 KiB (`max_retain_content_bytes`). A longer write-back goes out in parts (#1185).
+ */
+export const RETAIN_PART_MAX_BYTES = 256 * 1024;
+/** A part is never cut smaller than this. A request this small that is still refused fails. */
+export const RETAIN_PART_MIN_BYTES = 16 * 1024;
 
 /** Maximum source references for cumulative reconstruction. Further sources are refused rather
  *  than forgetting a contribution that a later replacement would otherwise delete. */
@@ -111,6 +124,11 @@ export interface RetainCursor {
    *  already moved past those turns — so the next write-back checks these first, and one that
    *  failed makes it replace, re-sending the turns it carried (#5251). */
   ops?: string[];
+  /** Salt of the operation ids since the last replace that went out in parts (#1185). Such a
+   *  replace repeats bytes that an earlier one sent, and the server collapses a repeated id. */
+  epoch?: string;
+  /** Part size after the server refused a larger request. Absent: `RETAIN_PART_MAX_BYTES`. */
+  partBytes?: number;
 }
 
 /** How many accepted-but-unconfirmed operations a cursor tracks. Older ones are forgotten.

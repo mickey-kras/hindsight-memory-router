@@ -1,5 +1,6 @@
 import { AccessDeniedError } from "@memory-router/shared/bank-access";
-import { createHash } from "node:crypto";
+import { RouterRequestError } from "@memory-router/shared/router-transport";
+import { createHash, randomUUID } from "node:crypto";
 /**
  * Harness-agnostic chat memory: the JSON user/assistant transcript schema shared by BOTH the
  * backfill (ingest past sessions) and the live runtime write-back. A leading `system` turn carries
@@ -13,8 +14,11 @@ import {
   MAX_CURSOR_OPS,
   MAX_CURSOR_PATHS,
   planRetain,
+  RETAIN_PART_MAX_BYTES,
+  RETAIN_PART_MIN_BYTES,
   type RetainCursor,
   type RetainCursorStore,
+  type RetainPlan,
 } from "./retain-cursor";
 import type { RetainStamp } from "./retain-stamp";
 import type { ChatSession } from "./types";
@@ -181,6 +185,89 @@ async function settleOps(
 
 /** Retry window for a caller that did not supply one — a long-lived host with no external clock. */
 const DEFAULT_RETRY_WINDOW_MS = 60_000;
+
+/** Bytes that `text` adds to a request body: UTF-8, escaped as a JSON string. */
+function wireBytes(text: string): number {
+  return Buffer.byteLength(JSON.stringify(text)) - 2;
+}
+
+/** Room that one part keeps for the REF-ID line, and for the role and time of a cut turn. */
+const PART_RESERVE_BYTES = 1024;
+
+/** Cost of each ASCII character of a turn's content. The content is escaped twice: once in its
+ *  transcript line, once in the request body. */
+const ASCII_WIRE_BYTES = Array.from({ length: 128 }, (_, code) =>
+  wireBytes(JSON.stringify(String.fromCharCode(code)).slice(1, -1))
+);
+/** No UTF-16 unit costs more: a control character or a lone surrogate, as `\\u0000`. */
+const MAX_UNIT_WIRE_BYTES = 7;
+
+function charWireBytes(char: string): number {
+  const code = char.codePointAt(0) ?? 0;
+  if (code < 128) return ASCII_WIRE_BYTES[code];
+  if (code >= 0xd800 && code <= 0xdfff) return MAX_UNIT_WIRE_BYTES; // a lone surrogate
+  return code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+}
+
+/**
+ * A turn too large for one part becomes consecutive turns of the same role and time (#1185), so
+ * each transcript line fits one request. The cut depends only on the turn and the part size.
+ */
+function fitTurn(turn: TransportTurn, maxBytes: number): TransportTurn[] {
+  const frame = wireBytes(JSON.stringify({ ...turn, content: "" }));
+  if (frame + turn.content.length * MAX_UNIT_WIRE_BYTES <= maxBytes) return [turn];
+  if (wireBytes(JSON.stringify(turn)) <= maxBytes) return [turn];
+  const room = maxBytes - frame;
+  const pieces: TransportTurn[] = [];
+  let start = 0;
+  let at = 0;
+  let size = 0;
+  for (const char of turn.content) {
+    const cost = charWireBytes(char);
+    if (at > start && size + cost > room) {
+      pieces.push({ ...turn, content: turn.content.slice(start, at) });
+      start = at;
+      size = 0;
+    }
+    at += char.length;
+    size += cost;
+  }
+  pieces.push({ ...turn, content: turn.content.slice(start) });
+  return pieces;
+}
+
+/** The transcript lines from turn `from` that fit one part after `head`: one turn or more. */
+function takeTurns(
+  turns: TransportTurn[],
+  from: number,
+  maxBytes: number,
+  head: string[]
+): { end: number; lines: string[] } {
+  const lines = [...head];
+  let size = head.reduce((n, line) => n + wireBytes(line) + 2, 0);
+  let end = from;
+  for (; end < turns.length; end++) {
+    const line = JSON.stringify(turns[end]);
+    // A joining newline escapes to two bytes.
+    size += wireBytes(line) + 2;
+    if (end > from && size - 2 > maxBytes) break;
+    lines.push(line);
+  }
+  return { end, lines };
+}
+
+/** Memory Router refused the request for its size (`payload_too_large`, `retain_content_too_large`). */
+function tooLarge(error: unknown): boolean {
+  return error instanceof RouterRequestError && error.statusCode === 413;
+}
+
+/** The part size a cursor carries, when it is a usable one. */
+function partBytesOf(cursor: RetainCursor | undefined): number {
+  const bytes = cursor?.partBytes;
+  return typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= RETAIN_PART_MIN_BYTES && bytes < RETAIN_PART_MAX_BYTES
+    ? bytes
+    : RETAIN_PART_MAX_BYTES;
+}
 
 /** Attempts a rate-limited write-back may make before giving up. */
 const RETAIN_RETRY_ATTEMPTS = 2;
@@ -453,131 +540,181 @@ async function writeSession(
   let ops: string[] = [];
   if (appendSupported && cursor?.ops?.length && !cursor.dirty)
     ({ cursor, ops } = await settleOps(client, cursor));
-  const plan = planRetain(turns, cursor, {
-    appendSupported,
-    bank: client.bank,
-    path: rollouts ? undefined : transcriptPath,
-  });
-  // Recorded whenever the probe ran, so a deployment where append never activates shows up in the
-  // diag trail instead of only as oversized retains (#5286). A cached "yes" is not re-logged.
-  if (probed) diag(harness ?? "", "retain_mode", { mode: plan.mode, appendSupported });
-  // Never forget a source that still contributes to the document.
-  const paths = rollouts ? rollouts.map(segment => segment.path) :
-    plan.mode === "replace"
-      ? transcriptPath
-        ? [transcriptPath]
-        : undefined
-      : advancePaths(cursor?.paths, transcriptPath);
-  // Appends built but never confirmed. A replace rewrites the whole document from the same
-  // transcript, so it SUBSUMES them; on every other path they go out first, oldest first, before
-  // anything new — the document only ever grows in transcript order.
-  const outbox = plan.mode === "replace" ? [] : (cursor?.pending ?? []);
-  if (plan.mode === "skip" && !outbox.length) return;
+  // A write-back larger than one request goes out in rounds (#1185). Each round writes the turns
+  // that fit one part and confirms the cursor there: the first round of a replace replaces the
+  // document with its first turns, and each later round is an ordinary append. A round that runs out
+  // of time leaves a true position, so the next write-back continues from it.
+  const source = turns;
+  let fitted: { partBytes: number; turns: TransportTurn[] } | undefined;
+  let resume: number | undefined;
+  for (let round = 0; ; round++) {
+    const partBytes = partBytesOf(cursor);
+    if (!fitted || fitted.partBytes !== partBytes)
+      fitted = { partBytes, turns: source.flatMap((turn) => fitTurn(turn, partBytes - PART_RESERVE_BYTES)) };
+    turns = fitted.turns;
+    // A round that follows a confirmed one continues from its position: no second look at the prefix.
+    const plan: RetainPlan = resume !== undefined ? { mode: "append", fromTurn: resume } : planRetain(turns, cursor, {
+      appendSupported,
+      bank: client.bank,
+      path: rollouts ? undefined : transcriptPath,
+    });
+    resume = undefined;
+    // Recorded whenever the probe ran, so a deployment where append never activates shows up in the
+    // diag trail instead of only as oversized retains (#5286). A cached "yes" is not re-logged.
+    if (probed && round === 0) diag(harness ?? "", "retain_mode", { mode: plan.mode, appendSupported });
+    // Never forget a source that still contributes to the document.
+    const paths = rollouts ? rollouts.map(segment => segment.path) :
+      plan.mode === "replace"
+        ? transcriptPath
+          ? [transcriptPath]
+          : undefined
+        : advancePaths(cursor?.paths, transcriptPath);
+    // Appends built but never confirmed. A replace rewrites the whole document from the same
+    // transcript, so it SUBSUMES them; on every other path they go out first, oldest first, before
+    // anything new — the document only ever grows in transcript order.
+    const outbox = plan.mode === "replace" ? [] : (cursor?.pending ?? []);
+    if (plan.mode === "skip" && !outbox.length) return;
 
-  /** Identity of ONE payload: a resubmission of the same bytes is collapsed server-side into the
-   *  original operation instead of extracting (or appending) twice. */
-  const opId = (mode: string, content: string) =>
-    uuidV5(`${client.bank}\n${refId}\n${mode}\n${content}`);
-  const submit = (content: string, operationId: string, append: boolean) =>
-    client.retain(
-      content,
-      // Configured context wins. Extraction reads this to decide whose claim a sentence is, so the
-      // default names both speakers: the previous "coding agent session" said nothing about
-      // authorship and let an assistant's proposal be recorded as the user's decision.
-      stamp?.context ?? DEFAULT_RETAIN_CONTEXT,
-      refId,
-      // Configured tags first, built-ins last and deduped: `source:chat` and `harness:<id>` are what
-      // the documents list filters and draws its agent logo from, so a template cannot displace them.
-      [
-        ...new Set([
-          ...(stamp?.tags ?? []),
-          "source:chat",
-          ...(harness ? [`harness:${harness}`] : []),
-        ]),
-      ],
-      "conversation",
-      {
-        timestamp: startTs,
-        updateMode: append ? "append" : undefined,
-        operationId,
-        metadata: {
-          ...stamp?.metadata, // configured first: the built-ins below win on any key collision
-          source: "chat",
-          session_id: sessionId,
-          ref_id: refId,
-          ...(harness ? { harness } : {}),
-        },
+    // The turns this round writes. Only an append can add the rest later, so a server without
+    // append still gets the whole document in one request.
+    const from = plan.mode === "replace" ? 0 : plan.mode === "append" ? plan.fromTurn : turns.length;
+    const head = plan.mode === "replace" ? [JSON.stringify(withRefId(refId, [], startTs)[0])] : [];
+    const { end, lines } = takeTurns(turns, from, appendSupported ? partBytes : Infinity, head);
+    // A replace in parts gets a new salt for its operation ids and for those of the appends after
+    // it. Its parts repeat the bytes of an earlier replace of the same session, and the server
+    // collapses an operation id that it has already seen: without the salt, a second recovery
+    // would change nothing and the cursor would claim turns that the document does not hold.
+    const epoch =
+      plan.mode === "replace" ? (end < turns.length ? randomUUID() : undefined) : cursor?.epoch;
+    if (plan.mode === "replace" && epoch) diag(harness ?? "", "retain_split", { turns: turns.length, count: end });
+
+    /** Identity of ONE payload: a resubmission of the same bytes is collapsed server-side into the
+     *  original operation instead of extracting (or appending) twice. */
+    const opId = (mode: string, content: string) =>
+      uuidV5(`${client.bank}\n${refId}\n${epoch ? `${epoch}\n` : ""}${mode}\n${content}`);
+    const submit = (content: string, operationId: string, append: boolean) =>
+      client.retain(
+        content,
+        // Configured context wins. Extraction reads this to decide whose claim a sentence is, so the
+        // default names both speakers: the previous "coding agent session" said nothing about
+        // authorship and let an assistant's proposal be recorded as the user's decision.
+        stamp?.context ?? DEFAULT_RETAIN_CONTEXT,
+        refId,
+        // Configured tags first, built-ins last and deduped: `source:chat` and `harness:<id>` are what
+        // the documents list filters and draws its agent logo from, so a template cannot displace them.
+        [
+          ...new Set([
+            ...(stamp?.tags ?? []),
+            "source:chat",
+            ...(harness ? [`harness:${harness}`] : []),
+          ]),
+        ],
+        "conversation",
+        {
+          timestamp: startTs,
+          updateMode: append ? "append" : undefined,
+          operationId,
+          metadata: {
+            ...stamp?.metadata, // configured first: the built-ins below win on any key collision
+            source: "chat",
+            session_id: sessionId,
+            ref_id: refId,
+            ...(harness ? { harness } : {}),
+          },
+        }
+      );
+
+    // The position the cursor reaches once everything below has been applied. On a "skip" this is
+    // exactly where the cursor already is: skip means the transcript ends at cursor.turns.
+    const next = {
+      turns: end,
+      fingerprint: fingerprintTurns(turns, end),
+      bank: client.bank,
+      ...(paths ? { paths } : {}),
+      ...(rollouts ? { rollouts } : {}),
+      ...(appendSupported ? { appendSupported: true } : {}),
+      ...(epoch ? { epoch } : {}),
+      ...(partBytes === RETAIN_PART_MAX_BYTES ? {} : { partBytes }),
+    };
+    /** `next` plus the ops to check on the next write-back, with `id` newly accepted. */
+    const accepted = (id?: string) => {
+      if (id) ops = [...ops, id].slice(-MAX_CURSOR_OPS);
+      return ops.length ? { ...next, ops } : next;
+    };
+    // Still ours to retry only while the cursor holds the claim we write below.
+    const stillOurs = () => {
+      if (!cursors) return true;
+      const now = cursors.read(sessionId);
+      return now?.turns === next.turns && now?.fingerprint === next.fingerprint;
+    };
+
+    try {
+      if (plan.mode === "replace") {
+        const content = lines.join("\n");
+        // Nothing to buffer: replace is idempotent by construction, so a later one re-establishes the
+        // same truth from the same transcript. Claim the position unconfirmed so an outcome we never
+        // learn resolves to another replace rather than an append onto an unknown state.
+        cursors?.write(sessionId, { ...next, dirty: true });
+        const operationId = opId("replace", content);
+        await submitWithRetry(() => submit(content, operationId, false), stillOurs, retryUntil);
+        ops = []; // the replace re-sends every turn before it, so nothing older can still lose any
+        cursors?.write(sessionId, accepted(operationId));
+      } else {
+        const queue = [...outbox];
+        if (plan.mode === "append") {
+          const content = lines.join("\n");
+          // The position is part of the identity: two parts of the same bytes (repeated turns that
+          // carry no time) are two appends, and the server must not collapse the second.
+          queue.push({ content, operationId: opId(`append@${from}`, content), at: Date.now() });
+        }
+
+        // Claim the position BEFORE the request, WITH the bytes: a rejected retain — or a process the
+        // host kills mid-write — leaves a replayable buffer rather than a cursor that can only be
+        // recovered by re-sending (and re-extracting) the entire transcript, forever, for the rest of
+        // the session (#3989). Replay is safe precisely because the bytes and the operation id are
+        // unchanged: a write the server DID commit collapses into that same operation instead of
+        // appending twice, which is the one thing appending onto an unknown state could otherwise
+        // get wrong.
+        cursors?.write(sessionId, { ...accepted(), pending: queue });
+        for (let i = 0; i < queue.length; i++) {
+          // One request per entry, each able to burn the full 15s abort — where this used to send
+          // exactly once. Never START one that cannot finish inside the caller's budget: a hook
+          // harness is killed by its host at `retryUntil` (retain-hook's hostDeadline), and a flush
+          // that overruns it buys nothing. The first entry always goes out, so a chronically short
+          // budget still makes progress; whatever is left is already durable, so the next write-back
+          // sends it.
+          if (i > 0 && Date.now() + REQUEST_BUDGET_MS > retryUntil) return;
+          const entry = queue[i];
+          await submitWithRetry(
+            () => submit(entry.content, entry.operationId, true),
+            stillOurs,
+            retryUntil
+          );
+          // Confirmed: drop it immediately, so a failure on a LATER entry cannot resubmit it as part
+          // of the next flush. Whatever is still queued when this throws is what the next flush
+          // replays.
+          const remaining = queue.slice(i + 1);
+          const done = accepted(entry.operationId);
+          cursors?.write(sessionId, remaining.length ? { ...done, pending: remaining } : done);
+        }
       }
-    );
-
-  // The position the cursor reaches once everything below has been applied. On a "skip" this is
-  // exactly where the cursor already is: skip means the transcript ends at cursor.turns.
-  const next = {
-    turns: turns.length,
-    fingerprint: fingerprintTurns(turns, turns.length),
-    bank: client.bank,
-    ...(paths ? { paths } : {}),
-    ...(rollouts ? { rollouts } : {}),
-    ...(appendSupported ? { appendSupported: true } : {}),
-  };
-  /** `next` plus the ops to check on the next write-back, with `id` newly accepted. */
-  const accepted = (id?: string) => {
-    if (id) ops = [...ops, id].slice(-MAX_CURSOR_OPS);
-    return ops.length ? { ...next, ops } : next;
-  };
-  // Still ours to retry only while the cursor holds the claim we write below.
-  const stillOurs = () => {
-    if (!cursors) return true;
-    const now = cursors.read(sessionId);
-    return now?.turns === next.turns && now?.fingerprint === next.fingerprint;
-  };
-
-  if (plan.mode === "replace") {
-    const content = renderSessionJsonl(refId, turns, startTs);
-    // Nothing to buffer: replace is idempotent by construction, so a later one re-establishes the
-    // same truth from the same transcript. Claim the position unconfirmed so an outcome we never
-    // learn resolves to another replace rather than an append onto an unknown state.
-    cursors?.write(sessionId, { ...next, dirty: true });
-    const operationId = opId("replace", content);
-    await submitWithRetry(() => submit(content, operationId, false), stillOurs, retryUntil);
-    ops = []; // the replace re-sends every turn, so nothing older can still lose any
-    cursors?.write(sessionId, accepted(operationId));
-    return;
-  }
-
-  const queue = [...outbox];
-  if (plan.mode === "append") {
-    const content = turns
-      .slice(plan.fromTurn)
-      .map((t) => JSON.stringify(t))
-      .join("\n");
-    queue.push({ content, operationId: opId("append", content), at: Date.now() });
-  }
-
-  // Claim the position BEFORE the request, WITH the bytes: a rejected retain — or a process the
-  // host kills mid-write — leaves a replayable buffer rather than a cursor that can only be
-  // recovered by re-sending (and re-extracting) the entire transcript, forever, for the rest of the
-  // session (#3989). Replay is safe precisely because the bytes and the operation id are unchanged:
-  // a write the server DID commit collapses into that same operation instead of appending twice,
-  // which is the one thing appending onto an unknown state could otherwise get wrong.
-  cursors?.write(sessionId, { ...accepted(), pending: queue });
-  for (let i = 0; i < queue.length; i++) {
-    // One request per entry, each able to burn the full 15s abort — where this used to send exactly
-    // once. Never START one that cannot finish inside the caller's budget: a hook harness is killed
-    // by its host at `retryUntil` (retain-hook's hostDeadline), and a flush that overruns it buys
-    // nothing. The first entry always goes out, so a chronically short budget still makes progress;
-    // whatever is left is already durable, so the next write-back sends it.
-    if (i > 0 && Date.now() + REQUEST_BUDGET_MS > retryUntil) return;
-    const entry = queue[i];
-    await submitWithRetry(
-      () => submit(entry.content, entry.operationId, true),
-      stillOurs,
-      retryUntil
-    );
-    // Confirmed: drop it immediately, so a failure on a LATER entry cannot resubmit it as part of
-    // the next flush. Whatever is still queued when this throws is what the next flush replays.
-    const remaining = queue.slice(i + 1);
-    const done = accepted(entry.operationId);
-    cursors?.write(sessionId, remaining.length ? { ...done, pending: remaining } : done);
+    } catch (error) {
+      // A refusal for size is a signal to cut smaller, not a failure to repeat (#1185): the server
+      // stored nothing, so the document is written again from its start in parts of half the size.
+      // The cursor keeps the size, so later write-backs do not meet the same refusal.
+      if (!tooLarge(error) || !cursors || !appendSupported || partBytes <= RETAIN_PART_MIN_BYTES) throw error;
+      const smaller = Math.max(RETAIN_PART_MIN_BYTES, Math.floor(partBytes / 2));
+      diag(harness ?? "", "retain_too_large", { limit: smaller, error });
+      ops = [];
+      cursors.write(sessionId, { ...next, dirty: true, partBytes: smaller });
+      if (Date.now() + REQUEST_BUDGET_MS > retryUntil) throw error;
+      cursor = cursors.read(sessionId);
+      continue;
+    }
+    if (end >= turns.length || !cursors || Date.now() + REQUEST_BUDGET_MS > retryUntil) return;
+    cursor = cursors.read(sessionId);
+    // A store that did not keep the position cannot carry the next round.
+    if (cursor?.turns !== end || cursor.dirty) return;
+    resume = end;
   }
 }
