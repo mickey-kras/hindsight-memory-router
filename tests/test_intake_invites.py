@@ -331,9 +331,10 @@ def test_join_does_not_replace_a_profile_and_reports_an_unreachable_intake(
     def down(*_: Any) -> intake_client.Reply:
         raise intake_client.ClientError("cannot reach the intake")
 
-    with pytest.raises(intake_client.ClientError, match="cannot reach"):
+    with pytest.raises(intake_client.ClientError, match="cannot reach.*run the same join"):
         intake_client.join(_invite_string(), tmp_path / "other", poster=down)
-    assert not (tmp_path / "other" / "key.pem").exists()
+    # The router can have the key already, so the key stays for the next try.
+    assert (tmp_path / "other" / "key.pem").exists()
     with pytest.raises(intake_client.ClientError, match="no profile"):
         intake_client.status(tmp_path / "empty")
 
@@ -380,8 +381,14 @@ async def test_the_routes_make_and_redeem_an_invite(
     )
     assert enrolled.status_code == 201
     assert enrolled.headers["cache-control"] == "no-store"
+    # The same token with the same key gets the same answer again, and not a second key.
+    again = await app_module.dispatch(
+        "x", request("POST", path, body={"token": token, "public_key": key})
+    )
+    assert bytes(again.body) == bytes(enrolled.body)
+    other = intake_client._public(intake_client.Ed25519PrivateKey.generate())
     for method, body, status in (
-        ("POST", {"token": token, "public_key": key}, 403),
+        ("POST", {"token": token, "public_key": other}, 403),
         ("POST", b"not json", 403),
         ("POST", b"x" * 2000, 413),
         ("GET", None, 405),
@@ -504,19 +511,109 @@ def test_a_damaged_profile_or_key_stops_send_with_a_clear_error(tmp_path: Path) 
 
 
 def test_join_reports_each_refusal_of_the_router(tmp_path: Path) -> None:
+    # A final refusal removes the key. Another answer keeps it for the next try.
     replies = [
-        (intake_client.Reply(429, {"error": "intake_rate_limited"}), "too many attempts"),
-        (intake_client.Reply(400, {"error": "invalid_request"}), "refused the enrolment (400"),
-        (intake_client.Reply(201, {}), "refused the enrolment (201 no code)"),
+        (intake_client.Reply(429, {"error": "intake_rate_limited"}), "too many attempts", True),
+        (
+            intake_client.Reply(400, {"error": "invalid_request"}),
+            "refused the enrolment (400",
+            False,
+        ),
+        (intake_client.Reply(409, {"error": "intake_contributor_exists"}), "refused", False),
+        (intake_client.Reply(502, {}), "did not complete the enrolment (502)", True),
+        (intake_client.Reply(201, {}), "did not complete the enrolment (201)", True),
     ]
-    for number, (reply, text) in enumerate(replies):
+    for number, (reply, text, kept) in enumerate(replies):
         home = tmp_path / str(number)
         with pytest.raises(intake_client.ClientError, match=re.escape(text)):
             intake_client.join(_invite_string(), home, poster=lambda *_, r=reply: r)
-        assert not (home / "key.pem").exists()
+        assert (home / "key.pem").exists() is kept
+    (tmp_path / "0" / "key.pem").write_text("not a key")
+    with pytest.raises(intake_client.ClientError, match="the key in .* is damaged"):
+        intake_client.join(_invite_string(), tmp_path / "0")
+    (tmp_path / "3" / "key.pem").write_bytes(
+        intake_cli._private_pem(intake_cli.X25519PrivateKey.generate())
+    )
+    with pytest.raises(intake_client.ClientError, match="the key in .* is damaged"):
+        intake_client.join(_invite_string(), tmp_path / "3")
     damaged = decode_invite(_invite_string())
     damaged["intake_public_key"] = "AAAA"
     with pytest.raises(intake_client.ClientError, match="invite is damaged"):
         intake_client.join(encode_invite(damaged), tmp_path / "bad")
     with pytest.raises(ValueError, match="no query"):
         decode_invite(encode_invite({**damaged, "url": "https://x.example/?a=1"}))
+
+
+async def test_a_join_that_lost_its_answer_continues_with_the_same_key(
+    database: SqliteDatabase,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invites = _invites(database)
+    router = Router(invites)
+    invite = (await invites.create(INVITE, "review"))["invite"]
+    home = tmp_path / "home"
+    answers = 0
+
+    def lossy(url: str, body: bytes, content_type: str) -> intake_client.Reply:
+        nonlocal answers
+        reply = router.post(url, body, content_type)
+        answers += 1
+        if answers == 1:
+            # The router enrolled the key, but the answer did not arrive.
+            raise intake_client.ClientError("cannot reach the intake")
+        return reply
+
+    router.loop = asyncio.get_running_loop()
+    with pytest.raises(intake_client.ClientError, match="run the same join command again"):
+        await asyncio.to_thread(intake_client.join, invite, home, lossy)
+    first_key = (home / "key.pem").read_bytes()
+    # The next try cannot write the profile: the key stays again.
+    real_replace = intake_client.os.replace
+
+    def full_disk(*_: Any) -> None:
+        raise OSError("no space")
+
+    monkeypatch.setattr(intake_client.os, "replace", full_disk)
+    with pytest.raises(intake_client.ClientError, match="cannot write the profile"):
+        await asyncio.to_thread(intake_client.join, invite, home, lossy)
+    monkeypatch.setattr(intake_client.os, "replace", real_replace)
+    profile = await asyncio.to_thread(intake_client.join, invite, home, lossy)
+    assert (home / "key.pem").read_bytes() == first_key
+    async with database.transaction() as tx:
+        rows = await tx.fetchall("SELECT key_id FROM intake_contributors")
+    assert [row["key_id"] for row in rows] == [profile["key_id"]]
+    # After a revocation the invite does not give the answer again.
+    await invites.directory.revoke(profile["key_id"], "review")
+    token = decode_invite(invite)["token"]
+    public = intake_client._public(intake_client._signing_key(home))
+    for key in (public, "not base64!" * 4):
+        assert await _status(invites.redeem({"token": token, "public_key": key})) == (
+            403,
+            "intake_invite_rejected",
+        )
+
+
+async def test_send_shows_a_renewal_of_the_key(
+    database: SqliteDatabase,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    invites = _invites(database)
+    router = Router(invites)
+    home = tmp_path / "home"
+    profile = await router.run(
+        intake_client.join,
+        (await invites.create({**INVITE, "key_days": 5}, "review"))["invite"],
+        home,
+    )
+    assert "expires in" in str(intake_client.expiry_warning(profile))
+    await invites.directory.renew(profile["key_id"], "review")
+    note = tmp_path / "n.txt"
+    note.write_text("Text.")
+    lines, accepted = await router.run(intake_client.send, [note], home, title="N")
+    # The router gave the new expiry with the accepted upload, so the warning is gone.
+    assert (lines, accepted) == (["n.txt: accepted"], True)
+    renewed = intake_client.load_profile(home)
+    assert renewed["expires_at"] != profile["expires_at"]
+    assert (home / "profile.json").stat().st_mode & 0o777 == 0o600
+    assert "(at the last join or upload)" in intake_client.status(home)[3]

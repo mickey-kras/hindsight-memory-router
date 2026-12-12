@@ -131,6 +131,9 @@ The command writes the key and a profile with mode 0600.
 The folder is `~/.config/memory-router-intake`, or `%APPDATA%\memory-router-intake` on Windows.
 The `--home` option or `MEMORY_ROUTER_INTAKE_HOME` selects a different folder.
 
+If the answer of the router does not arrive, the command keeps the key.
+Run the same `join` command again: the router gives the same answer for the same invite and the same key.
+
 The `send` command seals each file and uploads it.
 It reads the title, the author, and the ISBN from the metadata of an EPUB or a PDF file.
 If a file has no title, the command stops before it sends a file, and it asks for `--title`.
@@ -140,6 +143,7 @@ The `--source` option is necessary only for a key with more than one source.
 For each file, the command prints one result in plain words.
 The possible results include a duplicate, a file that is too large, a wrong format, a rate limit, and an expired key.
 The command also prints a warning when the key expires in 14 days or less.
+The router sends the current expiry with each accepted upload, so the command shows a renewal.
 The `status` command shows the profile and the expiry, and it never shows the private key.
 
 The enrolment route is `POST /v1/intake/enrolments`.

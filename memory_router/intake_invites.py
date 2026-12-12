@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -26,7 +27,13 @@ from starlette.responses import JSONResponse, Response
 from .db import Tx
 from .errors import HttpError
 from .intake_config import MAX_KEY_DAYS, UploadSource
-from .intake_contributors import INTAKE_AUDIT_ID, ContributorDirectory, audit_event, exists
+from .intake_contributors import (
+    INTAKE_AUDIT_ID,
+    ContributorDirectory,
+    audit_event,
+    canonical_key,
+    exists,
+)
 from .intake_invite_code import encode_invite, intake_url
 from .rate_limit import Bucket, RateLimiter
 from .repository import insert_event
@@ -156,15 +163,50 @@ class IntakeInvites:
             enrolment = Enrolment.model_validate(body)
         except ValidationError as exc:
             raise await self._refuse(at) from exc
+        token_hash = _token_hash(enrolment.token)
         async with self.db.transaction() as tx:
             row = await tx.fetchone(
                 "UPDATE intake_invites SET used_at=? WHERE token_hash=? AND used_at IS NULL "
                 "AND expires_at>? RETURNING invite_id, display_name, sources, key_days",
-                (iso_format(at), _token_hash(enrolment.token), iso_format(at)),
+                (iso_format(at), token_hash, iso_format(at)),
             )
             if row is not None:
-                return await self._enroll(tx, row, enrolment.public_key, at)
+                result = await self._enroll(tx, row, enrolment.public_key, at)
+                await tx.execute(
+                    "UPDATE intake_invites SET key_id=? WHERE token_hash=?",
+                    (result["key_id"], token_hash),
+                )
+                return result
+            again = await self._enrolled(tx, token_hash, enrolment.public_key)
+        if again is not None:
+            return again
         raise await self._refuse(at)
+
+    async def _enrolled(self, tx: Tx, token_hash: str, public_key: str) -> dict[str, Any] | None:
+        """The answer of an enrolment that this token and this key already made.
+
+        A contributor whose first answer was lost sends the same request again. The request
+        gives nothing new: it needs the token and the key that the router already enrolled.
+        """
+        row = await tx.fetchone(
+            "SELECT c.key_id, c.public_key, c.sources, c.expires_at FROM intake_invites i "
+            "JOIN intake_contributors c ON c.key_id=i.key_id "
+            "WHERE i.token_hash=? AND i.used_at IS NOT NULL AND c.revoked_at IS NULL",
+            (token_hash,),
+        )
+        if row is None:
+            return None
+        try:
+            same = hmac.compare_digest(canonical_key(public_key), str(row["public_key"]))
+        except ValueError:
+            return None
+        if not same:
+            return None
+        return {
+            "key_id": row["key_id"],
+            "sources": json.loads(row["sources"]),
+            "expires_at": row["expires_at"],
+        }
 
     async def _enroll(
         self, tx: Tx, row: dict[str, Any], public_key: str, at: datetime

@@ -2737,7 +2737,7 @@
       "post": {
         "operationId": "enrollWithIntakeInvite",
         "summary": "Enroll a contributor key with an invite",
-        "description": "The contributor tool sends the token of an invite and a new Ed25519 public key. The private key stays on the machine of the contributor. The router enrolls the key for the sources of the invite and sets its expiry. The invite then stops. The route uses no router token: the invite token gives the authority. An unknown, used, or expired token gets one answer, and the answer does not show if a token exists.",
+        "description": "The contributor tool sends the token of an invite and a new Ed25519 public key. The private key stays on the machine of the contributor. The router enrolls the key for the sources of the invite, sets its expiry, and stops the invite. The route uses no router token: the invite token gives the authority. The same token with the same key gets the same answer again. Each other request with a token that is not valid gets one answer.",
         "tags": [
           "Knowledge intake"
         ],
@@ -6459,6 +6459,11 @@
           "supersedes": {
             "type": "string",
             "description": "The earlier version of the same edition that this upload replaces."
+          },
+          "key_expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The current expiry of the contributor key. The contributor tool shows a renewal with this value."
           }
         }
       },

@@ -112,18 +112,21 @@ def _public(key: Ed25519PrivateKey) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
-def join(invite: str, folder: Path, poster: Any = post) -> dict[str, Any]:
-    """Make the signing key here, enroll its public key with the invite, and write the profile."""
-    fields = decode_invite(invite)
-    profile_path, key_path = folder / "profile.json", folder / "key.pem"
-    if profile_path.exists() or key_path.exists():
-        raise ClientError(f"{folder} already has a profile; use another --home to join again")
+# The router gave a final answer: this invite does not enroll this key.
+_REFUSED = frozenset({400, 403, 409})
+
+
+def _signing_key(folder: Path) -> Ed25519PrivateKey:
     try:
-        X25519PublicKey.from_public_bytes(
-            base64.b64decode(fields["intake_public_key"], validate=True)
-        )
-    except ValueError as exc:
-        raise ClientError("the invite is damaged") from exc
+        key = serialization.load_pem_private_key((folder / "key.pem").read_bytes(), password=None)
+    except (OSError, ValueError) as exc:
+        raise ClientError(f"the key in {folder} is damaged") from exc
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ClientError(f"the key in {folder} is damaged")
+    return key
+
+
+def _new_key(folder: Path) -> Ed25519PrivateKey:
     folder.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         folder.chmod(0o700)
@@ -134,23 +137,59 @@ def join(invite: str, folder: Path, poster: Any = post) -> dict[str, Any]:
         serialization.NoEncryption(),
     )
     # The key is on disk before the router knows it, so an enrolled key is never lost.
-    _write_private(key_path, pem)
+    _write_private(folder / "key.pem", pem)
+    return key
+
+
+def _save_profile(folder: Path, profile: dict[str, Any]) -> None:
+    """Write the profile with mode 0600, in one step, so a failure keeps the old file."""
+    temporary = folder / "profile.json.tmp"
+    temporary.unlink(missing_ok=True)
+    _write_private(temporary, json.dumps(profile, indent=2).encode())
+    os.replace(temporary, folder / "profile.json")
+
+
+def join(invite: str, folder: Path, poster: Any = post) -> dict[str, Any]:
+    """Make the signing key here, enroll its public key with the invite, and write the profile.
+
+    A join that stopped after the key was made continues with that key. The router gives
+    the same answer again for the same invite and the same key, so a lost answer or a
+    profile that was not written does not use up the invite.
+    """
+    fields = decode_invite(invite)
+    profile_path, key_path = folder / "profile.json", folder / "key.pem"
+    if profile_path.exists():
+        raise ClientError(f"{folder} already has a profile; use another --home to join again")
     try:
-        body = json.dumps({"token": fields["token"], "public_key": _public(key)}).encode()
+        X25519PublicKey.from_public_bytes(
+            base64.b64decode(fields["intake_public_key"], validate=True)
+        )
+    except ValueError as exc:
+        raise ClientError("the invite is damaged") from exc
+    key = _signing_key(folder) if key_path.exists() else _new_key(folder)
+    body = json.dumps({"token": fields["token"], "public_key": _public(key)}).encode()
+    try:
         reply = poster(f"{fields['url']}/v1/intake/enrolments", body, "application/json")
-        if reply.status != 201 or not isinstance(reply.body.get("key_id"), str):
-            raise ClientError(_join_failure(reply))
-        profile = {
-            "url": fields["url"],
-            "intake_public_key": fields["intake_public_key"],
-            "sources": reply.body.get("sources") or fields["sources"],
-            "key_id": reply.body["key_id"],
-            "expires_at": reply.body.get("expires_at"),
-        }
-        _write_private(profile_path, json.dumps(profile, indent=2).encode())
-    except BaseException:
-        key_path.unlink(missing_ok=True)
-        raise
+    except ClientError as exc:
+        # The router can have the key already. The key stays for the next try.
+        raise ClientError(f"{exc}. The key is saved: run the same join command again") from exc
+    if reply.status != 201 or not isinstance(reply.body.get("key_id"), str):
+        if reply.status in _REFUSED:
+            key_path.unlink(missing_ok=True)
+        raise ClientError(_join_failure(reply))
+    profile = {
+        "url": fields["url"],
+        "intake_public_key": fields["intake_public_key"],
+        "sources": reply.body.get("sources") or fields["sources"],
+        "key_id": reply.body["key_id"],
+        "expires_at": reply.body.get("expires_at"),
+    }
+    try:
+        _save_profile(folder, profile)
+    except OSError as exc:
+        raise ClientError(
+            f"cannot write the profile in {folder}. The key is saved: run the same join command again"
+        ) from exc
     return profile
 
 
@@ -158,7 +197,9 @@ def _join_failure(reply: Reply) -> str:
     if reply.code == "intake_invite_rejected":
         return "the invite is not valid: it is used or expired. Ask the operator for a new invite"
     if reply.status == 429:
-        return "too many attempts: try again later"
+        return "too many attempts: run the same join command again later"
+    if reply.status not in _REFUSED:
+        return f"the router did not complete the enrolment ({reply.status}): run the same join command again"
     return f"the router refused the enrolment ({reply.status} {reply.code or 'no code'})"
 
 
@@ -199,7 +240,8 @@ def status(folder: Path) -> list[str]:
         f"intake:  {profile['url']}",
         f"key ID:  {profile['key_id']}",
         f"sources: {', '.join(profile['sources'])}",
-        f"expires: {profile.get('expires_at') or 'unknown'}",
+        # The router is the authority. This value is from the last join or accepted upload.
+        f"expires: {profile.get('expires_at') or 'unknown'} (at the last join or upload)",
     ]
     warning = expiry_warning(profile)
     return [*lines, warning] if warning else lines
@@ -332,6 +374,7 @@ def send(
     url = f"{profile['url']}/v1/intake/sources/{quote(target, safe='')}/uploads"
     lines: list[str] = []
     accepted = True
+    renewed = False
     for item in prepared:
         envelope = seal(
             item.file,
@@ -345,6 +388,14 @@ def send(
         ok = reply.status == 202
         accepted = accepted and ok
         lines.append(f"{item.path.name}: {_result(reply)}")
+        fresh = reply.body.get("key_expires_at") if ok else None
+        if isinstance(fresh, str) and fresh != profile.get("expires_at"):
+            # The operator renewed the key: the router has the current expiry.
+            profile["expires_at"] = fresh
+            renewed = True
+    if renewed:
+        with contextlib.suppress(OSError):
+            _save_profile(folder, profile)
     warning = expiry_warning(profile)
     return ([*lines, warning] if warning else lines), accepted
 

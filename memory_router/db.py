@@ -103,7 +103,7 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS intake_invites (
  token_hash TEXT PRIMARY KEY, invite_id TEXT NOT NULL, display_name TEXT NOT NULL,
  sources TEXT NOT NULL, key_days INTEGER, created_at TEXT NOT NULL, created_by TEXT NOT NULL,
- expires_at TEXT NOT NULL, used_at TEXT)""",
+ expires_at TEXT NOT NULL, used_at TEXT, key_id TEXT)""",
     # Contributor keys that the admin API enrolled (#1175). A revoked row stays, so its
     # key ID and its key cannot enroll again.
     """CREATE TABLE IF NOT EXISTS intake_contributors (

@@ -160,7 +160,11 @@ class IntakeUploads:
             raise too_large()
         if header.format not in source.formats or not file_type_matches(header.format, file):
             raise HttpError(415, "intake_format_rejected", "the file type is not accepted")
-        return await self._register(source, contributor.key_id, header, data, iso_format(at))
+        result = await self._register(source, contributor.key_id, header, data, iso_format(at))
+        if contributor.expires_at is not None:
+            # Only the holder of the key gets this answer, so the tool can show a renewal.
+            result["key_expires_at"] = iso_format(contributor.expires_at)
+        return result
 
     async def _register(
         self, source: UploadSource, key_id: str, header: UploadHeader, data: bytes, at: str

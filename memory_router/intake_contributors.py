@@ -60,7 +60,7 @@ class ContributorKey:
         return not self.revoked and source_id in self.sources
 
 
-def _canonical(public_key: str) -> str:
+def canonical_key(public_key: str) -> str:
     """One text form for each key: Base64 has more than one text for the same bytes."""
     return base64.b64encode(base64.b64decode(public_key)).decode("ascii")
 
@@ -98,7 +98,11 @@ class ContributorDirectory:
         self.key_days = key_days
         self._seed = {
             c.key_id: ContributorKey(
-                c.key_id, _canonical(c.public_key), tuple(c.sources), _aware(c.expires_at), "file"
+                c.key_id,
+                canonical_key(c.public_key),
+                tuple(c.sources),
+                _aware(c.expires_at),
+                "file",
             )
             for c in config.contributors
         }
@@ -195,7 +199,7 @@ class ContributorDirectory:
             raise HttpError(400, "invalid_request", "not valid: key_id")
         if parsed.key_id in self._seed:
             raise exists()
-        public_key = _canonical(parsed.public_key)
+        public_key = canonical_key(parsed.public_key)
         key = ContributorKey(parsed.key_id, public_key, sources, None, "database")
         return key, display_name.strip() if display_name else None
 
