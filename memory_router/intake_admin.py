@@ -18,6 +18,7 @@ from starlette.responses import JSONResponse, Response
 
 from .admin import AdminActor
 from .errors import HttpError
+from .intake_contributors import CONTRIBUTORS_PATH, contributors_response
 from .intake_convert import ConversionError
 from .intake_pipeline import (
     INTAKE_AUDIT_ID,
@@ -220,6 +221,14 @@ async def intake_admin_response(
     method = request.method
     if pipeline is None:
         raise HttpError(404, "admin_endpoint_not_found", "knowledge intake is not configured")
+    if pathname.startswith(CONTRIBUTORS_PATH):
+        body = await json_body(request) if method == "POST" else None
+        response = await contributors_response(
+            request, pathname, actor, pipeline.contributors, body
+        )
+        if response is not None:
+            return response
+        raise HttpError(404, "admin_endpoint_not_found", "admin endpoint not found")
     if method == "GET" and pathname == "/admin/intake/sources":
         items = [] if scheduler is None else await scheduler.status()
         return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})

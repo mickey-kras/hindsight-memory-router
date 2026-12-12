@@ -7,7 +7,7 @@
 import { apiUrl, resolveUiConfig } from "./config";
 import { confirmWithKey, isHardwareSession, type HardwareSession, type StepUpRequest } from "./hardwareKey";
 import { ApiError, sendJson } from "./http";
-import { intakeDocumentPath, intakeSourceSyncPath } from "./intake";
+import { intakeContributorPath, intakeDocumentPath, intakeSourceSyncPath } from "./intake";
 
 import type {
   BulkApproveItem,
@@ -22,6 +22,9 @@ import type {
   DecryptedQuarantineObject,
   IntakeActionName,
   IntakeActionResult,
+  IntakeContributorAction,
+  IntakeContributorList,
+  IntakeContributorResult,
   IntakeDocumentDetail,
   IntakeDocumentList,
   IntakePullSourceList,
@@ -277,6 +280,24 @@ export function syncIntakeSource(tokens: AdminSession, sourceId: string): Promis
 }
 
 const FAMILY_ID_RE = /^[A-Za-z0-9_-]{22}$/;
+
+// The contributor keys of the upload sources, with the expiry of each key.
+export function listIntakeContributors(tokens: AdminSession): Promise<IntakeContributorList> {
+  return request("/admin/intake/contributors", "read", tokens, { cache: "no-store" });
+}
+
+// Renews or revokes one contributor key. A hardware-key session confirms the action and the key ID.
+export async function changeIntakeContributor(
+  tokens: AdminSession,
+  keyId: string,
+  action: IntakeContributorAction,
+): Promise<IntakeContributorResult> {
+  const confirm: StepUpRequest = { action: `intake_contributor_${action}`, contributor: keyId };
+  return request(intakeContributorPath(keyId, action), "review", tokens, {
+    method: "POST",
+    body: await withStepUp(tokens, confirm, {}),
+  });
+}
 
 // The live connections of the public edge. A router with the edge off answers 404.
 export function listConnectors(tokens: AdminSession): Promise<ConnectorList> {

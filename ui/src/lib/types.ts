@@ -429,3 +429,33 @@ export interface ConnectorRevoked {
 export interface ConnectorsRevoked {
   revoked: number;
 }
+
+// A contributor key of knowledge intake (#1175). The router sends no public key.
+export type IntakeContributorState = "active" | "expiring" | "expired" | "revoked";
+
+export type IntakeContributorAction = "renew" | "revoke";
+
+export interface IntakeContributor {
+  key_id: string;
+  display_name: string | null;
+  sources: string[];
+  // "file": a key of the source file. The console cannot change it.
+  origin: "database" | "file";
+  state: IntakeContributorState;
+  created_at: string | null;
+  // Null only for a file key without an expiry.
+  expires_at: string | null;
+  revoked_at: string | null;
+  last_upload_at: string | null;
+  uploads: number;
+}
+
+export interface IntakeContributorList {
+  items: IntakeContributor[];
+}
+
+export interface IntakeContributorResult {
+  key_id: string;
+  expires_at?: string;
+  revoked_at?: string;
+}

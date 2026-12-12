@@ -4,7 +4,15 @@
 
 import type { Tone } from "./format";
 import { ApiError } from "./http";
-import type { IntakeActionName, IntakeStatus, IntakeSyncCounts, IntakeSyncOutcome } from "./types";
+import type {
+  IntakeActionName,
+  IntakeContributor,
+  IntakeContributorAction,
+  IntakeContributorState,
+  IntakeStatus,
+  IntakeSyncCounts,
+  IntakeSyncOutcome,
+} from "./types";
 
 // The states each action may start from (memory_router/intake_admin.py _FROM).
 const ALLOWED_FROM: Record<IntakeActionName, readonly IntakeStatus[]> = {
@@ -131,4 +139,33 @@ export function syncOutcomeTone(outcome: IntakeSyncOutcome | null): Tone {
 export function syncCountsSummary(counts: IntakeSyncCounts | null): string | null {
   if (counts === null) return null;
   return `${counts.added} added, ${counts.updated} updated, ${counts.removed} removed, ${counts.failed} failed`;
+}
+
+// The router decodes the segment, so a key ID can never add a path segment or a query.
+export function intakeContributorPath(keyId: string, action: IntakeContributorAction): string {
+  return `/admin/intake/contributors/${encodeURIComponent(keyId)}/${action}`;
+}
+
+export const CONTRIBUTOR_STATE_LABEL: Record<IntakeContributorState, string> = {
+  active: "active",
+  expiring: "expires soon",
+  expired: "expired",
+  revoked: "revoked",
+};
+
+export const CONTRIBUTOR_STATE_TONE: Record<IntakeContributorState, Tone> = {
+  active: "ok",
+  expiring: "warn",
+  expired: "danger",
+  revoked: "neutral",
+};
+
+// The console changes only a database key that is not revoked. A revoked key does not come back.
+export function contributorActions(contributor: IntakeContributor): IntakeContributorAction[] {
+  return contributor.origin === "database" && contributor.state !== "revoked" ? ["renew", "revoke"] : [];
+}
+
+// A key that expires soon, or that is expired, needs the attention of the operator.
+export function contributorNeedsAttention(contributor: IntakeContributor): boolean {
+  return contributor.state === "expiring" || contributor.state === "expired";
 }

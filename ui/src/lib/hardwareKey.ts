@@ -61,6 +61,8 @@ export type StepUpRequest =
       readonly document_id: string;
       readonly expected_sha256: string;
     }
+  // A contributor action names the key ID of the contributor.
+  | { readonly action: "intake_contributor_renew" | "intake_contributor_revoke"; readonly contributor: string }
   // A connector revocation names the token family; the kill switch names nothing.
   | { readonly action: "connector_revoke"; readonly family_id: string }
   | { readonly action: "connector_revoke_all" };

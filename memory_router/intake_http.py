@@ -8,7 +8,6 @@ private network node.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -39,12 +38,12 @@ async def upload_response(request: Request, pathname: str, uploads: IntakeUpload
         if len(body) > limit:
             raise too_large()
         if not key_checked:
-            key_checked = _check_prefix(body, uploads, source.id)
+            key_checked = await _check_prefix(body, uploads, source.id)
     result = await uploads.receive(source.id, bytes(body))
     return JSONResponse(result, status_code=202, headers={"Cache-Control": "no-store"})
 
 
-def _check_prefix(body: bytearray, uploads: IntakeUploads, source_id: str) -> bool:
+async def _check_prefix(body: bytearray, uploads: IntakeUploads, source_id: str) -> bool:
     if len(body) >= len(MAGIC) and not body.startswith(MAGIC):
         raise HttpError(400, "invalid_envelope", "not an intake envelope")
     try:
@@ -53,7 +52,9 @@ def _check_prefix(body: bytearray, uploads: IntakeUploads, source_id: str) -> bo
         raise rejected() from exc
     if key_id is None:
         return False
-    # Reject unknown contributors before buffering the rest of the body.
-    if uploads.config.contributor(key_id, source_id, datetime.now(UTC)) is None:
+    # Reject unknown contributors before buffering the rest of the body. An expired key
+    # gets its own answer, but only after the signature check, so the body is still read.
+    contributor = await uploads.contributors.find(key_id)
+    if contributor is None or not contributor.accepts(source_id):
         raise rejected()
     return True

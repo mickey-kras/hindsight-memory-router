@@ -11,6 +11,7 @@ vi.mock("../../src/lib/api", async (importOriginal) => ({
   fetchIntakeDocument: vi.fn(),
   reviewIntakeDocument: vi.fn(),
   listIntakeSources: vi.fn(),
+  listIntakeContributors: vi.fn(),
   syncIntakeSource: vi.fn(),
 }));
 
@@ -76,6 +77,7 @@ beforeEach(() => {
   vi.mocked(api.listIntakeDocuments).mockResolvedValue({ items: [PENDING], total: 1 });
   vi.mocked(api.fetchIntakeDocument).mockResolvedValue(DETAIL);
   vi.mocked(api.listIntakeSources).mockResolvedValue({ items: [] });
+  vi.mocked(api.listIntakeContributors).mockResolvedValue({ items: [] });
 });
 afterEach(cleanup);
 

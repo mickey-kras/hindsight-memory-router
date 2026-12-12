@@ -13,6 +13,7 @@ from .db import Backend
 from .hindsight import HindsightGateway
 from .intake_admin import JsonBody, intake_admin_response
 from .intake_config import IntakeConfig, PullSource, assert_read_only_banks, load_intake_config
+from .intake_contributors import ContributorDirectory
 from .intake_http import PREFIX, upload_response
 from .intake_pipeline import IntakePipeline
 from .intake_scheduler import PullScheduler
@@ -28,6 +29,7 @@ class Intake:
     uploads: IntakeUploads | None
     pipeline: IntakePipeline | None = None
     scheduler: PullScheduler | None = None
+    contributors: ContributorDirectory | None = None
 
     @property
     def banks(self) -> frozenset[str]:
@@ -60,11 +62,12 @@ def configured_intake(
     assert_read_only_banks(config, principals, writers)
     key = load_intake_key(settings.memory_router_intake_key_file)
     db = backend.database
-    uploads = configured_uploads(config, key, db, backend.create_limiter())
-    pipeline = IntakePipeline(config, db, key, hindsight, limits)
+    contributors = ContributorDirectory(config, db, settings.memory_router_intake_key_days)
+    uploads = configured_uploads(config, key, db, backend.create_limiter(), contributors)
+    pipeline = IntakePipeline(config, db, key, hindsight, limits, contributors)
     pulls = [source for source in config.sources if isinstance(source, PullSource)]
     scheduler = PullScheduler(pulls, db, key.public_key(), pipeline) if pulls else None
-    return Intake(config, uploads, pipeline, scheduler)
+    return Intake(config, uploads, pipeline, scheduler, contributors)
 
 
 async def intake_response(

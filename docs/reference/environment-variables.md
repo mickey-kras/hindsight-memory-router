@@ -39,6 +39,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `MEMORY_ROUTER_HUMAN_AUTH`                 |                          none | Optional JSON with the OIDC settings for human login. Only for principal mode |
 | `MEMORY_ROUTER_INTAKE_SOURCES`             |                          none | Optional YAML with the knowledge intake sources. See [knowledge intake](../security/knowledge-intake.md) |
 | `MEMORY_ROUTER_INTAKE_KEY_FILE`            |                          none | PEM file with the X25519 private key of the intake sources. See [knowledge intake](../security/knowledge-intake.md) |
+| `MEMORY_ROUTER_INTAKE_KEY_DAYS`            |                          `90` | Lifetime in days of a contributor key that the admin API enrolls. See [knowledge intake](../security/knowledge-intake.md) |
 | `HINDSIGHT_BASE_URL`                       |       `http://hindsight:8888` | Hindsight endpoint                                              |
 | `HINDSIGHT_API_KEY`                        |                          none | Optional Hindsight API key                                      |
 | `HINDSIGHT_REQUIRE_SECURE_TRANSPORT`       |                       `false` | Make HTTPS mandatory for all Hindsight upstreams and private hosts |
