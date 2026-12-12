@@ -60,6 +60,7 @@ from .intake_contributors import (
     key_id_segment,
 )
 from .intake_invites import INVITES_PATH
+from .intake_operator import OPERATOR_UPLOAD_PATH, UPLOAD_ACTION, upload_fields, upload_header
 from .paths import _decode_path_segment
 from .pq_wrap import decode_pq_public_key, pq_recipient_key_id
 from .repository import QuarantineRepository
@@ -89,6 +90,7 @@ STEP_UP_ACTIONS = (
     | INTAKE_STEP_UP_ACTIONS
     | CONNECTOR_STEP_UP_ACTIONS
     | CONTRIBUTOR_STEP_UP_ACTIONS
+    | {UPLOAD_ACTION}
 )
 _CREDENTIAL_REF_RE = re.compile(r"[0-9a-f]{64}")
 _BASE64URL_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -647,6 +649,9 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
         return _connector_binding(action, body.get("family_id"))
     if action in CONTRIBUTOR_STEP_UP_ACTIONS:
         return _contributor_binding(action, body)
+    if action == UPLOAD_ACTION:
+        sha256 = _string(body.get("expected_sha256"), "expected_sha256")
+        return _upload_binding(_string(body.get("source_id"), "source_id"), sha256)
     if action in INTAKE_STEP_UP_ACTIONS:
         binding = await _intake_binding(
             deps, action, _string(body.get("document_id"), "document_id")
@@ -726,6 +731,13 @@ async def _contributor_step_up(
     target = binding.detail.get("key_id") or binding.detail["display_name"]
     reference = await _confirm(session, body, binding, target, deps)
     return AdminActor(credential_ref=reference, step_up=True)
+
+
+def _upload_binding(source_id: str, sha256: str) -> StepUpBinding:
+    """An operator upload binds the source and the digest of the file."""
+    if not _CREDENTIAL_REF_RE.fullmatch(sha256):
+        raise HttpError(400, "invalid_request", "expected_sha256 is not a SHA-256")
+    return StepUpBinding(UPLOAD_ACTION, sha256=sha256, detail={"source_id": source_id})
 
 
 async def _intake_binding(deps: ConsoleDeps, action: str, document_id: str) -> StepUpBinding:
@@ -811,6 +823,14 @@ async def _admin_step_up(
         return await _connector_step_up(
             request, connector.group(1) if connector else None, session, deps
         )
+    if (upload := OPERATOR_UPLOAD_PATH.fullmatch(pathname)) is not None:
+        # The body is the file, so the header holds the assertion. The gate reads no body.
+        header = upload_header(request)
+        sha256 = upload_fields(header).sha256
+        binding = _upload_binding(upload.group(1), sha256)
+        target = f"upload:{upload.group(1)}:{sha256}"
+        reference = await _confirm(session, header, binding, target, deps)
+        return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=sha256)
     if pathname == INVITES_PATH:
         return await _contributor_step_up(request, CONTRIBUTOR_INVITE, None, session, deps)
     if pathname == CONTRIBUTORS_PATH:

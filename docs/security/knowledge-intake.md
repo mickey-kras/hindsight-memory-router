@@ -200,6 +200,26 @@ A new file from the same contributor with the same ISBN replaces the earlier ver
 The `supersedes` value names that version.
 The router registers the versions of one contributor and edition one at a time, so two concurrent uploads cannot replace the same version.
 
+### Operator upload
+
+The operator can add documents in the console, without the contributor tool.
+The **Upload documents** action of the Intake page takes an upload source and one or more files.
+For one file, the operator can give a title, an author, and an ISBN.
+Without a title, the file name is the title.
+
+The console sends each file to `POST /admin/intake/sources/{source_id}/uploads`.
+The route is an admin route, and it needs the review authority.
+The body is the file.
+The `X-Intake-Upload` header contains the file name, the SHA-256, the title, and the metadata, as base64url JSON.
+In hardware-key mode, each file needs a security key assertion that binds the source ID and the SHA-256 of the file.
+
+The router seals the file to the intake key at once, with `operator@console` as the contributor.
+The plaintext is in memory only until then.
+The router signs the envelope with a key that it derives from the intake key, so each replica can examine it.
+Then the document follows the same states as a contributor upload, and a `manual` source still needs the approve action.
+The same limits apply: the formats of the source, `max_bytes`, the type of the bytes, and duplicates.
+The `intake_received` audit event names the actor, the source, and the SHA-256.
+
 ## Contributor keys
 
 The router keeps the contributor keys in its database.
@@ -505,6 +525,7 @@ The Contributors section of the Intake page shows each key with its state and it
 It shows a warning for a key that expires in 14 days or less, and for an expired key.
 The operator can renew or revoke a database key there.
 The **Invite** action makes an invite for a new contributor.
+The Upload section sends files of the operator to an upload source. See [operator upload](#operator-upload).
 
 ## Limitations
 

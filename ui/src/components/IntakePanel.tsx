@@ -26,6 +26,7 @@ import type { IntakeActionName, IntakeDocument, IntakeDocumentDetail, IntakeFind
 import { Banner } from "./Banner";
 import { ContributorsSection } from "./IntakeContributors";
 import { PullSourcesSection } from "./IntakeSources";
+import { UploadSection } from "./IntakeUpload";
 import { Button, Chip, Section } from "./ui";
 
 // The Intake page: documents that contributors uploaded for a source bank.
@@ -359,6 +360,7 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
   }, [session, filter, listVersion, fail]);
 
   const reloadList = () => setListVersion((version) => version + 1);
+  const [uploadSources, setUploadSources] = useState<readonly string[]>([]);
 
   // The same filter loads nothing again, so it keeps the list.
   const changeFilter = (next: IntakeFilter) => {
@@ -439,7 +441,22 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
         onNotice={setNotice}
         onShowHeld={() => changeFilter("pending_review")}
       />
-      <ContributorsSection session={session} onStart={clearMessages} onError={fail} onNotice={setNotice} onChanged={onChanged} />
+      <ContributorsSection
+        session={session}
+        onStart={clearMessages}
+        onError={fail}
+        onNotice={setNotice}
+        onChanged={onChanged}
+        onSources={setUploadSources}
+      />
+      <UploadSection
+        session={session}
+        sources={uploadSources}
+        onStart={clearMessages}
+        onError={fail}
+        onUploaded={reloadList}
+        onChanged={onChanged}
+      />
       <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-start">
         <DocumentsSection
           filter={filter}

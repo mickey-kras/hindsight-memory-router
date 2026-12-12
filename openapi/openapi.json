@@ -3223,6 +3223,124 @@
         }
       }
     },
+    "/admin/intake/sources/{source_id}/uploads": {
+      "post": {
+        "operationId": "uploadIntakeDocumentAsOperator",
+        "summary": "Upload a document as the operator",
+        "description": "The body is the file. The X-Intake-Upload header contains the file name, the SHA-256, and optional title and metadata. The router seals the file to the intake key at once, with the operator as the contributor. Then the document follows the same conversion, scan, review, and publication as a contributor upload. The limits of the source apply: the formats, max_bytes, the type of the bytes, and duplicates. In hardware-key mode, the action needs a step-up bound to intake_upload, the source ID, and the SHA-256 of the file.",
+        "tags": [
+          "Knowledge intake"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+            }
+          },
+          {
+            "name": "X-Intake-Upload",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 16384
+            },
+            "description": "The base64url text, without padding, of a JSON object. The object has `filename` and `sha256` (the SHA-256 of the file). It can also have `title`, `metadata` (an object of strings), and `step_up`. Without a title, the file name without its extension is the title. The `step_up` proof is necessary in hardware-key mode."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The router accepted the file for review. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntakeUpload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The header is absent or not valid, the file is empty, or the file does not agree with the SHA-256 (invalid_request).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "description": "The router has no upload source with this ID (intake_source_not_found).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The source already has this content (intake_duplicate).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The file is larger than max_bytes of the source (intake_upload_too_large).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The source does not accept the format, or the bytes are not of that format (intake_format_rejected).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
     "/admin/intake/contributors": {
       "get": {
         "operationId": "listIntakeContributors",
@@ -5750,6 +5868,7 @@
               "intake_approve",
               "intake_reject",
               "intake_remove",
+              "intake_upload",
               "intake_contributor_enroll",
               "intake_contributor_invite",
               "intake_contributor_renew",
@@ -5833,6 +5952,10 @@
           "display_name": {
             "type": "string",
             "description": "The display name of the invite (intake_contributor_invite)."
+          },
+          "source_id": {
+            "type": "string",
+            "description": "The upload source of an operator upload (intake_upload). The request also names expected_sha256."
           }
         }
       },

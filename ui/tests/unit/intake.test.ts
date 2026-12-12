@@ -9,6 +9,8 @@ import {
   listIntakeSources,
   reviewIntakeDocument,
   syncIntakeSource,
+  uploadIntakeFile,
+  createIntakeInvite,
   type AdminTokens,
 } from "../../src/lib/api";
 import { bytesToBase64url, type HardwareSession } from "../../src/lib/hardwareKey";
@@ -211,6 +213,66 @@ describe("intake API", () => {
     expect(calls()).toEqual([
       { url: "/admin/intake/sources/docs-site/sync", body: {}, authorization: `Bearer ${SESSION.token}` },
     ]);
+  });
+});
+
+describe("operator upload and invite api", () => {
+  const OPTIONS = {
+    challenge_id: "challenge-3",
+    public_key: { challenge: bytesToBase64url(new Uint8Array([1])), rpId: "localhost", allowCredentials: [] },
+  };
+  const ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+  function uploadHeader(index: number): Record<string, unknown> {
+    const init = fetchMock.mock.calls[index]?.[1] as RequestInit;
+    const headers = new Headers(init.headers);
+    expect(headers.get("content-type")).toBe("application/octet-stream");
+    const raw = (headers.get("x-intake-upload") ?? "").replaceAll("-", "+").replaceAll("_", "/");
+    const bytes = Uint8Array.from(atob(raw), (char) => char.codePointAt(0) ?? 0);
+    return JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+  }
+
+  it("sends the file as the body and the fields in a header", async () => {
+    fetchMock.mockResolvedValueOnce(json({ document_id: "upload:books:x", status: "received" }, 202));
+    const file = new File(["abc"], "Žlutý.txt");
+    const result = await uploadIntakeFile(TOKENS, "books", file, { title: "T" });
+    expect(result.status).toBe("received");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe("/admin/intake/sources/books/uploads");
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect(new TextDecoder().decode(init.body as ArrayBuffer)).toBe("abc");
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer rv");
+    expect(uploadHeader(0)).toEqual({ filename: "Žlutý.txt", sha256: ABC, title: "T" });
+  });
+
+  it("confirms the source and the digest with the key in hardware-key mode", async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(OPTIONS))
+      .mockResolvedValueOnce(json({ document_id: "upload:books:x", status: "received" }, 202));
+    await uploadIntakeFile(SESSION, "books", new File(["abc"], "a.txt"));
+    expect(calls()[0]).toEqual({
+      url: "/auth/console/step-up/options",
+      body: { action: "intake_upload", source_id: "books", expected_sha256: ABC },
+      authorization: `Bearer ${SESSION.token}`,
+    });
+    const header = uploadHeader(1);
+    expect(header.sha256).toBe(ABC);
+    expect((header.step_up as Record<string, unknown>).challenge_id).toBe("challenge-3");
+  });
+
+  it("makes an invite, with a confirmation of the name and the sources in hardware-key mode", async () => {
+    const invite = { invite_id: "ab", invite: "mri1.x", expires_at: "2026-12-02T00:00:00Z" };
+    fetchMock.mockResolvedValueOnce(json(invite, 201)).mockResolvedValueOnce(json(OPTIONS)).mockResolvedValueOnce(json(invite, 201));
+    expect(await createIntakeInvite(TOKENS, "Carol", ["books"])).toEqual(invite);
+    await createIntakeInvite(SESSION, "Carol", ["books"]);
+    const sent = calls();
+    expect(sent[0]).toEqual({
+      url: "/admin/intake/invites",
+      body: { display_name: "Carol", sources: ["books"] },
+      authorization: "Bearer rv",
+    });
+    expect(sent[1]?.body).toEqual({ action: "intake_contributor_invite", display_name: "Carol", sources: ["books"] });
+    expect(sent[2]?.body).toMatchObject({ display_name: "Carol", sources: ["books"] });
+    expect((sent[2]?.body?.step_up as Record<string, unknown>).challenge_id).toBe("challenge-3");
   });
 });
 

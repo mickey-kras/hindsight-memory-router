@@ -33,6 +33,7 @@ from .intake_config import LIBRARIAN, IntakeConfig
 from .intake_contributors import ContributorDirectory
 from .intake_convert import ConversionError, convert
 from .intake_envelope import EnvelopeError, open_envelope, open_stored, parse, verify
+from .intake_operator import OPERATOR_KEY_ID, operator_signing_key
 from .limits import HindsightLimitConfig, _string_value_bytes
 from .logging import log_event
 from .reference_scan import blocking
@@ -279,11 +280,15 @@ class IntakePipeline:
     async def _uploaded(self, document: Document, data: bytes) -> tuple[bytes, str]:
         envelope = parse(data)
         # An expired key keeps its documents: they were signed while it was valid.
-        enrolled = await self.contributors.find(envelope.key_id)
-        if enrolled is None or enrolled.revoked:
-            raise ConversionError("the contributor key is no longer enrolled")
+        if envelope.key_id == OPERATOR_KEY_ID:
+            verifier = operator_signing_key(self.private_key).public_key()
+        else:
+            enrolled = await self.contributors.find(envelope.key_id)
+            if enrolled is None or enrolled.revoked:
+                raise ConversionError("the contributor key is no longer enrolled")
+            verifier = enrolled.verifier()
         try:
-            verify(envelope, document.source_id, enrolled.verifier())
+            verify(envelope, document.source_id, verifier)
             header, file = open_envelope(envelope, document.source_id, self.private_key)
         except EnvelopeError as exc:
             raise ConversionError(str(exc)) from exc
