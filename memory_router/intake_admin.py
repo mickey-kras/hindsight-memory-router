@@ -182,6 +182,17 @@ async def _replaced(
     target = await pipeline.document(replaces)
     if target is None or target.status in ("removed", "removing", "rejected"):
         raise HttpError(409, "intake_match_not_found", "the matched document is not there")
+    async with pipeline.db.transaction() as tx:
+        taken = await tx.fetchone(
+            "SELECT document_id FROM intake_documents WHERE supersedes=? AND document_id<>? "
+            "AND status IN ('approved','publishing','published')",
+            (replaces, row["document_id"]),
+        )
+    if target.status == "superseded" or taken is not None:
+        # A different document replaced the match after this review, or it will.
+        raise HttpError(
+            409, "intake_state_conflict", "a different document already replaces the match"
+        )
     return replaces
 
 

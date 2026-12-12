@@ -60,7 +60,9 @@ INTAKE_AUDIT_ID = "knowledge_intake"
 PULL_PREFIX = "pull:"
 UPLOAD_PREFIX = "upload:"
 # A document in one of these states can be the match of a new document.
-_COMPARED = ("pending_review", "approved", "publishing", "published")
+# `converting`: a document that another worker reviews now. Its fingerprint is in the registry
+# before the comparison, so one of two workers always finds the document of the other.
+_COMPARED = ("converting", "pending_review", "approved", "publishing", "published")
 _LOG = logging.getLogger("memory_router.intake")
 _BLANK_LINES = re.compile(r"\n\s*\n")
 _SPACES = re.compile(r"[ \t\r\f\v]+")
@@ -98,6 +100,8 @@ class Text:
     hidden_text: bool
     # The number of characters that the router removed from the converted text.
     hidden_characters_removed: int = 0
+    # The cleaned text before the division into chunks, for the fingerprint (#1182).
+    cleaned: str = ""
 
 
 def chunks(text: str) -> list[str]:
@@ -299,7 +303,7 @@ class IntakePipeline:
         parts = chunks(cleaned)
         if not parts:
             raise ConversionError("the file has no text")
-        return Text(parts, converted.hidden_text, len(converted.text) - len(cleaned))
+        return Text(parts, converted.hidden_text, len(converted.text) - len(cleaned), cleaned)
 
     def _pulled(self, document: Document, data: bytes) -> bytes:
         try:
@@ -343,16 +347,18 @@ class IntakePipeline:
             raise
         held = any(finding["blocking"] for finding in findings)
         source = next(s for s in self.config.sources if s.id == document.source_id)
-        mark: tuple[str, Fingerprint] | None = None
         if document.document_id.startswith(UPLOAD_PREFIX):
             # The same text in another file is not a new document (#1182).
             try:
-                print_ = await asyncio.to_thread(fingerprint, text.chunks, self._similarity_key)
+                # The whole text: a chunk boundary can divide a word.
+                print_ = await asyncio.to_thread(fingerprint, [text.cleaned], self._similarity_key)
+                # Store first, then compare. Two workers that review the same text at the
+                # same time cannot both read the registry before the other writes to it.
+                await self._mark(document, source.bank, print_)
                 matches = await self._matches(document, source.bank, print_)
             except Exception:
                 await self._settle(document, "received", None)
                 raise
-            mark = (source.bank, print_)
             hold = getattr(source, "duplicate_hold", 100)
             held = held or any(match["match"]["similarity"] >= hold for match in matches)
             findings = [*matches, *findings]
@@ -362,7 +368,25 @@ class IntakePipeline:
             "findings": findings,
             "hidden_characters_removed": text.hidden_characters_removed,
         }
-        await self._settle(document, status, review, mark)
+        await self._settle(document, status, review)
+
+    async def _mark(self, document: Document, bank: str, print_: Fingerprint) -> None:
+        """Store the fingerprint of the document that this worker reviews."""
+        async with self.db.transaction() as tx:
+            await tx.execute(
+                "INSERT INTO intake_fingerprints(document_id, bank, text_hash, sketch, words, "
+                "created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(document_id) DO UPDATE SET "
+                "bank=excluded.bank, text_hash=excluded.text_hash, sketch=excluded.sketch, "
+                "words=excluded.words, created_at=excluded.created_at",
+                (
+                    document.document_id,
+                    bank,
+                    print_.text_hash,
+                    print_.encoded_sketch(),
+                    print_.words,
+                    utc_now(),
+                ),
+            )
 
     async def _matches(
         self, document: Document, bank: str, print_: Fingerprint
@@ -413,7 +437,6 @@ class IntakePipeline:
         document: Document,
         status: str,
         review: dict[str, Any] | None,
-        mark: tuple[str, Fingerprint] | None = None,
     ) -> None:
         at = utc_now()
         async with self.db.transaction() as tx:
@@ -433,22 +456,6 @@ class IntakePipeline:
                 )
                 details = {"document_id": document.document_id, "status": status}
                 await insert_event(tx, INTAKE_AUDIT_ID, "intake_reviewed", at, details)
-            if mark is not None:
-                bank, print_ = mark
-                await tx.execute(
-                    "INSERT INTO intake_fingerprints(document_id, bank, text_hash, sketch, words, "
-                    "created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(document_id) DO UPDATE SET "
-                    "bank=excluded.bank, text_hash=excluded.text_hash, sketch=excluded.sketch, "
-                    "words=excluded.words, created_at=excluded.created_at",
-                    (
-                        document.document_id,
-                        bank,
-                        print_.text_hash,
-                        print_.encoded_sketch(),
-                        print_.words,
-                        at,
-                    ),
-                )
 
     async def _publish(self, document: Document) -> None:
         if not await self._claim(document):

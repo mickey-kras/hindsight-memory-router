@@ -254,6 +254,51 @@ async def test_an_auto_source_holds_a_near_match_for_review(
     assert 50 <= (await _matches(pipeline, partly))[0]["similarity"] < 90
 
 
+async def test_the_same_words_with_different_paragraphs_are_an_exact_match(
+    database: SqliteDatabase,  # noqa: F811
+    bank: FakeBank,  # noqa: F811
+) -> None:
+    tokens = [f"token{number}" for number in range(1500)]
+    # One paragraph of 1,500 words: a chunk boundary divides a word.
+    one = " ".join(tokens).encode()
+    many = "\n\n".join(" ".join(tokens[i : i + 10]) for i in range(0, 1500, 10)).encode()
+    pipeline = _pipeline(database, bank)
+    first = await _upload(database, "books", many, "Tokens")
+    await pipeline.run_once()
+    second = await _upload(database, "shelf", one, "Tokens, one paragraph", by="bea")
+    await pipeline.run_once()
+    (match,) = await _matches(pipeline, second)
+    assert (match["document_id"], match["exact"], match["similarity"]) == (first, True, 100)
+    async with database.transaction() as tx:
+        rows = await tx.fetchall("SELECT words FROM intake_fingerprints")
+    assert [row["words"] for row in rows] == [1500, 1500]
+
+
+async def test_two_workers_that_review_the_same_text_find_the_document_of_the_other(
+    database: SqliteDatabase,  # noqa: F811
+    bank: FakeBank,  # noqa: F811
+) -> None:
+    one, other = _pipeline(database, bank), _pipeline(database, bank)
+    first = await _upload(database, "books", _text(GUIDE), "A Field Guide")
+    second = await _upload(database, "shelf", _epub(GUIDE), "Field Guide, EPUB", by="bea")
+    compare = one._matches
+    seen: list[str] = []
+
+    async def late(*args: Any) -> list[dict[str, Any]]:
+        if not seen:
+            # The second worker reviews the other upload before this comparison reads.
+            await other.run_once()
+            seen.extend(match["status"] for match in await _matches(other, second))
+        return await compare(*args)
+
+    one._matches = late  # type: ignore[method-assign]
+    await one.run_once()
+    # The fingerprint of the first document was there before its comparison.
+    assert seen == ["converting"]
+    assert [match["document_id"] for match in await _matches(one, first)] == [second]
+    assert await _status(database, first) == await _status(database, second) == "pending_review"
+
+
 async def test_a_new_version_of_the_same_edition_is_not_a_match(
     database: SqliteDatabase,  # noqa: F811
     bank: FakeBank,  # noqa: F811
@@ -301,9 +346,15 @@ async def test_the_reviewer_publishes_a_match_as_a_replacement_or_as_a_separate_
         pipeline, "POST", f"/admin/intake/documents/{second}/approve", {"replaces": first}
     )
     assert _json(replaced)["status"] == "approved"
+    # One document replaces a match: a second replacement of the same match is a conflict,
+    # before the publication of the first replacement and after it.
+    assert first in [match["document_id"] for match in await _matches(pipeline, third)]
+    assert await refused(third, "approve", {"replaces": first}) == (409, "intake_state_conflict")
     await pipeline.run_once()
     assert await _status(database, second) == "published"
     assert await _status(database, first) == "superseded"
+    assert await refused(third, "approve", {"replaces": first}) == (409, "intake_state_conflict")
+    assert await _status(database, third) == "pending_review"
     assert any(first.replace(":", "%3A") in path or first in path for path in bank.deletes)
     approved = [
         details for kind, _, details in await _events(database) if kind == "intake_approved"

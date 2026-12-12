@@ -483,11 +483,14 @@ The router makes two values from the text:
 The two values use a key that the router derives from the intake key.
 The registry stores these values and no document text.
 The values of one intake key do not agree with the values of a different intake key.
+The router makes the values from the whole text, before it divides the text into chunks.
 
 A match of 50% or more is a `duplicate_text` finding.
 The finding names the matched document, its title, and the similarity, and it does not block an approval.
 An earlier version of the same document is not a match, because the version chain replaces it.
 The comparison applies to uploads, and not to documents of a pull source.
+The router stores the values of a document before it compares them.
+Thus two workers that review the same text at the same time each find the document of the other.
 
 An `auto` source holds a document for review at a similarity of 90% or more.
 The optional `duplicate_hold` value of an upload source changes this limit, from 50 to 100.
@@ -501,6 +504,7 @@ The reviewer has three possible actions for a match:
 After the publication of a replacement, the librarian removes the matched document from the bank.
 Only a match of the review can be the `replaces` value, and only for a document with no earlier version.
 Thus an upload alone does not replace a document of a different contributor.
+If a different document already replaces the match, the answer is `intake_state_conflict`.
 In hardware-key mode, the security key assertion also binds the `replaces` value.
 
 ## Publication
