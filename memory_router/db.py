@@ -99,6 +99,12 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS intake_parts (
  document_id TEXT PRIMARY KEY, parts INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_status ON intake_documents(status, received_at)",
+    # Contributor keys that the admin API enrolled (#1175). A revoked row stays, so its
+    # key ID and its key cannot enroll again.
+    """CREATE TABLE IF NOT EXISTS intake_contributors (
+ key_id TEXT PRIMARY KEY, display_name TEXT, public_key TEXT NOT NULL UNIQUE,
+ sources TEXT NOT NULL, created_at TEXT NOT NULL, created_by TEXT NOT NULL,
+ expires_at TEXT NOT NULL, revoked_at TEXT, revoked_by TEXT)""",
     """CREATE TABLE IF NOT EXISTS intake_pull_items (
  source_id TEXT NOT NULL, external_id TEXT NOT NULL, document_id TEXT NOT NULL,
  version TEXT, etag TEXT, last_modified TEXT, content_sha256 TEXT NOT NULL,

@@ -17,6 +17,7 @@ from urllib.parse import quote
 import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.mlkem import MLKEM768PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from cryptography.hazmat.primitives.serialization import (
@@ -1112,6 +1113,76 @@ async def test_intake_actions_need_a_step_up_bound_to_the_document(
             e for e in await console.events("knowledge_intake") if e["type"] == "intake_approved"
         ]
         assert audit["actor"] == f"hardware_key:{second_ref}"
+
+
+ENROLL = "intake_contributor_enroll"
+
+
+async def test_contributor_actions_need_a_step_up_bound_to_the_key(
+    start: StartConsole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = SoftKey(), SoftKey()
+    await _bootstrap(start, first, second)
+    async with start(mode=True) as console:
+        assert console.runtime.database is not None
+        source = {"kind": "upload", "review": "manual", "bank": "knowledge", "formats": ["txt"]}
+        config = IntakeConfig.model_validate({"sources": [{"id": "books", **source}]})
+        pipeline = IntakePipeline(
+            config,
+            console.runtime.database,
+            X25519PrivateKey.generate(),
+            cast(HindsightGateway, None),
+            HindsightLimitConfig(),
+        )
+        monkeypatch.setattr(console.runtime, "intake", Intake(config, None, pipeline))
+        session = await console.login(first)
+        path = "/admin/intake/contributors"
+        raw = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+        enrolment = {
+            "key_id": "ann-1",
+            "public_key": base64.b64encode(raw).decode(),
+            "sources": ["books"],
+        }
+
+        assert (await console.call("GET", path, session)).json() == {"items": []}
+        missing = await console.call("POST", path, session, enrolment)
+        assert missing.json()["error"] == "hardware_key_step_up_required"
+        # A proof for other sources, or for another key, does not enroll this one.
+        bound = {"contributor": "ann-1", **{k: enrolment[k] for k in ("public_key", "sources")}}
+        for other in ({**bound, "sources": ["films"]}, {**bound, "contributor": "bob-1"}):
+            wrong = await console.step_up(session, second, {"action": ENROLL, **other})
+            mismatch = await console.call("POST", path, session, {**enrolment, "step_up": wrong})
+            assert mismatch.json()["error"] == "hardware_key_binding_mismatch"
+        proof = await console.step_up(session, second, {"action": ENROLL, **bound})
+        created = await console.call("POST", path, session, {**enrolment, "step_up": proof})
+        assert created.status_code == 201, created.text
+
+        for action in ("renew", "revoke"):
+            target = f"{path}/ann-1/{action}"
+            bare = await console.call("POST", target, session, {})
+            assert bare.json()["error"] == "hardware_key_step_up_required"
+            swapped = "revoke" if action == "renew" else "renew"
+            wrong = await console.step_up(
+                session, second, {"action": f"intake_contributor_{swapped}", "contributor": "ann-1"}
+            )
+            mismatch = await console.call("POST", target, session, {"step_up": wrong})
+            assert mismatch.json()["error"] == "hardware_key_binding_mismatch"
+            proof = await console.step_up(
+                session, second, {"action": f"intake_contributor_{action}", "contributor": "ann-1"}
+            )
+            done = await console.call("POST", target, session, {"step_up": proof})
+            assert done.status_code == 200, done.text
+
+        second_ref = hashlib.sha256(second.credential_id).hexdigest()
+        audit = [
+            (event["type"], event["actor"])
+            for event in await console.events("knowledge_intake")
+            if event["type"].startswith("intake_contributor_")
+        ]
+        assert audit == [
+            (f"intake_contributor_{outcome}", f"hardware_key:{second_ref}")
+            for outcome in ("enrolled", "renewed", "revoked")
+        ]
 
 
 async def _connector(store: OAuthStore) -> tuple[str, str]:

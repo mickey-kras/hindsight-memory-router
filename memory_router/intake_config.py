@@ -8,7 +8,7 @@ read-only grants on it.
 from __future__ import annotations
 
 import base64
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -29,6 +29,7 @@ from .principals import (
 
 LIBRARIAN = "librarian"
 MAX_UPLOAD_BYTES = 256 * 1024 * 1024
+MAX_KEY_DAYS = 3650
 # Scopes another principal may hold on an intake bank: none of them writes.
 READ_ONLY_SCOPES = frozenset(
     {SCOPE_BANK_LIST, SCOPE_MEMORY_RECALL, SCOPE_BANK_CONFIG_READ, SCOPE_QUARANTINE_REVIEW}
@@ -51,6 +52,9 @@ class UploadSource(BaseModel):
     formats: list[Literal["txt", "md", "epub", "pdf"]] = Field(min_length=1)
     max_bytes: int = Field(16 * 1024 * 1024, ge=1, le=MAX_UPLOAD_BYTES)
     uploads_per_hour: int = Field(20, ge=1, le=10_000)
+    # The lifetime of a key that the admin API enrolls for this source (#1175).
+    # Absent: MEMORY_ROUTER_INTAKE_KEY_DAYS.
+    key_days: int | None = Field(None, ge=1, le=MAX_KEY_DAYS)
 
 
 def origin(url: str) -> Origin:
@@ -116,7 +120,7 @@ IntakeSource = Annotated[UploadSource | PullSource, Field(discriminator="kind")]
 
 
 class Contributor(BaseModel):
-    """One Ed25519 signing key. Rotation drops a key and enrolls a new one."""
+    """One Ed25519 signing key of the read-only seed. See `intake_contributors` for its use."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -133,15 +137,6 @@ class Contributor(BaseModel):
         except ValueError as exc:
             raise ValueError("public_key must be a base64 raw Ed25519 key") from exc
         return value
-
-    def verifier(self) -> Ed25519PublicKey:
-        return Ed25519PublicKey.from_public_bytes(base64.b64decode(self.public_key))
-
-    def active(self, at: datetime) -> bool:
-        expires = self.expires_at
-        if expires is not None and expires.tzinfo is None:
-            expires = expires.replace(tzinfo=UTC)
-        return expires is None or at < expires
 
 
 class IntakeConfig(BaseModel):
@@ -162,17 +157,6 @@ class IntakeConfig(BaseModel):
 
     def source(self, source_id: str) -> IntakeSource | None:
         return next((source for source in self.sources if source.id == source_id), None)
-
-    def contributor(self, key_id: str, source_id: str, at: datetime) -> Contributor | None:
-        """The enrolled, unexpired key of a contributor to this source, if any."""
-        return next(
-            (
-                c
-                for c in self.contributors
-                if c.key_id == key_id and source_id in c.sources and c.active(at)
-            ),
-            None,
-        )
 
     @property
     def banks(self) -> frozenset[str]:

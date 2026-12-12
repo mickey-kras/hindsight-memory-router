@@ -35,6 +35,8 @@ The `formats` list accepts `txt`, `md`, `epub`, and `pdf`.
 The `max_bytes` value limits the file size, to at most 256 MiB.
 The `uploads_per_hour` value limits the uploads of each contributor key.
 Each contributor key names the sources that it can upload to.
+
+The `contributors` list is optional. See [contributor keys](#contributor-keys).
 If the file is not valid, the router does not start.
 The error names the bad fields, but not their values.
 
@@ -103,7 +105,7 @@ memory-router-intake keygen contributor --out ann.pem
 
 Each command writes a private key with mode 0600 and prints the public key.
 Give the intake public key to each contributor.
-Put the contributor public key in the `contributors` list.
+Enroll the contributor public key. See [contributor keys](#contributor-keys).
 
 A contributor seals each file and sends the envelope:
 
@@ -130,7 +132,8 @@ The router does these checks in sequence:
 
 1. The size of the envelope (413).
 2. The envelope structure (400).
-3. An enrolled, unexpired key for this source, and a valid signature (403).
+3. An enrolled key for this source, and a valid signature (403 `contributor_key_rejected`).
+   An expired key with a valid signature gets 403 `contributor_key_expired`.
 4. The hourly upload limit of the key (429).
 5. Decryption with the intake key (400).
 6. The file size, the format list of the source, and the magic bytes of the file (413 or 415).
@@ -142,8 +145,59 @@ A new file from the same contributor with the same ISBN replaces the earlier ver
 The `supersedes` value names that version.
 The router registers the versions of one contributor and edition one at a time, so two concurrent uploads cannot replace the same version.
 
-To rotate a key, remove it from the `contributors` list and enroll a new key.
+## Contributor keys
+
+The router keeps the contributor keys in its database.
+Thus an enrolment, a renewal, or a revocation needs no file edit and no restart.
+Each replica reads the same keys.
+
+The admin API has these routes:
+
+| Route | Action |
+| --- | --- |
+| `GET /admin/intake/contributors` | Lists the keys with their sources, state, expiry, and uploads. |
+| `POST /admin/intake/contributors` | Enrolls a key: `key_id`, `public_key`, `sources`, and an optional `display_name`. |
+| `POST /admin/intake/contributors/{key_id}/renew` | Sets the expiry to the lifetime from now. The key does not change. |
+| `POST /admin/intake/contributors/{key_id}/revoke` | Stops the key at once. |
+
+A change needs the review authority.
+In hardware-key mode, each change needs a security key assertion that binds the action and the key ID.
+An enrolment also binds the public key and the sources.
+Each change writes an audit event with the actor: `intake_contributor_enrolled`, `intake_contributor_renewed`, or `intake_contributor_revoked`.
+
+### Key lifetime
+
+The router sets the expiry of a key at enrolment.
+Thus a database key always has an expiry.
+The lifetime is `MEMORY_ROUTER_INTAKE_KEY_DAYS`, with a default of 90 days.
+The optional `key_days` value of an upload source replaces it for that source.
+For a key with more than one source, the shortest lifetime applies.
+
+An expired key cannot upload.
+The response has the code `contributor_key_expired`, so the contributor can ask the operator for a renewal.
+The router sends this code only after it checks the signature.
+Thus only the holder of the key gets it.
+An unknown or revoked key gets `contributor_key_rejected`.
+
+### Revocation and rotation
+
+A revoked key does not come back.
+The router keeps its key ID and its public key, and it refuses a new enrolment of either one.
+The documents of a revoked key stay in the Intake list, but the router does not convert or publish them.
+Reject or remove them, or leave them as a record.
+
+A renewal does not change the key.
+After a suspected leak, revoke the key and enroll a new key.
 Each key is independent, so a rotation does not affect other contributors.
+
+### Keys in the source file
+
+The `contributors` list of the source file stays valid as a read-only seed.
+Thus an install that uses only the file works as before.
+A file key has the expiry of its `expires_at` value, or no expiry.
+The admin API lists a file key with the origin `file`, but it cannot renew or revoke it.
+To change a file key, edit the file and start the router again.
+The admin API refuses a key ID or a public key that the file has.
 
 ## The pull source
 
@@ -272,7 +326,8 @@ The metrics are `memory_router_intake_sync_runs_total` and `memory_router_intake
 
 A background task of the router converts each document to plain text.
 The task reads the envelope, checks the signature again, and decrypts the file.
-The conversion stops if the `contributors` list no longer has the key.
+The conversion stops if the operator revoked the key, or if the router has no enrolment for it.
+An expired key does not stop it, because the key signed the document while it was valid.
 
 The router converts each file in a new Python process:
 
@@ -389,6 +444,10 @@ If the router stops during a remove, the document stays in `removing`. After 15 
 In hardware-key mode, each action needs a security key assertion.
 The assertion binds the action, the document ID, and the SHA-256 of the file.
 Each action writes an audit event with the actor.
+
+The Contributors section of the Intake page shows each key with its state and its expiry.
+It shows a warning for a key that expires in 14 days or less, and for an expired key.
+The operator can renew or revoke a database key there.
 
 ## Limitations
 

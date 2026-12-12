@@ -53,6 +53,12 @@ from .hardware_key_store import (
 )
 from .intake_admin import ACTION_PATH as INTAKE_ACTION_PATH
 from .intake_admin import ACTIONS as INTAKE_ACTIONS
+from .intake_contributors import (
+    CONTRIBUTOR_ACTION_PATH,
+    CONTRIBUTOR_ACTIONS,
+    CONTRIBUTORS_PATH,
+    key_id_segment,
+)
 from .paths import _decode_path_segment
 from .pq_wrap import decode_pq_public_key, pq_recipient_key_id
 from .repository import QuarantineRepository
@@ -65,6 +71,10 @@ _BULK_STEP_UP_ACTIONS = {f"bulk_{action}": action for action in BULK_ACTIONS}
 # Intake actions have their own names, so a quarantine proof never confirms an intake action.
 INTAKE_STEP_UP_ACTIONS = frozenset(f"intake_{action}" for action in INTAKE_ACTIONS)
 CONNECTOR_STEP_UP_ACTIONS = frozenset({"connector_revoke", "connector_revoke_all"})
+CONTRIBUTOR_ENROLL = "intake_contributor_enroll"
+CONTRIBUTOR_STEP_UP_ACTIONS = frozenset(
+    {CONTRIBUTOR_ENROLL, *(f"intake_contributor_{action}" for action in CONTRIBUTOR_ACTIONS)}
+)
 STEP_UP_ACTIONS = (
     ITEM_ACTIONS
     | {"cleanup", "enroll_key", "remove_key", ENABLE_DECRYPT}
@@ -72,6 +82,7 @@ STEP_UP_ACTIONS = (
     | set(_BULK_STEP_UP_ACTIONS)
     | INTAKE_STEP_UP_ACTIONS
     | CONNECTOR_STEP_UP_ACTIONS
+    | CONTRIBUTOR_STEP_UP_ACTIONS
 )
 _CREDENTIAL_REF_RE = re.compile(r"[0-9a-f]{64}")
 _BASE64URL_RE = re.compile(r"[A-Za-z0-9_-]+")
@@ -628,6 +639,8 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
         return await _revoke_exception_binding(body, deps)
     if action in CONNECTOR_STEP_UP_ACTIONS:
         return _connector_binding(action, body.get("family_id"))
+    if action in CONTRIBUTOR_STEP_UP_ACTIONS:
+        return _contributor_binding(action, body)
     if action in INTAKE_STEP_UP_ACTIONS:
         binding = await _intake_binding(
             deps, action, _string(body.get("document_id"), "document_id")
@@ -674,6 +687,29 @@ def _connector_binding(action: str, family_id: object = None) -> StepUpBinding:
     if not CONNECTOR_REVOKE_PATH.fullmatch(path):
         raise HttpError(400, "invalid_request", "family_id is not a family ID")
     return StepUpBinding(action, detail={"family_id": family_id})
+
+
+def _contributor_binding(action: str, body: dict[str, Any]) -> StepUpBinding:
+    """An enrolment binds the key and its sources; a renewal or a revocation binds the key ID."""
+    # `key_id` of a step-up request is the recipient key of enable_decrypt, so this is `contributor`.
+    detail: dict[str, Any] = {"key_id": _string(body.get("contributor"), "contributor")}
+    if action == CONTRIBUTOR_ENROLL:
+        sources = body.get("sources")
+        if not isinstance(sources, list) or not all(isinstance(s, str) for s in sources):
+            raise HttpError(400, "invalid_request", "sources must be a list of strings")
+        detail["public_key"] = _string(body.get("public_key"), "public_key")
+        detail["sources"] = sources
+    return StepUpBinding(action, detail=detail)
+
+
+async def _contributor_step_up(
+    request: Request, action: str, key_id: str | None, session: ConsoleSession, deps: ConsoleDeps
+) -> AdminActor:
+    body = await _object_body(request, deps)
+    requested = {**body, "contributor": body.get("key_id") if key_id is None else key_id}
+    binding = _contributor_binding(action, requested)
+    reference = await _confirm(session, body, binding, binding.detail["key_id"], deps)
+    return AdminActor(credential_ref=reference, step_up=True)
 
 
 async def _intake_binding(deps: ConsoleDeps, action: str, document_id: str) -> StepUpBinding:
@@ -759,6 +795,12 @@ async def _admin_step_up(
         return await _connector_step_up(
             request, connector.group(1) if connector else None, session, deps
         )
+    if pathname == CONTRIBUTORS_PATH:
+        return await _contributor_step_up(request, CONTRIBUTOR_ENROLL, None, session, deps)
+    if (contributor := CONTRIBUTOR_ACTION_PATH.fullmatch(pathname)) is not None:
+        action = f"intake_contributor_{contributor.group(2)}"
+        key_id = key_id_segment(contributor.group(1))
+        return await _contributor_step_up(request, action, key_id, session, deps)
     if (intake := INTAKE_ACTION_PATH.fullmatch(pathname)) is not None:
         document_id = _decode_path_segment(intake.group(1))
         binding = await _intake_binding(deps, f"intake_{intake.group(2)}", document_id)

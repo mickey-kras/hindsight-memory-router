@@ -164,18 +164,24 @@ async def test_a_valid_upload_is_registered_with_its_ciphertext(database: Sqlite
     "data",
     [
         _envelope(key_id="nobody-1"),
-        _envelope(key_id="bob-1", signer=BOB),
+        _envelope(key_id="bob-1", signer=ANN),
         _envelope(key_id="ann-1", signer=BOB),
         _envelope(source_id="docs"),
     ],
-    ids=["unknown", "expired", "wrong-signer", "other-source"],
+    ids=["unknown", "expired-wrong-signer", "wrong-signer", "other-source"],
 )
-async def test_an_unknown_expired_or_misused_key_is_rejected(
-    database: SqliteDatabase, data: bytes
-) -> None:
+async def test_an_unknown_or_misused_key_is_rejected(database: SqliteDatabase, data: bytes) -> None:
     assert await _status(_uploads(database).receive("books", data, NOW)) == (
         403,
         "contributor_key_rejected",
+    )
+
+
+async def test_an_expired_key_gets_a_reason_code_for_its_holder(database: SqliteDatabase) -> None:
+    data = _envelope(key_id="bob-1", signer=BOB)
+    assert await _status(_uploads(database).receive("books", data, NOW)) == (
+        403,
+        "contributor_key_expired",
     )
 
 

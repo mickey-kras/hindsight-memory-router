@@ -30,6 +30,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from .db import Database
 from .hindsight import HindsightGateway, HindsightGatewayError
 from .intake_config import LIBRARIAN, IntakeConfig
+from .intake_contributors import ContributorDirectory
 from .intake_convert import ConversionError, convert
 from .intake_envelope import EnvelopeError, open_envelope, open_stored, parse, verify
 from .limits import HindsightLimitConfig, _string_value_bytes
@@ -150,7 +151,9 @@ class IntakePipeline:
         private_key: X25519PrivateKey,
         hindsight: HindsightGateway,
         limits: HindsightLimitConfig,
+        contributors: ContributorDirectory | None = None,
     ) -> None:
+        self.contributors = contributors or ContributorDirectory(config, db, 90)
         self.config = config
         self.db = db
         self.private_key = private_key
@@ -254,7 +257,7 @@ class IntakePipeline:
             file = self._pulled(document, base64.b64decode(row["envelope"]))
             format_ = document.format
         else:
-            file, format_ = self._uploaded(document, base64.b64decode(row["envelope"]))
+            file, format_ = await self._uploaded(document, base64.b64decode(row["envelope"]))
         converted = await convert(format_, file)
         # The same rule as for a write and a read: the router removes hidden characters,
         # and the scan and the bank get the cleaned text.
@@ -273,13 +276,14 @@ class IntakePipeline:
             raise ConversionError("the stored file does not match the registry")
         return file
 
-    def _uploaded(self, document: Document, data: bytes) -> tuple[bytes, str]:
+    async def _uploaded(self, document: Document, data: bytes) -> tuple[bytes, str]:
         envelope = parse(data)
-        enrolled = [c for c in self.config.contributors if c.key_id == envelope.key_id]
-        if not enrolled:
+        # An expired key keeps its documents: they were signed while it was valid.
+        enrolled = await self.contributors.find(envelope.key_id)
+        if enrolled is None or enrolled.revoked:
             raise ConversionError("the contributor key is no longer enrolled")
         try:
-            verify(envelope, document.source_id, enrolled[0].verifier())
+            verify(envelope, document.source_id, enrolled.verifier())
             header, file = open_envelope(envelope, document.source_id, self.private_key)
         except EnvelopeError as exc:
             raise ConversionError(str(exc)) from exc

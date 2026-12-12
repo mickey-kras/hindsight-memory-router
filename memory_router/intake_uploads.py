@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 from .db import Database
 from .errors import HttpError
 from .intake_config import IntakeConfig, UploadSource
+from .intake_contributors import ContributorDirectory
 from .intake_envelope import (
     MAX_HEADER_BYTES,
     EnvelopeError,
@@ -37,6 +38,7 @@ from .timestamps import iso_format
 
 INTAKE_AUDIT_ID = "knowledge_intake"
 _HOUR_MS = 3_600_000
+DEFAULT_KEY_DAYS = 90
 _EPUB_MIMETYPE = b"application/epub+zip"
 
 
@@ -50,10 +52,15 @@ def envelope_limit(source: UploadSource) -> int:
 
 
 def rejected() -> HttpError:
-    # One answer for an unknown, expired or wrongly signed key, so keys cannot be probed.
+    # One answer for an unknown, revoked or wrongly signed key, so keys cannot be probed.
     return HttpError(
         403, "contributor_key_rejected", "the envelope is not signed by an enrolled key"
     )
+
+
+def expired() -> HttpError:
+    # Only the holder of the key gets this answer: the router checks the signature first.
+    return HttpError(403, "contributor_key_expired", "the contributor key is expired")
 
 
 def _normalized(value: str) -> str:
@@ -104,7 +111,9 @@ class IntakeUploads:
         db: Database,
         limiter: RateLimiter,
         private_key: X25519PrivateKey,
+        contributors: ContributorDirectory | None = None,
     ) -> None:
+        self.contributors = contributors or ContributorDirectory(config, db, DEFAULT_KEY_DAYS)
         self.config = config
         self.db = db
         self.limiter = limiter
@@ -127,13 +136,15 @@ class IntakeUploads:
             envelope = parse(data)
         except EnvelopeError as exc:
             raise HttpError(400, "invalid_envelope", str(exc)) from exc
-        contributor = self.config.contributor(envelope.key_id, source_id, at)
-        if contributor is None:
+        contributor = await self.contributors.find(envelope.key_id)
+        if contributor is None or not contributor.accepts(source_id):
             raise rejected()
         try:
             verify(envelope, source_id, contributor.verifier())
         except EnvelopeError as exc:
             raise rejected() from exc
+        if contributor.expired(at):
+            raise expired()
         bucket = Bucket(f"intake:{contributor.key_id}", source.uploads_per_hour, _HOUR_MS)
         try:
             await self.limiter.consume_many([bucket], int(at.timestamp() * 1000))
@@ -224,8 +235,12 @@ def load_intake_key(path: str | None) -> X25519PrivateKey:
 
 
 def configured_uploads(
-    config: IntakeConfig, key: X25519PrivateKey, db: Database, limiter: RateLimiter
+    config: IntakeConfig,
+    key: X25519PrivateKey,
+    db: Database,
+    limiter: RateLimiter,
+    contributors: ContributorDirectory,
 ) -> IntakeUploads | None:
     if not any(source.kind == "upload" for source in config.sources):
         return None
-    return IntakeUploads(config, db, limiter, key)
+    return IntakeUploads(config, db, limiter, key, contributors)

@@ -175,6 +175,9 @@ export function createIntakeMock() {
         .map(view);
       return { status: 200, body: { items, total: items.length } };
     }
+    if (method === "GET" && pathname === "/admin/intake/contributors") {
+      return { status: 200, body: { items: [] } };
+    }
     if (method === "GET" && pathname === "/admin/intake/sources") {
       return { status: 200, body: { items: [...sources.values()].map(viewSource) } };
     }
