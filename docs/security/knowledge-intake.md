@@ -141,6 +141,10 @@ If a file has no title, the command stops before it sends a file, and it asks fo
 The `--meta key=value` option adds or replaces metadata.
 The `--source` option is necessary only for a key with more than one source.
 
+The command shows one line for each file.
+If it cannot reach the intake, it stops.
+It then shows the results of the earlier files, the file that it did not send, and the files that it did not try.
+
 For each file, the command prints one result in plain words.
 The possible results include a duplicate, a file that is too large, a wrong format, a rate limit, and an expired key.
 The command also prints a warning when the key expires in 14 days or less.
