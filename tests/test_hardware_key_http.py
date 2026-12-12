@@ -40,13 +40,17 @@ from memory_router.hardware_key_store import CREDENTIAL_AUDIT_ID, AuditRecord, D
 from memory_router.hindsight import HindsightGateway
 from memory_router.intake import Intake
 from memory_router.intake_config import IntakeConfig
+from memory_router.intake_contributors import ContributorDirectory
+from memory_router.intake_invites import IntakeInvites
 from memory_router.intake_pipeline import IntakePipeline
+from memory_router.intake_uploads import IntakeUploads
 from memory_router.key_wrap import SidecarWrapProvider
 from memory_router.limits import HindsightLimitConfig
 from memory_router.oauth_server import OAuthServer
 from memory_router.oauth_store import OAuthStore, PendingRequest
 from memory_router.pq_wrap import pq_recipient_key_id
 from memory_router.public_edge import PublicEdgeSettings
+from memory_router.rate_limit import InMemoryRateLimiter
 from tests.key_material import rsa_keypair
 from tests.piv_attestation import device
 from tests.webauthn_soft_key import SoftKey
@@ -1116,6 +1120,120 @@ async def test_intake_actions_need_a_step_up_bound_to_the_document(
 
 
 ENROLL = "intake_contributor_enroll"
+INVITE = "intake_contributor_invite"
+UPLOAD = "intake_upload"
+
+
+async def test_an_operator_upload_needs_a_step_up_bound_to_the_source_and_the_digest(
+    start: StartConsole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = SoftKey(), SoftKey()
+    await _bootstrap(start, first, second)
+    async with start(mode=True) as console:
+        database = console.runtime.database
+        assert database is not None
+        source = {"kind": "upload", "review": "manual", "bank": "knowledge", "formats": ["txt"]}
+        config = IntakeConfig.model_validate(
+            {"sources": [{"id": "books", **source}, {"id": "docs", **source}]}
+        )
+        intake_key = X25519PrivateKey.generate()
+        directory = ContributorDirectory(config, database, 90)
+        pipeline = IntakePipeline(
+            config,
+            database,
+            intake_key,
+            cast(HindsightGateway, None),
+            HindsightLimitConfig(),
+            directory,
+        )
+        uploads = IntakeUploads(config, database, InMemoryRateLimiter(), intake_key, directory)
+        monkeypatch.setattr(
+            console.runtime, "intake", Intake(config, uploads, pipeline, None, directory)
+        )
+        session = await console.login(first)
+        path = "/admin/intake/sources/books/uploads"
+        file = b"A plain chapter."
+        digest = hashlib.sha256(file).hexdigest()
+
+        async def post(step_up: Any = None, body: bytes = file) -> httpx.Response:
+            fields = {"filename": "chapter.txt", "sha256": digest, "step_up": step_up}
+            raw = base64.urlsafe_b64encode(json.dumps(fields).encode()).decode().rstrip("=")
+            headers = {"authorization": f"Bearer {session}", "x-intake-upload": raw}
+            return await console.client.request("POST", path, headers=headers, content=body)
+
+        assert (await post()).json()["error"] == "hardware_key_step_up_required"
+        bound = {"action": UPLOAD, "source_id": "books", "expected_sha256": digest}
+        # A proof for another source, or for another file, does not cover this upload.
+        for other in ({**bound, "source_id": "docs"}, {**bound, "expected_sha256": "0" * 64}):
+            wrong = await console.step_up(session, second, other)
+            assert (await post(wrong)).json()["error"] == "hardware_key_binding_mismatch"
+        # The confirmed digest is the digest of the body, or the router stores nothing.
+        proof = await console.step_up(session, second, bound)
+        swapped = await post(proof, b"Another chapter.")
+        assert (swapped.status_code, swapped.json()["error"]) == (400, "invalid_request")
+        proof = await console.step_up(session, second, bound)
+        accepted = await post(proof)
+        assert accepted.status_code == 202, accepted.text
+        assert accepted.json() == {"document_id": f"upload:books:{digest}", "status": "received"}
+        second_ref = hashlib.sha256(second.credential_id).hexdigest()
+        received = [
+            event
+            for event in await console.events("knowledge_intake")
+            if event["type"] == "intake_received"
+        ]
+        assert [event["actor"] for event in received] == [f"hardware_key:{second_ref}"]
+        bad = await console.call(
+            "POST", "/auth/console/step-up/options", session, {**bound, "expected_sha256": "x"}
+        )
+        assert bad.status_code == 400
+
+
+async def test_an_invite_needs_a_step_up_bound_to_the_name_and_the_sources(
+    start: StartConsole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = SoftKey(), SoftKey()
+    await _bootstrap(start, first, second)
+    async with start(mode=True) as console:
+        database = console.runtime.database
+        assert database is not None
+        source = {"kind": "upload", "review": "manual", "bank": "knowledge", "formats": ["txt"]}
+        config = IntakeConfig.model_validate({"sources": [{"id": "books", **source}]})
+        intake_key = X25519PrivateKey.generate()
+        directory = ContributorDirectory(config, database, 90)
+        pipeline = IntakePipeline(
+            config,
+            database,
+            intake_key,
+            cast(HindsightGateway, None),
+            HindsightLimitConfig(),
+            directory,
+        )
+        invites = IntakeInvites(
+            directory, intake_key.public_key(), InMemoryRateLimiter(), "https://intake.example"
+        )
+        monkeypatch.setattr(
+            console.runtime, "intake", Intake(config, None, pipeline, None, directory, invites)
+        )
+        session = await console.login(first)
+        path = "/admin/intake/invites"
+        invite = {"display_name": "Carol", "sources": ["books"]}
+
+        missing = await console.call("POST", path, session, invite)
+        assert missing.json()["error"] == "hardware_key_step_up_required"
+        # A proof for another name, or for other sources, does not make this invite.
+        for other in ({**invite, "display_name": "Mallory"}, {**invite, "sources": ["films"]}):
+            wrong = await console.step_up(session, second, {"action": INVITE, **other})
+            mismatch = await console.call("POST", path, session, {**invite, "step_up": wrong})
+            assert mismatch.json()["error"] == "hardware_key_binding_mismatch"
+        proof = await console.step_up(session, second, {"action": INVITE, **invite})
+        created = await console.call("POST", path, session, {**invite, "step_up": proof})
+        assert created.status_code == 201, created.text
+        assert created.json()["invite"].startswith("mri1.")
+        second_ref = hashlib.sha256(second.credential_id).hexdigest()
+        events = await console.events("knowledge_intake")
+        assert [(event["type"], event["actor"]) for event in events] == [
+            ("intake_invite_created", f"hardware_key:{second_ref}")
+        ]
 
 
 async def test_contributor_actions_need_a_step_up_bound_to_the_key(
@@ -1144,7 +1262,8 @@ async def test_contributor_actions_need_a_step_up_bound_to_the_key(
             "sources": ["books"],
         }
 
-        assert (await console.call("GET", path, session)).json() == {"items": []}
+        listed = (await console.call("GET", path, session)).json()
+        assert listed == {"items": [], "upload_sources": ["books"]}
         missing = await console.call("POST", path, session, enrolment)
         assert missing.json()["error"] == "hardware_key_step_up_required"
         # A proof for other sources, or for another key, does not enroll this one.

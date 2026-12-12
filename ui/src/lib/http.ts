@@ -28,6 +28,8 @@ export async function sendJson<T>(
       headers: {
         ...(authorization === null ? {} : { Authorization: authorization }),
         ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        // A caller with a body that is not JSON sets its own type and headers.
+        ...(init?.headers as Record<string, string> | undefined),
       },
     });
   } catch {

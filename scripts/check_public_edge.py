@@ -53,6 +53,7 @@ TAILNET_ONLY = (
     ("POST", "/v1/default/banks/cloud/memories"),
     ("POST", "/v1/default/banks/cloud/memories/recall"),
     ("POST", "/v1/intake/sources/probe/uploads"),
+    ("POST", "/v1/intake/enrolments"),
     ("GET", "/oauth/consent"),
     ("GET", "/oauth/consent/consent.js"),
     ("POST", "/oauth/consent/approve"),

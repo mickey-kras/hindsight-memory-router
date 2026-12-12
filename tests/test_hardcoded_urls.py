@@ -10,6 +10,8 @@ ALLOWED_URL_LITERALS = {
     # Fixed loopback redirect regex; escaped dots end this match.
     ("memory_router/human_auth.py", "http://127"),
     # EPUB package XML namespace name; it is never fetched.
+    # Dublin Core XML namespace name of EPUB metadata; it is never fetched.
+    ("memory_router/cli/intake_client.py", "http://purl.org/dc/elements/1.1/}"),
     ("memory_router/intake_convert.py", "http://www.idpf.org/2007/opf}"),
     ("memory_router/intake_web.py", "http://www.sitemaps.org/schemas/sitemap/0.9}"),
 }

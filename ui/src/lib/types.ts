@@ -452,6 +452,27 @@ export interface IntakeContributor {
 
 export interface IntakeContributorList {
   items: IntakeContributor[];
+  // The upload sources that an invite can name.
+  upload_sources?: string[];
+}
+
+export interface IntakeUploadFields {
+  title?: string;
+  metadata?: Record<string, string>;
+}
+
+export interface IntakeUploadResult {
+  document_id: string;
+  status: IntakeStatus;
+  edition_of?: string;
+  supersedes?: string;
+}
+
+// The invite string appears in this response only: the router keeps a hash of its token.
+export interface IntakeInvite {
+  invite_id: string;
+  invite: string;
+  expires_at: string;
 }
 
 export interface IntakeContributorResult {

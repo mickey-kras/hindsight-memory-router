@@ -63,6 +63,10 @@ export type StepUpRequest =
     }
   // A contributor action names the key ID of the contributor.
   | { readonly action: "intake_contributor_renew" | "intake_contributor_revoke"; readonly contributor: string }
+  // An invite names the display name and the sources: the key does not exist yet.
+  | { readonly action: "intake_contributor_invite"; readonly display_name: string; readonly sources: readonly string[] }
+  // An operator upload names the source and the digest of the file.
+  | { readonly action: "intake_upload"; readonly source_id: string; readonly expected_sha256: string }
   // A connector revocation names the token family; the kill switch names nothing.
   | { readonly action: "connector_revoke"; readonly family_id: string }
   | { readonly action: "connector_revoke_all" };

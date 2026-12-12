@@ -110,6 +110,26 @@ export function intakeNotConfigured(err: unknown): boolean {
 }
 
 // The router decodes the segment, so a source ID can never add a path segment or a query.
+export function intakeUploadPath(sourceId: string): string {
+  return `/admin/intake/sources/${encodeURIComponent(sourceId)}/uploads`;
+}
+
+// The file types that the router can convert. A source can accept fewer.
+export const INTAKE_UPLOAD_ACCEPT = ".txt,.md,.epub,.pdf";
+
+// The fields of the upload header as base64url JSON: a title can have characters outside ASCII.
+export function encodeUploadHeader(fields: Record<string, unknown>): string {
+  const bytes = new TextEncoder().encode(JSON.stringify(fields));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCodePoint(byte);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+}
+
+export async function sha256Hex(data: ArrayBuffer): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", data));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export function intakeSourceSyncPath(sourceId: string): string {
   return `/admin/intake/sources/${encodeURIComponent(sourceId)}/sync`;
 }

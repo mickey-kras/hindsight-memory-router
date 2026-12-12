@@ -191,6 +191,7 @@ class RouterSettings(BaseSettings):
     memory_router_intake_key_file: str | None = Field(
         None, validation_alias="MEMORY_ROUTER_INTAKE_KEY_FILE"
     )
+    memory_router_intake_url: str | None = Field(None, validation_alias="MEMORY_ROUTER_INTAKE_URL")
     memory_router_intake_key_days: int = Field(
         90, ge=1, le=3650, validation_alias="MEMORY_ROUTER_INTAKE_KEY_DAYS"
     )
