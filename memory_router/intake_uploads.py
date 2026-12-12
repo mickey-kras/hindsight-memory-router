@@ -30,7 +30,14 @@ from .intake_envelope import (
     UploadHeader,
     open_envelope,
     parse,
+    seal,
     verify,
+)
+from .intake_operator import (
+    OPERATOR_KEY_ID,
+    OperatorUpload,
+    digest_matches,
+    operator_signing_key,
 )
 from .rate_limit import ADVISORY_LOCK_SQL, Bucket, RateLimiter
 from .repository import insert_event
@@ -166,8 +173,54 @@ class IntakeUploads:
             result["key_expires_at"] = iso_format(contributor.expires_at)
         return result
 
+    async def operator_upload(
+        self,
+        source_id: str,
+        file: bytes,
+        fields: OperatorUpload,
+        actor: str,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Seal a file of the operator and register it as a contributor upload.
+
+        The limits of the source apply: the size, the formats and the type of the bytes.
+        """
+        source = self.upload_source(source_id)
+        at = now or datetime.now(UTC)
+        if not 0 < len(file) <= source.max_bytes:
+            raise too_large() if file else HttpError(400, "invalid_request", "the file is empty")
+        if not digest_matches(file, fields.sha256):
+            raise HttpError(400, "invalid_request", "the file does not match sha256")
+        format_ = fields.format
+        if format_ not in source.formats or not file_type_matches(format_, file):
+            raise HttpError(415, "intake_format_rejected", "the file type is not accepted")
+        # The fields passed the checks of the upload header, and the format is one of the source.
+        header = UploadHeader(
+            filename=fields.filename,
+            format=format_,
+            title=fields.final_title,
+            metadata=fields.metadata,
+            file_sha256=fields.sha256,
+            size=len(file),
+        )
+        data = seal(
+            file,
+            header,
+            source_id=source.id,
+            key_id=OPERATOR_KEY_ID,
+            signing_key=operator_signing_key(self.private_key),
+            intake_key=self.private_key.public_key(),
+        )
+        return await self._register(source, OPERATOR_KEY_ID, header, data, iso_format(at), actor)
+
     async def _register(
-        self, source: UploadSource, key_id: str, header: UploadHeader, data: bytes, at: str
+        self,
+        source: UploadSource,
+        key_id: str,
+        header: UploadHeader,
+        data: bytes,
+        at: str,
+        actor: str | None = None,
     ) -> dict[str, Any]:
         work, edition = identity_keys(header)
         document_id = f"upload:{source.id}:{header.file_sha256}"
@@ -217,7 +270,12 @@ class IntakeUploads:
                 (document_id, base64.b64encode(data).decode("ascii")),
             )
             details = {key: row[key] for key in ("document_id", "source_id", "format", "size")}
-            await insert_event(tx, INTAKE_AUDIT_ID, "intake_received", at, details, actor=key_id)
+            if actor is not None:
+                # An operator upload names the person and the digest: no signature of a person exists.
+                details["file_sha256"] = header.file_sha256
+            await insert_event(
+                tx, INTAKE_AUDIT_ID, "intake_received", at, details, actor=actor or key_id
+            )
         return {
             key: row[key]
             for key in ("document_id", "status", "edition_of", "supersedes")
