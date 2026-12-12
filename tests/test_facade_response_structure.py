@@ -285,6 +285,20 @@ def test_facade_card_digits_outside_a_generated_uuid_stay_a_finding(value: str) 
     assert not security.scan_facade_result(response, profile="operations").safe
 
 
+@pytest.mark.parametrize(
+    "operations",
+    [
+        [{"operation_id": _CARD_LIKE_UUID, "error_message": _CARD_LIKE_UUID}],
+        [{"error_message": _CARD_LIKE_UUID, "operation_id": _CARD_LIKE_UUID}],
+        [{"operation_id": _CARD_LIKE_UUID}, {"error_message": _CARD_LIKE_UUID}],
+    ],
+)
+def test_facade_generated_id_does_not_exempt_the_same_text_in_another_field(
+    operations: list[dict[str, str]],
+) -> None:
+    assert not security.scan_facade_result({"operations": operations}, profile="operations").safe
+
+
 def test_facade_card_like_uuid_in_free_text_stays_a_finding() -> None:
     response = {"operations": [{"error_message": _CARD_LIKE_UUID}]}
 

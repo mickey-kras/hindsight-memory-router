@@ -12,7 +12,12 @@ from .blocked_exceptions import ordered_content_digest, scanner_policy_digest
 from .canonical import sha256_hex
 from .dedupe import document_fields, replacement_document_id, request_dedupe_key
 from .errors import QUARANTINE_ERRORS, HttpError
-from .hindsight import HindsightGateway, HindsightGatewayError, recall_score_certification
+from .hindsight import (
+    HindsightGateway,
+    HindsightGatewayError,
+    recall_score_certification,
+    retain_acknowledgment_error,
+)
 from .limits import HindsightLimits
 from .logging import log_event
 from .models import RecallResponse, WriterRegistry
@@ -139,23 +144,9 @@ class RouterPolicy:
                 profile="retain",
             )
         except HttpError as exc:
-            raise HindsightGatewayError(
-                "response-scan-unavailable", operation="retain", method="POST"
-            ) from exc
+            raise retain_acknowledgment_error(None) from exc
         if not response_scan.safe:
-            limits = {"facade_field_limit", "facade_time_limit"}
-            kind: Literal["response-scan-unavailable", "unsafe-response"] = (
-                "response-scan-unavailable"
-                if response_scan.findings
-                and all(finding.matched in limits for finding in response_scan.findings)
-                else "unsafe-response"
-            )
-            # The rule name only: a finding's matched text can hold content.
-            detector = next(
-                (f.detector for f in response_scan.findings if f.detector),
-                next((f.reason for f in response_scan.findings), None),
-            )
-            raise HindsightGatewayError(kind, operation="retain", method="POST", detector=detector)
+            raise retain_acknowledgment_error(response_scan.findings)
         return value
 
     async def recall(
