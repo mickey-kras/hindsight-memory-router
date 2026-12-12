@@ -34,6 +34,7 @@ The `formats` list accepts `txt`, `md`, `epub`, and `pdf`.
 
 The `max_bytes` value limits the file size, to at most 256 MiB.
 The `uploads_per_hour` value limits the uploads of each contributor key.
+The optional `duplicate_hold` value is the text similarity, in percent, at which an `auto` source holds a document. See [the same text in a different file](#the-same-text-in-a-different-file).
 Each contributor key names the sources that it can upload to.
 
 The `contributors` list is optional. See [contributor keys](#contributor-keys).
@@ -463,6 +464,41 @@ A claim that does not change for 15 minutes belongs to a stopped worker.
 The router then puts a `converting` document back in `received` and a `publishing` document back in `approved`.
 The worker renews its claim after each retain batch, so the router does not take a long publication from a live replica.
 
+### The same text in a different file
+
+The registry refuses a second upload of the same file.
+But the same book can come as a different file: a new download, changed metadata, or an EPUB and a PDF of one edition.
+Thus the router also compares the converted text of each upload with the documents of the same bank.
+The comparison includes all the sources of the bank.
+
+The router makes two values from the text:
+
+- A hash of the words, without case, spacing, and punctuation. The same hash is an exact text match.
+- A similarity sketch: the 256 smallest hashes of the sequences of three words. Two sketches give the estimated share of text that two documents have in common.
+
+The two values use a key that the router derives from the intake key.
+The registry stores these values and no document text.
+The values of one intake key do not agree with the values of a different intake key.
+
+A match of 50% or more is a `duplicate_text` finding.
+The finding names the matched document, its title, and the similarity, and it does not block an approval.
+An earlier version of the same document is not a match, because the version chain replaces it.
+The comparison applies to uploads, and not to documents of a pull source.
+
+An `auto` source holds a document for review at a similarity of 90% or more.
+The optional `duplicate_hold` value of an upload source changes this limit, from 50 to 100.
+
+The reviewer has three possible actions for a match:
+
+1. Reject the document as a duplicate.
+2. Approve the document. The bank then holds the two documents.
+3. Approve the document with `replaces`. The document becomes the new version of the matched document.
+
+After the publication of a replacement, the librarian removes the matched document from the bank.
+Only a match of the review can be the `replaces` value, and only for a document with no earlier version.
+Thus an upload alone does not replace a document of a different contributor.
+In hardware-key mode, the security key assertion also binds the `replaces` value.
+
 ## Publication
 
 The `librarian` principal writes each approved document to the bank of its source, and only to that bank.
@@ -520,6 +556,9 @@ If the router stops during a remove, the document stays in `removing`. After 15 
 In hardware-key mode, each action needs a security key assertion.
 The assertion binds the action, the document ID, and the SHA-256 of the file.
 Each action writes an audit event with the actor.
+
+A `duplicate_text` finding shows the matched document and the similarity.
+For such a document, the page also has an **Approve and replace** action for each match.
 
 The Contributors section of the Intake page shows each key with its state and its expiry.
 It shows a warning for a key that expires in 14 days or less, and for an expired key.

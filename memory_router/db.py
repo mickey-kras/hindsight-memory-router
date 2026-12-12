@@ -99,6 +99,11 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS intake_parts (
  document_id TEXT PRIMARY KEY, parts INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_status ON intake_documents(status, received_at)",
+    # A keyed hash and a similarity sketch of the converted text (#1182): no document text.
+    """CREATE TABLE IF NOT EXISTS intake_fingerprints (
+ document_id TEXT PRIMARY KEY, bank TEXT NOT NULL, text_hash TEXT NOT NULL,
+ sketch TEXT NOT NULL, words INTEGER NOT NULL, created_at TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS idx_intake_fingerprints_bank ON intake_fingerprints(bank)",
     # One-time enrolment tokens (#1176), stored as a hash only.
     """CREATE TABLE IF NOT EXISTS intake_invites (
  token_hash TEXT PRIMARY KEY, invite_id TEXT NOT NULL, display_name TEXT NOT NULL,

@@ -271,11 +271,19 @@ export async function reviewIntakeDocument(
   documentId: string,
   action: IntakeActionName,
   expectedSha256: string,
+  // With approve: the matched document that this one replaces.
+  replaces?: string,
 ): Promise<IntakeActionResult> {
-  const confirm: StepUpRequest = { action: `intake_${action}`, document_id: documentId, expected_sha256: expectedSha256 };
+  const extra = replaces === undefined ? {} : { replaces };
+  const confirm: StepUpRequest = {
+    action: `intake_${action}`,
+    document_id: documentId,
+    expected_sha256: expectedSha256,
+    ...extra,
+  };
   return request(intakeDocumentPath(documentId, action), "review", tokens, {
     method: "POST",
-    body: await withStepUp(tokens, confirm, { expected_sha256: expectedSha256 }),
+    body: await withStepUp(tokens, confirm, { expected_sha256: expectedSha256, ...extra }),
   });
 }
 
