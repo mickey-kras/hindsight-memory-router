@@ -12,7 +12,8 @@ import {
   retainLiveSession,
   type TransportTurn,
 } from "./chat";
-import { MAX_CURSOR_PATHS, PENDING_MAX_AGE_MS, memoryCursorStore, type RetainCursorStore } from "./retain-cursor";
+import { MAX_CURSOR_OPS, MAX_CURSOR_PATHS, PENDING_MAX_AGE_MS, RETAIN_PART_MAX_BYTES, memoryCursorStore, type RetainCursorStore } from "./retain-cursor";
+import { RouterRequestError } from "@memory-router/shared/router-transport";
 import { log } from "./log";
 
 function rolloutFixture(appendSupported = true) {
@@ -286,8 +287,10 @@ describe("cumulative rollout retention", () => {
       const a = Array.from({ length: 60_000 }, () => ({ role: "user", content: "A" }));
       const b = Array.from({ length: 60_000 }, () => ({ role: "user", content: "B" }));
       const readTranscript = (path: string) => path === f.path("a") ? a : b;
-      await f.stop("a", { readTranscript }); await f.stop("b", { readTranscript });
-      expect(f.retain).toHaveBeenCalledTimes(1);
+      await f.stop("a", { readTranscript });
+      const written = f.retain.mock.calls.length;
+      await f.stop("b", { readTranscript });
+      expect(f.retain).toHaveBeenCalledTimes(written);
       expect(f.documents.get("A")).toHaveLength(60_000);
       expect(f.documents.get("A")?.every(content => content === "A")).toBe(true);
     });
@@ -298,12 +301,14 @@ describe("cumulative rollout retention", () => {
       const large = "x".repeat(32 * 1024 * 1024);
       const readTranscript = (path: string) => [{ role: "user", content: path === f.path("a") ? large : "B1" }];
       await f.stop("a", { readTranscript });
-      expect(f.documents.get("A")?.[0].length).toBe(large.length);
+      // One request cannot carry the turn (#1185): it arrives as consecutive turns.
+      const written = f.retain.mock.calls.length;
+      expect(f.documents.get("A")?.join("").length).toBe(large.length);
       await f.stop("b", { readTranscript });
-      expect(f.retain).toHaveBeenCalledTimes(1);
-      expect(f.documents.get("A")).toHaveLength(1);
+      expect(f.retain).toHaveBeenCalledTimes(written);
+      expect(f.documents.get("A")?.join("").length).toBe(large.length);
     });
-  });
+  }, 30_000);
 });
 
 describe("renderSessionJsonl", () => {
@@ -585,6 +590,181 @@ describe("retainLiveSession — incremental write-back", () => {
     await write(client, turns(5), cursors);
     expect(retain.mock.calls[3][5].updateMode).toBe("append");
     expect(cursors.read("s1")?.ops).toEqual([opOf(2), opOf(3)]);
+  });
+
+  describe("a write-back larger than one request (#1185)", () => {
+    const START = "2026-01-01T00:00:00Z";
+    const big = (i: number): TransportTurn => ({ role: "user", content: `turn ${i} ${"x".repeat(2_000)}` });
+    const long = Array.from({ length: 400 }, (_, i) => big(i));
+    const wire = (content: unknown) => Buffer.byteLength(JSON.stringify(content)) - 2;
+    const lost = () => ({ turns: 10, fingerprint: "lost", bank: "coding-agent::repo", dirty: true, appendSupported: true });
+    /** The document after the calls from the last replace: the server joins appends with "\n". */
+    const documentOf = (calls: unknown[][]) => {
+      const modes = calls.map((call) => (call[5] as { updateMode?: string }).updateMode);
+      return calls.slice(modes.lastIndexOf(undefined)).map((call) => call[0] as string).join("\n");
+    };
+
+    it("recovers a dirty session: one replace with the first turns, then appends", async () => {
+      const { retain, client } = stubClient();
+      const cursors = memoryCursorStore();
+      cursors.write("s1", lost());
+
+      await write(client, long, cursors);
+
+      const calls = retain.mock.calls;
+      expect(calls.length).toBeGreaterThan(2);
+      expect(calls[0][5].updateMode).toBeUndefined();
+      for (const call of calls.slice(1)) expect(call[5].updateMode).toBe("append");
+      for (const call of calls) expect(wire(call[0])).toBeLessThanOrEqual(RETAIN_PART_MAX_BYTES);
+      // Every turn reaches the document one time, in order.
+      expect(documentOf(calls)).toBe(renderSessionJsonl("conversation:s1", long, START));
+      expect(new Set(calls.map((call) => call[5].operationId)).size).toBe(calls.length);
+      expect(cursors.read("s1")).toMatchObject({ turns: 400 });
+      expect(cursors.read("s1")?.dirty).toBeUndefined();
+      expect(cursors.read("s1")?.pending).toBeUndefined();
+
+      // The next Stop appends only the new turn.
+      await write(client, [...long, big(400)], cursors);
+      expect(retain.mock.calls.length).toBe(calls.length);
+      expect(retain.mock.calls.at(-1)?.[5].updateMode).toBe("append");
+      expect(retain.mock.calls.at(-1)?.[0]).toBe(JSON.stringify(big(400)));
+    });
+
+    it("gives a second recovery new operation ids, so the server does not collapse it", async () => {
+      const { retain, client } = stubClient();
+      const cursors = memoryCursorStore();
+      cursors.write("s1", lost());
+      await write(client, long, cursors);
+      const first = retain.mock.calls.map((call) => call[5].operationId as string);
+
+      // The same transcript, after another lost operation.
+      cursors.write("s1", { ...cursors.read("s1")!, dirty: true });
+      await write(client, long, cursors);
+
+      const second = retain.mock.calls.slice(first.length);
+      expect(second.map((call) => call[0])).toEqual(retain.mock.calls.slice(0, first.length).map((call) => call[0]));
+      for (const call of second) expect(first).not.toContain(call[5].operationId);
+    });
+
+    it("stops at a true position when time runs out, and the next write-back continues", async () => {
+      const { retain, client } = stubClient();
+      const cursors = memoryCursorStore();
+      cursors.write("s1", lost());
+
+      // No time for a second request: only the replace goes out.
+      await retainLiveSession(client, "s1", long, START, "codex", { cursors, retryUntil: Date.now() });
+      expect(retain).toHaveBeenCalledTimes(1);
+      const position = cursors.read("s1")!;
+      expect(position.dirty).toBeUndefined();
+      expect(position.turns).toBeGreaterThan(0);
+      expect(position.turns).toBeLessThan(400);
+      expect(retain.mock.calls[0][0]).toBe(renderSessionJsonl("conversation:s1", long.slice(0, position.turns), START));
+
+      await write(client, long, cursors);
+      expect(retain.mock.calls[1][5].updateMode).toBe("append");
+      expect(documentOf(retain.mock.calls)).toBe(renderSessionJsonl("conversation:s1", long, START));
+      expect(cursors.read("s1")?.turns).toBe(400);
+    });
+
+    it("cuts an append larger than one request into appends", async () => {
+      const { retain, client } = stubClient();
+      const cursors = memoryCursorStore();
+      await write(client, long.slice(0, 2), cursors);
+
+      await write(client, long, cursors);
+
+      const calls = retain.mock.calls;
+      expect(calls.length).toBeGreaterThan(2);
+      for (const call of calls.slice(1)) expect(call[5].updateMode).toBe("append");
+      for (const call of calls) expect(wire(call[0])).toBeLessThanOrEqual(RETAIN_PART_MAX_BYTES);
+      expect(documentOf(calls)).toBe(renderSessionJsonl("conversation:s1", long, START));
+    });
+
+    it("cuts one turn larger than a request into turns of the same role and time", async () => {
+      const { retain, client } = stubClient();
+      const cursors = memoryCursorStore();
+      const huge: TransportTurn = { role: "user", content: 'a "quoted" \\ line\n'.repeat(40_000), timestamp: "2026-01-01T00:00:01Z" };
+
+      await write(client, [big(0), huge, big(1)], cursors);
+
+      const calls = retain.mock.calls;
+      for (const call of calls) expect(wire(call[0])).toBeLessThanOrEqual(RETAIN_PART_MAX_BYTES);
+      const lines = documentOf(calls).split("\n").map((line) => JSON.parse(line) as TransportTurn);
+      const pieces = lines.filter((line) => line.timestamp === huge.timestamp);
+      expect(pieces.length).toBeGreaterThan(1);
+      for (const piece of pieces) expect(piece.role).toBe("user");
+      expect(pieces.map((piece) => piece.content).join("")).toBe(huge.content);
+      expect(lines.at(-1)).toEqual(big(1));
+    });
+
+    it("takes a refusal for size as a signal to cut smaller", async () => {
+      const { retain, client } = stubClient();
+      const serverLimit = 100 * 1024;
+      retain.mockImplementation(async (content: string) => {
+        if (wire(content) > serverLimit) throw new RouterRequestError(413, 0, "retain_content_too_large");
+      });
+      const cursors = memoryCursorStore();
+      cursors.write("s1", lost());
+
+      await write(client, long, cursors);
+
+      expect(cursors.read("s1")).toMatchObject({ turns: 400, partBytes: 64 * 1024 });
+      expect(cursors.read("s1")?.dirty).toBeUndefined();
+      const stored = retain.mock.calls.filter((call) => wire(call[0]) <= serverLimit);
+      expect(documentOf(stored)).toBe(renderSessionJsonl("conversation:s1", long, START));
+
+      // Later write-backs keep the smaller size and do not meet the refusal again.
+      const before = retain.mock.calls.length;
+      await write(client, [...long, ...long.map((_, i) => big(400 + i))], cursors);
+      for (const call of retain.mock.calls.slice(before)) expect(wire(call[0])).toBeLessThanOrEqual(64 * 1024);
+    });
+
+    it("checks the operations of earlier parts before the cursor drops them", async () => {
+      const { retain, client } = stubClient();
+      const status = new Map<string, string>();
+      Object.assign(client, {
+        bankUrl: (s: string) => s,
+        req: vi.fn(async (_m: string, url: string) => {
+          const id = url.split("/").pop()!;
+          return new Response(JSON.stringify({ status: status.get(id) ?? "pending" }));
+        }),
+      });
+      const cursors = memoryCursorStore();
+      const longer = Array.from({ length: 1_500 }, (_, i) => big(i));
+      const idOf = (call: number) => retain.mock.calls[call][5].operationId as string;
+
+      // The server works on all tracked operations: the rest waits.
+      await write(client, longer, cursors);
+      expect(retain).toHaveBeenCalledTimes(MAX_CURSOR_OPS);
+      const held = cursors.read("s1")!;
+      expect(held.ops).toEqual(retain.mock.calls.map((call) => call[5].operationId));
+      expect(held.turns).toBeLessThan(1_500);
+      await write(client, longer, cursors);
+      expect(retain).toHaveBeenCalledTimes(MAX_CURSOR_OPS);
+
+      // Completed operations make room, and the write-back continues from its position.
+      for (let i = 0; i < 4; i++) status.set(idOf(i), "completed");
+      await write(client, longer, cursors);
+      expect(retain).toHaveBeenCalledTimes(MAX_CURSOR_OPS + 4);
+      expect(retain.mock.calls.at(-1)?.[5].updateMode).toBe("append");
+
+      // A lost operation of an earlier part starts the document again.
+      status.set(idOf(4), "failed");
+      await write(client, longer, cursors);
+      expect(retain.mock.calls[MAX_CURSOR_OPS + 4][5].updateMode).toBeUndefined();
+      expect(retain.mock.calls[MAX_CURSOR_OPS + 4][0]).toBe(retain.mock.calls[0][0]);
+    });
+
+    it("fails with the cause when the server cannot take appends", async () => {
+      const { retain, client } = stubClient(false);
+      retain.mockRejectedValue(new RouterRequestError(413, 0, "payload_too_large"));
+      const cursors = memoryCursorStore();
+
+      await expect(write(client, long, cursors)).rejects.toMatchObject({ statusCode: 413, code: "payload_too_large" });
+      // The whole document in one request: without append, nothing can add the rest.
+      expect(retain).toHaveBeenCalledTimes(1);
+      expect(retain.mock.calls[0][0]).toBe(renderSessionJsonl("conversation:s1", long, START));
+    });
   });
 
   it("replaces on the first write, then appends only the new turns", async () => {
