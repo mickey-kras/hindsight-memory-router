@@ -413,7 +413,9 @@ class IntakePipeline:
             score = 1.0 if exact else similarity(print_.sketch, decode_sketch(row["sketch"]))
             if score >= REPORT_SIMILARITY:
                 found.append((score, {**row, "exact": exact}))
-        found.sort(key=lambda item: (-item[0], item[1]["document_id"]))
+        # An exact match goes before an estimated match with the same score, so the limit of
+        # the list cannot hide it.
+        found.sort(key=lambda item: (-item[0], not item[1]["exact"], item[1]["document_id"]))
         return [duplicate_view(score, row) for score, row in found[:MAX_MATCHES]]
 
     async def _scan(self, title: str, text: Text) -> list[dict[str, Any]]:

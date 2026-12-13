@@ -13,6 +13,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
+from memory_router import intake_admin
 from memory_router.db import SqliteDatabase
 from memory_router.errors import HttpError
 from memory_router.hindsight import HindsightGateway
@@ -27,7 +28,7 @@ from memory_router.intake_similarity import (
 )
 from memory_router.intake_uploads import IntakeUploads
 from memory_router.limits import HindsightLimitConfig
-from memory_router.rate_limit import InMemoryRateLimiter
+from memory_router.rate_limit import ADVISORY_LOCK_SQL, InMemoryRateLimiter
 from tests.test_intake_pipeline import (
     FakeBank,
     _admin,
@@ -306,6 +307,71 @@ async def test_two_workers_that_review_the_same_text_find_the_document_of_the_ot
     await one.run_once()
     assert await _status(database, first) == "published"
     assert await _status(database, second) == "superseded"
+
+
+async def test_an_exact_match_stays_in_the_list_when_near_matches_have_the_same_score(
+    database: SqliteDatabase,  # noqa: F811
+    bank: FakeBank,  # noqa: F811
+) -> None:
+    pipeline = _pipeline(database, bank)
+    first = await _upload(database, "books", _text(GUIDE), "A Field Guide")
+    await pipeline.run_once()
+    # Three documents with the same sketch and a different text hash. Their IDs sort first.
+    async with database.transaction() as tx:
+        document = await tx.fetchone("SELECT * FROM intake_documents WHERE document_id=?", (first,))
+        print_ = await tx.fetchone(
+            "SELECT * FROM intake_fingerprints WHERE document_id=?", (first,)
+        )
+        assert document is not None and print_ is not None
+        for number in range(3):
+            near = f"upload:books:{number:064d}"
+            for table, row, change in (
+                ("intake_documents", document, {"file_sha256": f"{number:064d}"}),
+                ("intake_fingerprints", print_, {"text_hash": f"near-{number}"}),
+            ):
+                values = {**row, **change, "document_id": near}
+                marks = ",".join("?" * len(values))
+                await tx.execute(
+                    f"INSERT INTO {table}({','.join(values)}) VALUES({marks})",  # noqa: S608
+                    tuple(values.values()),
+                )
+    second = await _upload(database, "shelf", _epub(GUIDE), "Field Guide, EPUB", by="bea")
+    await pipeline.run_once()
+    matches = await _matches(pipeline, second)
+    assert [(match["document_id"], match["exact"], match["similarity"]) for match in matches] == [
+        (first, True, 100),
+        (f"upload:books:{0:064d}", False, 99),
+        (f"upload:books:{1:064d}", False, 99),
+    ]
+
+
+async def test_the_replacement_checks_use_one_lock_for_all_replicas() -> None:
+    class Tx:
+        dialect = "postgres"
+
+        def __init__(self) -> None:
+            self.statements: list[tuple[str, tuple[Any, ...]]] = []
+
+        async def execute(self, sql: str, values: tuple[Any, ...] = ()) -> None:
+            self.statements.append((sql, values))
+
+        async def fetchone(self, sql: str, values: tuple[Any, ...] = ()) -> dict[str, Any] | None:
+            self.statements.append((sql, values))
+            if "supersedes=?" in sql:
+                return None
+            # The match is a later version of the document.
+            chain = {"b": {"status": "approved", "supersedes": "a"}}
+            return chain.get(str(values[0]))
+
+    tx = Tx()
+    with pytest.raises(HttpError) as error:
+        await intake_admin._check_replacement(cast(Any, tx), "a", "b")
+    assert (error.value.status, error.value.code) == (409, "intake_state_conflict")
+    # The lock is the first statement, before a read of the registry.
+    assert tx.statements[0] == (ADVISORY_LOCK_SQL, ("intake-replace",))
+    free = Tx()
+    await intake_admin._check_replacement(cast(Any, free), "c", "b")
+    assert len(free.statements) == 4
 
 
 async def test_a_new_version_of_the_same_edition_is_not_a_match(
