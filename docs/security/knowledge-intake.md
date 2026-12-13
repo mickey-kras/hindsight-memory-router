@@ -107,6 +107,11 @@ The command writes the private key with mode 0600 and prints the public key.
 
 ### Invite, join, and send
 
+The intake URL must use HTTPS.
+Plain HTTP is valid only for `localhost` and for a loopback, private, or tailnet IP address.
+With plain HTTP, the network can read the token of an invite.
+The router does not start with a different HTTP URL, and the contributor tool does not send to one.
+
 An invite is the short procedure to add a contributor.
 Set `MEMORY_ROUTER_INTAKE_URL` to the base URL that contributors use, for example `https://intake.example`.
 Then the operator selects **Invite** in the Contributors section of the Intake page.
