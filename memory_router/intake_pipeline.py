@@ -18,9 +18,7 @@ import contextlib
 import hashlib
 import json
 import logging
-import re
 from collections.abc import Iterator
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import quote
@@ -32,7 +30,13 @@ from .hindsight import HindsightGateway, HindsightGatewayError
 from .intake_config import LIBRARIAN, IntakeConfig
 from .intake_contributors import ContributorDirectory
 from .intake_convert import ConversionError, convert
-from .intake_envelope import EnvelopeError, open_envelope, open_stored, parse, verify
+from .intake_envelope import (
+    EnvelopeError,
+    open_envelope,
+    open_stored,
+    parse,
+    verify,
+)
 from .intake_operator import OPERATOR_KEY_ID, operator_signing_key
 from .intake_similarity import (
     MAX_MATCHES,
@@ -43,16 +47,28 @@ from .intake_similarity import (
     similarity,
     similarity_key,
 )
+from .intake_text import (
+    _CLAIMS,
+    CHUNK_CHARS,
+    ClaimLost,
+    Document,
+    Layout,
+    Text,
+    TranslationStep,
+    chunks,
+    drop_translation,
+    finding_view,
+    utc_now,
+)
+from .intake_translate import Translator
 from .limits import HindsightLimitConfig, _string_value_bytes
 from .logging import log_event
-from .reference_scan import blocking
 from .repository import insert_event
 from .scan_executor import scan_reference_fields
 from .security_models import SafetyFinding
 from .timestamps import iso_format
 from .unicode_security import remove_hidden_characters
 
-CHUNK_CHARS = 4_000
 SCAN_BATCH = 32
 POLL_SECONDS = 5.0
 MAX_FINDINGS = 50
@@ -64,9 +80,6 @@ UPLOAD_PREFIX = "upload:"
 # before the comparison, so one of two workers always finds the document of the other.
 _COMPARED = ("converting", "pending_review", "approved", "publishing", "published")
 _LOG = logging.getLogger("memory_router.intake")
-_BLANK_LINES = re.compile(r"\n\s*\n")
-_SPACES = re.compile(r"[ \t\r\f\v]+")
-_CLAIMS = {"received": "converting", "approved": "publishing"}
 # A claim that has not moved for this long belongs to a stopped worker. A worker
 # renews it after each retain batch; a conversion ends long before it.
 CLAIM_LEASE = timedelta(minutes=15)
@@ -91,65 +104,10 @@ class RetainInProgress(RuntimeError):
     """Hindsight has not finished the retain of a published version."""
 
 
-@dataclass(frozen=True, slots=True)
-class Document:
-    document_id: str
-    source_id: str
-    contributor: str
-    file_sha256: str
-    format: str
-    title: str
-    supersedes: str | None
-    status: str
-
-
-@dataclass(frozen=True, slots=True)
-class Text:
-    chunks: list[str]
-    hidden_text: bool
-    # The number of characters that the router removed from the converted text.
-    hidden_characters_removed: int = 0
-    # The cleaned text before the division into chunks, for the fingerprint (#1182).
-    cleaned: str = ""
-
-
-def chunks(text: str) -> list[str]:
-    """Paragraphs packed into chunks of at most CHUNK_CHARS characters."""
-    packed: list[str] = []
-    current = ""
-    for paragraph in _paragraphs(text):
-        if current and len(current) + 2 + len(paragraph) > CHUNK_CHARS:
-            packed.append(current)
-            current = ""
-        current = f"{current}\n\n{paragraph}" if current else paragraph
-    if current:
-        packed.append(current)
-    return packed
-
-
-def _paragraphs(text: str) -> Iterator[str]:
-    for block in _BLANK_LINES.split(text):
-        paragraph = "\n".join(_SPACES.sub(" ", line).strip() for line in block.splitlines())
-        paragraph = paragraph.strip()
-        for start in range(0, len(paragraph), CHUNK_CHARS):
-            yield paragraph[start : start + CHUNK_CHARS]
-
-
 async def drop_progress(tx: Tx, document_id: str) -> None:
     """Remove the retain progress of a document that the bank no longer has."""
     await tx.execute("DELETE FROM intake_progress WHERE document_id=?", (document_id,))
     await tx.execute("DELETE FROM intake_progress_operations WHERE document_id=?", (document_id,))
-
-
-def finding_view(finding: SafetyFinding, chunk: int | None) -> dict[str, Any]:
-    """A finding without its hits, so no document text is stored."""
-    return {
-        "rule": finding.matched,
-        "category": finding.reason,
-        "detector": finding.detector,
-        "blocking": blocking(finding),
-        "chunk": chunk,
-    }
 
 
 def duplicate_view(score: float, row: dict[str, Any]) -> dict[str, Any]:
@@ -172,10 +130,6 @@ def duplicate_view(score: float, row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def utc_now() -> str:
-    return iso_format(datetime.now(UTC))
-
-
 def part_id(document_id: str, index: int) -> str:
     """The Hindsight document ID of one chunk: unique in a batch, stable between attempts."""
     return f"{document_id}#{index:05d}"
@@ -195,7 +149,7 @@ def failure_fields(error: Exception) -> dict[str, Any]:
     return fields
 
 
-class IntakePipeline:
+class IntakePipeline(TranslationStep):
     def __init__(
         self,
         config: IntakeConfig,
@@ -206,7 +160,10 @@ class IntakePipeline:
         contributors: ContributorDirectory | None = None,
         *,
         retain_concurrency: int = 0,
+        translator: Translator | None = None,
     ) -> None:
+        # None: the translation step is off (#1184).
+        self.translator = translator
         self.contributors = contributors or ContributorDirectory(config, db, 90)
         # The most intake retains that Hindsight works on at one time, for this replica.
         # 0: no limit.
@@ -240,6 +197,8 @@ class IntakePipeline:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._task = self._tracker = None
+        if self.translator is not None:
+            await self.translator.aclose()
 
     async def _track_loop(self) -> None:
         while True:
@@ -470,6 +429,25 @@ class IntakePipeline:
             raise
         held = any(finding["blocking"] for finding in findings)
         source = next(s for s in self.config.sources if s.id == document.source_id)
+        try:
+            # The scan comes first: the model gets no text that the scan holds.
+            mode = "off" if held else source.translation
+            language, translated, notes = await self._translate(document, mode, text)
+            if held and self.translator is not None and source.translation != "off":
+                skipped = SafetyFinding("translation_skipped", "translation", "translation")
+                notes = [{**finding_view(skipped, None), "blocking": False}]
+        except ClaimLost:
+            # Another worker has the document now. It does the review.
+            return
+        except Exception:
+            await self._settle(document, "received", None)
+            raise
+        # A finding on the English text holds the document like a finding on the original.
+        # A failed translation also waits for the reviewer.
+        held = held or any(
+            note["blocking"] or note["rule"] == "translation_failed" for note in notes
+        )
+        findings = _distinct([*findings, *notes])[:MAX_FINDINGS]
         if document.document_id.startswith(UPLOAD_PREFIX):
             # The same text in another file is not a new document (#1182).
             try:
@@ -490,6 +468,11 @@ class IntakePipeline:
             "chunks": len(text.chunks),
             "findings": findings,
             "hidden_characters_removed": text.hidden_characters_removed,
+            "language": language,
+            "translation_language": self.translator.target
+            if translated and self.translator
+            else None,
+            "translation_chunks": translated,
         }
         await self._settle(document, status, review)
 
@@ -548,8 +531,13 @@ class IntakePipeline:
             findings.append(finding_view(SafetyFinding("hidden_text", "hidden_text"), None))
         for finding in (await scan_reference_fields([title])).findings:
             findings.append(finding_view(finding, None))
-        for start in range(0, len(text.chunks), SCAN_BATCH):
-            result = await scan_reference_fields(text.chunks[start : start + SCAN_BATCH])
+        findings += await self._scan_chunks(text.chunks)
+        return _distinct(findings)[:MAX_FINDINGS]
+
+    async def _scan_chunks(self, parts: list[str]) -> list[dict[str, Any]]:
+        findings: list[dict[str, Any]] = []
+        for start in range(0, len(parts), SCAN_BATCH):
+            result = await scan_reference_fields(parts[start : start + SCAN_BATCH])
             for finding in result.findings:
                 origin = finding.origin or ""
                 index = origin.removeprefix("reference.")
@@ -600,9 +588,9 @@ class IntakePipeline:
                 # or append a failed attempt's batch after this attempt replaces it.
                 if await self.retains_pending(source.bank, pending):
                     raise RetainInProgress(pending)
-            parts = (await self.text(document)).chunks
+            parts, layout = await self._parts(document, source.translation)
             await self._set_extraction(source.bank, source.extraction)
-            operations = await self._retain(source.bank, document, parts)
+            operations = await self._retain(source.bank, document, parts, layout)
             for ancestor in published:
                 await self.remove_from_bank(source.bank, ancestor)
         except ConversionError as exc:
@@ -631,6 +619,7 @@ class IntakePipeline:
                     (at, ancestor),
                 )
                 await tx.execute("DELETE FROM intake_envelopes WHERE document_id=?", (ancestor,))
+                await drop_translation(tx, ancestor)
                 await drop_progress(tx, ancestor)
             details = {
                 "document_id": document.document_id,
@@ -692,6 +681,7 @@ class IntakePipeline:
                 await tx.execute(
                     "DELETE FROM intake_envelopes WHERE document_id=?", (document.document_id,)
                 )
+                await drop_translation(tx, document.document_id)
 
     async def _operations(self, document_id: str) -> list[str]:
         """The retain operation IDs that Hindsight accepted for the document."""
@@ -780,7 +770,9 @@ class IntakePipeline:
                 (utc_now(), document.document_id),
             )
 
-    async def _retain(self, bank: str, document: Document, parts: list[str]) -> list[str]:
+    async def _retain(
+        self, bank: str, document: Document, parts: list[str], layout: Layout | None = None
+    ) -> list[str]:
         """Send the chunks in bounded batches: each chunk is one Hindsight document.
 
         Hindsight refuses an asynchronous batch in which two items have the same document ID.
@@ -795,7 +787,7 @@ class IntakePipeline:
         # Keep the IDs of an earlier attempt, so removal still waits for them.
         operations = await self._operations(document.document_id)
         # Size every batch before the first one goes, so a chunk over the limit sends nothing.
-        batches = list(self._batches(bank, document, parts, tags))
+        batches = list(self._batches(bank, document, parts, tags, layout))
         async with self.db.transaction() as tx:
             row = await tx.fetchone(
                 "SELECT parts FROM intake_parts WHERE document_id=?", (document.document_id,)
@@ -858,23 +850,41 @@ class IntakePipeline:
         return operations
 
     def _batches(
-        self, bank: str, document: Document, parts: list[str], tags: list[str]
+        self,
+        bank: str,
+        document: Document,
+        parts: list[str],
+        tags: list[str],
+        layout: Layout | None = None,
     ) -> Iterator[list[dict[str, Any]]]:
+        layout = layout or Layout(None)
         batch: list[dict[str, Any]] = []
         for index, part in enumerate(parts):
+            english = layout.translated_from is not None and index >= layout.translated_from
+            metadata = {
+                "router_writer_id": LIBRARIAN,
+                "router_source": "intake",
+                "router_decision": "approved",
+                "router_target_bank": bank,
+                "intake_document": document.document_id,
+                "intake_chunk": str(index),
+            }
+            context = f"Reference document: {document.title}"
+            marks: list[str] = []
+            if english:
+                # The translation of the same document: the link is the document ID.
+                metadata["intake_translation_of"] = document.document_id
+                metadata["intake_source_language"] = str(layout.language)
+                marks = [f"lang:{layout.target}", "translated"]
+                context = f"Reference document, translation: {document.title}"
+            elif layout.language:
+                marks = [f"lang:{layout.language}"]
             item = {
                 "content": part,
-                "context": f"Reference document: {document.title}"[:500],
+                "context": context[:500],
                 "document_id": part_id(document.document_id, index),
-                "tags": tags,
-                "metadata": {
-                    "router_writer_id": LIBRARIAN,
-                    "router_source": "intake",
-                    "router_decision": "approved",
-                    "router_target_bank": bank,
-                    "intake_document": document.document_id,
-                    "intake_chunk": str(index),
-                },
+                "tags": [*tags, *marks],
+                "metadata": metadata,
                 "update_mode": "replace",
             }
             if _string_value_bytes({"items": [item]}) > self.limits.max_retain_content_bytes:
@@ -956,7 +966,12 @@ def _distinct(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
     seen: set[tuple[Any, ...]] = set()
     distinct = []
     for finding in findings:
-        key = (finding["rule"], finding["category"], finding["detector"])
+        key = (
+            finding["rule"],
+            finding["category"],
+            finding["detector"],
+            finding.get("translation", False),
+        )
         if key not in seen:
             seen.add(key)
             distinct.append(finding)

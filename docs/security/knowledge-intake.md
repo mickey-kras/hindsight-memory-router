@@ -35,6 +35,8 @@ The `formats` list accepts `txt`, `md`, `epub`, and `pdf`.
 The `max_bytes` value limits the file size, to at most 256 MiB.
 The `uploads_per_hour` value limits the uploads of each contributor key.
 
+The optional `translation` value selects what the bank gets of a document in a different language. See [documents in other languages](#documents-in-other-languages).
+
 The optional `extraction` value selects the Hindsight extraction mode of the bank. See [extraction mode](#extraction-mode).
 The optional `duplicate_hold` value is the text similarity, in percent, at which an `auto` source holds a document. See [the same text in a different file](#the-same-text-in-a-different-file).
 Each contributor key names the sources that it can upload to.
@@ -475,6 +477,70 @@ A claim that does not change for 15 minutes belongs to a stopped worker.
 The router then puts a `converting` document back in `received` and a `publishing` document back in `approved`.
 The worker renews its claim after each retain batch, so the router does not take a long publication from a live replica.
 
+### Documents in other languages
+
+Agents usually ask in one language.
+The router can translate a document in a different language to that language.
+This step is off by default.
+When it is off, the router does not find the language of a document.
+
+To turn it on, set `MEMORY_ROUTER_INTAKE_TRANSLATE_URL` and `MEMORY_ROUTER_INTAKE_TRANSLATE_MODEL`.
+The URL is the base URL of an OpenAI-compatible API, for example `https://llm.example/v1`.
+`MEMORY_ROUTER_INTAKE_TRANSLATE_KEY_FILE` is the path of a file with the API key, if the endpoint needs one.
+`MEMORY_ROUTER_INTAKE_TRANSLATE_LANGUAGE` is the ISO 639-1 code of the target language. The default is `en`.
+The URL has the same rule as the intake URL: HTTPS, or plain HTTP for `localhost` and a private IP address.
+
+The translation step sends the text of the document to the model.
+Use a model on your own computer, or a provider that can have this text.
+
+The model does two tasks.
+First, it reads the start of the text and gives the language as a code.
+The review data has this code, and each chunk in the bank gets the tag `lang:<code>`.
+Then, if the language is not the target language, the model translates each chunk.
+Thus a document in the target language uses one short call.
+
+The optional `translation` value of a source selects what the bank gets:
+
+| Value | Effect |
+| --- | --- |
+| `both` | The original text and the translation. This is the default. |
+| `only` | The translation. |
+| `off` | The original text. The router sends no text of this source to the model. |
+
+The safety scan of the original text comes first.
+If that scan has a blocking finding, the router sends no text of the document to the model.
+The document then waits for review with the finding `translation_skipped`, and an approval publishes the original text only.
+
+The translation runs before the review.
+The router removes hidden characters from each answer.
+The safety scan then reads the translation.
+A blocking finding on the translation holds the document like a finding on the original.
+The registry keeps the translation encrypted to the intake key, so the publication does not call the model again.
+
+The reviewer sees the start of the translation and the chunks with findings.
+Thus the reviewer approves the text that the bank gets.
+The model can change the text, so a hostile document can try to change its translation.
+The scan of the translation and the review are the controls for this.
+The router sends the model one chat request for each step, with no tools and no access to the memory service.
+
+A document waits for review with the finding `translation_failed` in these conditions:
+
+- The model gives no language code.
+- The model gives no text for a chunk.
+- The model stops before the end of a chunk.
+
+The router then writes `intake_translation_failed` to the log.
+An approval publishes the original text only.
+
+In the bank, the translated chunks are part of the same document.
+They come after the original chunks, with the tags `lang:<target>` and `translated`.
+The metadata field `intake_translation_of` has the document ID, and `intake_source_language` has the language of the original.
+Thus a removal of the document also removes its translation.
+
+Recall across languages depends on the embedding model of the memory service.
+A multilingual embedding model finds text in a different language for a query.
+A model for one language does not, so use the translation for such a service.
+
 ### The same text in a different file
 
 The registry refuses a second upload of the same file.
@@ -619,6 +685,8 @@ If the router stops during a remove, the document stays in `removing`. After 15 
 In hardware-key mode, each action needs a security key assertion.
 The assertion binds the action, the document ID, and the SHA-256 of the file.
 Each action writes an audit event with the actor.
+
+The detail shows the language of a document and the start of its translation.
 
 A document in `publishing` or `published` shows the progress of its retain operations, and then that the retain is complete.
 A `duplicate_text` finding shows the matched document and the similarity.

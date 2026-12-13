@@ -99,6 +99,9 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS intake_parts (
  document_id TEXT PRIMARY KEY, parts INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_status ON intake_documents(status, received_at)",
+    # The English text of a document in another language, encrypted to the intake key (#1184).
+    """CREATE TABLE IF NOT EXISTS intake_translations (
+ document_id TEXT PRIMARY KEY, envelope TEXT NOT NULL)""",
     # How far Hindsight is with the retain operations of the last publish (#1178).
     """CREATE TABLE IF NOT EXISTS intake_progress (
  document_id TEXT PRIMARY KEY, bank TEXT NOT NULL, total INTEGER NOT NULL,

@@ -45,6 +45,8 @@ Origin = tuple[str, str, int]
 # `chunks`: one memory for each chunk, without an LLM call. `verbatim`: the same text, and
 # the LLM adds entities and dates. Without a value, the bank keeps its own mode.
 Extraction = Literal["chunks", "verbatim"]
+# `both`: the original and the English text. `only`: the English text. `off`: the original.
+Translation = Literal["both", "only", "off"]
 
 
 class UploadSource(BaseModel):
@@ -60,6 +62,8 @@ class UploadSource(BaseModel):
     duplicate_hold: int = Field(90, ge=50, le=100)
     # The Hindsight extraction mode that the librarian sets on the bank (#1178).
     extraction: Extraction | None = None
+    # What the bank gets of a document in another language, when the translator is on (#1184).
+    translation: Translation = "both"
     uploads_per_hour: int = Field(20, ge=1, le=10_000)
     # The lifetime of a key that the admin API enrolls for this source (#1175).
     # Absent: MEMORY_ROUTER_INTAKE_KEY_DAYS.
@@ -89,6 +93,8 @@ class PullSource(BaseModel):
     bank: str = Field(pattern=_BANK)
     # The Hindsight extraction mode that the librarian sets on the bank (#1178).
     extraction: Extraction | None = None
+    # What the bank gets of a document in another language, when the translator is on (#1184).
+    translation: Translation = "both"
     # web: the pages; git: one repository URL.
     links: list[str] = Field(min_length=1, max_length=500)
     sitemaps: list[str] = Field(default_factory=list, max_length=20)

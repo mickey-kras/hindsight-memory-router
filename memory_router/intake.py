@@ -18,6 +18,7 @@ from .intake_http import PREFIX, upload_response
 from .intake_invites import ENROLMENTS_PATH, IntakeInvites, enrolment_response
 from .intake_pipeline import IntakePipeline
 from .intake_scheduler import PullScheduler
+from .intake_translate import configured_translator
 from .intake_uploads import IntakeUploads, configured_uploads, load_intake_key
 from .limits import HindsightLimitConfig
 from .models import WriterRegistry
@@ -74,6 +75,12 @@ def configured_intake(
         limits,
         contributors,
         retain_concurrency=settings.memory_router_intake_retain_concurrency,
+        translator=configured_translator(
+            settings.memory_router_intake_translate_url,
+            settings.memory_router_intake_translate_model,
+            settings.memory_router_intake_translate_key_file,
+            settings.memory_router_intake_translate_language,
+        ),
     )
     pulls = [source for source in config.sources if isinstance(source, PullSource)]
     scheduler = PullScheduler(pulls, db, key.public_key(), pipeline) if pulls else None

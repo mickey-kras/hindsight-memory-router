@@ -192,6 +192,18 @@ class RouterSettings(BaseSettings):
         None, validation_alias="MEMORY_ROUTER_INTAKE_KEY_FILE"
     )
     memory_router_intake_url: str | None = Field(None, validation_alias="MEMORY_ROUTER_INTAKE_URL")
+    memory_router_intake_translate_url: str | None = Field(
+        None, validation_alias="MEMORY_ROUTER_INTAKE_TRANSLATE_URL"
+    )
+    memory_router_intake_translate_model: str | None = Field(
+        None, validation_alias="MEMORY_ROUTER_INTAKE_TRANSLATE_MODEL"
+    )
+    memory_router_intake_translate_language: str = Field(
+        "en", validation_alias="MEMORY_ROUTER_INTAKE_TRANSLATE_LANGUAGE"
+    )
+    memory_router_intake_translate_key_file: str | None = Field(
+        None, validation_alias="MEMORY_ROUTER_INTAKE_TRANSLATE_KEY_FILE"
+    )
     memory_router_intake_retain_concurrency: int = Field(
         0, ge=0, le=64, validation_alias="MEMORY_ROUTER_INTAKE_RETAIN_CONCURRENCY"
     )

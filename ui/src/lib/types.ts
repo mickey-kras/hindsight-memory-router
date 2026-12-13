@@ -325,6 +325,8 @@ export interface IntakeFinding {
   chunk: number | null;
   // Only on a duplicate_text finding: the document of the same bank with the same text.
   match?: IntakeMatch;
+  // True for a finding on the translation. The chunk is then a chunk of that text.
+  translation?: boolean;
 }
 
 export interface IntakeMatch {
@@ -366,6 +368,12 @@ export interface IntakeDocument {
   received_at: string;
   updated_at: string;
   chunks: number | null;
+  // The language code that the translation model gave, or null without one.
+  language?: string | null;
+  // The number of chunks of the translation, or null without one.
+  translation_chunks?: number | null;
+  // The language code of the translation, or null without one.
+  translation_language?: string | null;
   // Hidden characters that the router removed from the converted text.
   hidden_characters_removed?: number;
   // Why the conversion failed.
@@ -383,6 +391,9 @@ export interface IntakeDocumentList {
 export interface IntakeDocumentDetail extends IntakeDocument {
   preview?: string;
   excerpts?: { chunk: number; text: string }[];
+  // The translation that the bank gets, when the document has one.
+  translation_preview?: string;
+  translation_excerpts?: { chunk: number; text: string }[];
   preview_error?: string;
 }
 

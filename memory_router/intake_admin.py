@@ -29,9 +29,9 @@ from .intake_pipeline import (
     RemovalConflict,
     RetainInProgress,
     drop_progress,
-    utc_now,
 )
 from .intake_scheduler import PullScheduler
+from .intake_text import drop_translation, utc_now
 from .intake_uploads import IntakeUploads, too_large
 from .rate_limit import ADVISORY_LOCK_SQL
 from .repository import insert_event
@@ -130,6 +130,9 @@ def _view(row: dict[str, Any]) -> dict[str, Any]:
         **row,
         "retain": retain,
         "chunks": review.get("chunks"),
+        "language": review.get("language"),
+        "translation_chunks": review.get("translation_chunks"),
+        "translation_language": review.get("translation_language"),
         "hidden_characters_removed": review.get("hidden_characters_removed", 0),
         "error": review.get("error"),
         "findings": findings,
@@ -178,7 +181,13 @@ async def _detail(pipeline: IntakePipeline, document_id: str) -> Response:
         except ConversionError as exc:
             preview = {"preview_error": str(exc)}
         else:
-            marked = sorted({f["chunk"] for f in view["findings"] if f.get("chunk") is not None})
+            marked = sorted(
+                {
+                    f["chunk"]
+                    for f in view["findings"]
+                    if f.get("chunk") is not None and not f.get("translation")
+                }
+            )
             preview = {
                 "preview": text.chunks[0][:_PREVIEW_CHARS],
                 "excerpts": [
@@ -187,6 +196,22 @@ async def _detail(pipeline: IntakePipeline, document_id: str) -> Response:
                     if index < len(text.chunks)
                 ],
             }
+            english = await pipeline.translation(document_id)
+            if english is not None:
+                # The reviewer sees the English text that the bank gets.
+                noted = sorted(
+                    {
+                        f["chunk"]
+                        for f in view["findings"]
+                        if f.get("translation") and f.get("chunk") is not None
+                    }
+                )
+                preview["translation_preview"] = english[0][:_PREVIEW_CHARS]
+                preview["translation_excerpts"] = [
+                    {"chunk": index, "text": english[index][:_EXCERPT_CHARS]}
+                    for index in noted[:_MAX_EXCERPTS]
+                    if index < len(english)
+                ]
     return JSONResponse({**view, **preview}, headers={"Cache-Control": "no-store"})
 
 
@@ -296,6 +321,7 @@ async def _act(
             raise HttpError(409, "intake_state_conflict", "the document changed meanwhile")
         if action != "approve":
             await tx.execute("DELETE FROM intake_envelopes WHERE document_id=?", (document_id,))
+            await drop_translation(tx, document_id)
         if action == "remove":
             await tx.execute("DELETE FROM intake_operations WHERE document_id=?", (document_id,))
             await tx.execute("DELETE FROM intake_parts WHERE document_id=?", (document_id,))
