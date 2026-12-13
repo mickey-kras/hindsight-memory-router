@@ -504,7 +504,8 @@ The reviewer has three possible actions for a match:
 After the publication of a replacement, the librarian removes the matched document from the bank.
 Only a match of the review can be the `replaces` value, and only for a document with no earlier version.
 Thus an upload alone does not replace a document of a different contributor.
-If a different document already replaces the match, the answer is `intake_state_conflict`.
+If the match already has a later version, the answer is `intake_state_conflict`.
+This includes a later version that waits for review.
 In hardware-key mode, the security key assertion also binds the `replaces` value.
 
 ## Publication

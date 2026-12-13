@@ -374,6 +374,33 @@ async def test_the_replacement_checks_use_one_lock_for_all_replicas() -> None:
     assert len(free.statements) == 4
 
 
+async def test_a_match_with_a_later_version_that_waits_cannot_be_replaced(
+    database: SqliteDatabase,  # noqa: F811
+    bank: FakeBank,  # noqa: F811
+) -> None:
+    pipeline = _pipeline(database, bank)
+    first = await _upload(database, "books", _text(GUIDE), "A Field Guide")
+    await pipeline.run_once()
+    await _admin(pipeline, "POST", f"/admin/intake/documents/{first}/approve", {})
+    await pipeline.run_once()
+    # Ann sends a new version of her edition. It waits for review.
+    update = await _upload(database, "books", _text([*GUIDE[:119], *OTHER[:1]]), "A Field Guide")
+    other = await _upload(database, "shelf", _epub(GUIDE), "Field Guide, EPUB", by="bea")
+    await pipeline.run_once()
+    async with database.transaction() as tx:
+        row = await tx.fetchone(
+            "SELECT supersedes, status FROM intake_documents WHERE document_id=?", (update,)
+        )
+    assert row == {"supersedes": first, "status": "pending_review"}
+    path = f"/admin/intake/documents/{other}/approve"
+    with pytest.raises(HttpError) as error:
+        await _admin(pipeline, "POST", path, {"replaces": first})
+    assert (error.value.status, error.value.code) == (409, "intake_state_conflict")
+    # After a reject of the later version, the replacement is possible.
+    await _admin(pipeline, "POST", f"/admin/intake/documents/{update}/reject", {})
+    assert _json(await _admin(pipeline, "POST", path, {"replaces": first}))["status"] == "approved"
+
+
 async def test_a_new_version_of_the_same_edition_is_not_a_match(
     database: SqliteDatabase,  # noqa: F811
     bank: FakeBank,  # noqa: F811

@@ -210,15 +210,15 @@ async def _check_replacement(tx: Tx, document_id: str, replaces: str) -> None:
     if status is None or status in ("removed", "removing", "rejected"):
         raise HttpError(409, "intake_match_not_found", "the matched document is not there")
     taken = await tx.fetchone(
+        # Also a later version that waits for review: its approval does not look for a
+        # document that replaced the match in the meantime.
         "SELECT document_id FROM intake_documents WHERE supersedes=? AND document_id<>? "
-        "AND status IN ('approved','publishing','published')",
+        "AND status NOT IN ('removed','rejected','failed')",
         (replaces, document_id),
     )
     if status == "superseded" or taken is not None:
-        # A different document replaced the match after this review, or it will.
-        raise HttpError(
-            409, "intake_state_conflict", "a different document already replaces the match"
-        )
+        # A different document replaced the match after this review, or it can.
+        raise HttpError(409, "intake_state_conflict", "the match already has a later version")
 
 
 async def _act(
