@@ -367,6 +367,53 @@ async def test_a_failed_status_read_of_one_document_does_not_stop_the_pass(
     assert (await _retain(pipeline, broken))["done"] is True
 
 
+async def test_a_document_without_a_check_goes_before_the_checked_documents(
+    database: SqliteDatabase,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(intake_pipeline, "TRACK_DOCUMENTS", 1)
+    bank = Bank()
+    pipeline = _pipeline(database, bank)
+    old = await _upload(database, _pages(1))
+    await pipeline.run_once()
+    # Hindsight still works on the first document, so each pass reads it again.
+    bank.operations["op-1"] = "pending"
+    await pipeline.track_once(NOW)
+    new = await _upload(database, _pages(1, "b"), "More notes")
+    await pipeline.run_once()
+    # One document for each pass: the new document, and not the checked one.
+    await pipeline.track_once(NOW + TRACK_INTERVAL + timedelta(seconds=1))
+    assert (await _retain(pipeline, new))["done"] is True
+    assert (await _retain(pipeline, old))["done"] is False
+    statements: list[str] = []
+    real = database.transaction
+
+    def spy() -> Any:
+        context = real()
+
+        class Spy:
+            async def __aenter__(self) -> Any:
+                tx = await context.__aenter__()
+                fetch = tx.fetchall
+
+                async def fetchall(sql: str, *args: Any) -> Any:
+                    statements.append(sql)
+                    return await fetch(sql, *args)
+
+                tx.fetchall = fetchall
+                return tx
+
+            async def __aexit__(self, *args: Any) -> Any:
+                return await context.__aexit__(*args)
+
+        return Spy()
+
+    monkeypatch.setattr(database, "transaction", spy)
+    await pipeline.track_once(NOW)
+    # The order does not rely on where the database sorts NULL.
+    assert "CASE WHEN p.checked_at IS NULL THEN 0 ELSE 1 END" in statements[0]
+
+
 async def test_the_progress_task_runs_beside_the_publication_task(
     database: SqliteDatabase,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

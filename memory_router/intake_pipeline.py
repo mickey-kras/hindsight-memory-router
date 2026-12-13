@@ -297,7 +297,9 @@ class IntakePipeline:
                 "JOIN intake_documents d ON d.document_id=p.document_id "
                 "WHERE p.retained_at IS NULL AND d.status IN ('publishing','published') "
                 "AND (p.checked_at IS NULL OR p.checked_at<?) "
-                "ORDER BY p.checked_at, p.document_id LIMIT ?",
+                # A document without a check goes first. PostgreSQL sorts NULL last.
+                "ORDER BY CASE WHEN p.checked_at IS NULL THEN 0 ELSE 1 END, "
+                "p.checked_at, p.document_id LIMIT ?",
                 (iso_format(at - TRACK_INTERVAL), TRACK_DOCUMENTS),
             )
         for row in rows:
