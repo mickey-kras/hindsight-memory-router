@@ -555,7 +555,7 @@ unwrap_status="$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' -H "Author
 pass_check
 
 # The postgres peer principal router loads its registry from MEMORY_ROUTER_PRINCIPALS_JSON.
-# integration-behavior-sha256: 865fcf7cfe8a59e32b318512df8b892459fc06753572241693fd66d24648738a
+# integration-behavior-sha256: defa6f3667305d30d58f49a8433eec42bcc73dc2fe80fd9a3089b254b91bc30f
 if [[ "$mode" == "fake" ]]; then
   begin_check "per-agent principal grants are enforced"
   principals_url="http://127.0.0.1:${principals_port}"

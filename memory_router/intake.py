@@ -66,7 +66,15 @@ def configured_intake(
     db = backend.database
     contributors = ContributorDirectory(config, db, settings.memory_router_intake_key_days)
     uploads = configured_uploads(config, key, db, backend.create_limiter(), contributors)
-    pipeline = IntakePipeline(config, db, key, hindsight, limits, contributors)
+    pipeline = IntakePipeline(
+        config,
+        db,
+        key,
+        hindsight,
+        limits,
+        contributors,
+        retain_concurrency=settings.memory_router_intake_retain_concurrency,
+    )
     pulls = [source for source in config.sources if isinstance(source, PullSource)]
     scheduler = PullScheduler(pulls, db, key.public_key(), pipeline) if pulls else None
     invites = (

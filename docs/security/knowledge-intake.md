@@ -34,6 +34,8 @@ The `formats` list accepts `txt`, `md`, `epub`, and `pdf`.
 
 The `max_bytes` value limits the file size, to at most 256 MiB.
 The `uploads_per_hour` value limits the uploads of each contributor key.
+
+The optional `extraction` value selects the Hindsight extraction mode of the bank. See [extraction mode](#extraction-mode).
 The optional `duplicate_hold` value is the text similarity, in percent, at which an `auto` source holds a document. See [the same text in a different file](#the-same-text-in-a-different-file).
 Each contributor key names the sources that it can upload to.
 
@@ -551,6 +553,53 @@ Thus a remove also deletes the accepted batches of a document that did not publi
 The next try keeps these IDs, and it starts only after Hindsight completes those batches.
 The task writes `intake_pipeline_failed` to the log for each failed pass.
 
+### Extraction mode
+
+By default, Hindsight extracts facts from each chunk with its LLM.
+On a small local model, one chunk can take minutes, so one book can take hours.
+The intake text is already in chunks of not more than 4,000 characters, so a reference bank does not always need this step.
+
+The optional `extraction` value of a source selects the mode for its bank:
+
+| Value | Effect |
+| --- | --- |
+| `chunks` | Hindsight stores each chunk as one memory, without an LLM call. |
+| `verbatim` | Hindsight stores each chunk as one memory. The LLM adds entities and dates. |
+| not set | The bank keeps its own mode. The Hindsight default extracts facts. |
+
+Before a publication, the librarian sets `retain_extraction_mode` on the bank of the source.
+It also sets `retain_chunk_size` to 4,000, so that Hindsight keeps each intake chunk as one memory.
+Thus the operator does not edit the bank by hand.
+The mode is a setting of the bank, so all the sources of one bank must have the same `extraction` value.
+If Hindsight does not accept the setting, the document stays in `approved`, and the task tries again.
+
+The modes change what recall finds.
+In `chunks` mode, the bank has no extracted facts and no extracted entities.
+Recall then finds a chunk by its words and its meaning, and not through entity links.
+In `verbatim` mode, the bank has entities and dates, but each chunk still needs one LLM call.
+Measured times for each mode are not in this document yet.
+
+### Progress
+
+The `published` state means that Hindsight accepted each batch.
+It does not mean that Hindsight finished them.
+A separate task reads the state of the retain operations from Hindsight.
+The `retain` value of a document gives the number of batches, the accepted number, the finished number, and the failed number.
+Its `done` value is true when the document is published and Hindsight finished each operation.
+The router then writes the `intake_retained` audit event.
+
+The task reads the progress of one document not more than one time in 15 seconds.
+One pass reads a limited number of documents and operations, so a large backlog takes more than one pass.
+The task writes `intake_progress_failed` to the log for each failed pass.
+
+### Pacing
+
+One large document can fill the retain queue of Hindsight and delay the retains of agents.
+`MEMORY_ROUTER_INTAKE_RETAIN_CONCURRENCY` limits the intake retain operations that Hindsight works on at one time.
+With a limit, the librarian sends the next batch only when a slot is free.
+The limit applies to each router replica.
+The default is `0`, which means no limit.
+
 ## Console
 
 The Intake list of the console shows the documents, their state, and their findings.
@@ -571,6 +620,7 @@ In hardware-key mode, each action needs a security key assertion.
 The assertion binds the action, the document ID, and the SHA-256 of the file.
 Each action writes an audit event with the actor.
 
+A document in `publishing` or `published` shows the progress of its retain operations, and then that the retain is complete.
 A `duplicate_text` finding shows the matched document and the similarity.
 For such a document, the page also has an **Approve and replace** action for each match.
 

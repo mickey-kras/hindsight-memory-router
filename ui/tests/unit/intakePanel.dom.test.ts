@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminTokens } from "../../src/lib/api";
-import { canReplaceMatch, intakeMatches, matchText } from "../../src/lib/intake";
+import { canReplaceMatch, intakeMatches, matchText, retainText, retainTone } from "../../src/lib/intake";
 import type { IntakeDocument, IntakeDocumentDetail, IntakePullSource } from "../../src/lib/types";
 
 vi.mock("../../src/lib/api", async (importOriginal) => ({
@@ -176,6 +176,28 @@ describe("IntakePanel", () => {
     expect(canReplaceMatch({ status: "pending_review", supersedes: null })).toBe(true);
     expect(intakeMatches([...DETAIL.findings, finding])).toEqual([match]);
     expect(matchText(match)).toBe("97% the same text as");
+  });
+
+  it("shows how far the retain of a published document is", async () => {
+    const retain = { total: 12, sent: 12, completed: 3, failed: 0, done: false, retained_at: null };
+    const published = { ...PENDING, status: "published" as const, retain };
+    vi.mocked(api.listIntakeDocuments).mockResolvedValue({ items: [published], total: 1 });
+    vi.mocked(api.fetchIntakeDocument).mockResolvedValue({ ...DETAIL, ...published });
+    renderPanel();
+    const row = await screen.findByTestId(`intake-row-${PENDING.document_id}`);
+    expect(within(row).getByTestId(`intake-retain-${PENDING.document_id}`).textContent).toBe("retain 3 of 12");
+    fireEvent.click(within(row).getByRole("button"));
+    await screen.findByTestId("intake-detail");
+    expect(screen.getAllByTestId(`intake-retain-${PENDING.document_id}`)).toHaveLength(2);
+    const done = { ...retain, completed: 12, done: true, retained_at: "2026-12-01T00:00:00Z" };
+    expect(retainText(done)).toBe("retain complete");
+    expect(retainTone(done)).toBe("ok");
+    expect(retainText({ ...done, failed: 2 })).toBe("retain complete, 2 failed");
+    expect(retainTone({ ...done, failed: 2 })).toBe("warn");
+    expect(retainText({ ...retain, failed: 1 })).toBe("retain 3 of 12, 1 failed");
+    expect(retainTone(retain)).toBe("neutral");
+    expect(retainText(null)).toBeNull();
+    expect(retainText(undefined)).toBeNull();
   });
 
   it("asks before a reject and offers only the actions of the status", async () => {

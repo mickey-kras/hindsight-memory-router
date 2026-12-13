@@ -9,6 +9,7 @@ import type {
   IntakeDocument,
   IntakeFinding,
   IntakeMatch,
+  IntakeRetain,
   IntakeContributor,
   IntakeContributorAction,
   IntakeContributorState,
@@ -113,6 +114,19 @@ export function intakeNotConfigured(err: unknown): boolean {
 }
 
 // The router decodes the segment, so a source ID can never add a path segment or a query.
+// The retain progress of a document in words, or null when the router gives none.
+export function retainText(retain: IntakeRetain | null | undefined): string | null {
+  if (!retain) return null;
+  const failed = retain.failed > 0 ? `, ${retain.failed} failed` : "";
+  if (retain.done) return `retain complete${failed}`;
+  return `retain ${retain.completed} of ${retain.total}${failed}`;
+}
+
+export function retainTone(retain: IntakeRetain): Tone {
+  if (retain.failed > 0) return "warn";
+  return retain.done ? "ok" : "neutral";
+}
+
 // The documents with the same text that the review found, best match first.
 export function intakeMatches(findings: readonly IntakeFinding[]): IntakeMatch[] {
   return findings.flatMap((finding) => (finding.match ? [finding.match] : []));

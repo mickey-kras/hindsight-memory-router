@@ -99,6 +99,13 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS intake_parts (
  document_id TEXT PRIMARY KEY, parts INTEGER NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS idx_intake_documents_status ON intake_documents(status, received_at)",
+    # How far Hindsight is with the retain operations of the last publish (#1178).
+    """CREATE TABLE IF NOT EXISTS intake_progress (
+ document_id TEXT PRIMARY KEY, bank TEXT NOT NULL, total INTEGER NOT NULL,
+ retained_at TEXT, checked_at TEXT)""",
+    """CREATE TABLE IF NOT EXISTS intake_progress_operations (
+ document_id TEXT NOT NULL, operation_id TEXT NOT NULL, state TEXT NOT NULL,
+ PRIMARY KEY(document_id, operation_id))""",
     # A keyed hash and a similarity sketch of the converted text (#1182): no document text.
     """CREATE TABLE IF NOT EXISTS intake_fingerprints (
  document_id TEXT PRIMARY KEY, bank TEXT NOT NULL, text_hash TEXT NOT NULL,

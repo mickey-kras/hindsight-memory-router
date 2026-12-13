@@ -28,6 +28,7 @@ from .intake_pipeline import (
     IntakePipeline,
     RemovalConflict,
     RetainInProgress,
+    drop_progress,
     utc_now,
 )
 from .intake_scheduler import PullScheduler
@@ -76,9 +77,18 @@ _PREVIEW_CHARS = 2_000
 _EXCERPT_CHARS = 1_000
 _MAX_EXCERPTS = 5
 _LIST_LIMIT = 200
+_OPERATIONS = "(SELECT COUNT(*) FROM intake_progress_operations o WHERE o.document_id=d.document_id"
 _COLUMNS = (
     "d.document_id, d.source_id, d.contributor, d.file_sha256, d.format, d.title, d.size, "
-    "d.edition_of, d.supersedes, d.status, d.received_at, d.updated_at, r.review"
+    "d.edition_of, d.supersedes, d.status, d.received_at, d.updated_at, r.review, "
+    "p.total AS retain_total, p.retained_at, "
+    f"{_OPERATIONS}) AS retain_sent, "
+    f"{_OPERATIONS} AND o.state<>'pending') AS retain_completed, "
+    f"{_OPERATIONS} AND o.state='failed') AS retain_failed"
+)
+_JOINS = (
+    "LEFT JOIN intake_reviews r ON r.document_id=d.document_id "
+    "LEFT JOIN intake_progress p ON p.document_id=d.document_id"
 )
 
 
@@ -90,11 +100,35 @@ def _document_id(segment: str) -> str:
         raise HttpError(400, "invalid_path_encoding", "the document ID is not valid UTF-8") from exc
 
 
+def _retain_view(row: dict[str, Any]) -> dict[str, Any] | None:
+    """How far Hindsight is with the retain operations of a document (#1178).
+
+    `published` means that Hindsight accepted each batch. `done` means that it finished them.
+    """
+    total, retained_at = row.pop("retain_total"), row.pop("retained_at")
+    sent, completed = row.pop("retain_sent"), row.pop("retain_completed")
+    failed = row.pop("retain_failed")
+    if total is None or row["status"] not in ("publishing", "published"):
+        return None
+    return {
+        "total": int(total),
+        # The batches that Hindsight accepted.
+        "sent": int(sent),
+        # Finished operations, also the failed ones.
+        "completed": int(completed),
+        "failed": int(failed),
+        "done": retained_at is not None,
+        "retained_at": retained_at,
+    }
+
+
 def _view(row: dict[str, Any]) -> dict[str, Any]:
     review = json.loads(row.pop("review") or "{}")
     findings = review.get("findings", [])
+    retain = _retain_view(row)
     return {
         **row,
+        "retain": retain,
         "chunks": review.get("chunks"),
         "hidden_characters_removed": review.get("hidden_characters_removed", 0),
         "error": review.get("error"),
@@ -111,7 +145,7 @@ async def _documents(pipeline: IntakePipeline, request: Request) -> Response:
     async with pipeline.db.transaction() as tx:
         rows = await tx.fetchall(
             f"SELECT {_COLUMNS} FROM intake_documents d "  # nosec B608  # noqa: S608
-            f"LEFT JOIN intake_reviews r ON r.document_id=d.document_id {where} "
+            f"{_JOINS} {where} "
             f"ORDER BY d.received_at DESC, d.document_id LIMIT {_LIST_LIMIT}",
             params,
         )
@@ -125,7 +159,7 @@ async def _row(pipeline: IntakePipeline, document_id: str) -> dict[str, Any]:
     async with pipeline.db.transaction() as tx:
         row = await tx.fetchone(
             f"SELECT {_COLUMNS} FROM intake_documents d "  # nosec B608  # noqa: S608
-            "LEFT JOIN intake_reviews r ON r.document_id=d.document_id WHERE d.document_id=?",
+            f"{_JOINS} WHERE d.document_id=?",
             (document_id,),
         )
     if row is None:
@@ -265,6 +299,7 @@ async def _act(
         if action == "remove":
             await tx.execute("DELETE FROM intake_operations WHERE document_id=?", (document_id,))
             await tx.execute("DELETE FROM intake_parts WHERE document_id=?", (document_id,))
+            await drop_progress(tx, document_id)
         details = {"document_id": document_id, "from": row["status"], "to": status}
         if replaces is not None:
             details["replaces"] = replaces
