@@ -1119,6 +1119,59 @@ async def test_intake_actions_need_a_step_up_bound_to_the_document(
         assert audit["actor"] == f"hardware_key:{second_ref}"
 
 
+async def test_a_replacement_is_part_of_what_the_key_confirms(
+    start: StartConsole, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = SoftKey(), SoftKey()
+    await _bootstrap(start, first, second)
+    async with start(mode=True) as console:
+        database = console.runtime.database
+        assert database is not None
+        source = {"kind": "upload", "review": "manual", "bank": "knowledge", "formats": ["txt"]}
+        config = IntakeConfig.model_validate({"sources": [{"id": "books", **source}]})
+        pipeline = IntakePipeline(
+            config,
+            database,
+            X25519PrivateKey.generate(),
+            cast(HindsightGateway, None),
+            HindsightLimitConfig(),
+        )
+        monkeypatch.setattr(console.runtime, "intake", Intake(config, None, pipeline))
+        book, match = "upload:books:" + "1" * 64, "upload:books:" + "2" * 64
+        await _intake_document(console, book, "1" * 64)
+        await _intake_document(console, match, "2" * 64)
+        finding = {"rule": "duplicate_text", "blocking": False, "match": {"document_id": match}}
+        async with database.transaction() as tx:
+            await tx.execute(
+                "INSERT INTO intake_reviews(document_id, review, updated_at) VALUES(?,?,?)",
+                (book, json.dumps({"findings": [finding]}), "2026-12-01T00:00:00Z"),
+            )
+        session = await console.login(first)
+        path = f"/admin/intake/documents/{quote(book, safe='')}/approve"
+        plain = {"action": "intake_approve", "document_id": book, "expected_sha256": "1" * 64}
+
+        # A proof of a plain approval does not confirm a replacement, and the reverse.
+        proof = await console.step_up(session, second, plain)
+        swapped = await console.call("POST", path, session, {"replaces": match, "step_up": proof})
+        assert swapped.json()["error"] == "hardware_key_binding_mismatch"
+        proof = await console.step_up(session, second, {**plain, "replaces": match})
+        dropped = await console.call("POST", path, session, {"step_up": proof})
+        assert dropped.json()["error"] == "hardware_key_binding_mismatch"
+        bad = await console.call(
+            "POST", "/auth/console/step-up/options", session, {**plain, "replaces": 7}
+        )
+        assert bad.status_code == 400
+
+        proof = await console.step_up(session, second, {**plain, "replaces": match})
+        done = await console.call("POST", path, session, {"replaces": match, "step_up": proof})
+        assert done.status_code == 200, done.text
+        async with database.transaction() as tx:
+            row = await tx.fetchone(
+                "SELECT status, supersedes FROM intake_documents WHERE document_id=?", (book,)
+            )
+        assert row == {"status": "approved", "supersedes": match}
+
+
 ENROLL = "intake_contributor_enroll"
 INVITE = "intake_contributor_invite"
 UPLOAD = "intake_upload"

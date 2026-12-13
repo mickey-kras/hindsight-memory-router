@@ -654,7 +654,7 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
         return _upload_binding(_string(body.get("source_id"), "source_id"), sha256)
     if action in INTAKE_STEP_UP_ACTIONS:
         binding = await _intake_binding(
-            deps, action, _string(body.get("document_id"), "document_id")
+            deps, action, _string(body.get("document_id"), "document_id"), _replaces(body)
         )
         if binding.sha256 != _string(body.get("expected_sha256"), "expected_sha256"):
             raise HttpError(
@@ -740,16 +740,25 @@ def _upload_binding(source_id: str, sha256: str) -> StepUpBinding:
     return StepUpBinding(UPLOAD_ACTION, sha256=sha256, detail={"source_id": source_id})
 
 
-async def _intake_binding(deps: ConsoleDeps, action: str, document_id: str) -> StepUpBinding:
+def _replaces(body: dict[str, Any]) -> str | None:
+    """The matched document that an approval replaces. The assertion binds it (#1182)."""
+    replaces = body.get("replaces")
+    return None if replaces is None else _string(replaces, "replaces")
+
+
+async def _intake_binding(
+    deps: ConsoleDeps, action: str, document_id: str, replaces: str | None = None
+) -> StepUpBinding:
     async with deps.repository.db.transaction() as tx:
         row = await tx.fetchone(
             "SELECT file_sha256 FROM intake_documents WHERE document_id=?", (document_id,)
         )
     if row is None:
         raise HttpError(404, "intake_document_not_found", "intake document not found")
-    return StepUpBinding(
-        action, sha256=str(row["file_sha256"]), detail={"document_id": document_id}
-    )
+    detail = {"document_id": document_id}
+    if replaces is not None:
+        detail["replaces"] = replaces
+    return StepUpBinding(action, sha256=str(row["file_sha256"]), detail=detail)
 
 
 async def _revoke_exception_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBinding:
@@ -841,8 +850,11 @@ async def _admin_step_up(
         return await _contributor_step_up(request, action, key_id, session, deps)
     if (intake := INTAKE_ACTION_PATH.fullmatch(pathname)) is not None:
         document_id = _decode_path_segment(intake.group(1))
-        binding = await _intake_binding(deps, f"intake_{intake.group(2)}", document_id)
         body = await _object_body(request, deps)
+        # The assertion also binds the matched document that an approval replaces.
+        binding = await _intake_binding(
+            deps, f"intake_{intake.group(2)}", document_id, _replaces(body)
+        )
         reference = await _confirm(session, body, binding, document_id, deps)
         return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=binding.sha256)
     return await _item_step_up(request, pathname, session, deps)

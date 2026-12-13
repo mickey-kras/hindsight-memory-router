@@ -17,6 +17,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from .admin import AdminActor
+from .db import Tx
 from .errors import HttpError
 from .intake_contributors import CONTRIBUTORS_PATH, contributors_response
 from .intake_convert import ConversionError
@@ -31,6 +32,7 @@ from .intake_pipeline import (
 )
 from .intake_scheduler import PullScheduler
 from .intake_uploads import IntakeUploads, too_large
+from .rate_limit import ADVISORY_LOCK_SQL
 from .repository import insert_event
 
 # The router's bounded body reader, which also returns a body the step-up gate already read.
@@ -154,6 +156,71 @@ async def _detail(pipeline: IntakePipeline, document_id: str) -> Response:
     return JSONResponse({**view, **preview}, headers={"Cache-Control": "no-store"})
 
 
+def _replaced(body: dict[str, Any], row: dict[str, Any], action: str) -> str | None:
+    """The matched document that an approval replaces, or None for a separate document.
+
+    Only a match of the review can be replaced, and only by this explicit action. Thus an
+    upload alone never replaces a document of another contributor. In hardware-key mode the
+    assertion binds `replaces`, because the gate reads it from the same body.
+    """
+    replaces = body.get("replaces")
+    if replaces is None:
+        return None
+    if action != "approve" or not isinstance(replaces, str):
+        raise HttpError(400, "invalid_request", "replaces is valid only with approve")
+    matched = {
+        finding["match"]["document_id"]
+        for finding in row["findings"]
+        if isinstance(finding.get("match"), dict)
+    }
+    if replaces not in matched:
+        raise HttpError(409, "intake_match_not_found", "the review has no match with this ID")
+    if row["supersedes"] is not None:
+        raise HttpError(
+            409, "intake_state_conflict", "the document already replaces an earlier version"
+        )
+    return replaces
+
+
+async def _check_replacement(tx: Tx, document_id: str, replaces: str) -> None:
+    """The state checks of a replacement, in the transaction of the approval.
+
+    One lock serializes these checks and the update for all replicas. Thus two approvals
+    at the same time cannot each make the other document their earlier version.
+    """
+    if tx.dialect == "postgres":
+        await tx.execute(ADVISORY_LOCK_SQL, ("intake-replace",))
+    seen = {document_id}
+    current: str | None = replaces
+    status: str | None = None
+    while current is not None:
+        if current in seen:
+            # The match is already a later version of this document: no chain goes in a circle.
+            raise HttpError(
+                409, "intake_state_conflict", "the match already replaces this document"
+            )
+        seen.add(current)
+        row = await tx.fetchone(
+            "SELECT status, supersedes FROM intake_documents WHERE document_id=?", (current,)
+        )
+        if row is None:
+            break
+        status = status or str(row["status"])
+        current = row["supersedes"]
+    if status is None or status in ("removed", "removing", "rejected"):
+        raise HttpError(409, "intake_match_not_found", "the matched document is not there")
+    taken = await tx.fetchone(
+        # Also a later version that waits for review: its approval does not look for a
+        # document that replaced the match in the meantime.
+        "SELECT document_id FROM intake_documents WHERE supersedes=? AND document_id<>? "
+        "AND status NOT IN ('removed','rejected','failed')",
+        (replaces, document_id),
+    )
+    if status == "superseded" or taken is not None:
+        # A different document replaced the match after this review, or it can.
+        raise HttpError(409, "intake_state_conflict", "the match already has a later version")
+
+
 async def _act(
     pipeline: IntakePipeline, body: Any, document_id: str, action: str, actor: AdminActor
 ) -> Response:
@@ -166,6 +233,7 @@ async def _act(
         raise HttpError(409, "intake_document_changed", "the document changed before confirmation")
     if row["status"] not in _FROM[action]:
         raise HttpError(409, "intake_state_conflict", f"cannot {action} a {row['status']} document")
+    replaces = _replaced(body, row, action)
     claimed = row["status"]
     if action == "remove":
         source = next(s for s in pipeline.config.sources if s.id == row["source_id"])
@@ -183,10 +251,13 @@ async def _act(
     status = {"approve": "approved", "reject": "rejected", "remove": "removed"}[action]
     at = utc_now()
     async with pipeline.db.transaction() as tx:
+        if replaces is not None:
+            await _check_replacement(tx, document_id, replaces)
         if not await tx.fetchone(
-            "UPDATE intake_documents SET status=?, updated_at=? "
+            # A replacement makes the matched document the earlier version of this one (#1182).
+            "UPDATE intake_documents SET status=?, updated_at=?, supersedes=COALESCE(?, supersedes) "
             "WHERE document_id=? AND status=? RETURNING document_id",
-            (status, at, document_id, claimed),
+            (status, at, replaces, document_id, claimed),
         ):
             raise HttpError(409, "intake_state_conflict", "the document changed meanwhile")
         if action != "approve":
@@ -195,6 +266,8 @@ async def _act(
             await tx.execute("DELETE FROM intake_operations WHERE document_id=?", (document_id,))
             await tx.execute("DELETE FROM intake_parts WHERE document_id=?", (document_id,))
         details = {"document_id": document_id, "from": row["status"], "to": status}
+        if replaces is not None:
+            details["replaces"] = replaces
         await insert_event(tx, INTAKE_AUDIT_ID, f"intake_{status}", at, details, actor=actor.label)
     pipeline.wake()
     return JSONResponse({"document_id": document_id, "status": status})
