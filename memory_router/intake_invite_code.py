@@ -16,8 +16,6 @@ INVITE_PREFIX = "mri1."
 _FIELDS = {"url": str, "intake_public_key": str, "sources": list, "token": str, "expires": str}
 
 
-# The address range of a tailnet (CGNAT), which `is_private` does not include.
-_TAILNET = ipaddress.ip_network("100.64.0.0/10")
 _SCHEME = "the intake URL must use https; plain http is only for localhost or a private address"
 
 
@@ -29,7 +27,22 @@ def _local(host: str) -> bool:
         address = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return address.is_loopback or address.is_private or address in _TAILNET
+    return address.is_loopback or address.is_private or _shared(address)
+
+
+def _shared(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True for the shared address space of RFC 6598, which a tailnet uses.
+
+    The standard library gives this range no name of its own: it is the one range that is
+    not global and not private. A test compares the result with the range.
+    """
+    return not (
+        address.is_global
+        or address.is_private
+        or address.is_multicast
+        or address.is_reserved
+        or address.is_unspecified
+    )
 
 
 def check_scheme(value: str) -> None:
