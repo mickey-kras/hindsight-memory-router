@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import ipaddress
 import json
 import re
 import zipfile
@@ -14,6 +15,7 @@ from typing import Any, cast
 import pytest
 
 from memory_router import app as app_module
+from memory_router import intake_invite_code
 from memory_router.admin import AdminActor
 from memory_router.cli import intake as intake_cli
 from memory_router.cli import intake_client
@@ -463,6 +465,17 @@ def test_post_turns_each_network_outcome_into_a_reply_or_a_clear_error(
         intake_client.post("http://intake.example/v1/intake/enrolments", b"{}", "application/json")
 
 
+def test_the_shared_address_space_is_the_tailnet_range_and_nothing_else() -> None:
+    tailnet = ipaddress.ip_network("100.64.0.0/10")
+    for high in range(256):
+        for low in range(256):
+            for tail in ("0.0", "1.2", "255.255"):
+                address = ipaddress.ip_address(f"{high}.{low}.{tail}")
+                assert intake_invite_code._shared(address) == (address in tailnet), address
+    for text in ("::1", "fd00::1", "fe80::1", "2001:db8::1", "2606:4700::1", "::"):
+        assert intake_invite_code._shared(ipaddress.ip_address(text)) is False
+
+
 @pytest.mark.parametrize(
     ("url", "valid"),
     [
@@ -473,6 +486,10 @@ def test_post_turns_each_network_outcome_into_a_reply_or_a_clear_error(
         ("http://192.168.1.20:8080", True),
         ("http://10.0.0.5", True),
         ("http://100.101.102.103:8080", True),
+        ("http://100.64.0.0", True),
+        ("http://100.127.255.255", True),
+        ("http://100.63.255.255", False),
+        ("http://224.0.0.1", False),
         ("http://intake.example", False),
         ("http://8.8.8.8", False),
         ("http://100.128.0.1", False),
