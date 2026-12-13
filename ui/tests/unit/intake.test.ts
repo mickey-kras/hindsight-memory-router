@@ -259,6 +259,22 @@ describe("operator upload and invite api", () => {
     expect((header.step_up as Record<string, unknown>).challenge_id).toBe("challenge-3");
   });
 
+  it("names the replaced document in the body and in the confirmation", async () => {
+    const done = { document_id: "upload:books:x", status: "approved" };
+    fetchMock.mockResolvedValueOnce(json(done)).mockResolvedValueOnce(json(OPTIONS)).mockResolvedValueOnce(json(done));
+    await reviewIntakeDocument(TOKENS, "upload:books:x", "approve", ABC, "upload:books:y");
+    await reviewIntakeDocument(SESSION, "upload:books:x", "approve", ABC, "upload:books:y");
+    const sent = calls();
+    expect(sent[0]?.body).toEqual({ expected_sha256: ABC, replaces: "upload:books:y" });
+    expect(sent[1]?.body).toEqual({
+      action: "intake_approve",
+      document_id: "upload:books:x",
+      expected_sha256: ABC,
+      replaces: "upload:books:y",
+    });
+    expect(sent[2]?.body).toMatchObject({ expected_sha256: ABC, replaces: "upload:books:y" });
+  });
+
   it("makes an invite, with a confirmation of the name and the sources in hardware-key mode", async () => {
     const invite = { invite_id: "ab", invite: "mri1.x", expires_at: "2026-12-02T00:00:00Z" };
     fetchMock.mockResolvedValueOnce(json(invite, 201)).mockResolvedValueOnce(json(OPTIONS)).mockResolvedValueOnce(json(invite, 201));

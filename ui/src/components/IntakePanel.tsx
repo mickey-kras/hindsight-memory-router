@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, FileText, Inbox, KeyRound, RefreshCw, ShieldAlert, Trash2, X } from "lucide-react";
+import { Check, FileText, Inbox, KeyRound, RefreshCw, Replace, ShieldAlert, Trash2, X } from "lucide-react";
 import {
   fetchIntakeDocument,
   hasScope,
@@ -10,19 +10,22 @@ import {
 } from "../lib/api";
 import {
   allowedIntakeActions,
+  canReplaceMatch,
   filterLabel,
   INTAKE_ACTION_LABEL,
   INTAKE_FILTERS,
   INTAKE_STATUS_LABEL,
   INTAKE_STATUS_TONE,
+  intakeMatches,
   intakeNotConfigured,
+  matchText,
   needsConfirm,
   type IntakeFilter,
 } from "../lib/intake";
 import { formatBytes, formatTime, plural } from "../lib/format";
 import { isHardwareSession } from "../lib/hardwareKey";
 import { describeError, type ErrorText } from "../lib/reviewText";
-import type { IntakeActionName, IntakeDocument, IntakeDocumentDetail, IntakeFinding } from "../lib/types";
+import type { IntakeActionName, IntakeDocument, IntakeDocumentDetail, IntakeFinding, IntakeMatch } from "../lib/types";
 import { Banner } from "./Banner";
 import { ContributorsSection } from "./IntakeContributors";
 import { PullSourcesSection } from "./IntakeSources";
@@ -187,6 +190,14 @@ function FindingList({ findings }: Readonly<{ findings: readonly IntakeFinding[]
       {findings.map((finding, index) => (
         // Findings have no ID; the router returns them in a fixed order.
         <li key={`${index}-${finding.rule}`} data-testid="intake-finding" className="flex flex-wrap items-center gap-2">
+          {finding.match && (
+            <span data-testid="intake-match" className="basis-full break-words">
+              {matchText(finding.match)} <span className="font-medium">{finding.match.title}</span>{" "}
+              <span className="text-xs text-muted">
+                ({INTAKE_STATUS_LABEL[finding.match.status]}, <code className="break-all">{finding.match.document_id}</code>)
+              </span>
+            </span>
+          )}
           <span className="font-medium">{finding.rule}</span>
           <span className="text-muted">({finding.category})</span>
           {finding.detector && <span className="text-xs text-muted">detector {finding.detector}</span>}
@@ -235,12 +246,16 @@ interface ActionsProps {
   readonly busy: boolean;
   readonly canReview: boolean;
   readonly hardwareKeyMode: boolean;
-  readonly onAction: (action: IntakeActionName) => void;
+  // `replaces` goes with approve: the matched document that this one replaces.
+  readonly onAction: (action: IntakeActionName, replaces?: string) => void;
 }
 
 function DocumentActions({ document, busy, canReview, hardwareKeyMode, onAction }: ActionsProps) {
   const [confirming, setConfirming] = useState<IntakeActionName | null>(null);
+  // The matched document of a replacement that waits for its confirmation.
+  const [replacing, setReplacing] = useState<IntakeMatch | null>(null);
   const actions = allowedIntakeActions(document.status);
+  const matches = canReplaceMatch(document) ? intakeMatches(document.findings) : [];
   if (actions.length === 0) return <p className="text-xs text-muted">No action applies to a {INTAKE_STATUS_LABEL[document.status]} document.</p>;
   const run = (action: IntakeActionName) => {
     setConfirming(null);
@@ -254,7 +269,7 @@ function DocumentActions({ document, busy, canReview, hardwareKeyMode, onAction 
             key={action}
             tone={ACTION_TONE[action]}
             icon={hardwareKeyMode ? KeyRound : ACTION_ICON[action]}
-            disabled={busy || !canReview || confirming !== null}
+            disabled={busy || !canReview || confirming !== null || replacing !== null}
             title={canReview ? "" : "review token required"}
             data-testid={`intake-${action}`}
             onClick={() => (needsConfirm(action) ? setConfirming(action) : run(action))}
@@ -272,6 +287,53 @@ function DocumentActions({ document, busy, canReview, hardwareKeyMode, onAction 
               {INTAKE_ACTION_LABEL[confirming]}
             </Button>
             <Button size="sm" data-testid="intake-confirm-cancel" onClick={() => setConfirming(null)}>
+              Cancel
+            </Button>
+          </span>
+        </fieldset>
+      )}
+      {matches.length > 0 && (
+        <div data-testid="intake-replace" className="flex flex-col gap-1.5 rounded-lg border border-line px-3 py-2">
+          <p className="text-xs text-muted">
+            The bank has this text. Reject this document as a duplicate, approve it as a separate document, or publish it
+            in place of the other document:
+          </p>
+          {matches.map((match) => (
+            <Button
+              key={match.document_id}
+              size="sm"
+              icon={hardwareKeyMode ? KeyRound : Replace}
+              className="self-start whitespace-normal text-left"
+              disabled={busy || !canReview || confirming !== null || replacing !== null}
+              data-testid={`intake-replace-${match.document_id}`}
+              onClick={() => setReplacing(match)}
+            >
+              Approve and replace: {match.title}
+            </Button>
+          ))}
+        </div>
+      )}
+      {replacing !== null && (
+        <fieldset data-testid="intake-replace-confirm" className="flex flex-col gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2">
+          <legend className="sr-only">Confirm replacement</legend>
+          <p>
+            Publish this document in place of <span className="font-medium">{replacing.title}</span>? After the publication, the
+            router removes the memories of the other document from the bank.
+          </p>
+          <span className="flex gap-2">
+            <Button
+              tone="solidDanger"
+              size="sm"
+              data-testid="intake-replace-action"
+              onClick={() => {
+                const target = replacing.document_id;
+                setReplacing(null);
+                onAction("approve", target);
+              }}
+            >
+              Approve and replace
+            </Button>
+            <Button size="sm" data-testid="intake-replace-cancel" onClick={() => setReplacing(null)}>
               Cancel
             </Button>
           </span>
@@ -403,12 +465,13 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
     setDetail(null);
   };
 
-  const act = async (document: IntakeDocument, action: IntakeActionName) => {
+  const act = async (document: IntakeDocument, action: IntakeActionName, replaces?: string) => {
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const result = await reviewIntakeDocument(session, document.document_id, action, document.file_sha256);
+      const target = [session, document.document_id, action, document.file_sha256] as const;
+      const result = await (replaces === undefined ? reviewIntakeDocument(...target) : reviewIntakeDocument(...target, replaces));
       setNotice(`${document.title}: ${INTAKE_STATUS_LABEL[result.status]}`);
       onChanged?.();
     } catch (err) {
@@ -474,8 +537,8 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
             canReview={hasScope(session, "review")}
             hardwareKeyMode={isHardwareSession(session)}
             onClose={close}
-            onAction={(action) => {
-              act(detail, action).catch(() => undefined);
+            onAction={(action, replaces) => {
+              act(detail, action, replaces).catch(() => undefined);
             }}
           />
         )}

@@ -34,6 +34,15 @@ from .intake_contributors import ContributorDirectory
 from .intake_convert import ConversionError, convert
 from .intake_envelope import EnvelopeError, open_envelope, open_stored, parse, verify
 from .intake_operator import OPERATOR_KEY_ID, operator_signing_key
+from .intake_similarity import (
+    MAX_MATCHES,
+    REPORT_SIMILARITY,
+    Fingerprint,
+    decode_sketch,
+    fingerprint,
+    similarity,
+    similarity_key,
+)
 from .limits import HindsightLimitConfig, _string_value_bytes
 from .logging import log_event
 from .reference_scan import blocking
@@ -49,6 +58,11 @@ POLL_SECONDS = 5.0
 MAX_FINDINGS = 50
 INTAKE_AUDIT_ID = "knowledge_intake"
 PULL_PREFIX = "pull:"
+UPLOAD_PREFIX = "upload:"
+# A document in one of these states can be the match of a new document.
+# `converting`: a document that another worker reviews now. Its fingerprint is in the registry
+# before the comparison, so one of two workers always finds the document of the other.
+_COMPARED = ("converting", "pending_review", "approved", "publishing", "published")
 _LOG = logging.getLogger("memory_router.intake")
 _BLANK_LINES = re.compile(r"\n\s*\n")
 _SPACES = re.compile(r"[ \t\r\f\v]+")
@@ -86,6 +100,8 @@ class Text:
     hidden_text: bool
     # The number of characters that the router removed from the converted text.
     hidden_characters_removed: int = 0
+    # The cleaned text before the division into chunks, for the fingerprint (#1182).
+    cleaned: str = ""
 
 
 def chunks(text: str) -> list[str]:
@@ -118,6 +134,26 @@ def finding_view(finding: SafetyFinding, chunk: int | None) -> dict[str, Any]:
         "detector": finding.detector,
         "blocking": blocking(finding),
         "chunk": chunk,
+    }
+
+
+def duplicate_view(score: float, row: dict[str, Any]) -> dict[str, Any]:
+    """A finding for the same text in another document. It does not block an approval."""
+    return {
+        "rule": "duplicate_text",
+        "category": "duplicate",
+        "detector": "text_similarity",
+        "blocking": False,
+        "chunk": None,
+        "match": {
+            "document_id": row["document_id"],
+            "title": row["title"],
+            "status": row["status"],
+            # Percent. Only an exact match is 100: the sketch is an estimate, and it can
+            # show two texts with a small difference as equal.
+            "similarity": 100 if row["exact"] else min(99, int(score * 100)),
+            "exact": bool(row["exact"]),
+        },
     }
 
 
@@ -160,6 +196,7 @@ class IntakePipeline:
         self.private_key = private_key
         self.hindsight = hindsight
         self.limits = limits
+        self._similarity_key = similarity_key(private_key)
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
@@ -266,7 +303,7 @@ class IntakePipeline:
         parts = chunks(cleaned)
         if not parts:
             raise ConversionError("the file has no text")
-        return Text(parts, converted.hidden_text, len(converted.text) - len(cleaned))
+        return Text(parts, converted.hidden_text, len(converted.text) - len(cleaned), cleaned)
 
     def _pulled(self, document: Document, data: bytes) -> bytes:
         try:
@@ -310,6 +347,21 @@ class IntakePipeline:
             raise
         held = any(finding["blocking"] for finding in findings)
         source = next(s for s in self.config.sources if s.id == document.source_id)
+        if document.document_id.startswith(UPLOAD_PREFIX):
+            # The same text in another file is not a new document (#1182).
+            try:
+                # The whole text: a chunk boundary can divide a word.
+                print_ = await asyncio.to_thread(fingerprint, [text.cleaned], self._similarity_key)
+                # Store first, then compare. Two workers that review the same text at the
+                # same time cannot both read the registry before the other writes to it.
+                await self._mark(document, source.bank, print_)
+                matches = await self._matches(document, source.bank, print_)
+            except Exception:
+                await self._settle(document, "received", None)
+                raise
+            hold = getattr(source, "duplicate_hold", 100)
+            held = held or any(match["match"]["similarity"] >= hold for match in matches)
+            findings = [*matches, *findings]
         status = "approved" if source.review == "auto" and not held else "pending_review"
         review = {
             "chunks": len(text.chunks),
@@ -317,6 +369,54 @@ class IntakePipeline:
             "hidden_characters_removed": text.hidden_characters_removed,
         }
         await self._settle(document, status, review)
+
+    async def _mark(self, document: Document, bank: str, print_: Fingerprint) -> None:
+        """Store the fingerprint of the document that this worker reviews."""
+        async with self.db.transaction() as tx:
+            await tx.execute(
+                "INSERT INTO intake_fingerprints(document_id, bank, text_hash, sketch, words, "
+                "created_at) VALUES(?,?,?,?,?,?) ON CONFLICT(document_id) DO UPDATE SET "
+                "bank=excluded.bank, text_hash=excluded.text_hash, sketch=excluded.sketch, "
+                "words=excluded.words, created_at=excluded.created_at",
+                (
+                    document.document_id,
+                    bank,
+                    print_.text_hash,
+                    print_.encoded_sketch(),
+                    print_.words,
+                    utc_now(),
+                ),
+            )
+
+    async def _matches(
+        self, document: Document, bank: str, print_: Fingerprint
+    ) -> list[dict[str, Any]]:
+        """Findings for documents of the same bank with the same or nearly the same text.
+
+        An earlier version of the document is not a match: the version chain replaces it.
+        """
+        earlier = {ancestor for ancestor, _ in await self._ancestors(document)}
+        marks = ",".join("?" * len(_COMPARED))
+        async with self.db.transaction() as tx:
+            rows = await tx.fetchall(
+                "SELECT f.document_id, f.text_hash, f.sketch, d.title, d.status "  # nosec B608  # noqa: S608
+                "FROM intake_fingerprints f JOIN intake_documents d "
+                "ON d.document_id=f.document_id WHERE f.bank=? AND f.document_id<>? "
+                f"AND d.status IN ({marks})",
+                (bank, document.document_id, *_COMPARED),
+            )
+        found: list[tuple[float, dict[str, Any]]] = []
+        for row in rows:
+            if row["document_id"] in earlier:
+                continue
+            exact = row["text_hash"] == print_.text_hash
+            score = 1.0 if exact else similarity(print_.sketch, decode_sketch(row["sketch"]))
+            if score >= REPORT_SIMILARITY:
+                found.append((score, {**row, "exact": exact}))
+        # An exact match goes before an estimated match with the same score, so the limit of
+        # the list cannot hide it.
+        found.sort(key=lambda item: (-item[0], not item[1]["exact"], item[1]["document_id"]))
+        return [duplicate_view(score, row) for score, row in found[:MAX_MATCHES]]
 
     async def _scan(self, title: str, text: Text) -> list[dict[str, Any]]:
         """Findings on the title (it becomes each memory's context) and on every chunk."""
@@ -334,7 +434,12 @@ class IntakePipeline:
                 findings.append(finding_view(finding, chunk))
         return _distinct(findings)[:MAX_FINDINGS]
 
-    async def _settle(self, document: Document, status: str, review: dict[str, Any] | None) -> None:
+    async def _settle(
+        self,
+        document: Document,
+        status: str,
+        review: dict[str, Any] | None,
+    ) -> None:
         at = utc_now()
         async with self.db.transaction() as tx:
             # Only the worker that still holds the claim settles the document.

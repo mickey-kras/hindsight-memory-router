@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminTokens } from "../../src/lib/api";
+import { canReplaceMatch, intakeMatches, matchText } from "../../src/lib/intake";
 import type { IntakeDocument, IntakeDocumentDetail, IntakePullSource } from "../../src/lib/types";
 
 vi.mock("../../src/lib/api", async (importOriginal) => ({
@@ -133,6 +134,48 @@ describe("IntakePanel", () => {
     await waitFor(() => expect(api.reviewIntakeDocument).toHaveBeenCalledWith(TOKENS, PENDING.document_id, "approve", PENDING.file_sha256));
     await waitFor(() => expect(api.listIntakeDocuments).toHaveBeenCalledTimes(2));
     expect(api.fetchIntakeDocument).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a text match in words and publishes the document in its place after a confirmation", async () => {
+    const match = { document_id: "upload:library:bb", title: "<i>Old Guide</i>", status: "published" as const, similarity: 97, exact: false };
+    const finding = { rule: "duplicate_text", category: "duplicate", detector: "text_similarity", blocking: false, chunk: null, match };
+    const twin = { ...match, document_id: "upload:library:cc", title: "Twin", similarity: 100, exact: true };
+    const withMatch = { ...DETAIL, findings: [finding, { ...finding, match: twin }, ...DETAIL.findings] };
+    vi.mocked(api.fetchIntakeDocument).mockResolvedValue(withMatch);
+    vi.mocked(api.reviewIntakeDocument).mockResolvedValueOnce({ document_id: PENDING.document_id, status: "approved" });
+    const { container } = renderPanel();
+    fireEvent.click(within(await screen.findByTestId(`intake-row-${PENDING.document_id}`)).getByRole("button"));
+    const shown = await screen.findAllByTestId("intake-match");
+    expect(shown[0]?.textContent).toContain("97% the same text as <i>Old Guide</i> (published, upload:library:bb)");
+    expect(shown[1]?.textContent).toContain("the same text as Twin");
+    expect(shown[1]?.textContent).not.toContain("100%");
+    expect(container.querySelector("[data-testid=intake-match] i")).toBeNull();
+    fireEvent.click(screen.getByTestId("intake-replace-upload:library:bb"));
+    // The other actions wait for the answer.
+    expect(screen.getByTestId<HTMLButtonElement>("intake-approve").disabled).toBe(true);
+    expect(api.reviewIntakeDocument).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("intake-replace-cancel"));
+    expect(screen.queryByTestId("intake-replace-confirm")).toBeNull();
+    fireEvent.click(screen.getByTestId("intake-replace-upload:library:bb"));
+    expect(screen.getByTestId("intake-replace-confirm").textContent).toContain("in place of <i>Old Guide</i>");
+    fireEvent.click(screen.getByTestId("intake-replace-action"));
+    await waitFor(() =>
+      expect(api.reviewIntakeDocument).toHaveBeenCalledWith(TOKENS, PENDING.document_id, "approve", PENDING.file_sha256, "upload:library:bb"),
+    );
+  });
+
+  it("offers no replacement for a document that has an earlier version or is not pending", async () => {
+    const match = { document_id: "upload:library:bb", title: "Old", status: "published" as const, similarity: 97, exact: false };
+    const finding = { rule: "duplicate_text", category: "duplicate", detector: "text_similarity", blocking: false, chunk: null, match };
+    vi.mocked(api.fetchIntakeDocument).mockResolvedValue({ ...DETAIL, supersedes: "upload:library:aa", findings: [finding] });
+    renderPanel();
+    fireEvent.click(within(await screen.findByTestId(`intake-row-${PENDING.document_id}`)).getByRole("button"));
+    await screen.findByTestId("intake-match");
+    expect(screen.queryByTestId("intake-replace")).toBeNull();
+    expect(canReplaceMatch({ status: "published", supersedes: null })).toBe(false);
+    expect(canReplaceMatch({ status: "pending_review", supersedes: null })).toBe(true);
+    expect(intakeMatches([...DETAIL.findings, finding])).toEqual([match]);
+    expect(matchText(match)).toBe("97% the same text as");
   });
 
   it("asks before a reject and offers only the actions of the status", async () => {

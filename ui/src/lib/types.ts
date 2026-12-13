@@ -323,6 +323,17 @@ export interface IntakeFinding {
   blocking: boolean;
   // Null for the title or the whole file.
   chunk: number | null;
+  // Only on a duplicate_text finding: the document of the same bank with the same text.
+  match?: IntakeMatch;
+}
+
+export interface IntakeMatch {
+  document_id: string;
+  title: string;
+  status: IntakeStatus;
+  // Percent. With `exact`, the two texts have the same words in the same sequence.
+  similarity: number;
+  exact: boolean;
 }
 
 export interface IntakeDocument {
