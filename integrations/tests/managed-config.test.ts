@@ -118,6 +118,26 @@ describe("loadManagedConfig", () => {
     expect(() => loadManagedConfig(process.env, "agent")).toThrow(AccessDeniedError);
   });
 
+  it("accepts a router principal with a name that is not the harness name", () => {
+    configure({ ...validPrincipal, principal: "claude-nibbler-ubuntu" });
+    expect(loadManagedConfig(process.env, "agent").principal.principal).toBe("claude-nibbler-ubuntu");
+    configure(validPrincipal);
+    expect(loadManagedConfig(process.env, "agent").principal.principal).toBeUndefined();
+  });
+
+  it.each(["", "Has-Capital", "has space", "-starts-with-dash", "a".repeat(65), 42, null])(
+    "rejects router principal %s",
+    (principal) => {
+      configure({ ...validPrincipal, principal });
+      expect(() => loadManagedConfig(process.env, "agent")).toThrow(AccessDeniedError);
+    },
+  );
+
+  it("rejects a router principal on a human login", () => {
+    configure({ human: { credentialRef: "work" }, writeBank: "agent-bank", principal: "claude-macbook" });
+    expect(() => loadManagedConfig(process.env, "agent")).toThrow(AccessDeniedError);
+  });
+
   it("rejects a non-array additionalReadBanks", () => {
     configure({ ...validPrincipal, additionalReadBanks: "shared-bank" });
     expect(() => loadManagedConfig(process.env, "agent")).toThrow(AccessDeniedError);
