@@ -51,6 +51,8 @@ class UploadSource(BaseModel):
     bank: str = Field(pattern=_BANK)
     formats: list[Literal["txt", "md", "epub", "pdf"]] = Field(min_length=1)
     max_bytes: int = Field(16 * 1024 * 1024, ge=1, le=MAX_UPLOAD_BYTES)
+    # An `auto` source holds a document for review at this text similarity, in percent (#1182).
+    duplicate_hold: int = Field(90, ge=50, le=100)
     uploads_per_hour: int = Field(20, ge=1, le=10_000)
     # The lifetime of a key that the admin API enrolls for this source (#1175).
     # Absent: MEMORY_ROUTER_INTAKE_KEY_DAYS.

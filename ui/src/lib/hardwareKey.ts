@@ -60,6 +60,8 @@ export type StepUpRequest =
       readonly action: "intake_approve" | "intake_reject" | "intake_remove";
       readonly document_id: string;
       readonly expected_sha256: string;
+      // The matched document that an approval replaces.
+      readonly replaces?: string;
     }
   // A contributor action names the key ID of the contributor.
   | { readonly action: "intake_contributor_renew" | "intake_contributor_revoke"; readonly contributor: string }
