@@ -6672,6 +6672,52 @@
           }
         }
       },
+      "IntakeRetain": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "total",
+          "sent",
+          "completed",
+          "failed",
+          "done",
+          "retained_at"
+        ],
+        "description": "The published state means that Hindsight accepted each batch. This object shows when Hindsight finished them.",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The number of retain batches of the document."
+          },
+          "sent": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The number of batches that Hindsight accepted."
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The number of finished operations. It includes the failed operations."
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The number of operations that Hindsight did not complete."
+          },
+          "done": {
+            "type": "boolean",
+            "description": "True when the document has the published state and Hindsight finished each operation."
+          },
+          "retained_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "IntakeDocument": {
         "type": "object",
         "required": [
@@ -6781,6 +6827,17 @@
           },
           "blocking": {
             "type": "boolean"
+          },
+          "retain": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/IntakeRetain"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only for a document in publishing or published: the progress of its retain operations in Hindsight."
           }
         }
       },

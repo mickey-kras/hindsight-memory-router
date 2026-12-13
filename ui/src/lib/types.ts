@@ -336,6 +336,18 @@ export interface IntakeMatch {
   exact: boolean;
 }
 
+// `published` means that Hindsight accepted each batch. `done` means that it finished them.
+export interface IntakeRetain {
+  total: number;
+  // The batches that Hindsight accepted.
+  sent: number;
+  // Finished operations, also the failed ones.
+  completed: number;
+  failed: number;
+  done: boolean;
+  retained_at: string | null;
+}
+
 export interface IntakeDocument {
   document_id: string;
   source_id: string;
@@ -349,6 +361,8 @@ export interface IntakeDocument {
   edition_of: string | null;
   supersedes: string | null;
   status: IntakeStatus;
+  // Only while Hindsight works on the retain operations of the document, and after that.
+  retain?: IntakeRetain | null;
   received_at: string;
   updated_at: string;
   chunks: number | null;

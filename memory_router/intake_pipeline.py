@@ -27,7 +27,7 @@ from urllib.parse import quote
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
-from .db import Database
+from .db import Database, Tx
 from .hindsight import HindsightGateway, HindsightGatewayError
 from .intake_config import LIBRARIAN, IntakeConfig
 from .intake_contributors import ContributorDirectory
@@ -72,6 +72,15 @@ _CLAIMS = {"received": "converting", "approved": "publishing"}
 CLAIM_LEASE = timedelta(minutes=15)
 # Hindsight operation states after which a retain no longer writes.
 _DONE = frozenset({"completed", "failed", "not_found", "cancelled"})
+# Finished operations that did not store their batch.
+_FAILED = frozenset({"failed", "cancelled"})
+# The pause between two looks at the operations that a paced publish waits for.
+PACE_SECONDS = 2.0
+# The shortest time between two progress checks of one document.
+TRACK_INTERVAL = timedelta(seconds=15)
+# The most documents and operations that one progress pass reads from Hindsight.
+TRACK_DOCUMENTS = 20
+TRACK_OPERATIONS = 50
 
 
 class RemovalConflict(RuntimeError):
@@ -124,6 +133,12 @@ def _paragraphs(text: str) -> Iterator[str]:
         paragraph = paragraph.strip()
         for start in range(0, len(paragraph), CHUNK_CHARS):
             yield paragraph[start : start + CHUNK_CHARS]
+
+
+async def drop_progress(tx: Tx, document_id: str) -> None:
+    """Remove the retain progress of a document that the bank no longer has."""
+    await tx.execute("DELETE FROM intake_progress WHERE document_id=?", (document_id,))
+    await tx.execute("DELETE FROM intake_progress_operations WHERE document_id=?", (document_id,))
 
 
 def finding_view(finding: SafetyFinding, chunk: int | None) -> dict[str, Any]:
@@ -189,8 +204,18 @@ class IntakePipeline:
         hindsight: HindsightGateway,
         limits: HindsightLimitConfig,
         contributors: ContributorDirectory | None = None,
+        *,
+        retain_concurrency: int = 0,
     ) -> None:
         self.contributors = contributors or ContributorDirectory(config, db, 90)
+        # The most intake retains that Hindsight works on at one time, for this replica.
+        # 0: no limit.
+        self.retain_concurrency = retain_concurrency
+        self._outstanding: list[tuple[str, str]] = []
+        # False until the first paced publish reads the unfinished operations of the registry.
+        self._restored = False
+        # The extraction mode that this replica set on each bank.
+        self._extraction: dict[str, str] = {}
         self.config = config
         self.db = db
         self.private_key = private_key
@@ -199,19 +224,32 @@ class IntakePipeline:
         self._similarity_key = similarity_key(private_key)
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._tracker: asyncio.Task[None] | None = None
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._loop())
+        # Its own task: the progress does not wait for a long publication.
+        self._tracker = asyncio.create_task(self._track_loop())
 
     def wake(self) -> None:
         self._wake.set()
 
     async def aclose(self) -> None:
-        if self._task is None:
-            return
-        self._task.cancel()
-        await asyncio.gather(self._task, return_exceptions=True)
-        self._task = None
+        tasks = [task for task in (self._task, self._tracker) if task is not None]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._task = self._tracker = None
+
+    async def _track_loop(self) -> None:
+        while True:
+            try:
+                await self.track_once()
+            except Exception as exc:  # noqa: BLE001 - the loop logs and retries on the next tick
+                log_event(
+                    _LOG, "warning", "intake_progress_failed", error=exc, **failure_fields(exc)
+                )
+            await asyncio.sleep(POLL_SECONDS)
 
     async def _loop(self) -> None:
         while True:
@@ -244,6 +282,91 @@ class IntakePipeline:
             await self._review(document)
         for document in await self._documents("approved"):
             await self._publish(document)
+
+    async def track_once(self, now: datetime | None = None) -> None:
+        """Read from Hindsight how far the retains of the documents are (#1178).
+
+        `published` means that Hindsight accepted each batch. The retain is complete when
+        each operation is finished. The pass is bounded, so a large backlog takes more passes.
+        """
+        at = now or datetime.now(UTC)
+        stamp = iso_format(at)
+        async with self.db.transaction() as tx:
+            rows = await tx.fetchall(
+                "SELECT p.document_id, p.bank, p.total FROM intake_progress p "
+                "JOIN intake_documents d ON d.document_id=p.document_id "
+                "WHERE p.retained_at IS NULL AND d.status IN ('publishing','published') "
+                "AND (p.checked_at IS NULL OR p.checked_at<?) "
+                # A document without a check goes first. PostgreSQL sorts NULL last.
+                "ORDER BY CASE WHEN p.checked_at IS NULL THEN 0 ELSE 1 END, "
+                "p.checked_at, p.document_id LIMIT ?",
+                (iso_format(at - TRACK_INTERVAL), TRACK_DOCUMENTS),
+            )
+        for row in rows:
+            document_id, bank = str(row["document_id"]), str(row["bank"])
+            async with self.db.transaction() as tx:
+                pending = await tx.fetchall(
+                    "SELECT operation_id FROM intake_progress_operations "
+                    "WHERE document_id=? AND state='pending' ORDER BY operation_id LIMIT ?",
+                    (document_id, TRACK_OPERATIONS),
+                )
+            states: list[tuple[str, str]] = []
+            try:
+                for item in pending:
+                    operation = str(item["operation_id"])
+                    states.append((operation, await self._operation_state(bank, operation)))
+            except Exception as exc:  # noqa: BLE001 - one document does not stop the pass
+                # Keep the states that Hindsight gave. The time of the check moves this
+                # document to the end, so the documents after it get their turn.
+                log_event(
+                    _LOG,
+                    "warning",
+                    "intake_progress_failed",
+                    error=exc,
+                    document_id=document_id,
+                    **failure_fields(exc),
+                )
+            async with self.db.transaction() as tx:
+                for operation, state in states:
+                    if state in _DONE:
+                        await tx.execute(
+                            "UPDATE intake_progress_operations SET state=? "
+                            "WHERE document_id=? AND operation_id=? AND state='pending'",
+                            ("failed" if state in _FAILED else "done", document_id, operation),
+                        )
+                await tx.execute(
+                    "UPDATE intake_progress SET checked_at=? WHERE document_id=?",
+                    (stamp, document_id),
+                )
+                await self._mark_retained(tx, document_id, bank, int(row["total"]), stamp)
+
+    async def _mark_retained(
+        self, tx: Tx, document_id: str, bank: str, total: int, stamp: str
+    ) -> None:
+        """Mark a published document whose operations are all finished."""
+        counts = await tx.fetchone(
+            "SELECT COUNT(*) AS sent, SUM(CASE WHEN state='pending' THEN 1 ELSE 0 END) AS pending, "
+            "SUM(CASE WHEN state='failed' THEN 1 ELSE 0 END) AS failed "
+            "FROM intake_progress_operations WHERE document_id=?",
+            (document_id,),
+        )
+        if counts is None or int(counts["sent"]) < total or int(counts["pending"] or 0):
+            return
+        if not await tx.fetchone(
+            # Only a published document: a publication that still runs can fail and start again.
+            "UPDATE intake_progress SET retained_at=? WHERE document_id=? AND retained_at IS NULL "
+            "AND EXISTS (SELECT 1 FROM intake_documents d WHERE d.document_id=? "
+            "AND d.status='published') RETURNING document_id",
+            (stamp, document_id, document_id),
+        ):
+            return
+        details = {
+            "document_id": document_id,
+            "bank": bank,
+            "operations": total,
+            "failed": int(counts["failed"] or 0),
+        }
+        await insert_event(tx, INTAKE_AUDIT_ID, "intake_retained", stamp, details, actor=LIBRARIAN)
 
     async def _documents(self, status: str) -> list[Document]:
         async with self.db.transaction() as tx:
@@ -478,6 +601,7 @@ class IntakePipeline:
                 if await self.retains_pending(source.bank, pending):
                     raise RetainInProgress(pending)
             parts = (await self.text(document)).chunks
+            await self._set_extraction(source.bank, source.extraction)
             operations = await self._retain(source.bank, document, parts)
             for ancestor in published:
                 await self.remove_from_bank(source.bank, ancestor)
@@ -507,6 +631,7 @@ class IntakePipeline:
                     (at, ancestor),
                 )
                 await tx.execute("DELETE FROM intake_envelopes WHERE document_id=?", (ancestor,))
+                await drop_progress(tx, ancestor)
             details = {
                 "document_id": document.document_id,
                 "bank": source.bank,
@@ -584,20 +709,76 @@ class IntakePipeline:
     async def retains_pending(self, bank: str, document_id: str) -> bool:
         """True while Hindsight has a retain of the document that has not finished."""
         for operation in await self._operations(document_id):
-            path = (
-                f"/v1/default/banks/{quote(bank, safe='')}/operations/{quote(operation, safe='')}"
-            )
-            try:
-                status = await self.hindsight.openclaw_request(
-                    "intake_operation_status", "GET", path
-                )
-            except HindsightGatewayError as exc:
-                if exc.upstream_status == 404:
-                    continue
-                raise
-            if not isinstance(status, dict) or status.get("status") not in _DONE:
+            if await self._operation_state(bank, operation) not in _DONE:
                 return True
         return False
+
+    async def _operation_state(self, bank: str, operation: str) -> str:
+        """The Hindsight state of one retain operation. An unknown operation is `not_found`."""
+        path = f"/v1/default/banks/{quote(bank, safe='')}/operations/{quote(operation, safe='')}"
+        try:
+            status = await self.hindsight.openclaw_request("intake_operation_status", "GET", path)
+        except HindsightGatewayError as exc:
+            if exc.upstream_status == 404:
+                return "not_found"
+            raise
+        return str(status.get("status")) if isinstance(status, dict) else "unknown"
+
+    async def _set_extraction(self, bank: str, mode: str | None) -> None:
+        """Set the extraction mode of the source on its bank, one time for each replica.
+
+        The chunk size keeps each intake chunk as one memory: Hindsight divides larger text.
+        """
+        if mode is None or self._extraction.get(bank) == mode:
+            return
+        updates = {"retain_extraction_mode": mode, "retain_chunk_size": CHUNK_CHARS}
+        path = f"/v1/default/banks/{quote(bank, safe='')}/config"
+        await self.hindsight.openclaw_request(
+            "intake_bank_config", "PATCH", path, body={"updates": updates}
+        )
+        self._extraction[bank] = mode
+
+    async def _pace(self, document: Document) -> None:
+        """Wait while Hindsight works on the allowed number of intake retains.
+
+        Thus a large document leaves capacity for the retains of agents.
+        """
+        if self.retain_concurrency <= 0:
+            return
+        if not self._restored:
+            # After a restart, Hindsight can still work on batches of an earlier publish.
+            async with self.db.transaction() as tx:
+                rows = await tx.fetchall(
+                    "SELECT p.bank, o.operation_id FROM intake_progress_operations o "
+                    "JOIN intake_progress p ON p.document_id=o.document_id "
+                    "WHERE o.state='pending' ORDER BY o.operation_id"
+                )
+            known = set(self._outstanding)
+            self._outstanding += [
+                (str(row["bank"]), str(row["operation_id"]))
+                for row in rows
+                if (str(row["bank"]), str(row["operation_id"])) not in known
+            ]
+            self._restored = True
+        while True:
+            running = []
+            for bank, operation in self._outstanding:
+                if await self._operation_state(bank, operation) not in _DONE:
+                    running.append((bank, operation))
+            self._outstanding = running
+            if len(running) < self.retain_concurrency:
+                return
+            await self._renew(document)
+            await asyncio.sleep(PACE_SECONDS)
+
+    async def _renew(self, document: Document) -> None:
+        """Renew the claim, so recovery does not take a long publish from this worker."""
+        async with self.db.transaction() as tx:
+            await tx.execute(
+                "UPDATE intake_documents SET updated_at=? "
+                "WHERE document_id=? AND status='publishing'",
+                (utc_now(), document.document_id),
+            )
 
     async def _retain(self, bank: str, document: Document, parts: list[str]) -> list[str]:
         """Send the chunks in bounded batches: each chunk is one Hindsight document.
@@ -626,14 +807,33 @@ class IntakePipeline:
                 "THEN excluded.parts ELSE intake_parts.parts END",
                 (document.document_id, len(parts)),
             )
+            # The progress of this attempt starts at zero.
+            await tx.execute(
+                "DELETE FROM intake_progress_operations WHERE document_id=?",
+                (document.document_id,),
+            )
+            await tx.execute(
+                "INSERT INTO intake_progress(document_id, bank, total) VALUES(?,?,?) "
+                "ON CONFLICT(document_id) DO UPDATE SET bank=excluded.bank, total=excluded.total, "
+                "retained_at=NULL, checked_at=NULL",
+                (document.document_id, bank, len(batches)),
+            )
         for batch in batches:
+            await self._pace(document)
             ack = await self.hindsight.retain(bank, {"items": batch, "async": True})
             operation = ack.get("operation_id")
             # Without its operation ID, removal could not wait for the queued write.
             if ack.get("success") is False or not isinstance(operation, str) or not operation:
                 raise HindsightGatewayError("invalid-response", operation="retain", method="POST")
             operations.append(operation)
+            if self.retain_concurrency > 0:
+                self._outstanding.append((bank, operation))
             async with self.db.transaction() as tx:
+                await tx.execute(
+                    "INSERT INTO intake_progress_operations(document_id, operation_id, state) "
+                    "VALUES(?,?,'pending') ON CONFLICT(document_id, operation_id) DO NOTHING",
+                    (document.document_id, operation),
+                )
                 # Keep each accepted batch, so a failed publish can still be removed later.
                 await tx.execute(
                     "INSERT INTO intake_operations(document_id, operation_ids) VALUES(?,?) "

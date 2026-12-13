@@ -20,6 +20,8 @@ import {
   intakeNotConfigured,
   matchText,
   needsConfirm,
+  retainText,
+  retainTone,
   type IntakeFilter,
 } from "../lib/intake";
 import { formatBytes, formatTime, plural } from "../lib/format";
@@ -46,7 +48,18 @@ const FIELD_CLASS = "rounded-lg border border-line bg-page px-2.5 py-1.5 text-sm
 const TEXT_BLOCK = "max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-page px-3 py-2 font-mono text-xs";
 
 function StatusChip({ document }: Readonly<{ document: IntakeDocument }>) {
-  return <Chip tone={INTAKE_STATUS_TONE[document.status]}>{INTAKE_STATUS_LABEL[document.status]}</Chip>;
+  const progress = retainText(document.retain);
+  return (
+    <>
+      <Chip tone={INTAKE_STATUS_TONE[document.status]}>{INTAKE_STATUS_LABEL[document.status]}</Chip>
+      {/* Published: Hindsight accepted the batches. This chip shows when it finished them. */}
+      {document.retain && progress !== null && (
+        <Chip tone={retainTone(document.retain)} testId={`intake-retain-${document.document_id}`}>
+          {progress}
+        </Chip>
+      )}
+    </>
+  );
 }
 
 function BlockingChip({ document }: Readonly<{ document: IntakeDocument }>) {

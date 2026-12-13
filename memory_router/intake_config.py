@@ -42,6 +42,11 @@ _BANK = r"^[A-Za-z0-9._:-]{1,128}$"
 Origin = tuple[str, str, int]
 
 
+# `chunks`: one memory for each chunk, without an LLM call. `verbatim`: the same text, and
+# the LLM adds entities and dates. Without a value, the bank keeps its own mode.
+Extraction = Literal["chunks", "verbatim"]
+
+
 class UploadSource(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -53,6 +58,8 @@ class UploadSource(BaseModel):
     max_bytes: int = Field(16 * 1024 * 1024, ge=1, le=MAX_UPLOAD_BYTES)
     # An `auto` source holds a document for review at this text similarity, in percent (#1182).
     duplicate_hold: int = Field(90, ge=50, le=100)
+    # The Hindsight extraction mode that the librarian sets on the bank (#1178).
+    extraction: Extraction | None = None
     uploads_per_hour: int = Field(20, ge=1, le=10_000)
     # The lifetime of a key that the admin API enrolls for this source (#1175).
     # Absent: MEMORY_ROUTER_INTAKE_KEY_DAYS.
@@ -80,6 +87,8 @@ class PullSource(BaseModel):
     adapter: Literal["web", "git"]
     review: Literal["manual", "auto"] = "auto"
     bank: str = Field(pattern=_BANK)
+    # The Hindsight extraction mode that the librarian sets on the bank (#1178).
+    extraction: Extraction | None = None
     # web: the pages; git: one repository URL.
     links: list[str] = Field(min_length=1, max_length=500)
     sitemaps: list[str] = Field(default_factory=list, max_length=20)
@@ -155,6 +164,11 @@ class IntakeConfig(BaseModel):
             raise ValueError("source ids and contributor key ids must be unique")
         if any(set(c.sources) - set(ids) for c in self.contributors):
             raise ValueError("a contributor names an unknown source")
+        modes: dict[str, str | None] = {}
+        for source in self.sources:
+            # The mode is a setting of the bank, so the sources of one bank must agree.
+            if modes.setdefault(source.bank, source.extraction) != source.extraction:
+                raise ValueError("the sources of one bank must have the same extraction")
         return self
 
     def source(self, source_id: str) -> IntakeSource | None:
