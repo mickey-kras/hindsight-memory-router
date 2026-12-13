@@ -139,7 +139,8 @@ export function encodeUploadHeader(fields: Record<string, unknown>): string {
   const bytes = new TextEncoder().encode(JSON.stringify(fields));
   let binary = "";
   for (const byte of bytes) binary += String.fromCodePoint(byte);
-  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  // Base64 has "=" only as padding at the end.
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
 export async function sha256Hex(data: ArrayBuffer): Promise<string> {

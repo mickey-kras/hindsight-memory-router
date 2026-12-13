@@ -29,7 +29,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 
 from memory_router.intake_envelope import UploadHeader, seal
-from memory_router.intake_invite_code import decode_invite
+from memory_router.intake_invite_code import check_scheme, decode_invite
 
 HOME_ENV = "MEMORY_ROUTER_INTAKE_HOME"
 WARNING_DAYS = 14
@@ -81,8 +81,10 @@ def home(explicit: Path | None = None) -> Path:
 
 def post(url: str, body: bytes, content_type: str) -> Reply:
     """One POST. An HTTP error status is a reply, and a network failure is a ClientError."""
-    if not url.startswith(("https://", "http://")):
-        raise ClientError("the intake URL must be an http or https URL")
+    try:
+        check_scheme(url)
+    except ValueError as exc:
+        raise ClientError(str(exc)) from exc
     request = urllib.request.Request(  # noqa: S310 - the scheme is checked above
         url, data=body, method="POST", headers={"Content-Type": content_type}
     )

@@ -7,6 +7,7 @@ nothing of the router.
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 from typing import Any
 from urllib.parse import urlsplit
@@ -15,11 +16,36 @@ INVITE_PREFIX = "mri1."
 _FIELDS = {"url": str, "intake_public_key": str, "sources": list, "token": str, "expires": str}
 
 
-def intake_url(value: str) -> str:
-    """The base URL of the upload route: HTTPS, or HTTP for a local or private network."""
+# The address range of a tailnet (CGNAT), which `is_private` does not include.
+_TAILNET = ipaddress.ip_network("100.64.0.0/10")
+_SCHEME = "the intake URL must use https; plain http is only for localhost or a private address"
+
+
+def _local(host: str) -> bool:
+    """True for localhost, and for a loopback, private or tailnet IP address."""
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_private or address in _TAILNET
+
+
+def check_scheme(value: str) -> None:
+    """HTTPS, or HTTP for a local address. Plain HTTP shows the invite token to the network."""
     parts = urlsplit(value)
-    if parts.scheme not in ("https", "http") or not parts.hostname or parts.username:
-        raise ValueError("the intake URL must be an http or https URL without credentials")
+    secure = parts.scheme == "https"
+    if not secure and not (parts.scheme == "http" and _local(parts.hostname or "")):
+        raise ValueError(_SCHEME)
+
+
+def intake_url(value: str) -> str:
+    """The base URL of the upload route: HTTPS, or HTTP for a local or private address."""
+    parts = urlsplit(value)
+    check_scheme(value)
+    if not parts.hostname or parts.username:
+        raise ValueError("the intake URL must have a host and no credentials")
     if parts.query or parts.fragment:
         raise ValueError("the intake URL must have no query and no fragment")
     return value.rstrip("/")

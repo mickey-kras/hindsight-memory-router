@@ -23,7 +23,7 @@ from memory_router.hindsight import HindsightGateway
 from memory_router.intake import Intake
 from memory_router.intake_admin import intake_admin_response
 from memory_router.intake_contributors import ContributorDirectory
-from memory_router.intake_invite_code import decode_invite, encode_invite
+from memory_router.intake_invite_code import decode_invite, encode_invite, intake_url
 from memory_router.intake_invites import IntakeInvites
 from memory_router.intake_pipeline import IntakePipeline
 from memory_router.intake_uploads import IntakeUploads
@@ -217,7 +217,7 @@ async def test_an_invite_needs_the_intake_url(
         409,
         "intake_url_not_configured",
     )
-    with pytest.raises(ValueError, match="http or https"):
+    with pytest.raises(ValueError, match="must use https"):
         _invites(database, "ftp://intake.example")
 
 
@@ -456,8 +456,38 @@ def test_post_turns_each_network_outcome_into_a_reply_or_a_clear_error(
     assert intake_client.post(target, b"{}", "application/json").code == ""
     with pytest.raises(intake_client.ClientError, match=f"cannot reach the intake at {URL}$"):
         intake_client.post(target, b"{}", "application/json")
-    with pytest.raises(intake_client.ClientError, match="http or https"):
+    with pytest.raises(intake_client.ClientError, match="must use https"):
         intake_client.post("file:///etc/hosts", b"", "text/plain")
+    # Plain HTTP shows the invite token to the network: no request goes out.
+    with pytest.raises(intake_client.ClientError, match="must use https"):
+        intake_client.post("http://intake.example/v1/intake/enrolments", b"{}", "application/json")
+
+
+@pytest.mark.parametrize(
+    ("url", "valid"),
+    [
+        ("https://intake.example", True),
+        ("http://localhost:8080", True),
+        ("http://127.0.0.1:8080", True),
+        ("http://[::1]:8080", True),
+        ("http://192.168.1.20:8080", True),
+        ("http://10.0.0.5", True),
+        ("http://100.101.102.103:8080", True),
+        ("http://intake.example", False),
+        ("http://8.8.8.8", False),
+        ("http://100.128.0.1", False),
+        ("http://localhost.example", False),
+        ("ftp://localhost", False),
+        ("https://user@intake.example", False),
+        ("https://intake.example/?a=1", False),
+    ],
+)
+def test_plain_http_is_only_for_a_local_or_private_address(url: str, valid: bool) -> None:
+    if valid:
+        assert intake_url(url) == url
+    else:
+        with pytest.raises(ValueError, match="intake URL"):
+            intake_url(url)
 
 
 def test_the_profile_folder_follows_the_platform(
