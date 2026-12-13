@@ -34,6 +34,9 @@ from memory_router.intake_invite_code import decode_invite
 HOME_ENV = "MEMORY_ROUTER_INTAKE_HOME"
 WARNING_DAYS = 14
 _TIMEOUT_SECONDS = 120
+# The files of a contributor folder: the signing key and the answer of the join.
+_PEM_FILE = "key.pem"
+_PROFILE_FILE = "profile.json"
 _FORMATS = ("txt", "md", "epub", "pdf")
 _DC = "{http://purl.org/dc/elements/1.1/}"
 _CONTAINER = "{urn:oasis:names:tc:opendocument:xmlns:container}"
@@ -88,7 +91,8 @@ def post(url: str, body: bytes, content_type: str) -> Reply:
             return Reply(response.status, _json(response.read()))
     except urllib.error.HTTPError as error:
         return Reply(error.code, _json(error.read()))
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    # URLError and TimeoutError are kinds of OSError.
+    except OSError as exc:
         raise ClientError(f"cannot reach the intake at {url.split('/v1/')[0]}") from exc
 
 
@@ -118,7 +122,7 @@ _REFUSED = frozenset({400, 403, 409})
 
 def _signing_key(folder: Path) -> Ed25519PrivateKey:
     try:
-        key = serialization.load_pem_private_key((folder / "key.pem").read_bytes(), password=None)
+        key = serialization.load_pem_private_key((folder / _PEM_FILE).read_bytes(), password=None)
     except (OSError, ValueError) as exc:
         raise ClientError(f"the key in {folder} is damaged") from exc
     if not isinstance(key, Ed25519PrivateKey):
@@ -137,7 +141,7 @@ def _new_key(folder: Path) -> Ed25519PrivateKey:
         serialization.NoEncryption(),
     )
     # The key is on disk before the router knows it, so an enrolled key is never lost.
-    _write_private(folder / "key.pem", pem)
+    _write_private(folder / _PEM_FILE, pem)
     return key
 
 
@@ -146,7 +150,7 @@ def _save_profile(folder: Path, profile: dict[str, Any]) -> None:
     temporary = folder / "profile.json.tmp"
     temporary.unlink(missing_ok=True)
     _write_private(temporary, json.dumps(profile, indent=2).encode())
-    os.replace(temporary, folder / "profile.json")
+    os.replace(temporary, folder / _PROFILE_FILE)
 
 
 def join(invite: str, folder: Path, poster: Any = post) -> dict[str, Any]:
@@ -157,7 +161,7 @@ def join(invite: str, folder: Path, poster: Any = post) -> dict[str, Any]:
     profile that was not written does not use up the invite.
     """
     fields = decode_invite(invite)
-    profile_path, key_path = folder / "profile.json", folder / "key.pem"
+    profile_path, key_path = folder / _PROFILE_FILE, folder / _PEM_FILE
     if profile_path.exists():
         raise ClientError(f"{folder} already has a profile; use another --home to join again")
     try:
@@ -205,7 +209,7 @@ def _join_failure(reply: Reply) -> str:
 
 def load_profile(folder: Path) -> dict[str, Any]:
     try:
-        profile = json.loads((folder / "profile.json").read_text(encoding="utf-8"))
+        profile = json.loads((folder / _PROFILE_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise ClientError(
             f"no profile in {folder}: run `memory-router-intake join <invite>`"
@@ -342,6 +346,22 @@ def _source(profile: dict[str, Any], source: str | None) -> str:
     return source
 
 
+def _send_keys(folder: Path, profile: dict[str, Any]) -> tuple[Ed25519PrivateKey, X25519PublicKey]:
+    """The signing key of the contributor and the public key of the intake."""
+    try:
+        signing_key = serialization.load_pem_private_key(
+            (folder / _PEM_FILE).read_bytes(), password=None
+        )
+        intake_key = X25519PublicKey.from_public_bytes(
+            base64.b64decode(profile["intake_public_key"], validate=True)
+        )
+    except (OSError, ValueError) as exc:
+        raise ClientError(f"the key or the profile in {folder} is damaged") from exc
+    if not isinstance(signing_key, Ed25519PrivateKey):
+        raise ClientError(f"the key in {folder} is damaged")
+    return signing_key, intake_key
+
+
 def send(
     paths: list[Path],
     folder: Path,
@@ -361,17 +381,7 @@ def send(
     if title and len(paths) > 1:
         raise ClientError("--title applies to one file; send the files one at a time")
     prepared = [prepare(path, title, metadata or {}) for path in paths]
-    try:
-        signing_key = serialization.load_pem_private_key(
-            (folder / "key.pem").read_bytes(), password=None
-        )
-        intake_key = X25519PublicKey.from_public_bytes(
-            base64.b64decode(profile["intake_public_key"], validate=True)
-        )
-    except (OSError, ValueError) as exc:
-        raise ClientError(f"the key or the profile in {folder} is damaged") from exc
-    if not isinstance(signing_key, Ed25519PrivateKey):
-        raise ClientError(f"the key in {folder} is damaged")
+    signing_key, intake_key = _send_keys(folder, profile)
     url = f"{profile['url']}/v1/intake/sources/{quote(target, safe='')}/uploads"
     lines: list[str] = []
     accepted = True
