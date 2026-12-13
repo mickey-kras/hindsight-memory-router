@@ -304,21 +304,16 @@ async def _operator_upload(
     return JSONResponse(result, status_code=202, headers={"Cache-Control": "no-store"})
 
 
-async def intake_admin_response(
+async def _setup_response(
     request: Request,
     pathname: str,
     actor: AdminActor,
-    pipeline: IntakePipeline | None,
-    scheduler: PullScheduler | None,
     json_body: JsonBody,
-    invites: IntakeInvites | None = None,
-    uploads: IntakeUploads | None = None,
+    invites: IntakeInvites | None,
+    uploads: IntakeUploads | None,
 ) -> Response | None:
-    if not pathname.startswith(PREFIX):
-        return None
+    """The routes for an operator upload and for the invites."""
     method = request.method
-    if pipeline is None:
-        raise HttpError(404, "admin_endpoint_not_found", "knowledge intake is not configured")
     if method == "POST" and (upload := OPERATOR_UPLOAD_PATH.fullmatch(pathname)) is not None:
         if uploads is None:
             raise HttpError(404, "intake_source_not_found", "no upload source with this id")
@@ -326,14 +321,36 @@ async def intake_admin_response(
     if pathname == INVITES_PATH and method == "POST" and invites is not None:
         created = await invites.create(await json_body(request), actor.label)
         return JSONResponse(created, status_code=201, headers={"Cache-Control": "no-store"})
-    if pathname.startswith(CONTRIBUTORS_PATH):
-        body = await json_body(request) if method == "POST" else None
-        response = await contributors_response(
-            request, pathname, actor, pipeline.contributors, body
-        )
-        if response is not None:
-            return response
+    return None
+
+
+async def _contributor_response(
+    request: Request,
+    pathname: str,
+    actor: AdminActor,
+    pipeline: IntakePipeline,
+    json_body: JsonBody,
+) -> Response | None:
+    """The routes for the contributors."""
+    if not pathname.startswith(CONTRIBUTORS_PATH):
+        return None
+    body = await json_body(request) if request.method == "POST" else None
+    response = await contributors_response(request, pathname, actor, pipeline.contributors, body)
+    if response is None:
         raise HttpError(404, "admin_endpoint_not_found", "admin endpoint not found")
+    return response
+
+
+async def _document_response(
+    request: Request,
+    pathname: str,
+    actor: AdminActor,
+    pipeline: IntakePipeline,
+    scheduler: PullScheduler | None,
+    json_body: JsonBody,
+) -> Response | None:
+    """The routes for the sources and the documents."""
+    method = request.method
     if method == "GET" and pathname == "/admin/intake/sources":
         items = [] if scheduler is None else await scheduler.status()
         return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
@@ -347,4 +364,30 @@ async def intake_admin_response(
         body = await json_body(request)
         document_id = _document_id(match.group(1))
         return await _act(pipeline, body, document_id, match.group(2), actor)
+    return None
+
+
+async def intake_admin_response(
+    request: Request,
+    pathname: str,
+    actor: AdminActor,
+    pipeline: IntakePipeline | None,
+    scheduler: PullScheduler | None,
+    json_body: JsonBody,
+    invites: IntakeInvites | None = None,
+    uploads: IntakeUploads | None = None,
+) -> Response | None:
+    if not pathname.startswith(PREFIX):
+        return None
+    if pipeline is None:
+        raise HttpError(404, "admin_endpoint_not_found", "knowledge intake is not configured")
+    setup = await _setup_response(request, pathname, actor, json_body, invites, uploads)
+    if setup is not None:
+        return setup
+    people = await _contributor_response(request, pathname, actor, pipeline, json_body)
+    if people is not None:
+        return people
+    found = await _document_response(request, pathname, actor, pipeline, scheduler, json_body)
+    if found is not None:
+        return found
     raise HttpError(404, "admin_endpoint_not_found", "admin endpoint not found")

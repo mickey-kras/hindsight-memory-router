@@ -623,6 +623,10 @@ def _cleanup_detail(body: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# The body field that names the security key of each key action.
+_KEY_FIELDS = {"enroll_key": "credential_id", "remove_key": "credential"}
+
+
 async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBinding:
     """The binding a console asks to confirm; item actions must name the digest they saw."""
     action = body.get("action")
@@ -630,13 +634,9 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
         raise HttpError(400, "invalid_request", "action is not a step-up action")
     if action == "cleanup":
         return StepUpBinding("cleanup", detail=_cleanup_detail(body.get("cleanup") or {}))
-    if action == "enroll_key":
-        return StepUpBinding(
-            action, detail={"credential_id": _string(body.get("credential_id"), "credential_id")}
-        )
-    if action == "remove_key":
-        reference = _string(body.get("credential"), "credential")
-        return StepUpBinding(action, detail={"credential": reference})
+    if action in _KEY_FIELDS:
+        field = _KEY_FIELDS[action]
+        return StepUpBinding(action, detail={field: _string(body.get(field), field)})
     if action == ENABLE_DECRYPT:
         return _enable_decrypt_binding(body)
     if action in _BULK_STEP_UP_ACTIONS:

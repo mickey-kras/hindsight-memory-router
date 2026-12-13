@@ -30,6 +30,9 @@ def encode_invite(fields: dict[str, Any]) -> str:
     return INVITE_PREFIX + base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
+_DAMAGED = "the invite is damaged"
+
+
 def decode_invite(invite: str) -> dict[str, Any]:
     """The fields of an invite string, with a checked URL."""
     text = invite.strip()
@@ -39,12 +42,12 @@ def decode_invite(invite: str) -> dict[str, Any]:
     try:
         fields = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
     except ValueError as exc:
-        raise ValueError("the invite is damaged") from exc
+        raise ValueError(_DAMAGED) from exc
     if not isinstance(fields, dict) or any(
         not isinstance(fields.get(name), kind) for name, kind in _FIELDS.items()
     ):
-        raise ValueError("the invite is damaged")
+        raise ValueError(_DAMAGED)
     if not fields["sources"] or not all(isinstance(s, str) for s in fields["sources"]):
-        raise ValueError("the invite is damaged")
+        raise ValueError(_DAMAGED)
     fields["url"] = intake_url(fields["url"])
     return fields
