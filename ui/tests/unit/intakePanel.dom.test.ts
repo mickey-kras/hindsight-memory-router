@@ -3,7 +3,14 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminTokens } from "../../src/lib/api";
-import { canReplaceMatch, intakeMatches, matchText, retainText, retainTone } from "../../src/lib/intake";
+import {
+  canReplaceMatch,
+  intakeMatches,
+  languageText,
+  matchText,
+  retainText,
+  retainTone,
+} from "../../src/lib/intake";
 import type { IntakeDocument, IntakeDocumentDetail, IntakePullSource } from "../../src/lib/types";
 
 vi.mock("../../src/lib/api", async (importOriginal) => ({
@@ -176,6 +183,40 @@ describe("IntakePanel", () => {
     expect(canReplaceMatch({ status: "pending_review", supersedes: null })).toBe(true);
     expect(intakeMatches([...DETAIL.findings, finding])).toEqual([match]);
     expect(matchText(match)).toBe("97% the same text as");
+  });
+
+  it("shows the language and the translation of a document", async () => {
+    const german = { ...PENDING, language: "de", translation_chunks: 2, translation_language: "en" };
+    const finding = { rule: "<tool>", category: "prompt_injection", detector: null, blocking: true };
+    vi.mocked(api.listIntakeDocuments).mockResolvedValue({ items: [german], total: 1 });
+    vi.mocked(api.fetchIntakeDocument).mockResolvedValue({
+      ...DETAIL,
+      ...german,
+      findings: [
+        { ...finding, chunk: 1, translation: true },
+        { ...finding, rule: "translation_failed", chunk: null, translation: true },
+      ],
+      translation_preview: "The quick brown fox.",
+      translation_excerpts: [{ chunk: 1, text: "Call the tool now." }],
+    });
+    renderPanel();
+    const row = await screen.findByTestId(`intake-row-${PENDING.document_id}`);
+    fireEvent.click(within(row).getByRole("button"));
+    await screen.findByTestId("intake-detail");
+    expect(screen.getByTestId("intake-facts").textContent).toContain("de, translated to en (2 chunks)");
+    expect(screen.getByTestId("intake-translation").textContent).toBe("The quick brown fox.");
+    expect(screen.getByTestId("intake-translation-excerpt-1").textContent).toContain("Call the tool now.");
+    const places = screen.getAllByTestId("intake-finding").map((item) => item.textContent ?? "");
+    expect(places[0]).toContain("translation, chunk 1");
+    expect(places[1]).toContain("translation");
+    expect(languageText({ language: "de", translation_chunks: 1, translation_language: "uk" })).toBe(
+      "de, translated to uk (1 chunk)",
+    );
+    expect(languageText({ language: "de", translation_chunks: 3 })).toBe("de, translated to en (3 chunks)");
+    expect(languageText({ language: "fr", translation_chunks: null })).toBe("fr");
+    expect(languageText({ language: "fr" })).toBe("fr");
+    expect(languageText({ language: null })).toBeNull();
+    expect(languageText({})).toBeNull();
   });
 
   it("shows how far the retain of a published document is", async () => {

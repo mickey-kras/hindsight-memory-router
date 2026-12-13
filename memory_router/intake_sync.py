@@ -34,8 +34,9 @@ from .intake_pipeline import (
     IntakePipeline,
     RemovalConflict,
     RetainInProgress,
-    utc_now,
+    drop_progress,
 )
+from .intake_text import drop_translation, utc_now
 from .intake_web import WebFetcher, WebFetchError
 from .repository import insert_event
 
@@ -315,6 +316,8 @@ class SourceSync:
                 (at, document_id),
             )
             await tx.execute("DELETE FROM intake_envelopes WHERE document_id=?", (document_id,))
+            await drop_translation(tx, document_id)
+            await drop_progress(tx, document_id)
             await tx.execute(
                 "DELETE FROM intake_pull_items WHERE source_id=? AND external_id=?",
                 (self.source.id, external_id),

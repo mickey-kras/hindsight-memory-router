@@ -6636,6 +6636,10 @@
           },
           "match": {
             "$ref": "#/components/schemas/IntakeMatch"
+          },
+          "translation": {
+            "type": "boolean",
+            "description": "True for a finding on the translation. The chunk number then refers to that text."
           }
         }
       },
@@ -6808,6 +6812,27 @@
             ],
             "description": "The number of text chunks after conversion."
           },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language code that the translation model gave for the text. Null when the translation step is off, or when the model gave no code."
+          },
+          "translation_chunks": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The number of chunks of the translation. Null when the document has no translation."
+          },
+          "translation_language": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The language code of the translation. Null when the document has no translation."
+          },
           "hidden_characters_removed": {
             "type": "integer",
             "description": "The number of hidden characters that the router removed from the converted text."
@@ -6897,6 +6922,31 @@
               "preview_error": {
                 "type": "string",
                 "description": "Why the router cannot convert the stored file again."
+              },
+              "translation_preview": {
+                "type": "string",
+                "description": "The start of the translation that the bank gets."
+              },
+              "translation_excerpts": {
+                "type": "array",
+                "maxItems": 5,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "chunk",
+                    "text"
+                  ],
+                  "properties": {
+                    "chunk": {
+                      "type": "integer"
+                    },
+                    "text": {
+                      "type": "string",
+                      "maxLength": 1000
+                    }
+                  }
+                },
+                "description": "The chunks of the translation that have a finding."
               }
             }
           }

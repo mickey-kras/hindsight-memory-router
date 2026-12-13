@@ -114,6 +114,15 @@ export function intakeNotConfigured(err: unknown): boolean {
 }
 
 // The router decodes the segment, so a source ID can never add a path segment or a query.
+// The language of a document in words, or null when the router has none.
+export function languageText(document: Pick<IntakeDocument, "language" | "translation_chunks" | "translation_language">): string | null {
+  if (!document.language) return null;
+  const chunks = document.translation_chunks;
+  if (chunks === null || chunks === undefined) return document.language;
+  const target = document.translation_language ?? "en";
+  return `${document.language}, translated to ${target} (${chunks} ${chunks === 1 ? "chunk" : "chunks"})`;
+}
+
 // The retain progress of a document in words, or null when the router gives none.
 export function retainText(retain: IntakeRetain | null | undefined): string | null {
   if (!retain) return null;

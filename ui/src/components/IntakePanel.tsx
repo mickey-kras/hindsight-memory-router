@@ -18,6 +18,7 @@ import {
   INTAKE_STATUS_TONE,
   intakeMatches,
   intakeNotConfigured,
+  languageText,
   matchText,
   needsConfirm,
   retainText,
@@ -180,6 +181,7 @@ function DocumentFacts({ document }: Readonly<{ document: IntakeDocument }>) {
       <Fact label="Received" value={formatTime(document.received_at)} />
       <Fact label="Updated" value={formatTime(document.updated_at)} />
       <Fact label="Chunks" value={document.chunks === null ? "not converted" : String(document.chunks)} />
+      {languageText(document) !== null && <Fact label="Language" value={languageText(document) ?? ""} />}
       {(document.hidden_characters_removed ?? 0) > 0 && (
         <Fact label="Hidden characters removed" value={String(document.hidden_characters_removed)} />
       )}
@@ -193,6 +195,9 @@ function DocumentFacts({ document }: Readonly<{ document: IntakeDocument }>) {
 }
 
 function findingPlace(finding: IntakeFinding): string {
+  if (finding.translation) {
+    return finding.chunk === null ? "translation" : `translation, chunk ${finding.chunk}`;
+  }
   return finding.chunk === null ? "title or whole file" : `chunk ${finding.chunk}`;
 }
 
@@ -240,6 +245,24 @@ function TextPreview({ detail }: Readonly<{ detail: IntakeDocumentDetail }>) {
       {detail.excerpts?.map((excerpt) => (
         <figure key={excerpt.chunk} data-testid={`intake-excerpt-${excerpt.chunk}`} className="flex flex-col gap-1">
           <figcaption className="text-xs text-muted">Chunk {excerpt.chunk} (has a finding)</figcaption>
+          <pre className={TEXT_BLOCK}>{excerpt.text}</pre>
+        </figure>
+      ))}
+      {detail.translation_preview !== undefined && (
+        <figure className="flex flex-col gap-1">
+          <figcaption className="text-xs text-muted">Start of the translation (the bank gets this text)</figcaption>
+          <pre data-testid="intake-translation" className={TEXT_BLOCK}>
+            {detail.translation_preview}
+          </pre>
+        </figure>
+      )}
+      {detail.translation_excerpts?.map((excerpt) => (
+        <figure
+          key={excerpt.chunk}
+          data-testid={`intake-translation-excerpt-${excerpt.chunk}`}
+          className="flex flex-col gap-1"
+        >
+          <figcaption className="text-xs text-muted">Translation, chunk {excerpt.chunk} (has a finding)</figcaption>
           <pre className={TEXT_BLOCK}>{excerpt.text}</pre>
         </figure>
       ))}
