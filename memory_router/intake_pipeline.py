@@ -212,6 +212,8 @@ class IntakePipeline:
         # 0: no limit.
         self.retain_concurrency = retain_concurrency
         self._outstanding: list[tuple[str, str]] = []
+        # False until the first paced publish reads the unfinished operations of the registry.
+        self._restored = False
         # The extraction mode that this replica set on each bank.
         self._extraction: dict[str, str] = {}
         self.config = config
@@ -306,10 +308,22 @@ class IntakePipeline:
                     "WHERE document_id=? AND state='pending' ORDER BY operation_id LIMIT ?",
                     (document_id, TRACK_OPERATIONS),
                 )
-            states = [
-                (operation, await self._operation_state(bank, operation))
-                for operation in (str(item["operation_id"]) for item in pending)
-            ]
+            states: list[tuple[str, str]] = []
+            try:
+                for item in pending:
+                    operation = str(item["operation_id"])
+                    states.append((operation, await self._operation_state(bank, operation)))
+            except Exception as exc:  # noqa: BLE001 - one document does not stop the pass
+                # Keep the states that Hindsight gave. The time of the check moves this
+                # document to the end, so the documents after it get their turn.
+                log_event(
+                    _LOG,
+                    "warning",
+                    "intake_progress_failed",
+                    error=exc,
+                    document_id=document_id,
+                    **failure_fields(exc),
+                )
             async with self.db.transaction() as tx:
                 for operation, state in states:
                     if state in _DONE:
@@ -729,6 +743,21 @@ class IntakePipeline:
         """
         if self.retain_concurrency <= 0:
             return
+        if not self._restored:
+            # After a restart, Hindsight can still work on batches of an earlier publish.
+            async with self.db.transaction() as tx:
+                rows = await tx.fetchall(
+                    "SELECT p.bank, o.operation_id FROM intake_progress_operations o "
+                    "JOIN intake_progress p ON p.document_id=o.document_id "
+                    "WHERE o.state='pending' ORDER BY o.operation_id"
+                )
+            known = set(self._outstanding)
+            self._outstanding += [
+                (str(row["bank"]), str(row["operation_id"]))
+                for row in rows
+                if (str(row["bank"]), str(row["operation_id"])) not in known
+            ]
+            self._restored = True
         while True:
             running = []
             for bank, operation in self._outstanding:

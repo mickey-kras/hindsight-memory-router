@@ -317,6 +317,56 @@ async def test_the_retain_limit_bounds_the_operations_that_hindsight_works_on(
     assert free.most_running == 6 and free.status_reads == []
 
 
+async def test_the_limit_counts_the_operations_of_before_a_restart(
+    database: SqliteDatabase,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(intake_pipeline, "PACE_SECONDS", 0)
+    bank = Bank()
+    # Hindsight still works on the two batches of the first document.
+    bank.finish_after = 4
+    await _upload(database, _pages(2))
+    await _pipeline(database, bank).run_once()
+    assert len(bank.retains) == 2 and bank.status_reads == []
+    # A new process: its list in memory is empty, and the registry has the two operations.
+    restarted = _pipeline(database, bank, retain_concurrency=2)
+    await _upload(database, _pages(2, "b"), "More notes")
+    await restarted.run_once()
+    assert len(bank.retains) == 4
+    assert bank.most_running == 2
+    assert restarted._restored is True
+
+
+async def test_a_failed_status_read_of_one_document_does_not_stop_the_pass(
+    database: SqliteDatabase,  # noqa: F811
+) -> None:
+    bank = Bank()
+    pipeline = _pipeline(database, bank)
+    broken = await _upload(database, _pages(2))
+    await pipeline.run_once()
+    healthy = await _upload(database, _pages(1, "b"), "More notes")
+    await pipeline.run_once()
+    real = bank.openclaw_request
+
+    async def flaky(operation: str, method: str, path: str, **options: Any) -> dict[str, Any]:
+        if path.endswith("/op-2"):
+            raise RuntimeError("Hindsight gave an error")
+        return await real(operation, method, path, **options)
+
+    bank.openclaw_request = flaky  # type: ignore[method-assign]
+    await pipeline.track_once(NOW)
+    # The first operation of the broken document has its state, and the pass continued.
+    assert (await _retain(pipeline, broken))["completed"] == 1
+    assert (await _retain(pipeline, healthy))["done"] is True
+    # The broken document waits for its interval like each other document.
+    reads = len(bank.status_reads)
+    await pipeline.track_once(NOW + timedelta(seconds=1))
+    assert len(bank.status_reads) == reads
+    bank.openclaw_request = real  # type: ignore[method-assign]
+    await pipeline.track_once(NOW + TRACK_INTERVAL + timedelta(seconds=1))
+    assert (await _retain(pipeline, broken))["done"] is True
+
+
 async def test_the_progress_task_runs_beside_the_publication_task(
     database: SqliteDatabase,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

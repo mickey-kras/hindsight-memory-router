@@ -6707,7 +6707,7 @@
           },
           "done": {
             "type": "boolean",
-            "description": "True when the document is published and Hindsight finished each operation."
+            "description": "True when the document has the published state and Hindsight finished each operation."
           },
           "retained_at": {
             "type": [

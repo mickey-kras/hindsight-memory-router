@@ -585,7 +585,7 @@ The `published` state means that Hindsight accepted each batch.
 It does not mean that Hindsight finished them.
 A separate task reads the state of the retain operations from Hindsight.
 The `retain` value of a document gives the number of batches, the accepted number, the finished number, and the failed number.
-Its `done` value is true when the document is published and Hindsight finished each operation.
+Its `done` value is true when the document has the `published` state and Hindsight finished each operation.
 The router then writes the `intake_retained` audit event.
 
 The task reads the progress of one document not more than one time in 15 seconds.
