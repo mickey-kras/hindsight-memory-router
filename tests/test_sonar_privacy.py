@@ -246,7 +246,7 @@ class SonarPrivacyTests(unittest.TestCase):
         ]
         with (
             patch("urllib.request.OpenerDirector.open", side_effect=answers) as open_url,
-            patch.object(masking.time, "sleep") as sleep,
+            patch.object(masking, "_wait") as sleep,
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):
             value = masking.advertised_endpoint("https://configured.example/base", "test-token")
@@ -267,7 +267,7 @@ class SonarPrivacyTests(unittest.TestCase):
             with (
                 self.subTest(failure=type(failure).__name__),
                 patch("urllib.request.OpenerDirector.open", side_effect=failure) as open_url,
-                patch.object(masking.time, "sleep"),
+                patch.object(masking, "_wait"),
                 contextlib.redirect_stdout(io.StringIO()),
                 self.assertRaises(type(failure)),
             ):
@@ -317,7 +317,7 @@ class SonarPrivacyTests(unittest.TestCase):
                 )
                 with (
                     patch("urllib.request.OpenerDirector.open", **options),
-                    patch.object(masking.time, "sleep"),
+                    patch.object(masking, "_wait"),
                 ):
                     self.assertEqual(masking.main(), 1)
             self.assertEqual(
