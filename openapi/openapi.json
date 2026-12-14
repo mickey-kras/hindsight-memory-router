@@ -4191,7 +4191,7 @@
             }
           },
           "401": {
-            "description": "The code is unknown, used, or expired, or its principal has the state suspended or revoked."
+            "description": "The router refuses the code. The cause can be an unknown code, a second use, the end of its life, or the state of its principal."
           },
           "404": {
             "description": "Principal mode is off."
