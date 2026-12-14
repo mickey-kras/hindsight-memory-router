@@ -71,5 +71,15 @@
         }
       ]
     }
+  },
+  "roles": {
+    "coding-agent": {
+      "grants": [
+        {
+          "bank": "project",
+          "scopes": ["bank.list", "memory.recall", "memory.retain"]
+        }
+      ]
+    }
   }
 }

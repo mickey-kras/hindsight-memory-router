@@ -65,6 +65,8 @@ EVENTS = frozenset(
         "authentication_audit_failed",
         "authorization_decision",
         "principal_throttled",
+        "principal_enrolled",
+        "enrolled_principal_unusable",
         "principal_concurrency_release_failed",
         "principal_concurrency_unavailable",
         "principal_rate_unavailable",
@@ -278,6 +280,7 @@ THROTTLED_EVENTS = EVENTS - {
     "configuration_warning",
     "hardware_key_mode_disabled",
     "principal_throttled",
+    "principal_enrolled",
     "hindsight_readiness_failed",
     "logging_contract_violation",
     "request_failed",
@@ -301,7 +304,7 @@ TEXT_LIMITS = {
     "level": 16,
     "timestamp": 64,
     "event": 64,
-    "action": 16,
+    "action": 32,
     "admin_token_scope": 16,
     "quarantine_id": 130,
 }
@@ -341,9 +344,14 @@ ADMIN_ACTIONS = frozenset(
         "enroll_key",
         "remove_key",
         "enable_decrypt",
+        "principal_create",
+        "principal_code",
+        "principal_suspend",
+        "principal_resume",
+        "principal_revoke",
     }
 )
-ADMIN_TOKEN_SCOPES = frozenset({"read", "review", "cleanup", "legacy"})
+ADMIN_TOKEN_SCOPES = frozenset({"read", "review", "cleanup", "principals", "legacy"})
 CAPACITY_BUCKETS = frozenset({"write", "read", "security"})
 FINGERPRINT_PATTERN = re.compile(r"^(?:[A-Za-z][A-Za-z0-9.]{0,63}|site:[0-9a-f]{16})$")
 REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")

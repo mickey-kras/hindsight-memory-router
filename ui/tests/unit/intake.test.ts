@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   fetchIntakeDocument,
+  changePrincipal,
+  createPrincipal,
   listConnectors,
+  listPrincipals,
   listIntakeDocuments,
   revokeAllConnectors,
   revokeConnector,
@@ -327,6 +330,42 @@ describe("connector api", () => {
 
   it("refuses a family id that is not one", async () => {
     await expect(revokeConnector(TOKENS, "../x")).rejects.toMatchObject({ code: "invalid_family_id" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+// The agent calls bind each change to the agent, and a new agent also to its role (#1246).
+describe("agent api", () => {
+  const OPTIONS = {
+    challenge_id: "challenge-4",
+    public_key: { challenge: bytesToBase64url(new Uint8Array([1])), rpId: "localhost", allowCredentials: [] },
+  };
+  const CODE = { principal_id: "agent-one", enrolment_code: "mre_x", expires_at_ms: 1 };
+
+  it("lists the agents with the read token", async () => {
+    fetchMock.mockResolvedValueOnce(json({ items: [], roles: ["reader"] }));
+    expect(await listPrincipals(TOKENS)).toEqual({ items: [], roles: ["reader"] });
+    expect(calls()).toEqual([{ url: "/admin/principals", body: null, authorization: "Bearer r" }]);
+  });
+
+  it("binds the step-up to the agent and to the role of a new agent", async () => {
+    fetchMock
+      .mockResolvedValueOnce(json(OPTIONS))
+      .mockResolvedValueOnce(json(CODE))
+      .mockResolvedValueOnce(json(OPTIONS))
+      .mockResolvedValueOnce(json({ principal_id: "agent-one", state: "revoked" }));
+    expect(await createPrincipal(SESSION, "agent-one", "reader")).toEqual(CODE);
+    expect(await changePrincipal(SESSION, "agent-one", "revoke")).toEqual({ principal_id: "agent-one", state: "revoked" });
+    const [one, created, two, revoked] = calls();
+    expect(one?.body).toEqual({ action: "principal_create", principal_id: "agent-one", role: "reader" });
+    expect(created?.url).toBe("/admin/principals");
+    expect(created?.body).toMatchObject({ principal_id: "agent-one", role: "reader", step_up: { challenge_id: "challenge-4" } });
+    expect(two?.body).toEqual({ action: "principal_revoke", principal_id: "agent-one" });
+    expect(revoked?.url).toBe("/admin/principals/agent-one/revoke");
+  });
+
+  it("refuses an agent id that is not one", async () => {
+    await expect(changePrincipal(TOKENS, "../x", "code")).rejects.toMatchObject({ code: "invalid_principal_id" });
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

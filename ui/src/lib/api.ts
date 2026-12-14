@@ -26,6 +26,9 @@ import type {
   ConnectorList,
   ConnectorRevoked,
   ConnectorsRevoked,
+  EnrolledPrincipalChanged,
+  EnrolledPrincipalList,
+  EnrolmentCode,
   DecryptedQuarantineObject,
   IntakeActionName,
   IntakeActionResult,
@@ -366,6 +369,38 @@ export async function revokeConnector(tokens: AdminSession, familyId: string): P
   return request(`/admin/connectors/families/${familyId}/revoke`, "review", tokens, {
     method: "POST",
     body: await withStepUp(tokens, { action: "connector_revoke", family_id: familyId }, {}),
+  });
+}
+
+const PRINCIPAL_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+export type PrincipalAction = "code" | "suspend" | "resume" | "revoke";
+
+// The agents of the router database. A router without principal mode answers 404.
+export function listPrincipals(tokens: AdminSession): Promise<EnrolledPrincipalList> {
+  return request("/admin/principals", "read", tokens, { cache: "no-store" });
+}
+
+// Makes an agent and gives its first enrolment code. The answer shows the code one time.
+export async function createPrincipal(tokens: AdminSession, principalId: string, role: string): Promise<EnrolmentCode> {
+  const body = { principal_id: principalId, role };
+  return request("/admin/principals", "review", tokens, {
+    method: "POST",
+    cache: "no-store",
+    body: await withStepUp(tokens, { action: "principal_create", ...body }, body),
+  });
+}
+
+// A new code, or a change of state. A hardware-key session confirms the action and the agent.
+export async function changePrincipal<A extends PrincipalAction>(
+  tokens: AdminSession,
+  principalId: string,
+  action: A,
+): Promise<A extends "code" ? EnrolmentCode : EnrolledPrincipalChanged> {
+  if (!PRINCIPAL_ID_RE.test(principalId)) throw new ApiError(0, "invalid_principal_id", "invalid principal id");
+  return request(`/admin/principals/${principalId}/${action}`, "review", tokens, {
+    method: "POST",
+    cache: "no-store",
+    body: await withStepUp(tokens, { action: `principal_${action}`, principal_id: principalId }, {}),
   });
 }
 

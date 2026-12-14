@@ -466,6 +466,41 @@ export interface ConnectorsRevoked {
   revoked: number;
 }
 
+// Agent principals of the router database (#1246). A one-time code enrols each one.
+export type EnrolledPrincipalState = "pending" | "active" | "suspended" | "revoked";
+
+export interface EnrolledPrincipal {
+  principal_id: string;
+  role: string;
+  // False when the configuration no longer has the role: the agent cannot sign in.
+  role_known: boolean;
+  state: EnrolledPrincipalState;
+  created_by: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+  // The live key, or null before the first enrolment and after a revocation.
+  key_id: string | null;
+  // The end of the life of an unused enrolment code, or null without one.
+  code_expires_at_ms: number | null;
+}
+
+export interface EnrolledPrincipalList {
+  items: EnrolledPrincipal[];
+  roles: string[];
+}
+
+// The code is in this one answer. The router keeps only its digest.
+export interface EnrolmentCode {
+  principal_id: string;
+  enrolment_code: string;
+  expires_at_ms: number;
+}
+
+export interface EnrolledPrincipalChanged {
+  principal_id: string;
+  state: EnrolledPrincipalState;
+}
+
 // A contributor key of knowledge intake (#1175). The router sends no public key.
 export type IntakeContributorState = "active" | "expiring" | "expired" | "revoked";
 

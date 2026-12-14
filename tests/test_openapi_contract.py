@@ -60,6 +60,12 @@ EXPECTED_ROUTES = {
     "/admin/connectors": {"get"},
     "/admin/connectors/families/{family_id}/revoke": {"post"},
     "/admin/connectors/revoke-all": {"post"},
+    "/admin/principals": {"get", "post"},
+    "/admin/principals/{principal_id}/code": {"post"},
+    "/admin/principals/{principal_id}/suspend": {"post"},
+    "/admin/principals/{principal_id}/resume": {"post"},
+    "/admin/principals/{principal_id}/revoke": {"post"},
+    "/auth/enrol": {"post"},
 }
 
 
@@ -158,6 +164,7 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
             "memory_router/intake_invites.py",
             "memory_router/intake.py",
             "memory_router/connectors_admin.py",
+            "memory_router/enrolled_admin.py",
         )
     )
     markers = {
@@ -216,6 +223,13 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
         "/admin/connectors": 'method == "GET" and pathname == PREFIX',
         "/admin/connectors/families/{family_id}/revoke": "REVOKE_PATH.fullmatch(pathname)",
         "/admin/connectors/revoke-all": "pathname == REVOKE_ALL_PATH",
+        "/admin/principals": "principals.create(principal_id, role, actor.label)",
+        "/admin/principals/{principal_id}/code": "principals.new_code(principal_id, actor.label)",
+        **{
+            f"/admin/principals/{{principal_id}}/{action}": "/(code|suspend|resume|revoke)"
+            for action in ("suspend", "resume", "revoke")
+        },
+        "/auth/enrol": "pathname == enrolled_admin.ENROL_PATH",
     }
     assert set(markers) == set(EXPECTED_ROUTES)
     for path, marker in markers.items():

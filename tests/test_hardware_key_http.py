@@ -181,7 +181,8 @@ def start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keys: Keys) -> StartC
                         "source": "coding-agent",
                         "grants": [{"bank": BANK, "scopes": ["memory.retain"]}],
                     }
-                }
+                },
+                "roles": {"reader": {"grants": [{"bank": BANK, "scopes": ["memory.recall"]}]}},
             }
         )
     )
@@ -1447,6 +1448,71 @@ async def test_connector_revocations_need_a_bound_step_up(
             ("oauth_family_revoked", "owner_revoked", f"hardware_key:{second_ref}"),
             ("oauth_tokens_revoked", "kill_switch", f"hardware_key:{second_ref}"),
         ]
+
+
+async def test_principal_changes_need_a_bound_step_up(start: StartConsole) -> None:
+    first, second = SoftKey(), SoftKey()
+    await _bootstrap(start, first, second)
+    async with start(mode=True) as console:
+        session = await console.login(first)
+        listed = await console.call("GET", "/admin/principals", session)
+        assert listed.status_code == 200 and listed.json() == {"items": [], "roles": ["reader"]}
+
+        create = {"principal_id": "agent-one", "role": "reader"}
+        missing = await console.call("POST", "/admin/principals", session, create)
+        assert missing.json()["error"] == "hardware_key_step_up_required"
+        invalid = await console.call(
+            "POST", "/auth/console/step-up/options", session, {"action": "principal_create"}
+        )
+        assert invalid.status_code == 400
+        for other in (
+            {"action": "principal_create", "principal_id": "agent-one", "role": "writer"},
+            {"action": "principal_create", "principal_id": "agent-two", "role": "reader"},
+            {"action": "principal_revoke", "principal_id": "agent-one"},
+        ):
+            wrong = await console.step_up(session, second, other)
+            mismatch = await console.call(
+                "POST", "/admin/principals", session, {**create, "step_up": wrong}
+            )
+            assert mismatch.json()["error"] == "hardware_key_binding_mismatch"
+
+        proof = await console.step_up(session, second, {"action": "principal_create", **create})
+        created = await console.call(
+            "POST", "/admin/principals", session, {**create, "step_up": proof}
+        )
+        assert created.status_code == 200, created.text
+        enrolled = await console.call(
+            "POST", "/auth/enrol", body={"code": created.json()["enrolment_code"]}
+        )
+        assert enrolled.status_code == 200, enrolled.text
+
+        path = "/admin/principals/agent-one/revoke"
+        # An assertion for one principal confirms no action on a different one.
+        elsewhere = await console.step_up(
+            session, second, {"action": "principal_revoke", "principal_id": "agent-two"}
+        )
+        mismatch = await console.call("POST", path, session, {"step_up": elsewhere})
+        assert mismatch.json()["error"] == "hardware_key_binding_mismatch"
+        revoke = await console.step_up(
+            session, second, {"action": "principal_revoke", "principal_id": "agent-one"}
+        )
+        revoked = await console.call("POST", path, session, {"step_up": revoke})
+        assert revoked.json() == {"principal_id": "agent-one", "state": "revoked"}
+        token = enrolled.json()["token"]
+        assert (await console.call("GET", "/v1/default/banks", token)).status_code == 401
+
+        second_ref = hashlib.sha256(second.credential_id).hexdigest()
+        assert console.runtime.enrolled is not None
+        async with console.runtime.enrolled.db.transaction() as tx:
+            events = await tx.fetchall(
+                "SELECT action,actor FROM enrolled_principal_events ORDER BY at_ms,action"
+            )
+        assert [(e["action"], e["actor"].split(":")[0]) for e in events] == [
+            ("create", "hardware_key"),
+            ("enrol", "code"),
+            ("revoke", "hardware_key"),
+        ]
+        assert events[0]["actor"] == f"hardware_key:{second_ref}"
 
 
 async def test_connectors_take_admin_tokens_with_the_mode_off(

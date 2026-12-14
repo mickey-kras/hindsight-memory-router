@@ -64,6 +64,9 @@ _BEARER_PREFIX = "Bearer "
 # Sources whose principals have no keys: people who sign in, and public edge connectors.
 HUMAN_SOURCE = "human"
 CONNECTOR_SOURCE = "connector"
+# Principals of the router database: an admin creates them, and a one-time code enrols them (#1246).
+ENROLLED_SOURCE = "enrolled"
+ROLE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 # Compared against tokens with an unknown key ID so the verification path does
 # not short-circuit before the digest comparison.
@@ -176,10 +179,21 @@ class Principal(BaseModel):
         return self
 
 
+class Role(BaseModel):
+    """The grants and the limits that each enrolled principal of the role gets."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    grants: list[PrincipalGrant] = Field(min_length=1)
+    limits: PrincipalLimits = Field(default_factory=PrincipalLimits)
+
+
 class BankAccessPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     allowed_principals: list[str] = Field(alias="allowedPrincipals")
+    # Enrolled principals have no entry in a configuration list: the policy names their role.
+    allowed_roles: list[str] = Field(default_factory=list, alias="allowedRoles")
 
 
 class BankConfiguration(BaseModel):
@@ -194,6 +208,7 @@ class PrincipalRegistry(BaseModel):
     principals: dict[str, Principal] = Field(min_length=1)
     defaults: PrincipalRegistryDefaults = Field(default_factory=PrincipalRegistryDefaults)
     banks: dict[str, BankConfiguration] = Field(default_factory=dict)
+    roles: dict[str, Role] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +235,8 @@ class PrincipalSession:
     grants: tuple[PrincipalGrant, ...]
     limits: dict[LimitOperation, ResolvedPrincipalLimit]
     source: str
+    # The role of an enrolled principal. Other principals have none.
+    role: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,6 +287,31 @@ def _is_control_plane(principal_id: str, source: str) -> bool:
     return principal_id == "control-plane" and source == "control-plane"
 
 
+def _validate_roles(registry: PrincipalRegistry) -> None:
+    for name, role in registry.roles.items():
+        if not ROLE_PATTERN.fullmatch(name):
+            raise RuntimeError("role name must match [a-z0-9][a-z0-9._-]{0,63}")
+        for grant in role.grants:
+            _validate_grant(grant)
+        banks = [grant.bank for grant in role.grants]
+        if len(banks) != len(set(banks)):
+            raise RuntimeError("grant banks must be unique per role")
+    for bank, config in registry.banks.items():
+        policy = config.access_policy
+        if policy is None:
+            continue
+        if len(policy.allowed_roles) != len(set(policy.allowed_roles)):
+            raise RuntimeError("allowedRoles must be unique")
+        if set(policy.allowed_roles) - set(registry.roles):
+            raise RuntimeError("allowedRoles names an unknown role")
+        for name, role in registry.roles.items():
+            if (
+                any(grant.bank == bank for grant in role.grants)
+                and name not in policy.allowed_roles
+            ):
+                raise RuntimeError("role grant conflicts with bank access policy")
+
+
 def _validate_bank_configuration(
     bank: str, config: BankConfiguration, principals: dict[str, Principal]
 ) -> None:
@@ -315,6 +357,7 @@ def parse_principal_registry(document: str) -> PrincipalRegistry:
         _validate_principal(principal, seen_key_ids)
     for bank, config in registry.banks.items():
         _validate_bank_configuration(bank, config, registry.principals)
+    _validate_roles(registry)
     return registry
 
 
@@ -344,6 +387,10 @@ class PrincipalResolver:
     def __init__(self, registry: PrincipalRegistry) -> None:
         self.registry = registry
         self.human_authenticate: Callable[[str], Awaitable[Authentication]] | None = None
+        # The principals of the router database (#1246): a key ID and a secret give a session.
+        self.enrolled_authenticate: Callable[[str, str], Awaitable[Authentication]] | None = None
+        # The role of an enrolled principal that is active now, or None.
+        self.enrolled_role: Callable[[str], Awaitable[str | None]] | None = None
         self._index: dict[str, tuple[str, PrincipalKey]] = {
             key.id: (principal_id, key)
             for principal_id, principal in registry.principals.items()
@@ -355,7 +402,26 @@ class PrincipalResolver:
             if self.human_authenticate is None:
                 return Authentication("invalid-format")
             return await self.human_authenticate(authorization)
+        parsed = _parse_token(_bearer_token(authorization) or "")
+        if parsed is not None and parsed[0] not in self._index and self.enrolled_authenticate:
+            # A key of the configuration has priority: the database cannot replace it.
+            return await self.enrolled_authenticate(*parsed)
         return self.authenticate(authorization)
+
+    def enrolled_session(
+        self, principal_id: str, key_id: str, role: str
+    ) -> PrincipalSession | None:
+        """The session of an enrolled principal: its role gives the grants and the limits.
+
+        None when the configuration has no such role, or has a principal with the same ID.
+        """
+        definition = self.registry.roles.get(role)
+        if definition is None or principal_id in self.registry.principals:
+            return None
+        limits = self._limits_for(Principal.model_construct(limits=definition.limits))
+        return PrincipalSession(
+            principal_id, key_id, tuple(definition.grants), limits, ENROLLED_SOURCE, role
+        )
 
     @staticmethod
     def _merge_limit(
@@ -431,16 +497,21 @@ class PrincipalResolver:
 
     def authorize(self, session: PrincipalSession, scope: str, bank: str) -> bool:
         granted = any(grant.bank == bank and scope in grant.scopes for grant in session.grants)
-        return granted and self._policy_allows(session.principal_id, session.source, bank)
+        return granted and self._policy_allows(
+            session.principal_id, session.source, bank, session.role
+        )
 
-    def _policy_allows(self, principal_id: str, source: str, bank: str) -> bool:
+    def _policy_allows(
+        self, principal_id: str, source: str, bank: str, role: str | None = None
+    ) -> bool:
         config = self.registry.banks.get(bank)
         policy = config.access_policy if config is not None else None
-        return (
-            policy is None
-            or _is_control_plane(principal_id, source)
-            or principal_id in policy.allowed_principals
-        )
+        if policy is None or _is_control_plane(principal_id, source):
+            return True
+        if source == ENROLLED_SOURCE:
+            # A principal ID of the database gets no access from a list of static IDs.
+            return role in policy.allowed_roles
+        return principal_id in policy.allowed_principals
 
     def authorize_current(self, principal_id: str, scope: str, bank: str) -> bool:
         """Recheck a queued operation against the current registry and bank policy."""
@@ -450,13 +521,23 @@ class PrincipalResolver:
         granted = any(grant.bank == bank and scope in grant.scopes for grant in principal.grants)
         return granted and self._policy_allows(principal_id, principal.source, bank)
 
+    async def authorize_now(self, principal_id: str, scope: str, bank: str) -> bool:
+        """`authorize_current`, also for a principal of the router database."""
+        if principal_id in self.registry.principals or self.enrolled_role is None:
+            return self.authorize_current(principal_id, scope, bank)
+        role = await self.enrolled_role(principal_id)
+        session = self.enrolled_session(principal_id, "-", role) if role else None
+        return session is not None and self.authorize(session, scope, bank)
+
     def _banks_with_scope(self, session: PrincipalSession, scope: str) -> list[str]:
         return sorted(
             {
                 grant.bank
                 for grant in session.grants
                 if scope in grant.scopes
-                and self._policy_allows(session.principal_id, session.source, grant.bank)
+                and self._policy_allows(
+                    session.principal_id, session.source, grant.bank, session.role
+                )
             }
         )
 

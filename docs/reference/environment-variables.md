@@ -23,6 +23,7 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `MEMORY_ROUTER_ADMIN_READ_TOKEN`           |                          none | Admin read scope                                                |
 | `MEMORY_ROUTER_ADMIN_REVIEW_TOKEN`         |                          none | Admin review scope                                              |
 | `MEMORY_ROUTER_ADMIN_CLEANUP_TOKEN`        |                          none | Admin cleanup scope                                             |
+| `MEMORY_ROUTER_ADMIN_PRINCIPALS_TOKEN`     |                          none | Admin scope for enrolled principals                             |
 | `MEMORY_ROUTER_ADMIN_TOKEN`                |                          none | Deprecated all-admin token. The next major release removes it   |
 | `MEMORY_ROUTER_ALLOW_ANONYMOUS`            |                       `false` | Development-only anonymous router access. Only for loopback binds |
 | `MEMORY_ROUTER_AUTH_FAILURE_RATE_LIMIT_MAX` |                         `120` | Authentication failures per route group (`router` or `admin`) in each window |

@@ -55,6 +55,60 @@ The dedicated `control-plane` principal with `source: "control-plane"` keeps its
 The same authorization gate audits this principal.
 Future task access must use the parent's effective permissions through `inherited_banks`.
 
+### Enrolled principals
+
+The registry is one document, and an error in it stops the router for each agent.
+Keep in it only the principals that start the system.
+Add each other agent as an enrolled principal: the router keeps it in its database.
+An error in one enrolled principal changes nothing for the others, and no change needs a restart.
+
+A role gives an enrolled principal its grants and its limits. Define the roles in the registry:
+
+```json
+{
+  "roles": {
+    "coding-agent": {
+      "grants": [{"bank": "cloud", "scopes": ["bank.list", "memory.recall", "memory.retain"]}]
+    }
+  },
+  "banks": {"cloud": {"accessPolicy": {"allowedPrincipals": [], "allowedRoles": ["coding-agent"]}}}
+}
+```
+
+A bank policy names the roles in `allowedRoles`. An enrolled principal gets no access from `allowedPrincipals`.
+If a restricted bank does not list a role, startup rejects the grants of that role to the bank.
+
+To add an agent:
+
+1. An admin sends `POST /admin/principals` with `principal_id` and `role`. The response has a one-time enrolment code.
+2. The admin gives the code to the agent host through a private channel.
+3. The agent host runs `memory-router-enrol --router <url> --token-file <path>` and gives the code on standard input.
+
+The command sends the code to `POST /auth/enrol` and writes the `mr_*` token to a new file with mode `0600`.
+A code works one time and for 30 minutes. The router keeps only SHA-256 digests of codes and tokens.
+Each refused code has the same response and counts against the limit of failed authentication.
+
+| Action | Route | Effect |
+| --- | --- | --- |
+| New code | `POST /admin/principals/{id}/code` | Earlier codes stop. The new key replaces each earlier key |
+| Suspend | `POST /admin/principals/{id}/suspend` | The key gives `401` from the next request |
+| Resume | `POST /admin/principals/{id}/resume` | The principal gets its earlier state back |
+| Revoke | `POST /admin/principals/{id}/revoke` | The principal stops for all time. No new principal can get its ID |
+
+Each change applies to the next request on each replica.
+`GET /admin/principals` gives the principals and their states, without codes or tokens.
+
+With admin tokens, the changes need `MEMORY_ROUTER_ADMIN_PRINCIPALS_TOKEN`. A review token is not enough.
+In hardware-key mode, each change needs a security key confirmation bound to the action and the principal ID.
+A confirmation of a new principal also binds its role.
+The console has these actions in the **Agents** section.
+
+An enrolled principal cannot have the ID of a registry principal.
+If the registry later gets that ID, or loses the role, only that enrolled principal stops.
+The log then has `enrolled_principal_unusable`.
+The router records each change with its actor in the table `enrolled_principal_events`.
+The automatic capacity split counts only registry principals.
+
 ### Limits
 
 | Class | Requests per minute | Concurrency | Body |
@@ -125,6 +179,7 @@ Blocked or suspicious operations enter the quarantine review queue.
 - `MEMORY_ROUTER_ADMIN_READ_TOKEN`: read
 - `MEMORY_ROUTER_ADMIN_REVIEW_TOKEN`: read and decide
 - `MEMORY_ROUTER_ADMIN_CLEANUP_TOKEN`: cleanup
+- `MEMORY_ROUTER_ADMIN_PRINCIPALS_TOKEN`: create and change [enrolled principals](#enrolled-principals)
 - `MEMORY_ROUTER_ADMIN_TOKEN`: deprecated legacy superuser for all scopes. The next major release removes it. Authenticated responses carry a `Deprecation` header
 
 Keep tokens out of Git, files, logs, prompts, and shell history.

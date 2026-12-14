@@ -40,6 +40,7 @@ import { HardwareLogin } from "./components/HardwareLogin";
 import { SecurityKeysPanel } from "./components/SecurityKeysPanel";
 import { ExceptionsPanel } from "./components/ExceptionsPanel";
 import { ConnectorsPanel } from "./components/ConnectorsPanel";
+import { AgentsPanel } from "./components/AgentsPanel";
 import { IntakePanel } from "./components/IntakePanel";
 import { listDecryptKeys, type DecryptKeys } from "./lib/prfDecrypt";
 import { SessionBar } from "./components/SessionBar";
@@ -826,6 +827,7 @@ export default function App() {
           />
           <ExceptionsPanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />
           <ConnectorsPanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />
+          <AgentsPanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />
         </div>
       );
     }
