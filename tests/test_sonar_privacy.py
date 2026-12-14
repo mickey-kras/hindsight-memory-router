@@ -232,6 +232,48 @@ class SonarPrivacyTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer test-token")
         self.assertEqual(open_url.call_args.kwargs["timeout"], 30)
 
+    def test_advertised_settings_request_tries_again_after_a_transient_failure(self) -> None:
+        payload = {
+            "settings": [
+                {"key": "sonar.core.serverBaseURL", "value": "https://advertised.example/base"}
+            ]
+        }
+        private = "https://configured.example/private test-token"
+        answers = [
+            urllib.error.URLError(private),
+            urllib.error.HTTPError(private, 503, "test-token", Message(), None),
+            io.StringIO(json.dumps(payload)),
+        ]
+        with (
+            patch("urllib.request.OpenerDirector.open", side_effect=answers) as open_url,
+            patch.object(masking.time, "sleep") as sleep,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            value = masking.advertised_endpoint("https://configured.example/base", "test-token")
+        self.assertEqual(value, "https://advertised.example/base")
+        self.assertEqual(open_url.call_count, 3)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 15])
+        # The log has the class name or the status code, and no endpoint or token.
+        self.assertEqual(
+            output.getvalue(),
+            "SonarQube is not ready (URLError); next try in 5 s.\n"
+            "SonarQube is not ready (HTTP status 503); next try in 15 s.\n",
+        )
+
+    def test_advertised_settings_request_stops_after_the_last_try_or_a_refusal(self) -> None:
+        refused = urllib.error.HTTPError("https://configured.example", 401, "x", Message(), None)
+        cases = ((urllib.error.URLError("down"), len(masking.RETRY_DELAYS) + 1), (refused, 1))
+        for failure, tries in cases:
+            with (
+                self.subTest(failure=type(failure).__name__),
+                patch("urllib.request.OpenerDirector.open", side_effect=failure) as open_url,
+                patch.object(masking.time, "sleep"),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaises(type(failure)),
+            ):
+                masking.advertised_endpoint("https://configured.example/base", "test-token")
+            self.assertEqual(open_url.call_count, tries)
+
     def test_advertised_settings_fail_closed_without_public_error_details(self) -> None:
         failures = (
             io.StringIO("invalid json"),
@@ -273,7 +315,10 @@ class SonarPrivacyTests(unittest.TestCase):
                     if isinstance(failure, Exception)
                     else {"return_value": failure}
                 )
-                with patch("urllib.request.OpenerDirector.open", **options):
+                with (
+                    patch("urllib.request.OpenerDirector.open", **options),
+                    patch.object(masking.time, "sleep"),
+                ):
                     self.assertEqual(masking.main(), 1)
             self.assertEqual(
                 error.getvalue(),
