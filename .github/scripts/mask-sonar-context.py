@@ -6,12 +6,17 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from email.message import Message
 from http.client import HTTPResponse
 from pathlib import Path
+
+# This is the first request after the runner joins the tailnet. The path to the server can
+# need some seconds, and the server can restart. The waits, in seconds, between the tries:
+RETRY_DELAYS = (5, 15, 30, 60)
 
 
 class ContextError(ValueError):
@@ -71,8 +76,7 @@ def advertised_endpoint(base: str, token: str) -> str:
         f"{base}/api/settings/values?keys=sonar.core.serverBaseURL",
         headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
     )
-    with urllib.request.build_opener(RejectRedirects()).open(request, timeout=30) as response:
-        payload = json.load(response)
+    payload = _settings(request)
     if not isinstance(payload, dict) or not isinstance(payload.get("settings"), list):
         raise ContextError("invalid settings")
     values = [
@@ -84,6 +88,28 @@ def advertised_endpoint(base: str, token: str) -> str:
         raise ContextError("missing advertised endpoint")
     endpoint(values[0])
     return values[0]
+
+
+def _transient(exc: Exception) -> bool:
+    """A failure that another try can pass: no connection, or a server error."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code >= 500
+    return isinstance(exc, OSError)
+
+
+def _settings(request: urllib.request.Request) -> object:
+    opener = urllib.request.build_opener(RejectRedirects())
+    for delay in (*RETRY_DELAYS, None):
+        try:
+            with opener.open(request, timeout=30) as response:
+                return json.load(response)
+        except Exception as exc:
+            if delay is None or not _transient(exc):
+                raise
+            # Only the class name or the status code: a message can carry the endpoint.
+            print(f"SonarQube is not ready ({failure_reason(exc)}); next try in {delay} s.")
+            time.sleep(delay)
+    raise ContextError("no answer")  # pragma: no cover - the loop returns or raises
 
 
 def failure_reason(exc: Exception) -> str:
