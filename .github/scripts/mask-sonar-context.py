@@ -90,6 +90,11 @@ def advertised_endpoint(base: str, token: str) -> str:
     return values[0]
 
 
+def _wait(seconds: float) -> None:
+    # A name of this module: a test replaces it, and the clock of other threads stays as it is.
+    time.sleep(seconds)
+
+
 def _transient(exc: Exception) -> bool:
     """A failure that another try can pass: no connection, or a server error."""
     if isinstance(exc, urllib.error.HTTPError):
@@ -108,7 +113,7 @@ def _settings(request: urllib.request.Request) -> object:
                 raise
             # Only the class name or the status code: a message can carry the endpoint.
             print(f"SonarQube is not ready ({failure_reason(exc)}); next try in {delay} s.")
-            time.sleep(delay)
+            _wait(delay)
     raise ContextError("no answer")  # pragma: no cover - the loop returns or raises
 
 
