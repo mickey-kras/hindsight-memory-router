@@ -39,7 +39,8 @@ function transportForConfig(
   return new RouterTransport({
     routerUrl: config.routerUrl,
     access: principal,
-    principalId: harness,
+    // The router compares this name with the principal of the token.
+    principalId: principal.principal ?? harness,
     token: () => process.env[tokenEnv],
   });
 }

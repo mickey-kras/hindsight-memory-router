@@ -427,21 +427,28 @@ class IntakePipeline(TranslationStep):
         except Exception:
             await self._settle(document, "received", None)
             raise
-        held = any(finding["blocking"] for finding in findings)
-        source = next(s for s in self.config.sources if s.id == document.source_id)
         try:
-            # The scan comes first: the model gets no text that the scan holds.
-            mode = "off" if held else source.translation
-            language, translated, notes = await self._translate(document, mode, text)
-            if held and self.translator is not None and source.translation != "off":
-                skipped = SafetyFinding("translation_skipped", "translation", "translation")
-                notes = [{**finding_view(skipped, None), "blocking": False}]
+            status, review = await self._assess(document, text, findings)
         except ClaimLost:
             # Another worker has the document now. It does the review.
             return
         except Exception:
             await self._settle(document, "received", None)
             raise
+        await self._settle(document, status, review)
+
+    async def _assess(
+        self, document: Document, text: Text, findings: list[dict[str, Any]]
+    ) -> tuple[str, dict[str, Any]]:
+        """The state and the review data of a document that the scan read."""
+        held = any(finding["blocking"] for finding in findings)
+        source = next(s for s in self.config.sources if s.id == document.source_id)
+        # The scan comes first: the model gets no text that the scan holds.
+        mode = "off" if held else source.translation
+        language, translated, notes = await self._translate(document, mode, text)
+        if held and self.translator is not None and source.translation != "off":
+            skipped = SafetyFinding("translation_skipped", "translation", "translation")
+            notes = [{**finding_view(skipped, None), "blocking": False}]
         # A finding on the English text holds the document like a finding on the original.
         # A failed translation also waits for the reviewer.
         held = held or any(
@@ -449,32 +456,29 @@ class IntakePipeline(TranslationStep):
         )
         findings = _distinct([*findings, *notes])[:MAX_FINDINGS]
         if document.document_id.startswith(UPLOAD_PREFIX):
-            # The same text in another file is not a new document (#1182).
-            try:
-                # The whole text: a chunk boundary can divide a word.
-                print_ = await asyncio.to_thread(fingerprint, [text.cleaned], self._similarity_key)
-                # Store first, then compare. Two workers that review the same text at the
-                # same time cannot both read the registry before the other writes to it.
-                await self._mark(document, source.bank, print_)
-                matches = await self._matches(document, source.bank, print_)
-            except Exception:
-                await self._settle(document, "received", None)
-                raise
+            matches = await self._duplicates(document, source.bank, text)
             hold = getattr(source, "duplicate_hold", 100)
             held = held or any(match["match"]["similarity"] >= hold for match in matches)
             findings = [*matches, *findings]
-        status = "approved" if source.review == "auto" and not held else "pending_review"
+        target = self.translator.target if translated and self.translator else None
         review = {
             "chunks": len(text.chunks),
             "findings": findings,
             "hidden_characters_removed": text.hidden_characters_removed,
             "language": language,
-            "translation_language": self.translator.target
-            if translated and self.translator
-            else None,
+            "translation_language": target,
             "translation_chunks": translated,
         }
-        await self._settle(document, status, review)
+        return ("approved" if source.review == "auto" and not held else "pending_review"), review
+
+    async def _duplicates(self, document: Document, bank: str, text: Text) -> list[dict[str, Any]]:
+        """The documents of the bank with the same text: not a new document (#1182)."""
+        # The whole text: a chunk boundary can divide a word.
+        print_ = await asyncio.to_thread(fingerprint, [text.cleaned], self._similarity_key)
+        # Store first, then compare. Two workers that review the same text at the
+        # same time cannot both read the registry before the other writes to it.
+        await self._mark(document, bank, print_)
+        return await self._matches(document, bank, print_)
 
     async def _mark(self, document: Document, bank: str, print_: Fingerprint) -> None:
         """Store the fingerprint of the document that this worker reviews."""
