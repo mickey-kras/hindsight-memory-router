@@ -39,11 +39,27 @@ def enrol(router: str, code: str, client: httpx.Client | None = None) -> dict[st
         raise RuntimeError("the answer of the router is not an enrolment") from exc
 
 
-def write_token(path: Path, token: str) -> None:
-    """Write the token to a new file with mode 0600. An existing file stays as it is."""
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-        file.write(token + "\n")
+def reserve(path: Path) -> int:
+    """Make the new token file (mode 0600) and return its descriptor.
+
+    The file comes before the exchange: a code works one time, so a path that cannot
+    take the token must stop the command while the code is still good.
+    """
+    return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+
+def _enrol_to_file(router: str, code: str, path: Path) -> dict[str, str]:
+    descriptor = reserve(path)
+    try:
+        issued = enrol(router, code)
+        os.write(descriptor, (issued["token"] + "\n").encode("utf-8"))
+    except BaseException:
+        # Without a token the file has no use, and the next try needs the path free.
+        os.close(descriptor)
+        path.unlink(missing_ok=True)
+        raise
+    os.close(descriptor)
+    return issued
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -62,9 +78,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not code:
             raise RuntimeError("give the enrolment code on standard input")
-        issued = enrol(args.router, code)
-        if args.token_file is not None:
-            write_token(args.token_file, issued["token"])
+        if args.token_file is None:
+            issued = enrol(args.router, code)
+        else:
+            issued = _enrol_to_file(args.router, code, args.token_file)
     except (RuntimeError, ValueError, OSError) as exc:
         print(f"memory-router-enrol: {exc}", file=sys.stderr)
         return 1

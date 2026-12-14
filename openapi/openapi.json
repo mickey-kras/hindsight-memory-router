@@ -3834,7 +3834,7 @@
       "post": {
         "operationId": "createEnrolledPrincipal",
         "summary": "Create an agent principal",
-        "description": "Creates a principal in the state pending and returns its first enrolment code. The code has a life of 30 minutes. The role must be a role of the configuration. A principal ID of the configuration, or of an earlier enrolled principal, returns 409 principal_exists. With admin tokens, the request needs the principals token: a review token is not sufficient. In hardware-key mode, the action needs a step-up bound to principal_create, the principal ID, and the role. Cache-Control: no-store.",
+        "description": "Creates a principal in the state pending and returns its first enrolment code. The code has a life of 30 minutes. The role must be a role of the configuration. A principal ID of the configuration, or of an earlier enrolled principal, returns 409 principal_exists.\n\nWith admin tokens, the request needs the principals token: a review token is not enough. In hardware-key mode, the action needs a step-up bound to principal_create, the principal ID, and the role. Cache-Control: no-store.",
         "tags": [
           "Enrolled principals"
         ],
@@ -3960,7 +3960,7 @@
       "post": {
         "operationId": "suspendEnrolledPrincipal",
         "summary": "Suspend an agent principal",
-        "description": "Stops the principal. Its key gives 401 from the next request, on each replica, and its unused codes stop. A resume gives the access back. A state that does not permit the action returns 409 principal_state_conflict. In hardware-key mode, the action needs a step-up bound to principal_suspend and the principal ID.",
+        "description": "Stops the principal. Its key gives 401 from the next request, on each replica, and its unused codes stop. A resume gives the access back. From a different state, the action returns 409 principal_state_conflict. In hardware-key mode, the action needs a step-up bound to principal_suspend and the principal ID.",
         "tags": [
           "Enrolled principals"
         ],
@@ -4028,7 +4028,7 @@
       "post": {
         "operationId": "resumeEnrolledPrincipal",
         "summary": "Resume a suspended agent principal",
-        "description": "Gives a suspended principal its earlier state back: active with a live key, or pending without one. A state that does not permit the action returns 409 principal_state_conflict. In hardware-key mode, the action needs a step-up bound to principal_resume and the principal ID.",
+        "description": "Gives a suspended principal its earlier state back: active with a live key, or pending without one. From a different state, the action returns 409 principal_state_conflict. In hardware-key mode, the action needs a step-up bound to principal_resume and the principal ID.",
         "tags": [
           "Enrolled principals"
         ],
@@ -4096,7 +4096,7 @@
       "post": {
         "operationId": "revokeEnrolledPrincipal",
         "summary": "Revoke an agent principal",
-        "description": "Stops the principal for all time. Its keys and codes stop, and no new principal can get its ID. A state that does not permit the action returns 409 principal_state_conflict. In hardware-key mode, the action needs a step-up bound to principal_revoke and the principal ID.",
+        "description": "Stops the principal for all time. Its keys and codes stop, and no new principal can get its ID. From a different state, the action returns 409 principal_state_conflict. In hardware-key mode, the action needs a step-up bound to principal_revoke and the principal ID.",
         "tags": [
           "Enrolled principals"
         ],
@@ -4191,7 +4191,7 @@
             }
           },
           "401": {
-            "description": "The code is unknown, used, expired, or of a principal that is suspended or revoked."
+            "description": "The code is unknown, used, or expired, or its principal has the state suspended or revoked."
           },
           "404": {
             "description": "Principal mode is off."
@@ -6262,7 +6262,7 @@
         "required": [
           "action"
         ],
-        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview. A bulk action must name each item with the SHA-256 and the updated_at that the reviewer saw. An exception action must name the same fields as the request that it confirms. An intake action must name the document and the file SHA-256 that the reviewer saw, and connector_revoke must name the family ID. A principal action must name the principal ID, and principal_create must also name the role.",
+        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview. A bulk action must name each item with the SHA-256 and the updated_at that the reviewer saw. An exception action must name the same fields as the request that it confirms. An intake action must name the document and the file SHA-256 that the reviewer saw, and connector_revoke must name the family ID.\n\nA principal action must name the principal ID, and principal_create must also name the role.",
         "properties": {
           "action": {
             "type": "string",

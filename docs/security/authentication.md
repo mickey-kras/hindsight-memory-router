@@ -98,7 +98,7 @@ Each refused code has the same response and counts against the limit of failed a
 Each change applies to the next request on each replica.
 `GET /admin/principals` gives the principals and their states, without codes or tokens.
 
-With admin tokens, the changes need `MEMORY_ROUTER_ADMIN_PRINCIPALS_TOKEN`. A review token is not sufficient.
+With admin tokens, the changes need `MEMORY_ROUTER_ADMIN_PRINCIPALS_TOKEN`. A review token is not enough.
 In hardware-key mode, each change needs a security key confirmation bound to the action and the principal ID.
 A confirmation of a new principal also binds its role.
 The console has these actions in the **Agents** section.

@@ -70,10 +70,24 @@ def test_main_writes_the_token_to_a_private_new_file(
     assert captured.out == "" and "enrolled agent-one" in captured.err
     assert ANSWER["token"] not in captured.err
 
-    # An existing file stays as it is.
+    # An existing file stays as it is, and the command does not use the code.
+    used: list[str] = []
+    monkeypatch.setattr(cli, "enrol", lambda router, code: used.append(code) or ANSWER)
+    for path in (target, tmp_path / "no-directory" / "token"):
+        monkeypatch.setattr("sys.stdin", io.StringIO("mre_code\n"))
+        assert cli.main(["--router", ROUTER, "--token-file", str(path)]) == 1
+        assert "memory-router-enrol:" in capsys.readouterr().err
+    assert used == [] and target.read_text() == ANSWER["token"] + "\n"
+
+    # A refused code leaves no file, so the next try can use the same path.
+    def refuse(router: str, code: str) -> dict[str, str]:
+        raise RuntimeError("the router refused the enrolment (HTTP 401)")
+
+    monkeypatch.setattr(cli, "enrol", refuse)
     monkeypatch.setattr("sys.stdin", io.StringIO("mre_code\n"))
-    assert cli.main(["--router", ROUTER, "--token-file", str(target)]) == 1
-    assert "memory-router-enrol:" in capsys.readouterr().err
+    again = tmp_path / "again"
+    assert cli.main(["--router", ROUTER, "--token-file", str(again)]) == 1
+    assert not again.exists()
 
 
 def test_main_prints_the_token_or_the_error(
