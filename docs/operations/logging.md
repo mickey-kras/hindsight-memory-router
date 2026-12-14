@@ -44,6 +44,11 @@ The record includes the writer and bank when available.
 The logger accepts only 64 lowercase hex characters for both fields.
 Logs never contain WebAuthn challenges, assertions, public keys, or console session tokens.
 
+For an action on an enrolled principal (`principal_create`, `principal_code`, `principal_suspend`, `principal_resume`, `principal_revoke`), `principal` is that principal.
+`principal_enrolled` records the principal and the ID of its new key when an agent host uses an enrolment code.
+`enrolled_principal_unusable` records a principal whose role or ID conflicts with the registry.
+Logs never contain enrolment codes or tokens.
+
 The logger drops unknown fields and invalid numbers.
 Invalid enums use their safe fallback.
 The logger drops records that it cannot safely format.

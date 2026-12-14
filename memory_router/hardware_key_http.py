@@ -24,6 +24,9 @@ from .bulk_review import (
 )
 from .connectors_admin import REVOKE_ALL_PATH as CONNECTORS_REVOKE_ALL_PATH
 from .connectors_admin import REVOKE_PATH as CONNECTOR_REVOKE_PATH
+from .enrolled_admin import STEP_UP_ACTIONS as PRINCIPAL_STEP_UP_ACTIONS
+from .enrolled_admin import step_up_detail as principal_detail
+from .enrolled_admin import step_up_request as principal_request
 from .envelope import (
     MAX_QUARANTINE_RECIPIENTS,
     QUARANTINE_ID_RE,
@@ -90,6 +93,7 @@ STEP_UP_ACTIONS = (
     | INTAKE_STEP_UP_ACTIONS
     | CONNECTOR_STEP_UP_ACTIONS
     | CONTRIBUTOR_STEP_UP_ACTIONS
+    | PRINCIPAL_STEP_UP_ACTIONS
     | {UPLOAD_ACTION}
 )
 _CREDENTIAL_REF_RE = re.compile(r"[0-9a-f]{64}")
@@ -649,6 +653,8 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
         return _connector_binding(action, body.get("family_id"))
     if action in CONTRIBUTOR_STEP_UP_ACTIONS:
         return _contributor_binding(action, body)
+    if action in PRINCIPAL_STEP_UP_ACTIONS:
+        return StepUpBinding(action, detail=principal_detail(action, body))
     if action == UPLOAD_ACTION:
         sha256 = _string(body.get("expected_sha256"), "expected_sha256")
         return _upload_binding(_string(body.get("source_id"), "source_id"), sha256)
@@ -840,6 +846,13 @@ async def _admin_step_up(
         target = f"upload:{upload.group(1)}:{sha256}"
         reference = await _confirm(session, header, binding, target, deps)
         return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=sha256)
+    if (principal := principal_request(pathname)) is not None:
+        body = await _object_body(request, deps)
+        action, from_path = principal
+        binding = StepUpBinding(action, detail=principal_detail(action, {**body, **from_path}))
+        target = binding.detail["principal_id"]
+        reference = await _confirm(session, body, binding, target, deps)
+        return AdminActor(credential_ref=reference, step_up=True)
     if pathname == INVITES_PATH:
         return await _contributor_step_up(request, CONTRIBUTOR_INVITE, None, session, deps)
     if pathname == CONTRIBUTORS_PATH:

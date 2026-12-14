@@ -71,7 +71,13 @@ export type StepUpRequest =
   | { readonly action: "intake_upload"; readonly source_id: string; readonly expected_sha256: string }
   // A connector revocation names the token family; the kill switch names nothing.
   | { readonly action: "connector_revoke"; readonly family_id: string }
-  | { readonly action: "connector_revoke_all" };
+  | { readonly action: "connector_revoke_all" }
+  // A new agent names its ID and its role; each other agent action names the ID.
+  | { readonly action: "principal_create"; readonly principal_id: string; readonly role: string }
+  | {
+      readonly action: "principal_code" | "principal_suspend" | "principal_resume" | "principal_revoke";
+      readonly principal_id: string;
+    };
 
 // Only these finding categories take a scoped exception; credentials never do.
 export const WAIVABLE_CATEGORIES: ReadonlySet<string> = new Set(["prompt_injection", "permission_rewrite"]);

@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
-from . import hardware_key_http, metrics, metrics_http, probes_http
+from . import enrolled_admin, hardware_key_http, metrics, metrics_http, probes_http
 from .admin import AdminActor, QuarantineAdminService
 from .audit_sink import AuditSink, start_audit_sink
 from .auth import (
@@ -101,6 +101,8 @@ def _scope(method: str, path: str) -> str:
         return "read"
     if method == "POST" and path == "/admin/quarantine/cleanup":
         return "cleanup"
+    if enrolled_admin.is_admin_path(path):
+        return "principals"
     return "review"
 
 
@@ -139,6 +141,7 @@ class Runtime:
         self.settings: RouterSettings | None = None
         self.principal_resolver: PrincipalResolver | None = None
         self.human_auth: HumanAuth | None = None
+        self.enrolled: enrolled_admin.EnrolledPrincipals | None = None
         self.hardware_key: HardwareKeyService | None = None
         self.oauth: OAuthServer | None = None
         self.audit_sink: AuditSink | None = None
@@ -167,6 +170,7 @@ class Runtime:
             "read": secret_value(settings.memory_router_admin_read_token),
             "review": secret_value(settings.memory_router_admin_review_token),
             "cleanup": secret_value(settings.memory_router_admin_cleanup_token),
+            "principals": secret_value(settings.memory_router_admin_principals_token),
         }
         self.admin_read_max = settings.memory_router_admin_rate_limit_read_max
         self.admin_write_max = settings.memory_router_admin_rate_limit_write_max
@@ -216,6 +220,7 @@ class Runtime:
         self.principal_concurrency_limiter = (
             backend.concurrency_limiter or InMemoryConcurrencyLimiter()
         )
+        self.enrolled = await enrolled_admin.start(self.database, self.principal_resolver)
         if settings.memory_router_human_auth:
             resolver = _require_runtime(self.principal_resolver, _PRINCIPAL_RESOLVER_COMPONENT)
             human_config = load_human_config(settings.memory_router_human_auth, resolver.registry)
@@ -315,6 +320,8 @@ class Runtime:
             self.audit_sink = None
             self.rate_limit_database = self.database = self.repository = self.policy = None
             self.admin = self.auditor = self.human_auth = self.hardware_key = self.oauth = None
+            self.enrolled = None
+            enrolled_admin.stop(self.principal_resolver)
 
     async def _sweep_loop(
         self, interval: int, retention_days: int, export_path: str | None = None
@@ -935,6 +942,9 @@ async def _dispatch_admin(request: Request, pathname: str, method: str) -> Respo
     admin = _require_runtime(runtime.admin, "admin service")
     response = await intake_admin(request, pathname, actor, runtime.intake, _json_body)
     response = response or await connectors_admin(request, pathname, actor, runtime.oauth)
+    response = response or await enrolled_admin.principals_admin(
+        request, pathname, actor, runtime.enrolled, _json_body
+    )
     response = response or await _authorized_admin_response(request, admin, pathname, method, actor)
     if actor.token_scope == "legacy":  # noqa: S105  # nosec B105 - token scope label, not a credential
         response.headers["Deprecation"] = "true"
@@ -961,6 +971,10 @@ async def _dispatch_metrics(request: Request, pathname: str, method: str) -> Res
 
 
 async def _dispatch_human_or_console(request: Request, pathname: str) -> Response | None:
+    if pathname == enrolled_admin.ENROL_PATH:
+        return await enrolled_admin.enrol_response(
+            request, runtime.enrolled, _json_body, _auth_failure_rate
+        )
     if pathname.startswith("/auth/human/"):
         if runtime.human_auth is None:
             return JSONResponse(

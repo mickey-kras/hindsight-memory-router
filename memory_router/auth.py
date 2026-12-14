@@ -26,17 +26,21 @@ def router_authorized(authorization: str | None, token: str | None, allow_anonym
     return bearer_matches(authorization, token) if token else allow_anonymous
 
 
+# The token slots that each admin scope accepts, after the legacy token. A review token
+# decides quarantine items: it cannot make or change an agent.
+_SCOPE_SLOTS = {
+    "read": ("read", "review"),
+    "review": ("review",),
+    "cleanup": ("cleanup",),
+    "principals": ("principals",),
+}
+
+
 def _admin_slot_candidates(
     scope: str, tokens: dict[str, str | None]
 ) -> list[tuple[str, str | None]]:
-    candidates: list[tuple[str, str | None]] = [("legacy", tokens.get("legacy"))]
-    if scope == "read":
-        candidates.extend([("read", tokens.get("read")), ("review", tokens.get("review"))])
-    elif scope == "review":
-        candidates.append(("review", tokens.get("review")))
-    elif scope == "cleanup":
-        candidates.append(("cleanup", tokens.get("cleanup")))
-    return candidates
+    slots = ("legacy", *_SCOPE_SLOTS.get(scope, ()))
+    return [(slot, tokens.get(slot)) for slot in slots]
 
 
 def admin_authorized(authorization: str | None, scope: str, tokens: dict[str, str | None]) -> bool:

@@ -43,6 +43,10 @@
     {
       "name": "Connectors",
       "description": "Optional connections from claude.ai, ChatGPT, and other MCP clients through the public edge. The routes return 404 when MEMORY_ROUTER_PUBLIC_EDGE_ENABLED is false."
+    },
+    {
+      "name": "Enrolled principals",
+      "description": "Agent principals of the router database. An admin creates each one, and a one-time code enrols it."
     }
   ],
   "paths": {
@@ -3788,6 +3792,418 @@
           }
         }
       }
+    },
+    "/admin/principals": {
+      "get": {
+        "operationId": "listEnrolledPrincipals",
+        "summary": "List the enrolled principals",
+        "description": "Gives each agent principal of the router database with its role and its state, and the roles of the configuration. The response has no code and no token. Without principal mode, the route returns 404. Cache-Control: no-store.",
+        "tags": [
+          "Enrolled principals"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The enrolled principals.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolledPrincipalList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createEnrolledPrincipal",
+        "summary": "Create an agent principal",
+        "description": "Creates a principal in the state pending and returns its first enrolment code. The code has a life of 30 minutes. The role must be a role of the configuration. A principal ID of the configuration, or of an earlier enrolled principal, returns 409 principal_exists. With admin tokens, the request needs the principals token: a review token is not sufficient. In hardware-key mode, the action needs a step-up bound to principal_create, the principal ID, and the role. Cache-Control: no-store.",
+        "tags": [
+          "Enrolled principals"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolledPrincipalCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The principal exists, and this is its code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolmentCode"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/principals/{principal_id}/code": {
+      "post": {
+        "operationId": "issueEnrolmentCode",
+        "summary": "Give a new enrolment code",
+        "description": "Returns a new code for a pending or active principal. Earlier codes of the principal stop. When the agent host uses the code, the new key replaces each earlier key of the principal. A suspended or revoked principal returns 409 principal_not_active. In hardware-key mode, the action needs a step-up bound to principal_code and the principal ID.",
+        "tags": [
+          "Enrolled principals"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "principal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/EnrolledPrincipalId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolledPrincipalAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolmentCode"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/principals/{principal_id}/suspend": {
+      "post": {
+        "operationId": "suspendEnrolledPrincipal",
+        "summary": "Suspend an agent principal",
+        "description": "Stops the principal. Its key gives 401 from the next request, on each replica, and its unused codes stop. A resume gives the access back. A state that does not permit the action returns 409 principal_state_conflict. In hardware-key mode, the action needs a step-up bound to principal_suspend and the principal ID.",
+        "tags": [
+          "Enrolled principals"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "principal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/EnrolledPrincipalId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolledPrincipalAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolledPrincipalChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/principals/{principal_id}/resume": {
+      "post": {
+        "operationId": "resumeEnrolledPrincipal",
+        "summary": "Resume a suspended agent principal",
+        "description": "Gives a suspended principal its earlier state back: active with a live key, or pending without one. A state that does not permit the action returns 409 principal_state_conflict. In hardware-key mode, the action needs a step-up bound to principal_resume and the principal ID.",
+        "tags": [
+          "Enrolled principals"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "principal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/EnrolledPrincipalId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolledPrincipalAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolledPrincipalChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/admin/principals/{principal_id}/revoke": {
+      "post": {
+        "operationId": "revokeEnrolledPrincipal",
+        "summary": "Revoke an agent principal",
+        "description": "Stops the principal for all time. Its keys and codes stop, and no new principal can get its ID. A state that does not permit the action returns 409 principal_state_conflict. In hardware-key mode, the action needs a step-up bound to principal_revoke and the principal ID.",
+        "tags": [
+          "Enrolled principals"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "principal_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/EnrolledPrincipalId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolledPrincipalAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolledPrincipalChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          }
+        }
+      }
+    },
+    "/auth/enrol": {
+      "post": {
+        "operationId": "enrolPrincipal",
+        "summary": "Exchange an enrolment code for a token",
+        "description": "The agent host sends its one-time code and gets the token of its principal. The code is the only credential of the request. A code works one time. Each refusal has the same response, and counts against the limit of failed authentication. Cache-Control: no-store.",
+        "tags": [
+          "Enrolled principals"
+        ],
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolmentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The token of the principal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolmentToken"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The code is unknown, used, expired, or of a principal that is suspended or revoked."
+          },
+          "404": {
+            "description": "Principal mode is off."
+          },
+          "413": {
+            "description": "The request is more than 1 KiB."
+          },
+          "429": {
+            "description": "Failed authentication is at its limit."
+          }
+        }
+      }
     }
   },
   "components": {
@@ -5846,7 +6262,7 @@
         "required": [
           "action"
         ],
-        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview. A bulk action must name each item with the SHA-256 and the updated_at that the reviewer saw. An exception action must name the same fields as the request that it confirms. An intake action must name the document and the file SHA-256 that the reviewer saw, and connector_revoke must name the family ID.",
+        "description": "The action that the next security key assertion confirms. Item actions must name the item and the SHA-256 that the reviewer saw. Cleanup must name the selection and the count from the preview. A bulk action must name each item with the SHA-256 and the updated_at that the reviewer saw. An exception action must name the same fields as the request that it confirms. An intake action must name the document and the file SHA-256 that the reviewer saw, and connector_revoke must name the family ID. A principal action must name the principal ID, and principal_create must also name the role.",
         "properties": {
           "action": {
             "type": "string",
@@ -5874,7 +6290,12 @@
               "intake_contributor_renew",
               "intake_contributor_revoke",
               "connector_revoke",
-              "connector_revoke_all"
+              "connector_revoke_all",
+              "principal_create",
+              "principal_code",
+              "principal_suspend",
+              "principal_resume",
+              "principal_revoke"
             ]
           },
           "quarantine_id": {
@@ -5960,6 +6381,14 @@
           "replaces": {
             "$ref": "#/components/schemas/IntakeDocumentId",
             "description": "The matched document that an approval replaces (intake_approve)."
+          },
+          "principal_id": {
+            "$ref": "#/components/schemas/EnrolledPrincipalId",
+            "description": "The principal of a principal action."
+          },
+          "role": {
+            "type": "string",
+            "description": "The role of the new principal (principal_create)."
           }
         }
       },
@@ -7550,6 +7979,198 @@
           "revoked": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "EnrolledPrincipalId": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+        "description": "The ID of an agent principal. The configuration has no principal with this ID."
+      },
+      "EnrolledPrincipalState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "active",
+          "suspended",
+          "revoked"
+        ]
+      },
+      "EnrolledPrincipal": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "principal_id",
+          "role",
+          "role_known",
+          "state",
+          "created_by",
+          "created_at_ms",
+          "updated_at_ms",
+          "key_id",
+          "code_expires_at_ms"
+        ],
+        "properties": {
+          "principal_id": {
+            "$ref": "#/components/schemas/EnrolledPrincipalId"
+          },
+          "role": {
+            "type": "string",
+            "description": "The role of the configuration that gives the grants and the limits."
+          },
+          "role_known": {
+            "type": "boolean",
+            "description": "False when the configuration no longer has the role. The principal then cannot authenticate."
+          },
+          "state": {
+            "$ref": "#/components/schemas/EnrolledPrincipalState"
+          },
+          "created_by": {
+            "type": "string",
+            "description": "The admin token scope or the security key that created the principal."
+          },
+          "created_at_ms": {
+            "type": "integer"
+          },
+          "updated_at_ms": {
+            "type": "integer"
+          },
+          "key_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ID of the live key. Null before the first enrolment and after a revocation."
+          },
+          "code_expires_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The end of the life of an unused enrolment code. Null when no code waits."
+          }
+        }
+      },
+      "EnrolledPrincipalList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "roles"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnrolledPrincipal"
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The roles of the configuration."
+          }
+        }
+      },
+      "EnrolledPrincipalCreate": {
+        "type": "object",
+        "required": [
+          "principal_id",
+          "role"
+        ],
+        "properties": {
+          "principal_id": {
+            "$ref": "#/components/schemas/EnrolledPrincipalId"
+          },
+          "role": {
+            "type": "string"
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode."
+          }
+        }
+      },
+      "EnrolledPrincipalAction": {
+        "type": "object",
+        "properties": {
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode."
+          }
+        }
+      },
+      "EnrolmentCode": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "principal_id",
+          "enrolment_code",
+          "expires_at_ms"
+        ],
+        "properties": {
+          "principal_id": {
+            "$ref": "#/components/schemas/EnrolledPrincipalId"
+          },
+          "enrolment_code": {
+            "type": "string",
+            "pattern": "^mre_[0-9a-f]{32}_[0-9a-f]{64}$",
+            "description": "The one-time code. Only this response has it. The router keeps its SHA-256 digest."
+          },
+          "expires_at_ms": {
+            "type": "integer"
+          }
+        }
+      },
+      "EnrolledPrincipalChanged": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "principal_id",
+          "state"
+        ],
+        "properties": {
+          "principal_id": {
+            "$ref": "#/components/schemas/EnrolledPrincipalId"
+          },
+          "state": {
+            "$ref": "#/components/schemas/EnrolledPrincipalState"
+          }
+        }
+      },
+      "EnrolmentRequest": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "The one-time enrolment code."
+          }
+        }
+      },
+      "EnrolmentToken": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "principal_id",
+          "key_id",
+          "token"
+        ],
+        "properties": {
+          "principal_id": {
+            "$ref": "#/components/schemas/EnrolledPrincipalId"
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{32}$"
+          },
+          "token": {
+            "type": "string",
+            "description": "The `mr_*` token of the principal. Only this response has it. The router keeps its SHA-256 digest."
           }
         }
       }

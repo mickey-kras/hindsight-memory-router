@@ -168,6 +168,9 @@ class RouterSettings(BaseSettings):
     memory_router_admin_cleanup_token: SecretStr | None = Field(
         None, validation_alias="MEMORY_ROUTER_ADMIN_CLEANUP_TOKEN"
     )
+    memory_router_admin_principals_token: SecretStr | None = Field(
+        None, validation_alias="MEMORY_ROUTER_ADMIN_PRINCIPALS_TOKEN"
+    )
     memory_router_admin_rate_limit_read_max: PositiveInt = Field(
         120, validation_alias="MEMORY_ROUTER_ADMIN_RATE_LIMIT_READ_MAX"
     )
@@ -390,6 +393,7 @@ class RouterSettings(BaseSettings):
         "memory_router_admin_read_token",
         "memory_router_admin_review_token",
         "memory_router_admin_cleanup_token",
+        "memory_router_admin_principals_token",
     )
     @classmethod
     def validate_token_length(cls, value: SecretStr | None) -> SecretStr | None:

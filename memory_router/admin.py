@@ -118,10 +118,20 @@ _ACTION_OPERATIONS = {
     "enroll_key": "configuration",
     "remove_key": "configuration",
     "enable_decrypt": "configuration",
+    **{
+        f"principal_{action}": "configuration"
+        for action in ("create", "code", "suspend", "resume", "revoke")
+    },
 }
 
 
-def log_admin_action(action: str, actor: AdminActor, quarantine_id: str | None = None) -> None:
+def log_admin_action(
+    action: str,
+    actor: AdminActor,
+    quarantine_id: str | None = None,
+    *,
+    target_principal: str | None = None,
+) -> None:
     log_event(
         logger,
         "info",
@@ -132,7 +142,8 @@ def log_admin_action(action: str, actor: AdminActor, quarantine_id: str | None =
         action=action,
         quarantine_id=quarantine_id,
         admin_token_scope=actor.token_scope,
-        principal=actor.principal,
+        # An action on an enrolled principal names that principal; the actor has other fields.
+        principal=target_principal or actor.principal,
         token_key_id=actor.token_key_id,
         credential_ref=actor.credential_ref,
         decrypt_key_id=actor.decrypt_key_id,
@@ -345,7 +356,7 @@ class QuarantineAdminService:
         writer_id = payload.get("writer_id")
         if not isinstance(writer_id, str) or not writer_id:
             raise HttpError(400, "invalid_request", "writer_id is required")
-        target_bank = self._retain_target(item, payload, writer_id)
+        target_bank = await self._retain_target(item, payload, writer_id)
         retain_body = parse_retain_body(payload.get("body"))
         scan = await scan_request(retain_body, operation="retain", writer_id=writer_id)
         if not scan.safe and item.get("reason") not in {"suspicious_content", "scan_incomplete"}:
@@ -377,7 +388,9 @@ class QuarantineAdminService:
             )
         return {"approved": True, "quarantine_id": quarantine_id, "target_bank": target_bank}
 
-    def _retain_target(self, item: dict[str, Any], payload: dict[str, Any], writer_id: str) -> str:
+    async def _retain_target(
+        self, item: dict[str, Any], payload: dict[str, Any], writer_id: str
+    ) -> str:
         if writer_id != item.get("writer_id"):
             raise HttpError(
                 409, "quarantine_metadata_mismatch", "retain identity differs from stored metadata"
@@ -406,7 +419,7 @@ class QuarantineAdminService:
                 409, "quarantine_metadata_mismatch", "retain bank differs from stored metadata"
             )
         if mode == "principal":
-            self._require_principal_retain_grant(writer_id, target_bank)
+            await self._require_principal_retain_grant(writer_id, target_bank)
         elif target_bank != self._legacy_retain_bank(writer_id):
             raise HttpError(
                 409,
@@ -425,9 +438,9 @@ class QuarantineAdminService:
             )
         return str(writer.write_bank)
 
-    def _require_principal_retain_grant(self, principal_id: str, target_bank: str) -> None:
+    async def _require_principal_retain_grant(self, principal_id: str, target_bank: str) -> None:
         resolver = self.principal_resolver
-        if resolver is None or not resolver.authorize_current(
+        if resolver is None or not await resolver.authorize_now(
             principal_id, SCOPE_MEMORY_RETAIN, target_bank
         ):
             raise HttpError(
