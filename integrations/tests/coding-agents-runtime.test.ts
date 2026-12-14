@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { managedBank, managedReadScope } from "../src/coding-agents/runtime.js";
+import { harnessTransport, managedBank, managedReadScope } from "../src/coding-agents/runtime.js";
 import { AccessDeniedError } from "../src/shared/bank-access.js";
 
 let directory: string;
@@ -101,4 +101,31 @@ it("canonicalizes mappings and session roots and rejects symlink escapes", () =>
     bankId: "shared",
   });
   expect(() => managedReadScope("codex", escapedPath, alias)).toThrow(AccessDeniedError);
+});
+
+it.each([
+  [undefined, "codex"],
+  ["codex-nibbler-ubuntu", "codex-nibbler-ubuntu"],
+])("claims router principal %s as %s", async (principal, claimed) => {
+  const config = join(directory, "router.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      routerUrl: "https://router.example.test",
+      principals: { codex: { tokenEnv: "ROOT_MAPPING_TEST_TOKEN", writeBank: "private", principal } },
+    }),
+  );
+  vi.stubEnv("HINDSIGHT_ROUTER_CONFIG", config);
+  const seen: Headers[] = [];
+  vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => {
+    seen.push(new Headers(init?.headers));
+    return new Response("{}", { status: 200 });
+  });
+  try {
+    const transport = harnessTransport("codex");
+    await transport.request(transport.bankUrl("private", "/stats"), { method: "GET" });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(seen.at(-1)?.get("x-memory-router-agent")).toBe(claimed);
 });

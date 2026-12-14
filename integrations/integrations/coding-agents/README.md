@@ -38,6 +38,24 @@ Before you start a harness, resolve each named environment variable through the 
 Give each harness only its own token. Never put token values in JSON, arguments, or this repository.
 First, create matching grants for each principal, bank and scope in Memory Router.
 
+By default, the name of a harness is also the name of its Memory Router principal.
+To use a different principal name, add `principal` to the entry of the harness:
+
+```json
+{
+  "claude-code": {
+    "principal": "claude-nibbler-ubuntu",
+    "tokenEnv": "MEMORY_ROUTER_CLAUDE_TOKEN",
+    "writeBank": "A"
+  }
+}
+```
+
+Thus one harness on two computers can have two principals, each with its own token.
+The name has small letters, digits, `.`, `_` and `-`, and at most 64 characters.
+The router refuses a request if this name is not the principal of the token.
+An entry with a human login cannot have `principal`.
+
 Client routing does not grant access. The router controls access through its grants.
 
 ## Install

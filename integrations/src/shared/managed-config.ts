@@ -5,6 +5,9 @@ import { validatedToolPrefix } from "./tool-prefix.js";
 
 export interface ManagedPrincipal extends BankAccess {
   tokenEnv?: string;
+  // The Memory Router principal of this token, when its name is not the harness name.
+  // One harness on two machines can then have two principals: `claude-macbook`, `claude-nibbler`.
+  principal?: string;
   human?: { credentialRef: string };
   source?: string;
   mapPathToBank?: Record<string, string>;
@@ -26,6 +29,7 @@ export interface ManagedRouterConfig {
 }
 
 const TOKEN_ENV_PATTERN = /^[A-Z_][A-Z0-9_]*$/;
+const PRINCIPAL_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 function validatedPrincipal(configured: ManagedPrincipal): ManagedPrincipal {
   const human = configured.human;
@@ -40,6 +44,13 @@ function validatedPrincipal(configured: ManagedPrincipal): ManagedPrincipal {
         Object.hasOwn(configured, "tokenEnv")) ||
     "token" in configured ||
     "apiToken" in configured
+  ) {
+    throw new AccessDeniedError();
+  }
+  if (
+    configured.principal !== undefined &&
+    // A human session has the principal of its login.
+    (human !== undefined || typeof configured.principal !== "string" || !PRINCIPAL_PATTERN.test(configured.principal))
   ) {
     throw new AccessDeniedError();
   }
