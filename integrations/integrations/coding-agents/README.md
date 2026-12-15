@@ -375,6 +375,7 @@ Give `--bank` one time for each bank.
 A bank value is the full ID from `agents list`, or the short name of a bank that you made.
 If a short name is also the ID of a different bank, the command refuses the value.
 Then give the full ID of the bank that you made, or put `=` before the ID of the other bank, for example `--bank =notes`.
+
 Without `--scopes`, the agent gets `bank.list`, `memory.recall`, `memory.reflect` and `memory.retain`, limited to the scopes that the router lets you give for that bank.
 `--scopes` sets the scopes of the `--bank` before it. Each bank takes one `--scopes` option.
 For a read-only link, give the scopes, for example `--bank notes --scopes bank.list,memory.recall`.
