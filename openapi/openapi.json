@@ -4731,6 +4731,84 @@
           }
         }
       }
+    },
+    "/v1/owner/agents/{name}/grants": {
+      "put": {
+        "operationId": "replaceOwnedAgentGrants",
+        "summary": "Replace the grants of an agent",
+        "description": "Replaces the banks and the scopes of an agent of the person. The next request of the agent has the new list. Each grant must name a bank of the person and scopes that the person can give. A grant with only read scopes links a bank to the agent as read-only. A revoked agent returns 409 principal_not_active.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/OwnedName"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnedAgentGrants"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new grants of the agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnedAgentGrantsChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8912,6 +8990,42 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/OwnedAgent"
+            }
+          }
+        }
+      },
+      "OwnedAgentGrants": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "grants"
+        ],
+        "properties": {
+          "grants": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/OwnedGrant"
+            }
+          }
+        }
+      },
+      "OwnedAgentGrantsChanged": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "principal_id",
+          "grants"
+        ],
+        "properties": {
+          "principal_id": {
+            "$ref": "#/components/schemas/EnrolledPrincipalId"
+          },
+          "grants": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/OwnedGrant"
             }
           }
         }
