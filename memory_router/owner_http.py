@@ -95,12 +95,14 @@ async def _route(
     request: Request, pathname: str, owners: Owners, session: PrincipalSession, json_body: JsonBody
 ) -> Response:
     owner, method = session.principal_id, request.method
+    # The body limit of the person for this class of request, as on each other route.
+    limit = session.limits["admin"].max_body_bytes
     if method == "GET" and pathname == PREFIX:
         return _json(await owners.overview(owner))
     if method == "GET" and pathname == AGENTS_PATH:
         return _json({"items": await owners.agents(owner)})
     if method == "POST" and pathname == AGENTS_PATH:
-        body = await json_body(request)
+        body = await json_body(request, max_bytes=limit)
         fields = body if isinstance(body, dict) else {}
         principal_id, issued = await owners.create_agent(
             owner, fields.get("name"), fields.get("grants")
@@ -108,7 +110,7 @@ async def _route(
         _log("principal_create", session, principal_id)
         return _code(principal_id, issued)
     if method == "POST" and pathname == BANKS_PATH:
-        body = await json_body(request)
+        body = await json_body(request, max_bytes=limit)
         bank_id = await owners.create_bank(
             owner, body.get("name") if isinstance(body, dict) else None
         )

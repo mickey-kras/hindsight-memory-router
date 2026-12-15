@@ -382,6 +382,25 @@ async def test_the_id_of_a_person_can_have_the_separator(
     await runtime.stop()
 
 
+async def test_an_owner_request_has_the_body_limit_of_the_person(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = deepcopy(REGISTRY)
+    registry["principals"][BOB]["limits"] = {"admin": {"max_body_bytes": 40}}
+    runtime = await _start(tmp_path, monkeypatch, registry)
+    grant = {"grants": [{"bank": "bob-personal", "scopes": ["memory.recall"]}]}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_module.app), base_url="http://router"
+    ) as client:
+        agent = await _call(client, "POST", "/v1/owner/agents", _token(BOB), {"name": "a", **grant})
+        assert agent.status_code == 413
+        bank = await _call(client, "POST", "/v1/owner/banks", _token(BOB), {"name": "x" * 40})
+        assert bank.status_code == 413
+        small = await _call(client, "POST", "/v1/owner/banks", _token(BOB), {"name": "notes"})
+        assert small.status_code == 201
+    await runtime.stop()
+
+
 async def test_only_a_person_reaches_the_owner_routes(router: httpx.AsyncClient) -> None:
     alice = _token(ALICE)
     grant = {"grants": [{"bank": "alice-personal", "scopes": ["memory.recall", "bank.list"]}]}
