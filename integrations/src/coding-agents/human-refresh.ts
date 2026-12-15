@@ -123,6 +123,14 @@ function lockPath(routerUrl: string, credentialRef: string, harness: string): st
   return join(homedir(), ".hindsight", "locks", `human-${key}.lock`);
 }
 
+// Polls every 50 ms until this process holds the lock; a holder that outlasts the deadline fails the request.
+async function waitForSessionLock(tryLock: (fd: number) => boolean, fd: number, deadline: number): Promise<void> {
+  if (tryLock(fd)) return;
+  if (performance.now() >= deadline) throw new RouterRequestError(503);
+  await sleep(50);
+  return waitForSessionLock(tryLock, fd, deadline);
+}
+
 /**
  * Serializes refresh, login persistence, and sign-out for one stored session across processes.
  * The action receives the keyring entry and must reread it: another holder may have changed it.
@@ -141,10 +149,7 @@ export async function withSessionLock<T>(
     mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
     const { tryLock } = await import("fs-native-extensions");
     fd = openSync(`${path}.fd`, "a+", 0o600);
-    while (!tryLock(fd)) {
-      if (performance.now() >= deadline) throw new RouterRequestError(503);
-      await sleep(50);
-    }
+    await waitForSessionLock(tryLock, fd, deadline);
     return await action(entry, `${path}.pending`);
   } finally {
     if (fd !== undefined) closeSync(fd);

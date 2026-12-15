@@ -41,6 +41,14 @@ function sharedStorageOperation<T>(action: () => T): T {
   }
 }
 
+// Polls every 100 ms. The queue is busy when the lock is still held after 30 waits.
+async function waitForQueueLock(fd: number, attempt = 0): Promise<void> {
+  if (sharedStorageOperation(() => tryLock(fd))) return;
+  if (attempt === 30) throw new RetainQueueBusyError();
+  await setTimeout(100);
+  return waitForQueueLock(fd, attempt + 1);
+}
+
 interface QueueUsage {
   signature: string;
   bytes: number;
@@ -101,12 +109,7 @@ export class RetainQueueStorage {
       ),
     );
     try {
-      let attempt = 0;
-      while (!sharedStorageOperation(() => tryLock(fd))) {
-        if (attempt === 30) throw new RetainQueueBusyError();
-        await setTimeout(100);
-        attempt++;
-      }
+      await waitForQueueLock(fd);
       sharedStorageOperation(() => {
         for (const name of readdirSync(this.directory)) {
           if (name.startsWith(QUEUE_FILE_PREFIX) && name.includes(`${QUEUE_FILE_SUFFIX}.`) && name.endsWith(".tmp")) {
@@ -134,12 +137,8 @@ export class RetainQueueStorage {
       openPrivateQueueFile(join(this.directory, name), constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT),
     );
     try {
-      let attempt = 0;
-      while (!sharedStorageOperation(() => tryLock(fd))) {
-        if (!wait) return undefined;
-        if (attempt++ === 30) throw new RetainQueueBusyError();
-        await setTimeout(100);
-      }
+      if (wait) await waitForQueueLock(fd);
+      else if (!sharedStorageOperation(() => tryLock(fd))) return undefined;
       return await action();
     } finally {
       sharedStorageOperation(() => closeSync(fd));

@@ -11,9 +11,9 @@ interface ToolRequest {
   body?: unknown;
 }
 
-async function responseData(response: Response, method: string): Promise<unknown> {
-  if (method === "DELETE") return { success: true };
-  if (response.status === 404) return { error: "not found" };
+function responseData(response: Response, method: string): Promise<unknown> {
+  if (method === "DELETE") return Promise.resolve({ success: true });
+  if (response.status === 404) return Promise.resolve({ error: "not found" });
   return response.json();
 }
 

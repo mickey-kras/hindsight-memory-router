@@ -180,9 +180,10 @@ export async function loginHuman(
     );
     const persisted = issued;
     // A concurrent refresh must not overwrite the new login with the previous session.
-    await withSessionLock(base, credentialRef, harness, async (locked, pending) => {
+    await withSessionLock(base, credentialRef, harness, (locked, pending) => {
       locked.setPassword(JSON.stringify(persisted));
       rmSync(pending, { force: true });
+      return Promise.resolve();
     });
   } catch {
     if (issued) {
