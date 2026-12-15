@@ -418,5 +418,6 @@ def test_a_flood_of_findings_becomes_one_issue_for_each_failed_condition(
 
 def test_the_hotspot_query_uses_the_parameter_names_of_the_present_server() -> None:
     source = Path(".github/scripts/sync-sonar-findings.py").read_text()
-    assert "project=project_key" in source and "inNewCodePeriod=True" in source
+    assert "project=project_key" in source
+    assert "inNewCodePeriod=True" in source
     assert "sinceLeakPeriod" not in source.replace("`sinceLeakPeriod`", "")
