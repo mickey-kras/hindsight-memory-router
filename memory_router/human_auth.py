@@ -132,6 +132,9 @@ class HumanAuth:
         grants = self._current_grants(stored.principal_id, stored.grants)
         if principal is None or grants is None:
             return Authentication("revoked")
+        if self.resolver.person_grants is not None:
+            # The banks that the person made are theirs for the life of each session.
+            grants = (*grants, *await self.resolver.person_grants(stored.principal_id))
         return Authentication(
             "ok",
             PrincipalSession(

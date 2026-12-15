@@ -46,7 +46,8 @@ Logs never contain WebAuthn challenges, assertions, public keys, or console sess
 
 For an action on an enrolled principal (`principal_create`, `principal_code`, `principal_suspend`, `principal_resume`, `principal_revoke`), `principal` is that principal.
 `principal_enrolled` records the principal and the ID of its new key when an agent host uses an enrolment code.
-`enrolled_principal_unusable` records a principal whose role or ID conflicts with the registry.
+`enrolled_principal_unusable` records a principal whose role, owner or ID conflicts with the registry.
+`owner_action` records a change that a person made to their own agent or bank. `principal` is the agent or the bank.
 Logs never contain enrolment codes or tokens.
 
 The logger drops unknown fields and invalid numbers.

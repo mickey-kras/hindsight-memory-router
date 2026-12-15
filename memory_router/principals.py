@@ -67,6 +67,18 @@ CONNECTOR_SOURCE = "connector"
 # Principals of the router database: an admin creates them, and a one-time code enrols them (#1246).
 ENROLLED_SOURCE = "enrolled"
 ROLE_PATTERN = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+# The scopes that a person has. An owner can give an agent only scopes of this list (#1247).
+HUMAN_SCOPES = frozenset(
+    {
+        "bank.list",
+        "memory.recall",
+        "memory.retain",
+        "memory.reflect",
+        "bank.config.read",
+    }
+)
+# Between the ID of an owner and the name that the owner gave: `human-alice:researcher`.
+OWNED_SEPARATOR = ":"
 
 # Compared against tokens with an unknown key ID so the verification path does
 # not short-circuit before the digest comparison.
@@ -165,14 +177,7 @@ class Principal(BaseModel):
     @model_validator(mode="after")
     def validate_credential_kind(self) -> Principal:
         if self.source in (HUMAN_SOURCE, CONNECTOR_SOURCE):
-            allowed = {
-                SCOPE_BANK_LIST,
-                SCOPE_MEMORY_RECALL,
-                SCOPE_MEMORY_RETAIN,
-                SCOPE_MEMORY_REFLECT,
-                SCOPE_BANK_CONFIG_READ,
-            }
-            if self.keys or any(set(grant.scopes) - allowed for grant in self.grants):
+            if self.keys or any(set(grant.scopes) - HUMAN_SCOPES for grant in self.grants):
                 raise ValueError(f"{self.source} principals require no keys and only human scopes")
         elif not self.keys:
             raise ValueError("application principals require at least one key")
@@ -186,6 +191,27 @@ class Role(BaseModel):
 
     grants: list[PrincipalGrant] = Field(min_length=1)
     limits: PrincipalLimits = Field(default_factory=PrincipalLimits)
+
+
+class OwnerPolicy(BaseModel):
+    """What a person can do for their own agents and banks. Off without `enabled` (#1247)."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    enabled: bool = False
+    agent_scopes: list[str] = Field(
+        default_factory=lambda: sorted(HUMAN_SCOPES), alias="agentScopes", min_length=1
+    )
+    max_agents: int = Field(10, alias="maxAgents", ge=1, le=1000)
+    max_banks: int = Field(10, alias="maxBanks", ge=0, le=1000)
+    limits: PrincipalLimits = Field(default_factory=PrincipalLimits)
+
+    @field_validator("agent_scopes")
+    @classmethod
+    def only_human_scopes(cls, value: list[str]) -> list[str]:
+        if set(value) - HUMAN_SCOPES or len(value) != len(set(value)):
+            raise ValueError("agentScopes must be unique scopes that a person can have")
+        return value
 
 
 class BankAccessPolicy(BaseModel):
@@ -209,6 +235,7 @@ class PrincipalRegistry(BaseModel):
     defaults: PrincipalRegistryDefaults = Field(default_factory=PrincipalRegistryDefaults)
     banks: dict[str, BankConfiguration] = Field(default_factory=dict)
     roles: dict[str, Role] = Field(default_factory=dict)
+    owners: OwnerPolicy = Field(default_factory=lambda: OwnerPolicy.model_validate({}))
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +264,8 @@ class PrincipalSession:
     source: str
     # The role of an enrolled principal. Other principals have none.
     role: str | None = None
+    # The person who made an enrolled principal through the owner API, or None.
+    owner: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -389,8 +418,12 @@ class PrincipalResolver:
         self.human_authenticate: Callable[[str], Awaitable[Authentication]] | None = None
         # The principals of the router database (#1246): a key ID and a secret give a session.
         self.enrolled_authenticate: Callable[[str, str], Awaitable[Authentication]] | None = None
-        # The role of an enrolled principal that is active now, or None.
-        self.enrolled_role: Callable[[str], Awaitable[str | None]] | None = None
+        # The session that an active enrolled principal gets now, or None.
+        self.enrolled_current: Callable[[str], Awaitable[PrincipalSession | None]] | None = None
+        # The store of the enrolled principals while the router runs: `EnrolledPrincipals`.
+        self.enrolled: object | None = None
+        # The grants of a person on the banks that they made through the owner API (#1247).
+        self.person_grants: Callable[[str], Awaitable[list[PrincipalGrant]]] | None = None
         self._index: dict[str, tuple[str, PrincipalKey]] = {
             key.id: (principal_id, key)
             for principal_id, principal in registry.principals.items()
@@ -497,9 +530,13 @@ class PrincipalResolver:
 
     def authorize(self, session: PrincipalSession, scope: str, bank: str) -> bool:
         granted = any(grant.bank == bank and scope in grant.scopes for grant in session.grants)
-        return granted and self._policy_allows(
-            session.principal_id, session.source, bank, session.role
-        )
+        return granted and self._session_policy_allows(session, bank)
+
+    def _session_policy_allows(self, session: PrincipalSession, bank: str) -> bool:
+        if session.owner is not None:
+            # The agent of a person passes a bank policy only where the person passes it.
+            return self._policy_allows(session.owner, HUMAN_SOURCE, bank)
+        return self._policy_allows(session.principal_id, session.source, bank, session.role)
 
     def _policy_allows(
         self, principal_id: str, source: str, bank: str, role: str | None = None
@@ -513,6 +550,24 @@ class PrincipalResolver:
             return role in policy.allowed_roles
         return principal_id in policy.allowed_principals
 
+    def owner(self, principal_id: str) -> Principal | None:
+        """The person with this ID when the owner functions are on for them, else None."""
+        principal = self.registry.principals.get(principal_id)
+        if not self.registry.owners.enabled or principal is None:
+            return None
+        return principal if principal.source == HUMAN_SOURCE else None
+
+    def owned_session(
+        self, principal_id: str, key_id: str, owner: str, grants: Sequence[PrincipalGrant]
+    ) -> PrincipalSession | None:
+        """The session of an agent that a person made. None when the person is gone."""
+        if self.owner(owner) is None or principal_id in self.registry.principals:
+            return None
+        limits = self._limits_for(Principal.model_construct(limits=self.registry.owners.limits))
+        return PrincipalSession(
+            principal_id, key_id, tuple(grants), limits, ENROLLED_SOURCE, None, owner
+        )
+
     def authorize_current(self, principal_id: str, scope: str, bank: str) -> bool:
         """Recheck a queued operation against the current registry and bank policy."""
         principal = self.registry.principals.get(principal_id)
@@ -523,10 +578,9 @@ class PrincipalResolver:
 
     async def authorize_now(self, principal_id: str, scope: str, bank: str) -> bool:
         """`authorize_current`, also for a principal of the router database."""
-        if principal_id in self.registry.principals or self.enrolled_role is None:
+        if principal_id in self.registry.principals or self.enrolled_current is None:
             return self.authorize_current(principal_id, scope, bank)
-        role = await self.enrolled_role(principal_id)
-        session = self.enrolled_session(principal_id, "-", role) if role else None
+        session = await self.enrolled_current(principal_id)
         return session is not None and self.authorize(session, scope, bank)
 
     def _banks_with_scope(self, session: PrincipalSession, scope: str) -> list[str]:
@@ -534,10 +588,7 @@ class PrincipalResolver:
             {
                 grant.bank
                 for grant in session.grants
-                if scope in grant.scopes
-                and self._policy_allows(
-                    session.principal_id, session.source, grant.bank, session.role
-                )
+                if scope in grant.scopes and self._session_policy_allows(session, grant.bank)
             }
         )
 
