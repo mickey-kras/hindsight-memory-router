@@ -52,6 +52,10 @@ class Dependencies(Protocol):
     def concurrency(self) -> Concurrency: ...
 
 
+def _not_found() -> HttpError:
+    return HttpError(404, "not_found", "not found")
+
+
 def _json(body: dict[str, Any], status: int = 200) -> JSONResponse:
     return JSONResponse(body, status_code=status, headers=_NO_STORE)
 
@@ -110,7 +114,7 @@ async def _read(pathname: str, owners: Owners, owner: str) -> Response:
         return _json(await owners.overview(owner))
     if pathname == AGENTS_PATH:
         return _json({"items": await owners.agents(owner)})
-    raise HttpError(404, "not_found", "not found")
+    raise _not_found()
 
 
 async def _create_agent(
@@ -156,7 +160,7 @@ async def _route(
     if method == "PUT" and (match := GRANTS_PATH.fullmatch(pathname)):
         fields = await _fields(request, session, json_body)
         return await _set_grants(owners, session, match.group(1), fields)
-    raise HttpError(404, "not_found", "not found")
+    raise _not_found()
 
 
 async def owner_response(
@@ -177,7 +181,7 @@ async def owner_response(
         or not owners.enabled_for(session.principal_id)
     ):
         # An agent, or a deployment without owners, learns nothing about these routes.
-        raise HttpError(404, "not_found", "not found")
+        raise _not_found()
     await deps.principal_rate(session, SCOPE_BANK_ADMIN, route_class)
 
     async def operation() -> Response:
