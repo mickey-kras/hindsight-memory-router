@@ -226,6 +226,8 @@ class BankConfiguration(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     access_policy: BankAccessPolicy | None = Field(None, alias="accessPolicy")
+    # The person who reviews the quarantine of the bank, as for a bank that they made (#1249).
+    owner: str | None = Field(None, min_length=1)
 
 
 class PrincipalRegistry(BaseModel):
@@ -350,6 +352,10 @@ def _validate_bank_configuration(
     bank: str, config: BankConfiguration, principals: dict[str, Principal]
 ) -> None:
     _validate_principal_id(bank)
+    if config.owner is not None:
+        person = principals.get(config.owner)
+        if person is None or person.source != HUMAN_SOURCE:
+            raise RuntimeError("bank owner must be a human principal of the registry")
     policy = config.access_policy
     if policy is None:
         return

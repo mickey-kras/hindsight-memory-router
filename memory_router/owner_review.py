@@ -1,7 +1,8 @@
-"""Owner review of quarantine (#1249): a person reviews the items of the banks they made.
+"""Owner review of quarantine (#1249): a person reviews the items of their banks.
 
-The routes are below `/v1/owner/quarantine`. Each route first reads the banks that the
-person made. An item of a different bank gives the same 404 as an unknown item.
+The routes are below `/v1/owner/quarantine`. Each route first reads the banks of the
+person: each bank that they made, and each bank that the registry assigns to them with
+`owner`. An item of a different bank gives the same 404 as an unknown item.
 A decision uses the review service of the central admin with the person as the actor,
 so the checks of the decision and its audit record are the same.
 

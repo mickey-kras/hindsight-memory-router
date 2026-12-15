@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -15,7 +17,8 @@ from memory_router import app as app_module
 from memory_router.envelope import decrypt_envelope
 from memory_router.errors import HttpError
 from memory_router.owner_review import OwnerReview, owner_review
-from memory_router.principals import PrincipalSession
+from memory_router.owners import Owners
+from memory_router.principals import PrincipalSession, parse_principal_registry
 from tests.key_material import rsa_keypair
 from tests.test_owner_api import ALICE, BOB, REGISTRY, REVIEW_TOKEN, _call, _enrol, _start, _token
 
@@ -250,3 +253,35 @@ def test_the_mode_of_the_router_sets_the_decisions(
 
     assert review == OwnerReview(admin, decisions)
     assert owner_review(None, service) is None  # type: ignore[arg-type]
+
+
+async def test_a_person_reviews_a_bank_that_the_registry_assigns_to_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = deepcopy(REGISTRY)
+    registry["banks"]["alice-personal"] = {"owner": ALICE}
+    runtime = await _start(tmp_path, monkeypatch, registry)
+    try:
+        enrolled = runtime.enrolled
+        assert enrolled is not None
+        owners = Owners(enrolled)
+
+        assert await owners.owned_banks(ALICE) == ("alice-personal",)
+        assert await owners.owned_banks(BOB) == ()
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("owner", ["human-nobody", "agent"])
+def test_the_owner_of_a_bank_is_a_person_of_the_registry(owner: str) -> None:
+    registry = deepcopy(REGISTRY)
+    registry["principals"]["agent"] = {
+        "keys": [{"id": "agent-1", "sha256": "a" * 64, "created_at": "2026-09-01T00:00:00Z"}],
+        "grants": [{"bank": "team", "scopes": ["memory.recall"]}],
+    }
+    registry["banks"]["team"]["accessPolicy"]["allowedPrincipals"].append("agent")
+    registry["banks"]["alice-personal"] = {"owner": owner}
+    document = json.dumps(registry)
+
+    with pytest.raises(RuntimeError, match="bank owner must be a human principal"):
+        parse_principal_registry(document)
