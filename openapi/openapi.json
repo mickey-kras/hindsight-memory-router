@@ -1195,7 +1195,8 @@
               }
             }
           }
-        }
+        },
+        "description": "The redirect is a loopback address of a command-line client, or one address of the review console. A console address must be equal to an entry of console_redirect_uris of the configuration."
       }
     },
     "/auth/human/exchange": {
@@ -1245,7 +1246,8 @@
               }
             }
           }
-        }
+        },
+        "description": "A login that started with a console address gets no refresh token. That session ends with its access token."
       }
     },
     "/auth/human/refresh": {
@@ -1360,6 +1362,48 @@
                 "$ref": "#/components/schemas/HumanSessionRefresh"
               }
             }
+          }
+        }
+      }
+    },
+    "/auth/human/mode": {
+      "get": {
+        "operationId": "getHumanLoginMode",
+        "summary": "Read if a person can sign in to the console",
+        "description": "The review console calls this route without a token. The response tells the console to show or hide the sign-in of a person.",
+        "tags": [
+          "Human authentication"
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success. Cache-Control: no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "console_login"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "console_login": {
+                      "type": "boolean",
+                      "description": "True when the configuration has a console address for the login of a person."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Human authentication is off, or the route is unknown."
+          },
+          "429": {
+            "description": "The login rate, concurrency, or storage use is at its limit."
+          },
+          "503": {
+            "description": "The identity provider, shared state, or active policy is unavailable."
           }
         }
       }
@@ -6817,7 +6861,7 @@
         "additionalProperties": false,
         "properties": {
           "redirect_uri": {
-            "maxLength": 128,
+            "maxLength": 512,
             "title": "Redirect Uri",
             "type": "string"
           },

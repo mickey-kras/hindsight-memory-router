@@ -16,9 +16,11 @@ interface Props {
   readonly theme?: Theme;
   readonly onTheme?: (theme: Theme) => void;
   readonly onSignedIn: (session: HardwareSession) => void;
+  // More ways to sign in, below the security key.
+  readonly children?: React.ReactNode;
 }
 
-export function HardwareLogin({ mode, embed = false, notice = null, productName = DEFAULT_PRODUCT_NAME, theme = "dark", onTheme = () => undefined, onSignedIn }: Props) {
+export function HardwareLogin({ mode, embed = false, notice = null, productName = DEFAULT_PRODUCT_NAME, theme = "dark", onTheme = () => undefined, onSignedIn, children }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,6 +62,7 @@ export function HardwareLogin({ mode, embed = false, notice = null, productName 
         {busy ? "Waiting for the security key..." : "Sign in with security key"}
       </Button>
       <p className="text-xs text-muted">The session stays in this tab (sessionStorage) and ends after a few minutes.</p>
+      {children}
     </AuthFrame>
   );
 }

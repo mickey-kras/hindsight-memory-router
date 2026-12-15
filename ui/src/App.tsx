@@ -31,6 +31,9 @@ import { BUCKET_LABEL, BUCKETS, bucketOf, shortId, writerLabel } from "./lib/for
 import { itemTitle } from "./lib/itemSummary";
 import { loadTheme, saveTheme, type Theme } from "./lib/theme";
 import { ConnectScreen } from "./components/ConnectScreen";
+import { PersonConsole } from "./components/PersonConsole";
+import { PersonSignIn } from "./components/PersonSignIn";
+import { completePersonLogin, signOutPerson, type PersonSession } from "./lib/personLogin";
 import { groupKey, QueueView, type QueueStatus } from "./components/QueueView";
 import { ItemDetail, type ImportedKey, type ItemPosition } from "./components/ItemDetail";
 import { CleanupPanel } from "./components/CleanupPanel";
@@ -368,6 +371,9 @@ export default function App() {
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [consoleMode, setConsoleMode] = useState<ConsoleMode | null>(null);
+  // The session of a signed-in person. It is only in the memory of the page.
+  const [person, setPerson] = useState<PersonSession | null>(null);
+  const [personError, setPersonError] = useState<string | null>(null);
   // The router ended the hardware-key session; the console asks for the key again in place.
   const [sessionEnded, setSessionEnded] = useState(false);
   // The latest end time from the router for the session with this token.
@@ -390,6 +396,24 @@ export default function App() {
     saveTheme(next);
     setTheme(next);
   };
+
+  // A load with the answer of the identity provider completes the sign-in of a person.
+  useEffect(() => {
+    if (host.config?.auth !== "token") return;
+    completePersonLogin()
+      .then(setPerson)
+      .catch((err: unknown) => setPersonError(errorMessage(err, "the sign-in did not complete")));
+  }, [host.config]);
+
+  const personSignedOut = useCallback(
+    (reason?: string) => {
+      // A sign-out that the person asked for also ends the session at the router.
+      if (person && reason === undefined) void signOutPerson(person);
+      setPerson(null);
+      setPersonError(reason ?? null);
+    },
+    [person],
+  );
 
   // Token consoles ask the router, without a token, whether hardware-key mode is on.
   useEffect(() => {
@@ -719,14 +743,34 @@ export default function App() {
   }
 
   const chrome = host.config.chrome;
+  if (person) {
+    return (
+      <PersonConsole
+        session={person}
+        productName={host.config.productName}
+        theme={theme}
+        onTheme={changeTheme}
+        decisions={consoleMode?.hardwareKeyMode !== true}
+        onSignedOut={personSignedOut}
+      />
+    );
+  }
+  // An embedded console cannot leave its frame for the identity provider.
+  const personSignIn = host.config.auth === "token" && !chrome.embed ? <PersonSignIn error={personError} /> : null;
   if (consoleMode?.hardwareKeyMode && !isHardwareSession(tokens)) {
     return (
-      <HardwareLogin mode={consoleMode} embed={chrome.embed} productName={host.config.productName} theme={theme} onTheme={changeTheme} onSignedIn={signedIn} />
+      <HardwareLogin mode={consoleMode} embed={chrome.embed} productName={host.config.productName} theme={theme} onTheme={changeTheme} onSignedIn={signedIn}>
+        {personSignIn}
+      </HardwareLogin>
     );
   }
 
   if (!tokens) {
-    return <ConnectScreen onConnect={connect} embed={chrome.embed} productName={host.config.productName} theme={theme} onTheme={changeTheme} />;
+    return (
+      <ConnectScreen onConnect={connect} embed={chrome.embed} productName={host.config.productName} theme={theme} onTheme={changeTheme}>
+        {personSignIn}
+      </ConnectScreen>
+    );
   }
 
   const canReview = hasScope(tokens, "review");

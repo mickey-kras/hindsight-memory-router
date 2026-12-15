@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .errors import HttpError
-from .human_auth_config import HumanAuthConfig
+from .human_auth_config import MAX_REDIRECT_CHARS, HumanAuthConfig
 from .human_auth_store import HumanAuthStore, IssuedSession, RefreshRejected
 from .human_oidc import HumanOidc, invalid_identity
 from .lifecycle import cleanup_result
@@ -36,7 +36,7 @@ _RATE_LIMITS = {"start": 20, "refresh": 600}
 class StartLogin(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    redirect_uri: str = Field(max_length=128)
+    redirect_uri: str = Field(max_length=MAX_REDIRECT_CHARS)
     state: str = Field(pattern=_RANDOM_VALUE, min_length=43, max_length=43)
     code_challenge: str = Field(pattern=_RANDOM_VALUE, min_length=43, max_length=43)
 
@@ -104,6 +104,7 @@ class HumanAuth:
         self.limiter = limiter
         self.concurrency = concurrency
         self.oidc = oidc or HumanOidc(config)
+        self._console = frozenset(config.console_redirect_uris or ())
 
     async def close(self) -> None:
         await self.oidc.close()
@@ -184,6 +185,9 @@ class HumanAuth:
 
     async def dispatch(self, request: Request, operation: str) -> JSONResponse:
         try:
+            if request.method == "GET" and operation == "mode":
+                # The console reads this without a token, to show or hide the login of a person.
+                return JSONResponse({"console_login": bool(self._console)}, headers=_NO_STORE)
             if (
                 request.method != "POST"
                 or operation not in {"start", "exchange", "refresh", "sign-out"}
@@ -224,8 +228,10 @@ class HumanAuth:
 
     async def start(self, login: StartLogin) -> dict[str, str]:
         matched = _REDIRECT.fullmatch(login.redirect_uri)
-        if matched is None or int(matched[1]) > 65535:
-            raise HttpError(400, "invalid_human_login", "invalid loopback redirect")
+        loopback = matched is not None and int(matched[1]) <= 65535
+        # A console address must be equal to one of the configuration, character for character.
+        if not loopback and login.redirect_uri not in self._console:
+            raise HttpError(400, "invalid_human_login", "invalid redirect")
 
         async def begin() -> dict[str, str]:
             nonce = secrets.token_urlsafe(32)
@@ -277,6 +283,7 @@ class HumanAuth:
             principal_id=principal_id,
             grants=tuple(principal.grants),
             activation_epoch=transaction.activation_epoch,
+            refreshable=transaction.redirect_uri not in self._console,
         )
         return _session_body(issued)
 
