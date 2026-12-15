@@ -134,7 +134,8 @@ async def start(service: HumanAuth, provider: Provider) -> ExchangeLogin:
         StartLogin(redirect_uri=REDIRECT, state=STATE, code_challenge=CHALLENGE)
     )
     query = parse_qs(urlsplit(started["authorization_url"]).query)
-    assert query["scope"] == ["openid"] and query["code_challenge_method"] == ["S256"]
+    assert query["scope"] == ["openid"]
+    assert query["code_challenge_method"] == ["S256"]
     provider.nonce = query["nonce"][0]
     return ExchangeLogin(
         transaction_id=started["transaction_id"],
@@ -164,14 +165,13 @@ async def test_start_accepts_ascii_loopback_ports(service: HumanAuth, port: str)
 async def test_start_rejects_invalid_or_non_ascii_ports(
     service: HumanAuth, provider: Provider, port: str
 ) -> None:
+    start_login = StartLogin(
+        redirect_uri=f"http://127.0.0.1:{port}/callback",
+        state=STATE,
+        code_challenge=CHALLENGE,
+    )
     with pytest.raises(HttpError) as failure:
-        await service.start(
-            StartLogin(
-                redirect_uri=f"http://127.0.0.1:{port}/callback",
-                state=STATE,
-                code_challenge=CHALLENGE,
-            )
-        )
+        await service.start(start_login)
     assert failure.value.status == 400
     assert failure.value.code == "invalid_human_login"
     assert not provider.calls
@@ -186,10 +186,8 @@ async def test_exchange_authentication_grants_signout_and_legacy_separation(
     issued = await service.exchange(login)
     authorization = "Bearer " + str(issued["token"])
     assert issued["token_type"] == "Bearer"  # noqa: S105 - OAuth token type
-    assert (
-        isinstance(issued["expires_at"], int)
-        and int(time.time()) < issued["expires_at"] <= int(time.time()) + 3600
-    )
+    assert isinstance(issued["expires_at"], int)
+    assert int(time.time()) < issued["expires_at"] <= int(time.time()) + 3600
     authenticated = await service.resolver.authenticate_request(authorization)
     assert authenticated.session is not None
     assert authenticated.session.principal_id == "human-test"
@@ -213,7 +211,8 @@ async def test_exchange_authentication_grants_signout_and_legacy_separation(
         request("POST", "/auth/human/sign-out", headers={"authorization": authorization}),
         "sign-out",
     )
-    assert signed_out.status_code == 200 and signed_out.headers["cache-control"] == "no-store"
+    assert signed_out.status_code == 200
+    assert signed_out.headers["cache-control"] == "no-store"
     assert (await service.authenticate(authorization)).session is None
 
 
@@ -367,7 +366,8 @@ async def test_provider_concurrency_is_bounded(
             ),
             "start",
         )
-        assert response.status_code == 429 and running == 8
+        assert response.status_code == 429
+        assert running == 8
         async with service.store.db.transaction() as tx:
             assert await tx.fetchone("SELECT COUNT(*) AS n FROM human_auth_logins") == {"n": 8}
     finally:
@@ -486,7 +486,8 @@ async def test_pair_intersection_and_current_bank_policy(
         PrincipalGrant(bank="other", scopes=["memory.recall"]),
     ]
     authenticated = await service.authenticate("Bearer " + str(issued["token"]))
-    assert authenticated.session is not None and authenticated.session.grants == ()
+    assert authenticated.session is not None
+    assert authenticated.session.grants == ()
 
 
 async def test_storage_failure_denies_and_redacts(
@@ -578,7 +579,8 @@ async def test_human_readiness_authentication_and_privileged_route_exclusion(
     monkeypatch.setattr(probes.readiness, "cache", None)
 
     response = await app_module.health_ready(request("GET", "/health/ready", headers=headers))
-    assert response.status_code == 200 and json.loads(response.body) == upstream
+    assert response.status_code == 200
+    assert json.loads(response.body) == upstream
     for privileged_path in ("/admin/quarantine/stats", "/metrics"):
         response = await app_module.dispatch(
             privileged_path.lstrip("/"), request("GET", privileged_path, headers=headers)
@@ -591,7 +593,8 @@ async def test_human_readiness_authentication_and_privileged_route_exclusion(
         async with service.store.db.transaction() as tx:
             await tx.execute("UPDATE human_auth_sessions SET expires_at_ms=0")
     response = await app_module.health_ready(request("GET", "/health/ready", headers=headers))
-    assert response.status_code == 200 and json.loads(response.body) == {"status": "healthy"}
+    assert response.status_code == 200
+    assert json.loads(response.body) == {"status": "healthy"}
 
 
 def test_config_and_conditional_principal_keys(tmp_path: Path, service: HumanAuth) -> None:
@@ -601,8 +604,9 @@ def test_config_and_conditional_principal_keys(tmp_path: Path, service: HumanAut
     path.write_text(
         json.dumps({**service.config.model_dump(), "subjects": {"unknown": "control-plane"}})
     )
+    str_value = str(path)
     with pytest.raises(RuntimeError, match="invalid human authentication"):
-        load_human_config(str(path), service.resolver.registry)
+        load_human_config(str_value, service.resolver.registry)
     with pytest.raises(ValueError):
         PrincipalRegistry.model_validate({"principals": {"app": {"keys": []}}})
     with pytest.raises(ValueError):
@@ -616,8 +620,9 @@ def test_config_and_conditional_principal_keys(tmp_path: Path, service: HumanAut
                 }
             }
         )
+    router_settings = RouterSettings(MEMORY_ROUTER_HUMAN_AUTH=str(path))
     with pytest.raises(RuntimeError, match="requires MEMORY_ROUTER_PRINCIPALS"):
-        assert_auth_environment(RouterSettings(MEMORY_ROUTER_HUMAN_AUTH=str(path)))
+        assert_auth_environment(router_settings)
 
 
 async def _refreshable(service: HumanAuth, provider: Provider) -> dict[str, object]:
@@ -678,8 +683,9 @@ async def test_refresh_rechecks_current_grants(service: HumanAuth, provider: Pro
     # Newly added grants never widen the original session.
     assert narrowed["grants"] == [{"bank": "personal", "scopes": ["memory.recall"]}]
     principal.grants = [PrincipalGrant(bank="other", scopes=["memory.recall"])]
+    refresh_session = RefreshSession(refresh_token=str(narrowed["refresh_token"]))
     with pytest.raises(HttpError) as removed:
-        await service.refresh(RefreshSession(refresh_token=str(narrowed["refresh_token"])))
+        await service.refresh(refresh_session)
     assert removed.value.status == 401
     assert (await service.authenticate("Bearer " + str(narrowed["token"]))).session is None
 

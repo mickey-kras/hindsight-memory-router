@@ -103,13 +103,12 @@ async def test_list_read_stats_and_require_reviewable() -> None:
     repo.list_reviewable.assert_awaited_once()
     assert len(repo.list_reviewable.await_args.args) == 4
     read = await svc.read_item(QID)
-    assert (
-        "encrypted" in read
-        and "encrypted" not in read["record"]
-        and read["record"]["encrypted_bytes"] == 123
-    )
+    assert "encrypted" in read
+    assert "encrypted" not in read["record"]
+    assert read["record"]["encrypted_bytes"] == 123
     stats = await svc.stats()
-    assert stats["event_count"] == 6 and "expired_items" not in stats
+    assert stats["event_count"] == 6
+    assert "expired_items" not in stats
     assert stats["warnings"] == {"principals_near_cap": [], "expiring_items": 0}
     assert repo.warnings.await_args.args[1:] == (None, 7)
     with pytest.raises(HttpError) as bad_id:
@@ -230,7 +229,8 @@ async def test_approve_recalled_memory_claims_verified_snapshot_before_marking_a
     monkeypatch.setattr(admin_module, "claim_review", claim)
     monkeypatch.setattr(admin_module, "finish_approve_memory", finish)
     result = await svc.approve(QID, {"decrypted": decrypted}, ACTOR)
-    assert result["allowed"] is True and result["source_memory_id"] == "m1"
+    assert result["allowed"] is True
+    assert result["source_memory_id"] == "m1"
     assert claim.await_args.args[4] == 300
     assert claim.await_args.kwargs == {
         "expected_sha256": item["sha256"],
@@ -1096,7 +1096,8 @@ async def test_stats_adds_per_bank_breakdown() -> None:
     repo.bank_stats.return_value = [entry]
     stats = await svc.stats()
     assert stats["banks"] == [entry]
-    assert stats["event_count"] == 6 and "expired_items" not in stats
+    assert stats["event_count"] == 6
+    assert "expired_items" not in stats
     assert repo.bank_stats.await_args.args[1] is None
     scoped = await svc.bank_stats(("bank-a",))
     assert scoped == {"banks": [entry]}

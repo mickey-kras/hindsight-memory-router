@@ -249,8 +249,9 @@ def test_registry_loading_and_validation(tmp_path: Path) -> None:
 
     invalid = tmp_path / "invalid.json"
     invalid.write_text("{}")
+    str_value = str(invalid)
     with pytest.raises(RuntimeError, match="invalid writer registry"):
-        config.load_registry(str(invalid))
+        config.load_registry(str_value)
 
     blank = tmp_path / "blank.json"
     blank.write_text(
@@ -266,8 +267,9 @@ def test_registry_loading_and_validation(tmp_path: Path) -> None:
             }
         )
     )
+    str_value_2 = str(blank)
     with pytest.raises(RuntimeError, match="writer id must match"):
-        config.load_registry(str(blank))
+        config.load_registry(str_value_2)
 
     invalid_writer = json.loads(valid.read_text())
     for writer_id in ("my writer", "agent-ü", "w" * 129, ".", ".."):
@@ -280,8 +282,9 @@ def test_registry_loading_and_validation(tmp_path: Path) -> None:
             }
         }
         invalid.write_text(json.dumps(invalid_writer))
+        str_value_3 = str(invalid)
         with pytest.raises(RuntimeError, match="writer id must match"):
-            config.load_registry(str(invalid))
+            config.load_registry(str_value_3)
 
     cross = tmp_path / "cross.json"
     cross.write_text(
@@ -441,7 +444,9 @@ def test_retain_validation_success_and_passthrough() -> None:
     parsed = validation.parse_retain_body(
         {"items": [{"content": "x", "extra": 1}], "async": True, "extra": "ok"}
     )
-    assert parsed["async"] is True and parsed["items"][0]["extra"] == 1 and parsed["extra"] == "ok"
+    assert parsed["async"] is True
+    assert parsed["items"][0]["extra"] == 1
+    assert parsed["extra"] == "ok"
 
 
 @pytest.mark.parametrize(
@@ -549,15 +554,17 @@ async def test_hindsight_quota_buckets_and_mapping() -> None:
     await limits.consume_retain("a")
     with pytest.raises(HttpError) as exc:
         await limits.consume_retain("a")
-    assert exc.value.code == "hindsight_rate_limited" and exc.value.headers == {"retry-after": "2"}
+    assert exc.value.code == "hindsight_rate_limited"
+    assert exc.value.headers == {"retry-after": "2"}
     await limits.consume_recall("a")
 
     class Broken:
         async def consume_many(self, buckets: object) -> None:
             raise HttpError(500, "x", "x")
 
+    hindsight_limits = HindsightLimits(cfg, Broken())
     with pytest.raises(HttpError) as raw:
-        await HindsightLimits(cfg, Broken()).consume_retain("a")
+        await hindsight_limits.consume_retain("a")
     assert raw.value.status == 500
 
 
@@ -565,8 +572,9 @@ async def test_hindsight_quota_buckets_and_mapping() -> None:
 async def test_in_memory_sliding_window_expiry_and_disabled_buckets() -> None:
     limiter = InMemoryRateLimiter()
     await limiter.consume_many([Bucket("off", 0, 1), Bucket("x", 1, 10)], at_ms=10)
+    value_2 = [Bucket("x", 1, 10)]
     with pytest.raises(HttpError):
-        await limiter.consume_many([Bucket("x", 1, 10)], at_ms=10)
+        await limiter.consume_many(value_2, at_ms=10)
     await limiter.consume_many([Bucket("x", 1, 10)], at_ms=20)
 
 
@@ -578,10 +586,12 @@ async def test_in_memory_rate_limiter_count_distinct_expiry_and_lock() -> None:
         [Distinct("s", "a", 1, 10), Distinct("off", "x", 1, 10)],
         at_ms=10,
     )
+    value_3 = [Bucket("b", 1, 10)]
     with pytest.raises(HttpError):
-        await limiter.consume_many([Bucket("b", 1, 10)], at_ms=10)
+        await limiter.consume_many(value_3, at_ms=10)
+    value_4 = [Distinct("s", "b", 1, 10)]
     with pytest.raises(HttpError):
-        await limiter.consume_many_distinct([], [Distinct("s", "b", 1, 10)], at_ms=10)
+        await limiter.consume_many_distinct([], value_4, at_ms=10)
     await limiter.consume_many_distinct([Bucket("b", 1, 10)], [Distinct("s", "b", 1, 10)], at_ms=20)
 
     async def operation(session: InMemoryRateLimiter) -> str:
@@ -628,14 +638,14 @@ async def test_postgres_rate_limiter_paths() -> None:
     assert await rate_limit._database_now_ms(FakeTx([{"now_ms": 123}])) == 123
     await _PostgresSession(FakeTx()).consume_many_distinct([], [])
 
+    postgres_session_value = _PostgresSession(FakeTx([{"bucket": "b", "count": 1}]))
+    value_5 = [Bucket("b", 1, 10)]
     with pytest.raises(HttpError):
-        await _PostgresSession(FakeTx([{"bucket": "b", "count": 1}])).consume_many_distinct(
-            [Bucket("b", 1, 10)], [], at_ms=20
-        )
+        await postgres_session_value.consume_many_distinct(value_5, [], at_ms=20)
+    postgres_session_value_2 = _PostgresSession(FakeTx([{"count": 1}, None]))
+    value_6 = [Distinct("s", "new", 1, 10)]
     with pytest.raises(HttpError):
-        await _PostgresSession(FakeTx([{"count": 1}, None])).consume_many_distinct(
-            [], [Distinct("s", "new", 1, 10)], at_ms=20
-        )
+        await postgres_session_value_2.consume_many_distinct([], value_6, at_ms=20)
 
     tx2 = FakeTx()
     limiter = PostgresRateLimiter(FakeDatabase(tx2))
@@ -759,7 +769,8 @@ def test_recall_optional_fields_reject_explicit_null(field: str) -> None:
 
 def test_recall_types_and_tags_remain_nullable() -> None:
     parsed = parse_recall_body({"query": "x", "types": None, "tags": None})
-    assert parsed["types"] is None and parsed["tags"] is None
+    assert parsed["types"] is None
+    assert parsed["tags"] is None
 
 
 def test_canonicalization_rejects_lossy_values() -> None:

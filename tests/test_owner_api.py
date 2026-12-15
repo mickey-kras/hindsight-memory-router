@@ -516,8 +516,9 @@ async def test_the_agents_of_a_person_stop_with_the_person(
     ],
 )
 def test_the_registry_refuses_an_owner_policy_that_is_not_valid(owners: dict[str, Any]) -> None:
+    dumps_value = json.dumps({**REGISTRY, "owners": owners})
     with pytest.raises(RuntimeError, match="invalid principal registry"):
-        parse_principal_registry(json.dumps({**REGISTRY, "owners": owners}))
+        parse_principal_registry(dumps_value)
 
 
 async def test_a_name_of_the_configuration_stays_with_the_configuration(

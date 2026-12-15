@@ -56,10 +56,14 @@ async def test_invalid_key_startup_closes_sqlite_and_allows_successful_retry(
 ) -> None:
     runtime = app_module.Runtime(settings.model_copy(update={"quarantine_public_key": "invalid"}))
     monkeypatch.setattr(app_module, "runtime", runtime)
+
+    async def enter_lifespan() -> None:
+        async with app_module.lifespan(app_module.app):
+            pytest.fail("invalid public key reached a running application")
+
     for _ in range(2):
         with pytest.raises(ValueError):
-            async with app_module.lifespan(app_module.app):
-                pytest.fail("invalid public key reached a running application")
+            await enter_lifespan()
         await assert_closed(connections[-1])
         assert runtime.repository is None
 

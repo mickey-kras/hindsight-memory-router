@@ -135,7 +135,8 @@ async def test_concurrent_same_identity_writes_dedupe_atomically(
     results = await asyncio.gather(*writes)
     assert results[0] == results[1]
     saved = await repository.get(results[0]["quarantine_id"])
-    assert saved and saved["requarantine_count"] == 1
+    assert saved
+    assert saved["requarantine_count"] == 1
     assert saved["sha256"] == results[0]["sha256"]
     stats = await repository.stats(str(input_["timestamp"]))
     assert stats["total_items"] == stats["pending_items"] == 1
@@ -184,7 +185,8 @@ async def test_review_claim_during_wrapping_is_preserved(
         await write
     assert reviewed.value.code == "quarantine_request_in_review"
     saved = await repository.get(original["quarantine_id"])
-    assert saved and saved["sha256"] == original["sha256"]
+    assert saved
+    assert saved["sha256"] == original["sha256"]
     assert saved["status"] == (
         "review_side_effect_started" if side_effect else "review_in_progress"
     )
@@ -223,8 +225,10 @@ async def test_review_completion_after_final_read_is_rejected_atomically(
         await write
     assert reviewed.value.code == "quarantine_request_in_review"
     saved = await get(original["quarantine_id"])
-    assert saved and saved["status"] == "reviewed_allowed"
-    assert saved["sha256"] == original["sha256"] and saved["requarantine_count"] == 0
+    assert saved
+    assert saved["status"] == "reviewed_allowed"
+    assert saved["sha256"] == original["sha256"]
+    assert saved["requarantine_count"] == 0
 
 
 @pytest.mark.asyncio
@@ -245,7 +249,8 @@ async def test_capacity_is_checked_after_concurrent_wrapping(
         provider.release.set()
     results = await asyncio.gather(*writes, return_exceptions=True)
     errors = [result for result in results if isinstance(result, HttpError)]
-    assert len(errors) == 1 and errors[0].code == "quarantine_capacity_exceeded"
+    assert len(errors) == 1
+    assert errors[0].code == "quarantine_capacity_exceeded"
     assert sum(isinstance(result, dict) for result in results) == 1
     stats = await repository.stats("2026-08-08T00:00:00.000Z")
     assert stats["total_items"] == stats["pending_items"] == stats["event_count"] == 1
@@ -275,7 +280,8 @@ async def test_sweep_during_wrapping_preserves_the_original_attempt_charge(
         provider.release.set()
     result = await write
     saved = await repository.get(result["quarantine_id"])
-    assert saved and saved["requarantine_count"] == 0
+    assert saved
+    assert saved["requarantine_count"] == 0
     assert saved["created_at"] == "2026-08-10T00:00:00.000Z"
     assert len(limiter.events["quarantine-writes"]) == 2
     assert len(limiter.events["quarantine-requarantine-ops"]) == 1
@@ -382,15 +388,18 @@ async def test_slower_wrap_cannot_overwrite_newer_recalled_evidence(
         provider.release.set()
         with pytest.raises(HttpError) as stale:
             await asyncio.wait_for(older, 2)
-        assert stale.value.status == 409 and stale.value.code == "quarantine_write_stale"
+        assert stale.value.status == 409
+        assert stale.value.code == "quarantine_write_stale"
         saved = await repository.get(newer["quarantine_id"])
         assert saved == before
-        assert saved and saved["source_content_sha256"] == "newer"
+        assert saved
+        assert saved["source_content_sha256"] == "newer"
         assert saved["sha256"] == newer["sha256"]
         assert saved["updated_at"] == newer_timestamp
         assert saved["requarantine_count"] == int(existing)
         stats = await repository.stats(newer_timestamp)
-        assert stats["pending_items"] == 1 and stats["event_count"] == 1 + int(existing)
+        assert stats["pending_items"] == 1
+        assert stats["event_count"] == 1 + int(existing)
         charge_key = "quarantine-requarantine-ops" if existing else "quarantine-writes"
         assert limiter.events[charge_key]
         assert not limiter.locks

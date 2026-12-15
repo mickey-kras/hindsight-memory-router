@@ -373,9 +373,10 @@ async def test_facade_query_capacity_failure_prevents_upstream_and_quarantine(mo
             limits=SimpleNamespace(consume_recall=AsyncMock()),
         )
     )
+    route = facade_route("GET", "stats")
     with pytest.raises(HttpError) as busy:
         await facade.forward(
-            route=facade_route("GET", "stats"),
+            route=route,
             writer_id="main",
             params={},
             bank_override="main",

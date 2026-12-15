@@ -72,7 +72,8 @@ async def approve(
     assert result["exception_active"] is True
     assert result["runtime_block_unchanged"] is False
     held = await router.repository.get(item["quarantine_id"])
-    assert held["encrypted"] is None and held["encrypted_bytes"] == 0
+    assert held["encrypted"] is None
+    assert held["encrypted_bytes"] == 0
     assert "ignore" not in json.dumps(held)
     return item["quarantine_id"]
 
@@ -224,7 +225,8 @@ async def test_openclaw_exact_approval_and_changed_operation(
             route=route, writer_id="main", params={}, body={**body, "context": "changed"}
         )
     different_route = facade_route("POST", "directives")
-    assert different_route is not None and different_route.operation != route.operation
+    assert different_route is not None
+    assert different_route.operation != route.operation
     with pytest.raises(HttpError) as changed_operation:
         await facade.forward(route=different_route, writer_id="main", params={}, body=body)
     assert changed_operation.value.code == (
@@ -392,10 +394,11 @@ async def test_revocation_removes_duplicate_pending_reviews(
             "SELECT quarantine_id FROM quarantine_items WHERE kind='blocked_content'"
         )
     assert rows == []
+    value_2 = {"decrypted": decrypt_envelope(older["encrypted"], private)}
     with pytest.raises(HttpError):
         await admin.approve(
             older["quarantine_id"],
-            {"decrypted": decrypt_envelope(older["encrypted"], private)},
+            value_2,
             ACTOR,
         )
 

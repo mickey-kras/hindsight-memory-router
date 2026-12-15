@@ -405,7 +405,8 @@ def test_admin_dispatch_selectors_are_bound_to_integration_coverage() -> None:
         for name, pattern in [assignment]
     }
 
-    assert f"regex:{patterns['match']}" == ADMIN_ITEM_REGEX
+    item_selector = f"regex:{patterns['match']}"
+    assert item_selector == ADMIN_ITEM_REGEX
     item_guards = [
         node
         for node in ast.walk(authorized)

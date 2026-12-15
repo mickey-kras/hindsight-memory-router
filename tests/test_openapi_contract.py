@@ -119,7 +119,8 @@ def test_human_security_schemes_match_eligible_operations() -> None:
 
     core = _spec()
     facade = _openclaw_spec()
-    assert isinstance(core["components"], dict) and isinstance(facade["components"], dict)
+    assert isinstance(core["components"], dict)
+    assert isinstance(facade["components"], dict)
     assert (
         core["components"]["securitySchemes"]["HumanToken"]
         == facade["components"]["securitySchemes"]["HumanToken"]

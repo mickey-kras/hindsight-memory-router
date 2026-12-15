@@ -146,7 +146,8 @@ async def test_invalid_plaintext_fails_before_quota_or_wrap(payload: object) -> 
         await store.put(input_)
     provider.wrap.assert_not_awaited()
     repository.store.assert_not_awaited()
-    assert not limiter.session.count_calls and not limiter.session.distinct_calls
+    assert not limiter.session.count_calls
+    assert not limiter.session.distinct_calls
 
 
 @pytest.mark.parametrize("wrapped_key_bytes", [0, -1])

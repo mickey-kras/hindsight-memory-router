@@ -532,8 +532,9 @@ def test_the_translator_is_off_without_its_settings(tmp_path: Any) -> None:
     keyed = configured_translator(URL, "qwen", str(key_file))
     assert keyed is not None
     assert keyed._headers == {"Authorization": "Bearer k-1"}
+    str_value = str(tmp_path / "missing")
     with pytest.raises(RuntimeError, match="key file"):
-        configured_translator(URL, "qwen", str(tmp_path / "missing"))
+        configured_translator(URL, "qwen", str_value)
     assert keyed.target == "en"
     other = configured_translator(URL, "qwen", None, "DE")
     assert other is not None

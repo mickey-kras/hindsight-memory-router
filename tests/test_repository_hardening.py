@@ -82,9 +82,10 @@ async def test_active_review_memory_cannot_be_refreshed(
     await repository.store(original, capacity, mode="memory", at="2026-01-01T00:00:00.000Z")
     async with repository.db.transaction() as tx:
         await tx.execute("UPDATE quarantine_items SET status=? WHERE quarantine_id='q'", (status,))
+    quarantine_item_value = quarantine_item("new", bank="main", memory="m", digest="new")
     with pytest.raises(HttpError) as review:
         await repository.store(
-            quarantine_item("new", bank="main", memory="m", digest="new"),
+            quarantine_item_value,
             capacity,
             mode="memory",
             at="2026-01-01T00:00:01.000Z",

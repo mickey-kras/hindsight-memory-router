@@ -75,7 +75,8 @@ async def verify_lifecycle(repositories: list[QuarantineRepository]) -> None:
         return_exceptions=True,
     )
     errors = [result for result in admitted if isinstance(result, BaseException)]
-    assert len(errors) == 7 and all(
+    assert len(errors) == 7, errors
+    assert all(
         isinstance(error, HttpError) and error.code == "quarantine_capacity_exceeded"
         for error in errors
     ), errors
@@ -87,7 +88,8 @@ async def verify_lifecycle(repositories: list[QuarantineRepository]) -> None:
         )
     )
     current = await repositories[0].get(winner)
-    assert current and current["requarantine_count"] == 8
+    assert current
+    assert current["requarantine_count"] == 8
     await postpone(repositories[1], winner, AT)
     await claim_review(repositories[0], winner, "recalled_memory", AT)
     # In-review ciphertext remains charged even after its expiry boundary.
@@ -106,9 +108,8 @@ async def verify_lifecycle(repositories: list[QuarantineRepository]) -> None:
     )
     assert results[0] is None, results
     if isinstance(results[1], BaseException):
-        assert (
-            isinstance(results[1], HttpError) and results[1].code == "quarantine_capacity_exceeded"
-        )
+        assert isinstance(results[1], HttpError)
+        assert results[1].code == "quarantine_capacity_exceeded"
         await repositories[1].store(
             memory("next", "2027-01-01T00:00:00.000Z"), capacity, mode="memory", at=EXPIRES
         )
@@ -122,7 +123,8 @@ async def verify_lifecycle(repositories: list[QuarantineRepository]) -> None:
         ),
     )
     stats = await repositories[0].stats(EXPIRES)
-    assert stats["pending_items"] == 1 and stats["encrypted_bytes"] == size, stats
+    assert stats["pending_items"] == 1, stats
+    assert stats["encrypted_bytes"] == size, stats
     assert (await repositories[0].get(winner))["status"] == "reviewed_allowed"
     assert (await repositories[0].get("history-1"))["status"] == "reviewed_blocked"
     assert (await cleanup(repositories[1], "all", None, None, 1, EXPIRES))["count"] == 1
@@ -148,7 +150,8 @@ async def expect_capacity(store: QuarantineStore, value: dict[str, Any], code: s
     try:
         await store.put(value)
     except HttpError as error:
-        assert error.status == 507 and error.code == code, error
+        assert error.status == 507, error
+        assert error.code == code, error
     else:
         raise AssertionError("over-capacity audit identity was admitted")
 

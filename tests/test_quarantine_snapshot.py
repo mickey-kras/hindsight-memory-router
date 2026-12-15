@@ -49,8 +49,10 @@ async def test_sequential_changed_evidence_succeeds_with_lagging_or_equal_clock(
         {**input_, "timestamp": timestamp, "sourceContentSha256": "second", "payload": {"x": 2}}
     )
     saved = await repository.get(first["quarantine_id"])
-    assert saved and saved["source_content_sha256"] == "second"
-    assert saved["sha256"] == result["sha256"] and saved["requarantine_count"] == 1
+    assert saved
+    assert saved["source_content_sha256"] == "second"
+    assert saved["sha256"] == result["sha256"]
+    assert saved["requarantine_count"] == 1
     assert saved["updated_at"] == timestamp
 
 
@@ -104,7 +106,8 @@ async def test_delete_reinsert_same_revision_fields_does_not_hide_changed_envelo
             )
         replacement = await store.put(seed)
         changed = await repository.get(replacement["quarantine_id"])
-        assert before and changed
+        assert before
+        assert changed
         assert before["updated_at"] == changed["updated_at"]
         assert before["sha256"] == changed["sha256"]
         assert before["requarantine_count"] == changed["requarantine_count"] == 0
@@ -147,11 +150,11 @@ async def test_legacy_identity_is_resolved_before_encryption_and_return(
     result = await store.put(replacement)
     assert result["quarantine_id"] == legacy_id
     saved = await repository.get(legacy_id)
-    assert saved and saved["sha256"] == result["sha256"]
+    assert saved
+    assert saved["sha256"] == result["sha256"]
     decrypted = decrypt_envelope(saved["encrypted"], private_pem)
-    assert (
-        decrypted["quarantine_id"] == legacy_id and decrypted["payload"] == replacement["payload"]
-    )
+    assert decrypted["quarantine_id"] == legacy_id
+    assert decrypted["payload"] == replacement["payload"]
     assert await repository.get(store._resolve_id(input_)) is None
 
 
@@ -179,11 +182,13 @@ async def test_identical_requests_refresh_after_concurrent_admission_timestamp_c
         assert result["quarantine_id"] == second["quarantine_id"]
         assert result["sha256"] != second["sha256"]
         saved = await repository.get(result["quarantine_id"])
-        assert saved and saved["sha256"] == result["sha256"]
+        assert saved
+        assert saved["sha256"] == result["sha256"]
         assert saved["encrypted"]["sha256"] == result["sha256"]
         assert saved["requarantine_count"] == 1 + int(seed)
         stats = await repository.stats(str(input_["timestamp"]))
-        assert stats["total_items"] == 1 and stats["event_count"] == 2 + int(seed)
+        assert stats["total_items"] == 1
+        assert stats["event_count"] == 2 + int(seed)
     finally:
         provider.release.set()
         await asyncio.gather(first, return_exceptions=True)
@@ -221,7 +226,8 @@ async def test_policy_identical_concurrent_requests_keep_both_audit_events(
         else:
             assert result == second == {"results": []}
         stats = await repository.stats("2026-08-08T00:00:00.000Z")
-        assert stats["total_items"] == 1 and stats["event_count"] == 2
+        assert stats["total_items"] == 1
+        assert stats["event_count"] == 2
         rows = await repository.list_reviewable(10, 0, "2026-08-08T00:00:00.000Z")
         assert rows[0]["requarantine_count"] == 1
     finally:
@@ -322,9 +328,11 @@ async def test_duplicate_proof_uses_row_locked_evidence_after_a_third_admission(
         monkeypatch.setattr(repository, "store", insert_third)
         provider.release.set()
         result = await first
-        assert result["quarantine_id"] == second["quarantine_id"] and inserted
+        assert result["quarantine_id"] == second["quarantine_id"]
+        assert inserted
         saved = await repository.get(result["quarantine_id"])
-        assert saved and saved["sha256"] == result["sha256"]
+        assert saved
+        assert saved["sha256"] == result["sha256"]
         assert saved["requarantine_count"] == 2
         assert (await repository.stats(str(input_["timestamp"])))["event_count"] == 3
     finally:
@@ -370,7 +378,8 @@ async def test_legacy_identity_size_boundary_precedes_quota_and_wrapping(
     result = await store.put(input_)
     assert result["quarantine_id"] == legacy_id
     saved = await repository.get(legacy_id)
-    assert saved and saved["sha256"] == result["sha256"]
+    assert saved
+    assert saved["sha256"] == result["sha256"]
     lookup.assert_awaited_once()
     wrap.assert_called_once()
     assert len(limiter.session.count_calls) == 1
@@ -381,11 +390,14 @@ async def test_legacy_identity_size_boundary_precedes_quota_and_wrapping(
     assert oversized.value.code == "quarantine_item_too_large"
     assert lookup.await_count == 2
     wrap.assert_not_called()
-    assert len(limiter.session.count_calls) == 1 and not limiter.session.distinct_calls
+    assert len(limiter.session.count_calls) == 1
+    assert not limiter.session.distinct_calls
     assert await repository.get(legacy_id) == before
+    value = {**input_, "payload": {"content": object()}}
     with pytest.raises(ValueError):
-        await store.put({**input_, "payload": {"content": object()}})
+        await store.put(value)
     assert lookup.await_count == 3
     wrap.assert_not_called()
-    assert len(limiter.session.count_calls) == 1 and not limiter.session.distinct_calls
+    assert len(limiter.session.count_calls) == 1
+    assert not limiter.session.distinct_calls
     assert await repository.get(legacy_id) == before

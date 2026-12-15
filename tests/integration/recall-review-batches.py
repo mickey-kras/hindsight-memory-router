@@ -295,7 +295,8 @@ async def verify_batches(url: str) -> None:
                 [("main", {"results": aggregate_results})],
                 reviewed_positions=positions,
             )
-            assert allowed_results == aggregate_results and positions == {0, 1}
+            assert allowed_results == aggregate_results
+            assert positions == {0, 1}
             assert not await policy._allow_recall_aggregate(
                 "main", "integration", {"results": allowed_results}, frozenset(positions)
             )
@@ -307,7 +308,8 @@ async def verify_batches(url: str) -> None:
             assert len(aggregate_audits) == (1 if case == "instruction" else 2)
             for audit in aggregate_audits:
                 stored_audit = await repository.get(audit["quarantine_id"])
-                assert stored_audit and stored_audit["kind"] == "security_event"
+                assert stored_audit
+                assert stored_audit["kind"] == "security_event"
                 assert stored_audit["encrypted"]["reason"] == "recalled_suspicious_aggregate"
 
         for first in ("id", "text"):
@@ -383,7 +385,8 @@ async def verify_score_certification() -> None:
     wire: dict[str, object] = {"results": [result]}
     assert scan_recall_result(result).safe
     raw = scan_recall_response(wire)
-    assert not raw.safe and any(f.detector == "sensitive_data" for f in raw.findings)
+    assert not raw.safe
+    assert any(f.detector == "sensitive_data" for f in raw.findings)
     gateway = HindsightGateway("http://fixture", None)
     await gateway.client.aclose()
     gateway.client = httpx.AsyncClient(

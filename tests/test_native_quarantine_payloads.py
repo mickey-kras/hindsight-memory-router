@@ -35,7 +35,8 @@ async def test_native_blocked_content_remains_encrypted_and_reviewable(
         kind, payload_key = "recalled_memory", "result"
 
     queue = await router.repository.list_reviewable(10, 0, iso_now())
-    assert len(queue) == 1 and queue[0]["kind"] == kind
+    assert len(queue) == 1
+    assert queue[0]["kind"] == kind
     item_id = queue[0]["quarantine_id"]
     review = await admin.read_item(item_id)
     assert suspicious not in json.dumps(review)

@@ -91,9 +91,11 @@ async def test_compound_tag_filters_scan_decoded_keys_and_values(
     if template == "pages/search":
         query.insert(0, ("q", "preferences"))
 
+    open_claw_facade = OpenClawFacade(policy)
+    route_2 = facade_route("GET", template)
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("GET", template),
+        await open_claw_facade.forward(
+            route=route_2,
             writer_id="openclaw",
             params={"entity_id": "entity-1"} if "{entity_id}" in template else {},
             query=query,
@@ -118,9 +120,11 @@ async def test_compound_tag_filters_scan_decoded_keys_and_values(
 @pytest.mark.asyncio
 async def test_compound_tag_filter_limits_fail_closed(compound: str) -> None:
     policy = make_policy({"items": []})
+    open_claw_facade_2 = OpenClawFacade(policy)
+    route_3 = facade_route("GET", "entities")
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("GET", "entities"),
+        await open_claw_facade_2.forward(
+            route=route_3,
             writer_id="openclaw",
             params={},
             query=[("tag_groups", compound)],
@@ -146,9 +150,11 @@ async def test_decoded_tag_filters_share_cross_query_scanning(
     if template == "pages/search":
         query.insert(0, ("q", "preferences"))
 
+    open_claw_facade_3 = OpenClawFacade(policy)
+    route_4 = facade_route("GET", template)
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("GET", template),
+        await open_claw_facade_3.forward(
+            route=route_4,
             writer_id="openclaw",
             params={},
             query=query,
@@ -179,9 +185,11 @@ async def test_plain_query_keeps_literal_json_escapes_and_malformed_json() -> No
 async def test_upstream_tag_filters_block_unsafe_content(key: str) -> None:
     policy = make_policy({"items": []})
 
+    open_claw_facade_4 = OpenClawFacade(policy)
+    route_5 = facade_route("GET", "pages/tree")
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("GET", "pages/tree"),
+        await open_claw_facade_4.forward(
+            route=route_5,
             writer_id="openclaw",
             params={},
             query=[(key, INJECTION)],
@@ -529,11 +537,13 @@ async def test_openclaw_request_strings_keys_and_values_are_scanned(
     mental_model_id = forward_kwargs.pop("mental_model_id", None)
     forward_kwargs.pop("read_operation", None)
     template = "mental-models/{mental_model_id}" if mental_model_id is not None else resource
+    route_6 = facade_route(method, template)
+    params = {"mental_model_id": str(mental_model_id)} if mental_model_id is not None else {}
     with pytest.raises(HttpError) as blocked:
         await facade.forward(
-            route=facade_route(method, template),
+            route=route_6,
             writer_id="openclaw",
-            params={"mental_model_id": str(mental_model_id)} if mental_model_id is not None else {},
+            params=params,
             **forward_kwargs,  # type: ignore[arg-type]
         )
 
@@ -561,9 +571,10 @@ async def test_openclaw_unsafe_provider_content_never_reaches_agent_when_audit_f
     policy.quarantine_security_event.side_effect = HttpError(507, "quarantine_full", "full")
     facade = OpenClawFacade(policy)
 
+    route_7 = facade_route("POST", "reflect")
     with pytest.raises(HttpError) as blocked:
         await facade.forward(
-            route=facade_route("POST", "reflect"),
+            route=route_7,
             writer_id="openclaw",
             params={},
             body={"query": "safe question"},
@@ -580,9 +591,10 @@ async def test_invalid_openclaw_provider_shape_is_rejected() -> None:
     policy = make_policy({"answer": "old non-Hindsight shape"})
     facade = OpenClawFacade(policy)
 
+    route_8 = facade_route("POST", "reflect")
     with pytest.raises(HindsightGatewayError) as invalid:
         await facade.forward(
-            route=facade_route("POST", "reflect"),
+            route=route_8,
             writer_id="openclaw",
             params={},
             body={"query": "safe question"},
@@ -596,9 +608,10 @@ async def test_unknown_plugin_bank_cannot_address_upstream_bank() -> None:
     policy = make_policy({"text": "safe"})
     facade = OpenClawFacade(policy)
 
+    route_9 = facade_route("POST", "reflect")
     with pytest.raises(HttpError) as blocked:
         await facade.forward(
-            route=facade_route("POST", "reflect"),
+            route=route_9,
             writer_id="arbitrary-upstream-bank",
             params={},
             body={"query": "safe"},
@@ -682,9 +695,11 @@ def test_exact_current_openclaw_auto_and_knowledge_recall_shapes() -> None:
 @pytest.mark.asyncio
 async def test_facade_request_audit_stamps_resolved_bank_in_both_identity_modes() -> None:
     policy = make_policy({"text": "safe"})
+    open_claw_facade_5 = OpenClawFacade(policy)
+    route_10 = facade_route("POST", "reflect")
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("POST", "reflect"),
+        await open_claw_facade_5.forward(
+            route=route_10,
             writer_id="agent-alpha",
             params={},
             body={"query": INJECTION},
@@ -701,9 +716,11 @@ async def test_facade_request_audit_stamps_resolved_bank_in_both_identity_modes(
     )
 
     legacy = make_policy({"text": "safe"})
+    open_claw_facade_6 = OpenClawFacade(legacy)
+    route_11 = facade_route("POST", "reflect")
     with pytest.raises(HttpError):
-        await OpenClawFacade(legacy).forward(
-            route=facade_route("POST", "reflect"),
+        await open_claw_facade_6.forward(
+            route=route_11,
             writer_id="openclaw",
             params={},
             body={"query": INJECTION},
@@ -714,9 +731,11 @@ async def test_facade_request_audit_stamps_resolved_bank_in_both_identity_modes(
 @pytest.mark.asyncio
 async def test_facade_response_audit_stamps_path_bank_in_principal_mode() -> None:
     policy = make_policy({"text": INJECTION})
+    open_claw_facade_7 = OpenClawFacade(policy)
+    route_12 = facade_route("POST", "reflect")
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("POST", "reflect"),
+        await open_claw_facade_7.forward(
+            route=route_12,
             writer_id="agent-alpha",
             params={},
             body={"query": "safe question"},

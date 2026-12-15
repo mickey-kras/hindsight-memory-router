@@ -47,13 +47,17 @@ async def test_sqlite_database_transactions_schema_and_ping(tmp_path: Path) -> N
             await tx.fetchone("SELECT event_id FROM quarantine_events WHERE event_id=?", ("1",))
         ) == {"event_id": "1"}
         assert len(await tx.fetchall("SELECT event_id FROM quarantine_events")) == 1
-    with pytest.raises(RuntimeError, match="rollback"):
+
+    async def insert_then_fail() -> None:
         async with database.transaction() as tx:
             await tx.execute(
                 "INSERT INTO quarantine_events(event_id,quarantine_id,occurred_at,event_type,details) VALUES(?,?,?,?,?)",
                 ("2", "q", "now", "x", "{}"),
             )
             raise RuntimeError("rollback")
+
+    with pytest.raises(RuntimeError, match="rollback"):
+        await insert_then_fail()
     async with database.transaction() as tx:
         assert (
             await tx.fetchone("SELECT event_id FROM quarantine_events WHERE event_id=?", ("2",))

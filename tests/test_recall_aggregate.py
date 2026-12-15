@@ -209,7 +209,8 @@ async def test_aggregate_approval_uses_filtered_positions_and_exact_digest() -> 
         "source_content_sha256": recalled_content_digest(approved),
     }
     assert await router.recall("main", {"query": "ordinary"}) == {"results": [approved]}
-    assert len(store.items) == 1 and store.items[0]["kind"] == "recalled_memory"
+    assert len(store.items) == 1
+    assert store.items[0]["kind"] == "recalled_memory"
     repository.states[("main", "approved")]["source_content_sha256"] = "stale"
     assert await router.recall("main", {"query": "ordinary"}) == {"results": []}
 
@@ -261,7 +262,8 @@ async def test_audit_failure_never_releases_unsafe_aggregate(
     assert not any(record.msg == "logging_contract_violation" for record in caplog.records)
     logged = repr(vars(event))
     assert str(error) not in logged
-    assert private_content not in logged and "you are" not in logged
+    assert private_content not in logged
+    assert "you are" not in logged
 
 
 def _aggregate_failure(payload: bytes) -> security.SafetyResult:

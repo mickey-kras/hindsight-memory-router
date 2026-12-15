@@ -15,7 +15,8 @@ import pytest
 def sync_module() -> ModuleType:
     path = Path(__file__).parents[1] / ".github/scripts/sync-sonar-findings.py"
     spec = importlib.util.spec_from_file_location("sync_sonar_findings", path)
-    assert spec is not None and spec.loader is not None
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -160,8 +161,9 @@ def test_optional_paged_preserves_other_http_errors(sync_module: ModuleType) -> 
         def paged(*_: object, **__: object) -> list[dict[str, object]]:
             raise urllib.error.HTTPError("https://sonar.example", 500, "", {}, None)
 
+    client_2 = Client()
     with pytest.raises(urllib.error.HTTPError):
-        sync_module.optional_paged(Client(), "/api/issues/search", "issues")
+        sync_module.optional_paged(client_2, "/api/issues/search", "issues")
 
 
 def test_optional_paged_preserves_pages_before_forbidden(

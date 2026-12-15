@@ -110,8 +110,9 @@ async def test_postgres_concurrency_limiter_rejects_full_bucket() -> None:
             return None
 
     operation = AsyncMock(return_value="never")
+    postgres_concurrency_limiter = PostgresConcurrencyLimiter(FakeDatabase(FullTx()))
     with pytest.raises(HttpError) as throttled:
-        await PostgresConcurrencyLimiter(FakeDatabase(FullTx())).run("agent:retain", 1, operation)
+        await postgres_concurrency_limiter.run("agent:retain", 1, operation)
     assert throttled.value.code == "principal_concurrency_limited"
     assert throttled.value.headers == {"retry-after": "1"}
     operation.assert_not_awaited()
@@ -331,8 +332,9 @@ async def test_postgres_concurrency_refresh_rejects_lost_lease() -> None:
                 return {"now_ms": 100}
             return None
 
+    postgres_concurrency_limiter_2 = PostgresConcurrencyLimiter(FakeDatabase(LostTx()))
     with pytest.raises(ConcurrencyLeaseLost):
-        await PostgresConcurrencyLimiter(FakeDatabase(LostTx()))._refresh("agent:retain", "lease-1")
+        await postgres_concurrency_limiter_2._refresh("agent:retain", "lease-1")
 
 
 @pytest.mark.asyncio
@@ -387,8 +389,9 @@ async def test_postgres_concurrency_release_failure_does_not_mask_result(
 
 
 def test_postgres_concurrency_rejects_unsafe_lease_duration() -> None:
+    simple_namespace = SimpleNamespace()
     with pytest.raises(ValueError, match="at least 3000"):
-        PostgresConcurrencyLimiter(SimpleNamespace(), lease_ms=0)
+        PostgresConcurrencyLimiter(simple_namespace, lease_ms=0)
 
 
 @pytest.mark.asyncio
@@ -424,8 +427,9 @@ async def test_in_memory_concurrency_rejects_overlap_and_releases_after_cancella
 @pytest.mark.asyncio
 async def test_in_memory_concurrency_releases_after_operation_failure() -> None:
     limiter = InMemoryConcurrencyLimiter()
+    async_mock = AsyncMock(side_effect=ValueError("operation failed"))
     with pytest.raises(ValueError, match="operation failed"):
-        await limiter.run("agent:retain", 1, AsyncMock(side_effect=ValueError("operation failed")))
+        await limiter.run("agent:retain", 1, async_mock)
     assert await limiter.run("agent:retain", 1, AsyncMock(return_value="recovered")) == "recovered"
 
 
@@ -535,8 +539,10 @@ async def test_postgres_any_full_bucket_prevents_all_event_inserts(full_bucket: 
             return [{"bucket": full_bucket, "count": 2}]
 
     tx = FullBucketTx()
+    postgres_session_value = _PostgresSession(tx)
+    value_2 = [Bucket("z", 2, 20), Bucket("a", 2, 10)]
     with pytest.raises(HttpError) as throttled:
-        await _PostgresSession(tx).consume_many([Bucket("z", 2, 20), Bucket("a", 2, 10)], at_ms=100)
+        await postgres_session_value.consume_many(value_2, at_ms=100)
     assert throttled.value.code == "quarantine_rate_limited"
     assert not any("INSERT INTO" in sql for sql, _ in tx.executed)
 
@@ -550,10 +556,13 @@ async def test_postgres_distinct_rejection_prevents_batched_bucket_charging() ->
             return await super().fetchone(sql, params)
 
     tx = FullDistinctTx()
+    postgres_session_value_2 = _PostgresSession(tx)
+    value_3 = [Bucket("a", 2, 10), Bucket("z", 2, 20)]
+    value_4 = [Distinct("scope", "new", 1, 10)]
     with pytest.raises(HttpError):
-        await _PostgresSession(tx).consume_many_distinct(
-            [Bucket("a", 2, 10), Bucket("z", 2, 20)],
-            [Distinct("scope", "new", 1, 10)],
+        await postgres_session_value_2.consume_many_distinct(
+            value_3,
+            value_4,
             at_ms=100,
         )
     assert not any("INSERT INTO" in sql for sql, _ in tx.executed)

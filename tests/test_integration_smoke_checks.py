@@ -293,7 +293,8 @@ def test_fake_llm_extracts_only_a_marker_actually_supplied_for_retain(
         message = result["message"] if endpoint == "/api/chat" else result["choices"][0]["message"]
         facts = json.loads(message["content"])["facts"]
         if "CI_SMOKE_unique_123" in content:
-            assert len(facts) == 1 and "CI_SMOKE_unique_123" in facts[0]["what"]
+            assert len(facts) == 1
+            assert "CI_SMOKE_unique_123" in facts[0]["what"]
             assert set(fields) <= facts[0].keys()
         else:
             assert facts == []

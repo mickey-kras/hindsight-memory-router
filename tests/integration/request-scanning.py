@@ -73,14 +73,16 @@ def main() -> None:
         recovered = memory_request(router_url, token, operation, heavy=False)
         assert recovered is not None
         if operation == "recall":
-            assert recovered.get("results") and not recovered.get("partial"), recovered
+            assert recovered.get("results"), recovered
+            assert not recovered.get("partial"), recovered
         else:
             assert recovered.get("success") is True or recovered.get("ok") is True, recovered
     elif operation == "recall":
         # The heavy result is ordinary prose. A completed scan returns it, and
         # a scan that reaches its time limit holds it.
         ids = [entry.get("id") for entry in result.get("results", [])]
-        assert ids in ([], ["cpu-heavy-result"]) and not result.get("partial"), ids
+        assert ids in ([], ["cpu-heavy-result"]), ids
+        assert not result.get("partial"), ids
     else:
         assert result.get("queued") is True, result
 
