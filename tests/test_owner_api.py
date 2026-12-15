@@ -311,8 +311,12 @@ async def test_a_person_sees_and_changes_only_their_agents(router: httpx.AsyncCl
     assert {item["owner"] for item in listed.json()["items"]} == {ALICE}
     assert all(item["role_known"] for item in listed.json()["items"])
     path = f"/admin/principals/{ALICE}:one"
+    # The admin holds an agent that its owner suspended, and the agent gets no access between.
+    await _call(router, "POST", "/v1/owner/agents/one/suspend", alice, {})
     held = await _call(router, "POST", f"{path}/suspend", PRINCIPALS_TOKEN, {})
-    assert held.json()["state"] == "suspended"
+    assert held.status_code == 200 and held.json()["state"] == "suspended"
+    twice = await _call(router, "POST", f"{path}/suspend", PRINCIPALS_TOKEN, {})
+    assert twice.status_code == 409
     for action in ("resume", "code", "revoke"):
         locked = await _call(router, "POST", f"/v1/owner/agents/one/{action}", alice, {})
         assert locked.status_code == 409 and locked.json()["error"] == "principal_locked"
@@ -337,6 +341,45 @@ async def test_a_person_sees_and_changes_only_their_agents(router: httpx.AsyncCl
         {"principal_id": f"{BOB}:helper", "role": "x"},
     )
     assert forged.status_code == 400 and "namespace" in forged.json()["message"]
+
+
+async def test_the_id_of_a_person_can_have_the_separator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    person = "team:carol"
+    registry = deepcopy(REGISTRY)
+    registry["principals"][person] = deepcopy(registry["principals"][BOB])
+    registry["roles"] = {"helper": {"grants": [{"bank": "bob-personal", "scopes": READ}]}}
+    runtime = await _start(tmp_path, monkeypatch, registry)
+    grant = {"grants": [{"bank": "bob-personal", "scopes": ["memory.recall"]}]}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_module.app), base_url="http://router"
+    ) as client:
+        await _call(client, "POST", "/v1/owner/agents", _token(person), {"name": "one", **grant})
+        listed = await _call(client, "GET", "/v1/owner/agents", _token(person))
+        (item,) = listed.json()["items"]
+        assert (item["principal_id"], item["name"]) == (f"{person}:one", "one")
+        done = await _call(
+            client, "POST", f"/v1/owner/agents/{item['name']}/suspend", _token(person), {}
+        )
+        assert done.status_code == 200
+        forged = await _call(
+            client,
+            "POST",
+            "/admin/principals",
+            PRINCIPALS_TOKEN,
+            {"principal_id": f"{person}:two", "role": "helper"},
+        )
+        assert forged.status_code == 400 and "namespace" in forged.json()["message"]
+        free = await _call(
+            client,
+            "POST",
+            "/admin/principals",
+            PRINCIPALS_TOKEN,
+            {"principal_id": "team:other", "role": "helper"},
+        )
+        assert free.status_code == 200
+    await runtime.stop()
 
 
 async def test_only_a_person_reaches_the_owner_routes(router: httpx.AsyncClient) -> None:

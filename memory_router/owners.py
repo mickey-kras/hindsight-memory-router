@@ -103,7 +103,7 @@ class Owners:
                 grants = await self.enrolled.effective_grants(tx, row["principal_id"], owner)
                 items.append({**row, "grants": [grant.model_dump() for grant in grants]})
         for item in items:
-            item["name"] = item["principal_id"].partition(OWNED_SEPARATOR)[2]
+            item["name"] = item["principal_id"].removeprefix(owner + OWNED_SEPARATOR)
             del item["role"], item["role_known"], item["owner"]
         return items
 

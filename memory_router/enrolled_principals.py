@@ -75,6 +75,10 @@ _TRANSITIONS = {
 }
 
 
+def _owner_suspended(row: dict[str, Any]) -> bool:
+    return row["state"] == SUSPENDED and row["owner"] is not None and not row["locked"]
+
+
 async def _now_ms(tx: Tx) -> int:
     if tx.dialect == "postgres":
         row = await tx.fetchone(
@@ -137,9 +141,11 @@ class EnrolledPrincipals:
         principals = self.resolver.registry.principals
         if principal_id in principals:
             raise HttpError(409, "principal_exists", "the configuration has this principal ID")
-        prefix, separator, _ = principal_id.partition(OWNED_SEPARATOR)
-        person = principals.get(prefix) if separator else None
-        if person is not None and person.source == HUMAN_SOURCE:
+        # The ID of a person can have the separator, so compare with each complete ID.
+        if any(
+            person.source == HUMAN_SOURCE and principal_id.startswith(person_id + OWNED_SEPARATOR)
+            for person_id, person in principals.items()
+        ):
             # Only the person makes an ID in their namespace, through the owner API.
             raise HttpError(400, "invalid_request", "the ID is in the namespace of a person")
 
@@ -245,7 +251,9 @@ class EnrolledPrincipals:
                 target = ACTIVE if key is not None else PENDING
             else:
                 target, sources = _TRANSITIONS[action]
-                if state not in sources:
+                # An admin can hold an agent that its owner suspended, without a resume first.
+                hold = owner is None and action == "suspend" and _owner_suspended(row)
+                if state not in sources and not hold:
                     raise HttpError(409, "principal_state_conflict", f"the principal is {state}")
             locked = int(owner is None and target == SUSPENDED)
             await tx.execute(
