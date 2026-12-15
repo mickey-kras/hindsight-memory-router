@@ -8,6 +8,7 @@ EXPECTED_ROUTES = {
     "/v1/owner": {"get"},
     "/v1/owner/agents": {"get", "post"},
     "/v1/owner/banks": {"post"},
+    "/v1/owner/agents/{name}/grants": {"put"},
     **{
         f"/v1/owner/agents/{{name}}/{action}": {"post"}
         for action in ("code", "suspend", "resume", "revoke")
@@ -245,6 +246,7 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
         "/v1/owner": "pathname == PREFIX",
         "/v1/owner/agents": "pathname == AGENTS_PATH",
         "/v1/owner/banks": "pathname == BANKS_PATH",
+        "/v1/owner/agents/{name}/grants": "GRANTS_PATH.fullmatch(pathname)",
         **{
             f"/v1/owner/agents/{{name}}/{action}": "AGENT_ACTION_PATH.fullmatch(pathname)"
             for action in ("code", "suspend", "resume", "revoke")
