@@ -349,4 +349,49 @@ Sign-out waits for a renewal in progress and then revokes its result. A late ren
 Sign-out revokes and removes only the selected harness's session. Other harnesses remain signed in.
 There is no shared-session mode.
 
+### Agents and banks of a person
+
+When the router has [owners](https://github.com/mickey-kras/hindsight-memory-router/blob/main/docs/security/authentication.md#owners) on, a person who signs in manages their own agents and banks.
+These commands use the session of `login`. They send no other credential.
+
+```sh
+hindsight-coding-agents banks add notes
+hindsight-coding-agents agents add researcher --bank notes
+hindsight-coding-agents agents list
+```
+
+| Command | Effect |
+| --- | --- |
+| `agents list` | Shows each agent with its state and grants, and each bank with the scopes that you can give |
+| `agents add <name> --bank <bank> [--scopes scope,scope...]` | Makes an agent and prints its one-time enrolment code |
+| `agents code <name>` | Prints a new code. Each earlier code and key of the agent stops |
+| `agents suspend <name>`, `agents resume <name>`, `agents revoke <name>` | Changes the state of the agent |
+| `agents grants <name> --bank <bank> [--scopes scope,scope...]` | Replaces the full list of grants of the agent |
+| `banks add <name>` | Makes a bank in your namespace |
+
+A name has 1 to 48 characters: lowercase letters, digits, `.`, `_` and `-`. It starts with a letter or a digit.
+
+Give `--bank` one time for each bank.
+A bank value is the full ID from `agents list`, or the short name of a bank that you made.
+If a short name is also the ID of a different bank, the command refuses the value.
+Then give the full ID of the bank that you made, or put `=` before the ID of the other bank, for example `--bank =notes`.
+
+Without `--scopes`, the agent gets `bank.list`, `memory.recall`, `memory.reflect` and `memory.retain`, limited to the scopes that the router lets you give for that bank.
+`--scopes` sets the scopes of the `--bank` before it. Each bank takes one `--scopes` option.
+For a read-only link, give the scopes, for example `--bank notes --scopes bank.list,memory.recall`.
+
+`agents add` and `agents code` print the code only to standard output. The command does not write it to a file or a log.
+The output also shows when the code expires and the command for the agent host:
+
+```sh
+memory-router-enrol --router <url> --token-file <path>
+```
+
+Give the code to that command on standard input.
+
+If more than one harness has a human login, add `--harness <harness>` to select the session.
+If there is no usable session, the command tells you to run `login` and sends no request.
+The router answers `404` when owners are off or when the session is not the session of a person.
+An admin can suspend an agent. You cannot then change that agent.
+
 

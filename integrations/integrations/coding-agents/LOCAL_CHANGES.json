@@ -1,5 +1,5 @@
 {
-  "DEVIATIONS.md": "68baa10dec1e7f8633796b5c0e8d3d4cc215db4ae8463dd72bbd17a9ca5671cd",
+  "DEVIATIONS.md": "1d86b9794d42b7c1df48b315155d10db6a252e5b7ff5d9e40eea2325da3724d9",
   "LICENSE": "55dd88319dfa99291d635e32df6e70ca55ee1952b323b2d4433def3940ef1594",
   "README.md": "1f5bbdc4236c846ceeac76b2e84e50f6ff9a51162d2aba03884784f293cb47c0",
   "UPSTREAM.json": "c251c984bb16e00bbfca94cb95d6fe76322a160092d49c3c5a033e3d6534fb47",
@@ -109,7 +109,7 @@
   "src/installer-branding.test.ts": "3a1018ef2f467a9cbdf9e99d799d9c40a6ed8d615bae3c36ced29d0e5ad99af8",
   "src/installer-managed.test.ts": "96b373ab6120da15c342abccf42b1443bee18010c30b881fb9e36bba76adc319",
   "src/installer.test.ts": "142d3082bdda916aad220d141d6290602a47ce3a83a8bb3cd37818e75204b252",
-  "src/installer.ts": "8b5176aea1b701c38598ec094d05248a0e0cda011962fa73d2eed1026af1edc0",
+  "src/installer.ts": "1cd331be8e874d2900db804ccaef556df08a2184318c36f45b633e5aa102b0d2",
   "src/mcp-server.test.ts": "e5e3807a5169660f7d409d072d55bfcf07d29862652db255714c8967ec0b505e",
   "src/mcp-server.ts": "b5dcdbcc840407857bfcc14973cb9a8fe8f73b7da89f784f57429a5c8f81584c",
   "src/native-storage.ts": "379e345a34a12b4696b8d7e072b1d0214d311193a054486c23d1b83eec5f2fd8",
