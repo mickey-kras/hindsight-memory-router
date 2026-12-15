@@ -155,6 +155,15 @@ async def test_a_person_makes_a_bank_and_an_agent_inside_what_they_have(
 
     made = await _call(router, "POST", "/v1/owner/banks", alice, {"name": "research"})
     assert made.status_code == 201 and made.json() == {"bank": f"{ALICE}:research"}
+    enrolled = app_module.runtime.enrolled
+    assert enrolled is not None
+    async with enrolled.db.transaction() as tx:
+        events = await tx.fetchall(
+            "SELECT principal_id,action,actor FROM enrolled_principal_events ORDER BY at_ms"
+        )
+    assert [(e["principal_id"], e["action"], e["actor"]) for e in events] == [
+        (f"{ALICE}:research", "bank_create", ALICE)
+    ]
     again = await _call(router, "POST", "/v1/owner/banks", alice, {"name": "research"})
     assert again.status_code == 409 and again.json()["error"] == "bank_exists"
     full = await _call(router, "POST", "/v1/owner/banks", alice, {"name": "second"})
@@ -442,3 +451,25 @@ async def test_a_name_of_the_configuration_stays_with_the_configuration(
 def test_owners_are_off_without_the_policy() -> None:
     registry = parse_principal_registry(json.dumps({"principals": REGISTRY["principals"]}))
     assert registry.owners.enabled is False and registry.owners.max_agents == 10
+
+
+async def test_an_owner_without_registry_grants_keeps_a_session_that_refreshes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from memory_router.human_auth import HumanAuth
+
+    registry = deepcopy(REGISTRY)
+    registry["principals"]["human-new"] = {"source": "human", "grants": []}
+    runtime = await _start(tmp_path, monkeypatch, registry)
+    resolver = runtime.principal_resolver
+    assert resolver is not None
+    auth = HumanAuth.__new__(HumanAuth)
+    auth.resolver = resolver
+    issued = tuple(resolver.registry.principals[ALICE].grants)
+    assert auth._refresh_grants("human-new", ()) == ()
+    assert auth._refresh_grants(ALICE, issued) == issued
+    assert auth._refresh_grants("human-gone", ()) is None
+    resolver.registry.owners.enabled = False
+    # Without owners, a session that has no grant ends as before.
+    assert auth._refresh_grants("human-new", ()) is None
+    await runtime.stop()

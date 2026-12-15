@@ -144,8 +144,11 @@ class Owners:
             )
             if count is not None and int(count["count"]) >= registry.owners.max_banks:
                 raise HttpError(429, "owner_quota", "you have the maximum number of banks")
+            now = await _now_ms(tx)
             await tx.execute(
                 "INSERT INTO owned_banks(bank_id,owner,created_at_ms) VALUES(?,?,?)",
-                (bank_id, owner, await _now_ms(tx)),
+                (bank_id, owner, now),
             )
+            # The same audit table as the agents: `principal_id` has the ID of the bank.
+            await self.enrolled._record(tx, bank_id, "bank_create", owner, now)
         return bank_id
