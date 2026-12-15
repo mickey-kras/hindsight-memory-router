@@ -117,8 +117,9 @@ def test_webhook_url_setting_accepts(url: str) -> None:
     ],
 )
 def test_webhook_url_setting_refuses(url: str) -> None:
+    router_settings = RouterSettings(QUARANTINE_WARNING_WEBHOOK_URL=url)
     with pytest.raises(RuntimeError, match="QUARANTINE_WARNING_WEBHOOK_URL") as error:
-        _assert_warning_webhook(RouterSettings(QUARANTINE_WARNING_WEBHOOK_URL=url))
+        _assert_warning_webhook(router_settings)
     assert "secret" not in str(error.value)
 
 

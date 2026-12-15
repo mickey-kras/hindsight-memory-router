@@ -607,7 +607,8 @@ async def test_readiness_refresh_cancellation_propagates_without_failure_log(
 
     assert cleaned_up.is_set()
     assert probes.readiness.cache is None
-    assert probes.readiness.lock is not None and not probes.readiness.lock.locked()
+    assert probes.readiness.lock is not None
+    assert not probes.readiness.lock.locked()
     assert not caplog.records
 
 

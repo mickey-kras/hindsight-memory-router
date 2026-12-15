@@ -42,9 +42,11 @@ async def test_reflect_enforces_recall_bounds_before_quota_or_hindsight(
         quarantine_security_event=AsyncMock(),
     )
 
+    open_claw_facade = OpenClawFacade(policy)
+    route = facade_route("POST", "reflect")
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("POST", "reflect"),
+        await open_claw_facade.forward(
+            route=route,
             writer_id="openclaw",
             params={},
             body=body,

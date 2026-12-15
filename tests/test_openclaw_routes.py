@@ -211,8 +211,10 @@ async def test_reflect_invalid_body_is_a_client_error(body: dict[str, object]) -
     app_module.runtime.policy = policy
     path = "/v1/default/banks/openclaw/reflect"
 
+    lstrip_value = path.lstrip("/")
+    request_value = request("POST", path, body=body)
     with pytest.raises(HttpError) as invalid:
-        await app_module.dispatch(path.lstrip("/"), request("POST", path, body=body))
+        await app_module.dispatch(lstrip_value, request_value)
 
     assert invalid.value.status == 400
     assert invalid.value.code == "invalid_reflect_body"

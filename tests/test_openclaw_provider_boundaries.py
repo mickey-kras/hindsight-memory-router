@@ -128,9 +128,10 @@ async def test_each_openclaw_conditional_route_blocks_unsafe_provider_content(
     facade = OpenClawFacade(policy)
 
     template = "mental-models/{mental_model_id}" if mental_model_id is not None else resource
+    route_2 = facade_route(method, template)
     with pytest.raises(HttpError) as blocked:
         await facade.forward(
-            route=facade_route(method, template),
+            route=route_2,
             writer_id="openclaw",
             params={"mental_model_id": mental_model_id} if mental_model_id is not None else {},
             body={"query": "safe"} if method == "POST" and resource == "reflect" else None,

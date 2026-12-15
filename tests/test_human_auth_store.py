@@ -120,7 +120,9 @@ async def test_sessions_digest_grant_pairs_revocation_and_expiry(
         activation_epoch=await first.require_generation(), principal_id="human-test", grants=GRANTS
     )
     prefix, key_id, secret = issued.token.split("_")
-    assert prefix == "mrh" and len(key_id) == 32 and len(secret) == 64
+    assert prefix == "mrh"
+    assert len(key_id) == 32
+    assert len(secret) == 64
     assert secret not in repr(issued)
     async with first.db.transaction() as tx:
         row = await tx.fetchone("SELECT * FROM human_auth_sessions WHERE key_id=?", (key_id,))
@@ -128,7 +130,8 @@ async def test_sessions_digest_grant_pairs_revocation_and_expiry(
         assert secret not in str(row)
         assert row["secret_digest"] == hashlib.sha256(secret.encode()).hexdigest()
     session = await second.authenticate(key_id, secret)
-    assert session is not None and session.grants == GRANTS
+    assert session is not None
+    assert session.grants == GRANTS
     assert await second.authenticate(key_id, "wrong") is None
     assert await second.authenticate("unknown", secret) is None
     await first.revoke(key_id)
@@ -230,10 +233,9 @@ async def test_global_caps_and_prune(stores: tuple[HumanAuthStore, HumanAuthStor
                     None,
                 ),
             )
+    activation_epoch_2 = await second.require_generation()
     with pytest.raises(HttpError) as full:
-        await second.issue(
-            activation_epoch=await second.require_generation(), principal_id="other", grants=GRANTS
-        )
+        await second.issue(activation_epoch=activation_epoch_2, principal_id="other", grants=GRANTS)
     assert full.value.status == 429
     for action in (
         login(second),

@@ -144,7 +144,8 @@ def test_hindsight_error_details_variants() -> None:
         err = HindsightGatewayError(
             kind, upstream_status=503, operation="x", method="GET", timeout_ms=1
         )  # type: ignore[arg-type]
-        assert err.status == status and err.details()["upstream_status"] == 503
+        assert err.status == status
+        assert err.details()["upstream_status"] == 503
 
 
 class Tx:
@@ -234,8 +235,9 @@ async def test_maintenance_preview_cleanup_and_prune() -> None:
         "encrypted_bytes": 9,
     }
     assert any("DELETE FROM quarantine_items" in sql for sql, _ in tx.calls)
+    repo_2 = Repo(Tx(many=rows))
     with pytest.raises(Exception) as changed:
-        await cleanup(Repo(Tx(many=rows)), "all", None, None, 1, "now")
+        await cleanup(repo_2, "all", None, None, 1, "now")
     assert getattr(changed.value, "code", None) == "quarantine_cleanup_changed"
 
     events = [{"event_id": "1"}, {"event_id": "2"}]
@@ -367,8 +369,10 @@ async def test_prune_events_exports_rows_before_deleting(tmp_path: Path) -> None
 
     failing_tx = Tx(many=rows)
     missing = tmp_path / "missing" / "events.jsonl"
+    repo_3 = Repo(failing_tx)
+    str_value = str(missing)
     with pytest.raises(OSError):
-        await prune_events_before(Repo(failing_tx), "old", "now", str(missing))
+        await prune_events_before(repo_3, "old", "now", str_value)
     assert not any("DELETE FROM quarantine_events" in sql for sql, _ in failing_tx.calls)
 
 

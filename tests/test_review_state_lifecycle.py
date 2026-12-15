@@ -59,10 +59,11 @@ async def test_requarantine_cannot_refresh_review_side_effect_states(
     monkeypatch.setattr(repository, "_find_existing", find_existing)
     monkeypatch.setattr(repository, "_assert_capacity", assert_capacity)
 
+    capacity = Capacity(1, 1, 1)
     with pytest.raises(HttpError) as blocked:
         await repository.store(
             {"source_bank": "main", "source_memory_id": "m1"},
-            Capacity(1, 1, 1),
+            capacity,
             mode="memory",
             at="2026-08-10T00:00:00.000Z",
         )

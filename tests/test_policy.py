@@ -47,7 +47,8 @@ async def test_stale_quarantine_conflict_preserves_unrelated_safe_recalled_resul
     result = await router.recall("main", {"query": "ordinary memory"})
     assert result["results"] == [safe]
     assert limits.recall == ["main"]
-    assert store.items and store.items[0]["kind"] == "recalled_memory"
+    assert store.items
+    assert store.items[0]["kind"] == "recalled_memory"
     if placeholder:
         assert store.items[-1]["kind"] == "security_event"
 

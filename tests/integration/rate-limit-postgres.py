@@ -30,7 +30,8 @@ async def admitted(
     try:
         await limiter.consume_many_distinct(buckets, identities, at_ms=now)
     except HttpError as error:
-        assert error.status == 429 and error.code == "quarantine_rate_limited"
+        assert error.status == 429
+        assert error.code == "quarantine_rate_limited"
         return False
     return True
 
@@ -216,9 +217,8 @@ async def verify_clock_after_lock(database: PostgresDatabase, peer: PostgresData
         events = await tx.fetchall(
             "SELECT occurred_at_ms FROM quarantine_rate_limit_events WHERE bucket=?", (bucket.key,)
         )
-        assert len(events) == 1 and events[0]["occurred_at_ms"] >= recorded + bucket.window_ms, (
-            events
-        )
+        assert len(events) == 1, events
+        assert events[0]["occurred_at_ms"] >= recorded + bucket.window_ms, events
 
 
 class BaselineSession(_PostgresSession):

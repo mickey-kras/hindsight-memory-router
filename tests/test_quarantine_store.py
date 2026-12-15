@@ -172,17 +172,16 @@ def test_resolve_id_modes_and_ttl() -> None:
     request = store._resolve_id(base_input("recall_request", dedupeKey="k"))
     memory = store._resolve_id(base_input("recalled_memory", sourceBank="main", sourceMemoryId="m"))
     random_id = store._resolve_id(base_input("retain_request"))
-    assert (
-        security.startswith("q_security")
-        and request.startswith("q_request")
-        and memory.startswith("q_memory")
-        and random_id.startswith("q_20260808")
-    )
+    assert security.startswith("q_security")
+    assert request.startswith("q_request")
+    assert memory.startswith("q_memory")
+    assert random_id.startswith("q_20260808")
     encrypted = {"sha256": "x"}
     built = store._build_item(base_input(), "q", encrypted)
     assert built["expires_at"] == "2026-08-09T00:00:00.000Z"
+    base_input_value = base_input(timestamp="bad")
     with pytest.raises(HttpError, match="ISO timestamp"):
-        store._build_item(base_input(timestamp="bad"), "q", encrypted)
+        store._build_item(base_input_value, "q", encrypted)
 
 
 @pytest.mark.asyncio
@@ -211,14 +210,16 @@ async def test_put_memory_and_security_event_modes() -> None:
 @pytest.mark.asyncio
 async def test_put_rejects_oversize_and_reviewed_duplicate() -> None:
     store, _, _ = store_fixture(QuarantineLimits(max_item_bytes=1))
+    base_input_value_2 = base_input()
     with pytest.raises(HttpError) as too_large:
-        await store.put(base_input())
+        await store.put(base_input_value_2)
     assert too_large.value.code == "quarantine_item_too_large"
 
     store, repository, _ = store_fixture()
     repository.get.return_value = {"status": "reviewed_allowed", "quarantine_id": "q"}
+    base_input_value_3 = base_input(dedupeKey="d")
     with pytest.raises(HttpError) as reviewed:
-        await store.put(base_input(dedupeKey="d"))
+        await store.put(base_input_value_3)
     assert reviewed.value.code == "quarantine_request_in_review"
 
 
@@ -227,8 +228,9 @@ async def test_oversize_is_rejected_before_encrypt(monkeypatch: pytest.MonkeyPat
     store, repository, limiter = store_fixture(QuarantineLimits(max_item_bytes=1))
     encrypt = MagicMock()
     monkeypatch.setattr(store, "_encrypt", encrypt)
+    base_input_value_4 = base_input()
     with pytest.raises(HttpError) as too_large:
-        await store.put(base_input())
+        await store.put(base_input_value_4)
     assert too_large.value.code == "quarantine_item_too_large"
     encrypt.assert_not_called()
     repository.store.assert_not_awaited()
@@ -244,8 +246,9 @@ async def test_review_in_progress_is_rejected_before_encrypt(
     repository.get.return_value = {"status": "review_in_progress", "quarantine_id": "q"}
     encrypt = MagicMock()
     monkeypatch.setattr(store, "_encrypt", encrypt)
+    base_input_value_5 = base_input()
     with pytest.raises(HttpError) as review:
-        await store.put(base_input())
+        await store.put(base_input_value_5)
     assert review.value.code == "quarantine_item_in_review"
     encrypt.assert_not_called()
 
@@ -281,12 +284,15 @@ async def test_charge_known_disabled_auth_and_family() -> None:
     assert "auth-audit" in str(session.count_calls[-1])
     await store._charge(base_input(dedupeKey="x"), False, session)
     buckets, identities = session.distinct_calls[-1]
-    assert "writer:main" in str(buckets) and identities
+    assert "writer:main" in str(buckets)
+    assert identities
 
     await store._charge(base_input(reason="unknown_writer", writerId="invented"), False, session)
     buckets, identities = session.distinct_calls[-1]
-    assert "writer:unknown-writer" in str(buckets) and "invented" not in str(buckets)
-    assert "unknown-writer" in str(identities) and "invented" not in str(identities)
+    assert "writer:unknown-writer" in str(buckets)
+    assert "invented" not in str(buckets)
+    assert "unknown-writer" in str(identities)
+    assert "invented" not in str(identities)
 
 
 @pytest.mark.asyncio
@@ -297,8 +303,9 @@ async def test_rate_limit_failure_happens_before_encryption(
     limiter.session.error = HttpError(429, "quarantine_rate_limited", "too many quarantine writes")
     encrypt = MagicMock()
     monkeypatch.setattr(store, "_encrypt", encrypt)
+    base_input_value_6 = base_input(dedupeKey="d")
     with pytest.raises(HttpError) as limited:
-        await store.put(base_input(dedupeKey="d"))
+        await store.put(base_input_value_6)
     assert limited.value.code == "quarantine_rate_limited"
     encrypt.assert_not_called()
     repository.store.assert_not_awaited()
@@ -377,13 +384,15 @@ async def test_postgres_rate_charge_survives_failed_quarantine_write() -> None:
         limiter,
     )
 
+    base_input_value_7 = base_input()
     with pytest.raises(HttpError) as full:
-        await store.put(base_input())
+        await store.put(base_input_value_7)
     assert full.value.status == 507
     assert len(database.state["events"]) == 2  # type: ignore[arg-type]
 
+    base_input_value_8 = base_input()
     with pytest.raises(HttpError) as limited:
-        await store.put(base_input())
+        await store.put(base_input_value_8)
     assert limited.value.code == "quarantine_rate_limited"
     assert repository.store.await_count == 1
 

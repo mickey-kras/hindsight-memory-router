@@ -79,12 +79,15 @@ async def add(repo: QuarantineRepository, item: dict[str, object]) -> None:
 async def test_postpone_mark_memory_and_remove(repo: QuarantineRepository) -> None:
     await add(repo, value("p"))
     result = await postpone(repo, "p", "2026-01-01T00:00:01.000Z")
-    assert result["status"] == "postponed" and result["postpone_count"] == 1
+    assert result["status"] == "postponed"
+    assert result["postpone_count"] == 1
 
     await add(repo, value("m", kind="recalled_memory"))
     await mark_memory_reviewed(repo, "m", "reviewed_allowed", "2026-01-01T00:00:02.000Z")
     reviewed = await repo.get("m")
-    assert reviewed and reviewed["status"] == "reviewed_allowed" and reviewed["encrypted"] is None
+    assert reviewed
+    assert reviewed["status"] == "reviewed_allowed"
+    assert reviewed["encrypted"] is None
 
     await add(repo, value("wrong"))
     with pytest.raises(HttpError) as invalid:
@@ -154,7 +157,9 @@ async def test_confirmed_not_applied_restores_postponed_with_prior_state_audit(
     )
 
     item = await repo.get("a")
-    assert item and item["status"] == "postponed" and item["updated_at"] == "reconciled"
+    assert item
+    assert item["status"] == "postponed"
+    assert item["updated_at"] == "reconciled"
     assert (
         "review_reconciled",
         {
@@ -313,7 +318,8 @@ async def test_claim_review_recovers_stale_claim_on_demand(repo: QuarantineRepos
     )
     assert claimed["status"] == "postponed"
     current = await repo.get("stale")
-    assert current and current["status"] == "review_in_progress"
+    assert current
+    assert current["status"] == "review_in_progress"
     assert current["updated_at"] == "2026-01-01T00:10:00.000Z"
 
 
@@ -327,14 +333,16 @@ async def test_claim_review_rejects_changed_verified_snapshot(repo: QuarantineRe
             "UPDATE quarantine_items SET sha256=?,updated_at=? WHERE quarantine_id=?",
             ("changed", "2026-01-01T00:00:01.000Z", "snapshot"),
         )
+    expected_sha256 = str(original["sha256"])
+    expected_updated_at = str(original["updated_at"])
     with pytest.raises(HttpError) as changed:
         await claim_review(
             repo,
             "snapshot",
             "recalled_memory",
             "2026-01-01T00:00:02.000Z",
-            expected_sha256=str(original["sha256"]),
-            expected_updated_at=str(original["updated_at"]),
+            expected_sha256=expected_sha256,
+            expected_updated_at=expected_updated_at,
         )
     assert changed.value.code == "quarantine_review_changed"
 

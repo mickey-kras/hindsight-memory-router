@@ -223,8 +223,10 @@ def assert_block_stored(
     assert writer_id is None or actual_writer == writer_id
     assert source is None or actual_source == source
     assert bank_id is None or actual_bank == bank_id
-    assert isinstance(payload, dict) and "context" in payload
-    assert scan is not None and scan.findings, "the stored item must carry the findings"
+    assert isinstance(payload, dict)
+    assert "context" in payload
+    assert scan is not None, "the stored item must carry the findings"
+    assert scan.findings, "the stored item must carry the findings"
     assert call.kwargs["location"] is not None
     policy.quarantine_security_event.assert_not_awaited()
     return call

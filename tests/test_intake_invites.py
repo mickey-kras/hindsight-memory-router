@@ -427,8 +427,9 @@ async def test_the_routes_make_and_redeem_an_invite(
         ("POST", b"x" * 2000, 413),
         ("GET", None, 405),
     ):
+        request_value = request(method, path, body=body)
         with pytest.raises(HttpError) as error:
-            await app_module.dispatch("x", request(method, path, body=body))
+            await app_module.dispatch("x", request_value)
         assert error.value.status == status
 
 
@@ -558,8 +559,9 @@ def test_send_reads_pdf_metadata_and_ignores_files_without_any(tmp_path: Path) -
         intake_client.prepare(tmp_path / "missing.txt", "T", {})
     note = tmp_path / "n.txt"
     note.write_text("Text.")
+    value = {str(n): "v" for n in range(21)}
     with pytest.raises(intake_client.ClientError, match="title or the metadata is not valid"):
-        intake_client.prepare(note, "T", {str(n): "v" for n in range(21)})
+        intake_client.prepare(note, "T", value)
 
 
 def test_a_damaged_profile_or_key_stops_send_with_a_clear_error(tmp_path: Path) -> None:
@@ -620,10 +622,12 @@ def test_join_reports_each_refusal_of_the_router(tmp_path: Path) -> None:
         intake_client.join(invite_string_value_4, tmp_path / "3")
     damaged = decode_invite(_invite_string())
     damaged["intake_public_key"] = "AAAA"
+    encode_invite_value = encode_invite(damaged)
     with pytest.raises(intake_client.ClientError, match="invite is damaged"):
-        intake_client.join(encode_invite(damaged), tmp_path / "bad")
+        intake_client.join(encode_invite_value, tmp_path / "bad")
+    encode_invite_value_2 = encode_invite({**damaged, "url": "https://x.example/?a=1"})
     with pytest.raises(ValueError, match="no query"):
-        decode_invite(encode_invite({**damaged, "url": "https://x.example/?a=1"}))
+        decode_invite(encode_invite_value_2)
 
 
 async def test_a_join_that_lost_its_answer_continues_with_the_same_key(

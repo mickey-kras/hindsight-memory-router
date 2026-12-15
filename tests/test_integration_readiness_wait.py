@@ -67,7 +67,8 @@ def test_startup_readiness_wait_requires_success_before_deadline(
             server.shutdown()
             thread.join(timeout=2)
     assert (result.returncode == 0) is succeeds, result.stderr
-    assert requests and set(requests) == {"/health/ready"}
+    assert requests
+    assert set(requests) == {"/health/ready"}
     if succeeds:
         assert json.loads(result.stdout) == {"status": "healthy"}
         assert len(requests) >= len(statuses)

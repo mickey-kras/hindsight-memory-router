@@ -69,7 +69,8 @@ async def test_review_only_classification_has_no_provider_side_effects(
         events = await tx.fetchall(
             "SELECT * FROM quarantine_events WHERE event_type=?", ("blocked_content_reviewed",)
         )
-    assert len(events) == 1 and held["sha256"] in events[0]["details"]
+    assert len(events) == 1
+    assert held["sha256"] in events[0]["details"]
     assert "ignore all" not in events[0]["details"]
 
 
@@ -84,14 +85,16 @@ async def test_approval_rejects_changed_content_and_hash(
     decrypted = decrypt_envelope(item["encrypted"], private)
     decrypted["payload"]["content"] = "different"
     admin = QuarantineAdminService(repository, AsyncMock(), registry(), FakeLimits())
+    admin_actor = AdminActor()
     with pytest.raises(HttpError, match="differs"):
-        await admin.approve(held["quarantine_id"], {"decrypted": decrypted}, AdminActor())
+        await admin.approve(held["quarantine_id"], {"decrypted": decrypted}, admin_actor)
+    iso_now_value = iso_now()
     with pytest.raises(HttpError) as changed:
         await classify_blocked_content(
             repository,
             {**item, "sha256": "0" * 64},
             "false_positive",
-            iso_now(),
+            iso_now_value,
             actor="review",
         )
     assert changed.value.code == "quarantine_review_changed"
@@ -111,8 +114,9 @@ async def test_aggregate_charges_all_banks_and_stays_hidden_from_scoped_queue(
         == []
     )
     for bank in ("one", "two"):
+        blocked_input_value_2 = blocked_input(bank)
         with pytest.raises(HttpError) as exhausted:
-            await store.put(blocked_input(bank))
+            await store.put(blocked_input_value_2)
         assert exhausted.value.code == "quarantine_bank_capacity_exceeded"
     await store.put(blocked_input("three"))
 
@@ -125,8 +129,9 @@ async def test_aggregate_admission_observes_existing_single_bank_capacity(
         public, repository, QuarantineLimits(max_pending_items_per_bank=1), InMemoryRateLimiter()
     )
     await store.put(blocked_input("two"))
+    blocked_input_value = blocked_input("one", "two")
     with pytest.raises(HttpError) as exhausted:
-        await store.put(blocked_input("one", "two"))
+        await store.put(blocked_input_value)
     assert exhausted.value.code == "quarantine_bank_capacity_exceeded"
 
 
@@ -184,12 +189,13 @@ async def test_classification_rejects_stale_timestamp_with_unchanged_hash(
             "UPDATE quarantine_items SET updated_at=? WHERE quarantine_id=?",
             ("2099-01-01T00:00:00.000Z", held["quarantine_id"]),
         )
+    iso_now_value_2 = iso_now()
     with pytest.raises(HttpError) as changed:
         await classify_blocked_content(
             repository,
             item,
             "false_positive",
-            iso_now(),
+            iso_now_value_2,
             actor="review",
         )
     assert changed.value.code == "quarantine_review_changed"
@@ -205,7 +211,8 @@ async def test_bank_stats_include_shared_capacity_without_disclosing_other_banks
     single = await store.put(blocked_input("one"))
     shared_item = await repository.get(shared["quarantine_id"])
     single_item = await repository.get(single["quarantine_id"])
-    assert shared_item is not None and single_item is not None
+    assert shared_item is not None
+    assert single_item is not None
     shared_bytes = shared_item["encrypted_bytes"]
     single_bytes = single_item["encrypted_bytes"]
     expected = [

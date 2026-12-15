@@ -99,10 +99,13 @@ async def test_event_refresh_keeps_exact_principal_and_bank_scopes(
     second_writer = await store.put(event("same", writer="bob"))
     assert len({item["quarantine_id"] for item in (original, second_bank, second_writer)}) == 3
     row = await repository.get(original["quarantine_id"])
-    assert row and row["writer_id"] == "alice" and row["bank_id"] == "alpha"
+    assert row
+    assert row["writer_id"] == "alice"
+    assert row["bank_id"] == "alpha"
     assert row["requarantine_count"] == 1
+    event_value = event("another", writer="carol")
     with pytest.raises(HttpError) as full:
-        await store.put(event("another", writer="carol"))
+        await store.put(event_value)
     assert full.value.code == "quarantine_bank_capacity_exceeded"
     # Security events have their own identity limit, never the writer's cap.
     await store.put(event("another", bank="beta"))

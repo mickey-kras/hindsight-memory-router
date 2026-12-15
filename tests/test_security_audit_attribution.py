@@ -80,7 +80,8 @@ async def test_ungranted_requested_bank_cannot_consume_victim_capacity(
         audits = await audit_policy.repository.list_reviewable(20, 0, iso_now())
         assert all(item.get("bank_id") is None for item in audits)
         if expected_status == 404:
-            assert len(audits) == 1 and audits[0]["writer_id"] == "agent-alpha"
+            assert len(audits) == 1
+            assert audits[0]["writer_id"] == "agent-alpha"
         victim = await client.post(
             "/v1/default/banks/shared/memories",
             headers={"authorization": _bearer("reader-1", READER_SECRET)},

@@ -372,8 +372,9 @@ async def test_the_replacement_checks_use_one_lock_for_all_replicas() -> None:
             return chain.get(str(values[0]))
 
     tx = Tx()
+    cast_value = cast(Any, tx)
     with pytest.raises(HttpError) as error:
-        await intake_admin._check_replacement(cast(Any, tx), "a", "b")
+        await intake_admin._check_replacement(cast_value, "a", "b")
     assert (error.value.status, error.value.code) == (409, "intake_state_conflict")
     # The lock is the first statement, before a read of the registry.
     assert tx.statements[0] == (ADVISORY_LOCK_SQL, ("intake-replace",))

@@ -132,12 +132,13 @@ async def test_metrics_endpoint_allows_principals_with_review_grants() -> None:
     assert response.headers["content-type"] == metrics.CONTENT_TYPE
     assert "deprecation" not in response.headers
 
+    request_value = request(
+        "GET", "/metrics", headers={"authorization": f"Bearer mr_view-key_{_VIEWER_SECRET}"}
+    )
     with pytest.raises(HttpError) as excinfo:
         await app_module.dispatch(
             "metrics",
-            request(
-                "GET", "/metrics", headers={"authorization": f"Bearer mr_view-key_{_VIEWER_SECRET}"}
-            ),
+            request_value,
         )
     assert excinfo.value.status == 403
     assert excinfo.value.code == "authorization_denied"

@@ -1011,9 +1011,12 @@ async def test_decrypt_key_requests_are_validated(start: StartConsole, keys: Key
         with pytest.raises(HttpError) as limit:
             await store.add_decrypt_key(key, 0, audit)
         assert limit.value.code == "decrypt_key_limit"
+        decrypt_key = DecryptKey(
+            "0" * 64, "cHJm", key_id, body["public_key"], "ZW5j", key.created_at
+        )
         with pytest.raises(HttpError) as missing:
             await store.add_decrypt_key(
-                DecryptKey("0" * 64, "cHJm", key_id, body["public_key"], "ZW5j", key.created_at),
+                decrypt_key,
                 6,
                 audit,
             )

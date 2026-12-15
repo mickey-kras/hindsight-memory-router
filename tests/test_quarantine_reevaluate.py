@@ -442,8 +442,9 @@ async def test_queue_filter_lists_only_items_that_pass_the_current_rules(
 
 @pytest.mark.parametrize("value", ["false", "1", ""])
 def test_queue_filter_accepts_only_true(value: str) -> None:
+    query_params = QueryParams({"would_pass": value})
     with pytest.raises(HttpError) as refused:
-        parse_queue_filter(QueryParams({"would_pass": value}))
+        parse_queue_filter(query_params)
     assert (refused.value.status, refused.value.code) == (400, "invalid_query")
     assert parse_queue_filter(QueryParams({"would_pass": "true"})).would_pass is True
     assert parse_queue_filter(QueryParams({})).would_pass is False

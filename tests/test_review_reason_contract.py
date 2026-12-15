@@ -155,7 +155,8 @@ async def test_cleanup_preview_and_execution_accept_each_documented_reason(
     repository, service = populated_queue
     for reason in sorted(EXPECTED_REASONS):
         preview = await service.cleanup({"reasons": [reason]}, ACTOR)
-        assert preview["dry_run"] is True and preview["count"] == 1
+        assert preview["dry_run"] is True
+        assert preview["count"] == 1
         assert preview["encrypted_bytes"] > 0
         assert preview.pop("by_reason") == [{"reason": reason, "count": 1}]
         assert [entry["count"] for entry in preview.pop("by_writer")] == [1]

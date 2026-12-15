@@ -165,7 +165,8 @@ async def test_postgres_review_batch_uses_driver_binds_and_repeatable_read() -> 
         (),
     )
     sql, params = connection.execute.await_args_list[1].args
-    assert "%s" in sql and "?" not in sql
+    assert "%s" in sql
+    assert "?" not in sql
     assert params == ("b", "m")
 
 
@@ -309,13 +310,15 @@ async def test_scans_stay_serial_and_review_fetch_failure_returns_no_results(
         await router._allowed_recall_results("main", "http", [("main", {"results": results})])
         == results
     )
-    assert peak == 1 and scanned == [str(index) for index in range(30)]
+    assert peak == 1
+    assert scanned == [str(index) for index in range(30)]
     repository.find_memory_review_states = AsyncMock(
         side_effect=RuntimeError("database unavailable")
     )
     with pytest.raises(RuntimeError, match="database unavailable"):
         await router._allowed_recall_results("main", "http", [("main", {"results": results})])
-    assert len(scanned) == 30 and store.items == []
+    assert len(scanned) == 30
+    assert store.items == []
 
 
 async def test_snapshot_and_invalidations_are_isolated_between_concurrent_recalls(
@@ -354,7 +357,8 @@ async def test_malformed_result_keeps_prior_quarantine_and_never_returns_earlier
         await router._allowed_recall_results(
             "main", "http", [("main", {"results": [result, {"text": "missing identity"}]})]
         )
-    assert len(store.items) == 1 and store.items[0]["kind"] == "recalled_memory"
+    assert len(store.items) == 1
+    assert store.items[0]["kind"] == "recalled_memory"
 
 
 @pytest.mark.parametrize("concurrent_change", ["evidence", "review"])
@@ -406,7 +410,8 @@ async def test_duplicate_refreshes_current_state_after_blocked_wrap_conflict(
         assert await recall == []
         assert await repository.get(canonical_id) == current
         assert lookup.await_count == 2
-        assert current and current["status"] == (
+        assert current
+        assert current["status"] == (
             "pending" if concurrent_change == "evidence" else "review_in_progress"
         )
     finally:

@@ -93,14 +93,17 @@ async def test_external_review_provider_verifies_synthetic_envelope(
 ) -> None:
     registry = ReviewProviderRegistry([MockExternalUnwrapper(rsa_key)])
     assert registry.decrypt(provider_envelope) == ITEM
+    review_provider_registry = ReviewProviderRegistry([])
     with pytest.raises(ValueError, match="matching review unwrap provider"):
-        ReviewProviderRegistry([]).decrypt(provider_envelope)
+        review_provider_registry.decrypt(provider_envelope)
+    review_provider_registry_2 = ReviewProviderRegistry(
+        [Pkcs11RsaOaepProvider("driver", "token", "key", "123456")]
+    )
     with pytest.raises(ValueError, match="matching review unwrap provider"):
-        ReviewProviderRegistry([Pkcs11RsaOaepProvider("driver", "token", "key", "123456")]).decrypt(
-            provider_envelope
-        )
+        review_provider_registry_2.decrypt(provider_envelope)
+    review_provider_registry_3 = ReviewProviderRegistry([MockExternalUnwrapper(rsa_key)])
     with pytest.raises(ValueError, match="matching review unwrap provider"):
-        ReviewProviderRegistry([MockExternalUnwrapper(rsa_key)]).decrypt(
+        review_provider_registry_3.decrypt(
             {
                 **provider_envelope,
                 "encryption": {
@@ -132,25 +135,29 @@ async def test_external_review_fail_closed(
     with pytest.raises(ValueError, match="metadata mismatch"):
         registry.decrypt(changed)
     bad_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    review_provider_registry_4 = ReviewProviderRegistry([MockExternalUnwrapper(bad_key)])
     with pytest.raises(ValueError):
-        ReviewProviderRegistry([MockExternalUnwrapper(bad_key)]).decrypt(provider_envelope)
+        review_provider_registry_4.decrypt(provider_envelope)
 
     class ShortUnwrapper(MockExternalUnwrapper):
         def unwrap(self, wrapped_dek: bytes, envelope: Mapping[str, Any]) -> bytes:
             return b"a" * 31
 
+    review_provider_registry_5 = ReviewProviderRegistry([ShortUnwrapper(rsa_key)])
     with pytest.raises(ValueError, match="key length"):
-        ReviewProviderRegistry([ShortUnwrapper(rsa_key)]).decrypt(provider_envelope)
+        review_provider_registry_5.decrypt(provider_envelope)
+    value_2 = [MockExternalUnwrapper(rsa_key), MockExternalUnwrapper(rsa_key)]
     with pytest.raises(ValueError, match="duplicate"):
-        ReviewProviderRegistry([MockExternalUnwrapper(rsa_key), MockExternalUnwrapper(rsa_key)])
+        ReviewProviderRegistry(value_2)
 
     class DifferentVersion(MockExternalUnwrapper):
         identity = ReviewProviderId("WRAP-SIDECAR", "mock-external", 2)
 
     changed = json.loads(json.dumps(provider_envelope))
     changed["encryption"]["provider"]["version"] = 2
+    review_provider_registry_6 = ReviewProviderRegistry([DifferentVersion(rsa_key)])
     with pytest.raises(InvalidTag):
-        ReviewProviderRegistry([DifferentVersion(rsa_key)]).decrypt(changed)
+        review_provider_registry_6.decrypt(changed)
 
 
 def test_external_entrypoint_is_selected_explicitly(
@@ -500,12 +507,14 @@ def test_review_agent_rejects_invalid_configured_credential(
     path.chmod(0o600)
     with pytest.raises(ValueError, match="32 ASCII characters"):
         _read_credential(path)
+    review_provider_registry_7 = ReviewProviderRegistry([])
+    review_audit = ReviewAudit(tmp_path / "audit.sqlite3")
     with pytest.raises(ValueError, match="32 ASCII characters"):
         ReviewAgent(
             0,
             "http://localhost:5173",
             credential,
             "reviewer",
-            ReviewProviderRegistry([]),
-            ReviewAudit(tmp_path / "audit.sqlite3"),
+            review_provider_registry_7,
+            review_audit,
         )

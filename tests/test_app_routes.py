@@ -78,7 +78,8 @@ async def test_health_endpoints_and_exception_handlers(caplog: pytest.LogCapture
     assert response.status_code == 200
     assert payload(response) == upstream_health
     cached = probes.readiness.cache
-    assert cached is not None and isinstance(cached.body, bytes)
+    assert cached is not None
+    assert isinstance(cached.body, bytes)
     assert probes.readiness.cache is cached
 
     app_module.runtime.allow_anonymous = False
@@ -113,14 +114,17 @@ async def test_health_endpoints_and_exception_handlers(caplog: pytest.LogCapture
     response = await app_module.http_error_handler(
         request("GET", "/"), HttpError(429, "limited", "slow", {"retry-after": "2"})
     )
-    assert response.status_code == 429 and response.headers["retry-after"] == "2"
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "2"
     gateway = HindsightGatewayError("network", operation="recall", method="POST")
     response = await app_module.http_error_handler(request("GET", "/"), gateway)
-    assert response.status_code == 502 and payload(response)["error"] == "hindsight_unavailable"
+    assert response.status_code == 502
+    assert payload(response)["error"] == "hindsight_unavailable"
     assert "hindsight_request_failed" in caplog.text
     caplog.clear()
     response = await app_module.unhandled_handler(request("GET", "/"), RuntimeError("failure"))
-    assert response.status_code == 500 and payload(response) == {"error": "internal error"}
+    assert response.status_code == 500
+    assert payload(response) == {"error": "internal error"}
     assert "request_failed" in caplog.text
 
 
@@ -209,18 +213,19 @@ async def test_readiness_legacy_header_is_request_local(healthy: bool) -> None:
 @pytest.mark.asyncio
 async def test_json_body_bounds_empty_body_and_invalid_json() -> None:
     app_module.runtime.max_body_bytes = 3
+    request_value_2 = request("POST", "/", body=b"{}", headers={"content-length": "4"})
     with pytest.raises(HttpError) as declared:
-        await app_module._json_body(
-            request("POST", "/", body=b"{}", headers={"content-length": "4"})
-        )
+        await app_module._json_body(request_value_2)
     assert declared.value.status == 413
     assert declared.value.code == "payload_too_large"
+    request_value_3 = request("POST", "/", body=b"1234")
     with pytest.raises(HttpError) as actual:
-        await app_module._json_body(request("POST", "/", body=b"1234"))
+        await app_module._json_body(request_value_3)
     assert actual.value.code == "payload_too_large"
     app_module.runtime.max_body_bytes = 100
+    request_value_4 = request("POST", "/", body=b"{")
     with pytest.raises(HttpError) as invalid:
-        await app_module._json_body(request("POST", "/", body=b"{"))
+        await app_module._json_body(request_value_4)
     assert invalid.value.code == "invalid_json"
     assert await app_module._json_body(request("POST", "/")) == {}
     assert await app_module._json_body(request("POST", "/", body={"x": 1})) == {"x": 1}
@@ -263,8 +268,9 @@ async def test_auth_failure_is_logged_but_not_persisted_after_limiter_rejects() 
     app_module.runtime.router_token = "router-token"  # noqa: S105 - synthetic test credential
     app_module.runtime.auth_limiter.consume_many.side_effect = HttpError(429, "limited", "limited")
 
+    request_value_5 = request("GET", "/version")
     with pytest.raises(HttpError) as limited:
-        await app_module._router_auth(request("GET", "/version"))
+        await app_module._router_auth(request_value_5)
 
     assert limited.value.code == "auth_rate_limited"
     app_module.runtime.auditor.log_failure.assert_called_once_with("version")
@@ -323,7 +329,8 @@ async def test_router_dispatch_version_retain_recall_and_denied() -> None:
         "version",
         request("GET", "/version", headers={"authorization": f"Bearer {auth_value}"}),
     )
-    assert response.status_code == 200 and payload(response) == version_response
+    assert response.status_code == 200
+    assert payload(response) == version_response
     assert response.headers["Deprecation"] == "true"
     hindsight.version.assert_awaited_once()
 
@@ -351,7 +358,8 @@ async def test_router_dispatch_version_retain_recall_and_denied() -> None:
     policy.recall.assert_awaited_once()
 
     response = await app_module.dispatch("missing", request("GET", "/missing"))
-    assert response.status_code == 404 and payload(response)["error"] == "endpoint_not_allowed"
+    assert response.status_code == 404
+    assert payload(response)["error"] == "endpoint_not_allowed"
 
     app_module.runtime.allow_anonymous = False
     response = await app_module.dispatch(
@@ -389,14 +397,15 @@ async def test_encoded_writer_segment_is_rejected() -> None:
     )
     app_module.runtime.policy = policy
 
+    request_value_6 = request(
+        "POST",
+        "/v1/default/banks/team%2Fwriter/memories",
+        body={"items": [{"content": "ok"}]},
+    )
     with pytest.raises(HttpError, match="encoded path separators are not allowed"):
         await app_module.dispatch(
             "unused",
-            request(
-                "POST",
-                "/v1/default/banks/team%2Fwriter/memories",
-                body={"items": [{"content": "ok"}]},
-            ),
+            request_value_6,
         )
     policy.retain.assert_not_awaited()
 
@@ -435,8 +444,9 @@ async def test_malformed_writer_segment_on_facade_route_is_rejected() -> None:
     )
     app_module.runtime.policy = policy
 
+    request_value_7 = request("GET", "/v1/default/banks/%ZZ/stats")
     with pytest.raises(HttpError, match="malformed percent-encoding"):
-        await app_module.dispatch("unused", request("GET", "/v1/default/banks/%ZZ/stats"))
+        await app_module.dispatch("unused", request_value_7)
     policy.deny_endpoint.assert_not_awaited()
 
 
@@ -462,26 +472,29 @@ async def test_admin_dispatch_all_routes_and_validation() -> None:
     assert payload(response) == {"items": []}
     assert response.headers["Deprecation"] == "true"
     admin.list_queue.assert_awaited_with(5, 1, None)
+    request_value_8 = request("GET", "/admin/quarantine/queue", headers=auth, query="limit=x")
     with pytest.raises(HttpError) as invalid_int:
         await app_module.dispatch(
             "admin/quarantine/queue",
-            request("GET", "/admin/quarantine/queue", headers=auth, query="limit=x"),
+            request_value_8,
         )
     assert invalid_int.value.code == "invalid_query"
+    request_value_9 = request("GET", "/admin/quarantine/queue", headers=auth, query="limit=0")
     with pytest.raises(HttpError):
         await app_module.dispatch(
             "admin/quarantine/queue",
-            request("GET", "/admin/quarantine/queue", headers=auth, query="limit=0"),
+            request_value_9,
         )
+    request_value_10 = request(
+        "GET",
+        "/admin/quarantine/queue",
+        headers=auth,
+        query="limit=1&limit=2",
+    )
     with pytest.raises(HttpError) as duplicate:
         await app_module.dispatch(
             "admin/quarantine/queue",
-            request(
-                "GET",
-                "/admin/quarantine/queue",
-                headers=auth,
-                query="limit=1&limit=2",
-            ),
+            request_value_10,
         )
     assert duplicate.value.code == "invalid_query"
 
@@ -497,10 +510,11 @@ async def test_admin_dispatch_all_routes_and_validation() -> None:
         )
     ) == {"count": 0}
     admin.cleanup.assert_awaited_with({}, actor)
+    request_value_11 = request("POST", "/admin/quarantine/cleanup", headers=auth, body=[])
     with pytest.raises(HttpError):
         await app_module.dispatch(
             "admin/quarantine/cleanup",
-            request("POST", "/admin/quarantine/cleanup", headers=auth, body=[]),
+            request_value_11,
         )
 
     assert (
@@ -522,10 +536,11 @@ async def test_admin_dispatch_all_routes_and_validation() -> None:
         is True
     )
     admin.approve.assert_awaited_once_with("q", {}, actor)
+    request_value_12 = request("POST", "/admin/quarantine/items/q/approve", headers=auth, body=[])
     with pytest.raises(HttpError):
         await app_module.dispatch(
             "admin/quarantine/items/q/approve",
-            request("POST", "/admin/quarantine/items/q/approve", headers=auth, body=[]),
+            request_value_12,
         )
     assert (
         payload(
@@ -563,13 +578,15 @@ async def test_admin_dispatch_all_routes_and_validation() -> None:
         is True
     )
     admin.reconcile.assert_awaited_once_with("q", {"action": "confirmed_not_applied"}, actor)
+    request_value_13 = request("POST", "/admin/quarantine/items/q/reconcile", headers=auth, body=[])
     with pytest.raises(HttpError):
         await app_module.dispatch(
             "admin/quarantine/items/q/reconcile",
-            request("POST", "/admin/quarantine/items/q/reconcile", headers=auth, body=[]),
+            request_value_13,
         )
     response = await app_module.dispatch("admin/nope", request("GET", "/admin/nope", headers=auth))
-    assert response.status_code == 404 and payload(response)["error"] == "admin_endpoint_not_found"
+    assert response.status_code == 404
+    assert payload(response)["error"] == "admin_endpoint_not_found"
 
     response = await app_module.dispatch(
         "admin/quarantine/stats", request("GET", "/admin/quarantine/stats")
@@ -628,8 +645,9 @@ async def test_authentication_flood_stops_before_shared_storage() -> None:
     shared = app_module.runtime.auth_limiter.consume_many
     shared.side_effect = HttpError(429, "limited", "limited")
     for _ in range(10):
+        request_value_17 = request("GET", "/v1/default/banks/main/memories")
         with pytest.raises(HttpError) as limited:
-            await app_module._router_auth(request("GET", "/v1/default/banks/main/memories"))
+            await app_module._router_auth(request_value_17)
         assert limited.value.code == "auth_rate_limited"
     assert shared.await_count == 2
     app_module.runtime.auditor.persist.assert_not_awaited()
@@ -746,14 +764,15 @@ async def test_authorized_admin_without_matching_token_slot_fails_loud(
     monkeypatch.setattr(app_module, "admin_token_scope", no_slot)
     app_module.runtime.admin = SimpleNamespace(postpone=AsyncMock())
 
+    request_value_14 = request(
+        "POST",
+        "/admin/quarantine/items/q/postpone",
+        headers={"authorization": "Bearer admin"},
+    )
     with pytest.raises(RuntimeError, match="authorized without a matching admin token slot"):
         await app_module.dispatch(
             "admin/quarantine/items/q/postpone",
-            request(
-                "POST",
-                "/admin/quarantine/items/q/postpone",
-                headers={"authorization": "Bearer admin"},
-            ),
+            request_value_14,
         )
     app_module.runtime.admin.postpone.assert_not_awaited()
 
@@ -948,12 +967,16 @@ async def test_principal_review_scope_lists_grant_scoped_metadata_only() -> None
     assert response.status_code == 200
     assert admin.list_queue.await_args.args[2].bank_ids == ("bank-a",)
 
+    request_value_15 = request(
+        "GET", "/admin/quarantine/queue", headers=auth, query="bank_id=bank-b"
+    )
     with pytest.raises(HttpError) as denied:
         await app_module.dispatch(
             "admin/quarantine/queue",
-            request("GET", "/admin/quarantine/queue", headers=auth, query="bank_id=bank-b"),
+            request_value_15,
         )
-    assert denied.value.status == 403 and denied.value.code == "authorization_denied"
+    assert denied.value.status == 403
+    assert denied.value.code == "authorization_denied"
 
     response = await app_module.dispatch(
         "admin/quarantine/stats", request("GET", "/admin/quarantine/stats", headers=auth)
@@ -990,11 +1013,11 @@ async def test_principal_review_scope_never_reaches_ciphertext_or_review_actions
     app_module.runtime.admin.cleanup.assert_not_awaited()
 
     no_grant = {"authorization": "Bearer mr_plain-1_" + "cd" * 32}
+    request_value_16 = request("GET", "/admin/quarantine/queue", headers=no_grant)
     with pytest.raises(HttpError) as denied:
-        await app_module.dispatch(
-            "admin/quarantine/queue", request("GET", "/admin/quarantine/queue", headers=no_grant)
-        )
-    assert denied.value.status == 403 and denied.value.code == "authorization_denied"
+        await app_module.dispatch("admin/quarantine/queue", request_value_16)
+    assert denied.value.status == 403
+    assert denied.value.code == "authorization_denied"
 
     response = await app_module.dispatch(
         "admin/quarantine/queue",
@@ -1014,10 +1037,11 @@ async def test_queue_filter_validation_and_passthrough() -> None:
     auth = {"authorization": "Bearer admin"}
 
     for query in ("kind=bogus", "status=bogus", "bank_id=a&bank_id=b"):
+        request_value_18 = request("GET", "/admin/quarantine/queue", headers=auth, query=query)
         with pytest.raises(HttpError) as invalid:
             await app_module.dispatch(
                 "admin/quarantine/queue",
-                request("GET", "/admin/quarantine/queue", headers=auth, query=query),
+                request_value_18,
             )
         assert invalid.value.code == "invalid_query", query
 

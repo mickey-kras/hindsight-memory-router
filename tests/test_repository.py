@@ -78,12 +78,10 @@ def test_stored_summary_scope_and_expiry_helpers() -> None:
         "status": "pending",
     }
     converted = stored(row)
-    assert (
-        converted
-        and converted["encrypted"] == {"v": 1}
-        and converted["postpone_count"] == 0
-        and converted["requarantine_count"] == 2
-    )
+    assert converted
+    assert converted["encrypted"] == {"v": 1}
+    assert converted["postpone_count"] == 0
+    assert converted["requarantine_count"] == 2
     assert _summary({"quarantine_id": "q", "status": "pending", "reason": None}) == {
         "quarantine_id": "q",
         "status": "pending",
@@ -108,18 +106,23 @@ async def test_repository_store_get_refresh_list_stats_and_memory_lookup(
     first = item("q1", dedupe="d1")
     await repository.store(first, capacity, mode="request", at="2026-01-01T00:00:00.000Z")
     loaded = await repository.get("q1")
-    assert loaded and loaded["encrypted"]["data"] == "q1"
+    assert loaded
+    assert loaded["encrypted"]["data"] == "q1"
     assert await repository.get("missing") is None
     assert len(await repository.list_reviewable(10, 0, "2026-01-01T00:00:01.000Z")) == 1
     stats = await repository.stats("2026-01-01T00:00:01.000Z")
-    assert stats["total_items"] == 1 and stats["pending_items"] == 1 and stats["event_count"] == 1
+    assert stats["total_items"] == 1
+    assert stats["pending_items"] == 1
+    assert stats["event_count"] == 1
 
     refreshed = item("ignored", dedupe="d1")
     refreshed["sha256"] = "new"
     refreshed["encrypted"] = {"v": 2}
     await repository.store(refreshed, capacity, mode="request", at="2026-01-01T00:00:01.000Z")
     loaded = await repository.get("q1")
-    assert loaded and loaded["requarantine_count"] == 1 and loaded["sha256"] == "new"
+    assert loaded
+    assert loaded["requarantine_count"] == 1
+    assert loaded["sha256"] == "new"
 
     memory_item = item("m1", bank="main", memory="mem1")
     await repository.store(memory_item, capacity, mode="memory", at="2026-01-01T00:00:02.000Z")
@@ -320,7 +323,9 @@ async def test_reviewed_request_dedupe_does_not_reopen(repository: QuarantineRep
     replacement["sha256"] = "changed"
     await repository.store(replacement, capacity, mode="request", at="later")
     loaded = await repository.get("q")
-    assert loaded and loaded["status"] == "reviewed_allowed" and loaded["sha256"] == "abc"
+    assert loaded
+    assert loaded["status"] == "reviewed_allowed"
+    assert loaded["sha256"] == "abc"
 
 
 @pytest.mark.asyncio
@@ -329,26 +334,32 @@ async def test_capacity_global_bytes_writer_and_expired_replacement(
 ) -> None:
     roomy = Capacity(10, 10, 100_000)
     await repository.store(item("a", writer="w"), roomy, mode="id", at="2026-01-01T00:00:00.000Z")
+    item_value = item("b", writer="x")
+    capacity_2 = Capacity(1, 10, 100_000)
     with pytest.raises(HttpError) as global_cap:
         await repository.store(
-            item("b", writer="x"),
-            Capacity(1, 10, 100_000),
+            item_value,
+            capacity_2,
             mode="id",
             at="2026-01-01T00:00:01.000Z",
         )
     assert global_cap.value.code == "quarantine_capacity_exceeded"
+    item_value_2 = item("b", writer="w")
+    capacity_3 = Capacity(10, 1, 100_000)
     with pytest.raises(HttpError) as writer_cap:
         await repository.store(
-            item("b", writer="w"),
-            Capacity(10, 1, 100_000),
+            item_value_2,
+            capacity_3,
             mode="id",
             at="2026-01-01T00:00:01.000Z",
         )
     assert writer_cap.value.code == "quarantine_writer_capacity_exceeded"
+    item_value_3 = item("b", writer="x")
+    capacity_4 = Capacity(10, 10, 1)
     with pytest.raises(HttpError) as bytes_cap:
         await repository.store(
-            item("b", writer="x"),
-            Capacity(10, 10, 1),
+            item_value_3,
+            capacity_4,
             mode="id",
             at="2026-01-01T00:00:01.000Z",
         )
@@ -372,7 +383,8 @@ async def test_unknown_writer_rows_do_not_consume_registered_writer_scope(
     )
     await repository.store(item("known", writer="w"), capacity, mode="id", at=at)
     loaded = await repository.get("known")
-    assert loaded and loaded["reason"] == "suspicious_content"
+    assert loaded
+    assert loaded["reason"] == "suspicious_content"
 
 
 @pytest.mark.asyncio
@@ -384,9 +396,10 @@ async def test_invented_writers_share_one_unknown_writer_capacity_scope(
     await repository.store(
         item("unknown-a", writer="invented-a", reason="unknown_writer"), capacity, mode="id", at=at
     )
+    item_value_4 = item("unknown-b", writer="invented-b", reason="unknown_writer")
     with pytest.raises(HttpError) as writer_cap:
         await repository.store(
-            item("unknown-b", writer="invented-b", reason="unknown_writer"),
+            item_value_4,
             capacity,
             mode="id",
             at=at,
@@ -447,7 +460,8 @@ async def test_queue_lists_and_counts_side_effect_started_items(
     rows = await repository.list_reviewable(10, 0, "2026-01-01T00:00:02.000Z")
     assert [row["quarantine_id"] for row in rows] == ["p", "stuck"]
     assert rows[1]["status"] == "review_side_effect_started"
-    assert rows[1]["sha256"] == stuck["sha256"] and "updated_at" in rows[1]
+    assert rows[1]["sha256"] == stuck["sha256"]
+    assert "updated_at" in rows[1]
 
     stats = await repository.stats("2026-01-01T00:00:02.000Z")
     assert stats["review_side_effect_started_items"] == 1
@@ -518,7 +532,9 @@ async def test_expired_existing_item_is_reopened_with_fresh_lifetime() -> None:
         at="2030-01-01T00:00:00.000Z",
     )
     update = next(sql for sql, _ in tx.executed if sql.startswith("UPDATE quarantine_items"))
-    assert "created_at=?" in update and "status='pending'" in update and "expires_at=?" in update
+    assert "created_at=?" in update
+    assert "status='pending'" in update
+    assert "expires_at=?" in update
 
 
 def test_cleanup_all_deliberately_preserves_reviewed_decisions() -> None:
@@ -543,7 +559,8 @@ async def test_queue_filters_narrow_listing_and_count(repository: QuarantineRepo
 
     rows = await repository.list_reviewable(10, 0, at)
     assert [row["quarantine_id"] for row in rows] == ["q_f1", "q_f2", "q_f3"]
-    assert rows[0]["bank_id"] == "bank-a" and "bank_id" not in rows[2]
+    assert rows[0]["bank_id"] == "bank-a"
+    assert "bank_id" not in rows[2]
 
     by_bank = QueueFilter(bank_id="bank-a")
     rows = await repository.list_reviewable(10, 0, at, by_bank)
@@ -575,8 +592,10 @@ async def test_bank_stats_count_only_rows_with_a_real_bank(
     banks = await repository.bank_stats(at)
     assert [entry["bank_id"] for entry in banks] == ["bank-a", "bank-b"]
     bank_a = banks[0]
-    assert bank_a["total_items"] == 2 and bank_a["pending_items"] == 2
-    assert bank_a["postponed_items"] == 0 and bank_a["encrypted_bytes"] > 0
+    assert bank_a["total_items"] == 2
+    assert bank_a["pending_items"] == 2
+    assert bank_a["postponed_items"] == 0
+    assert bank_a["encrypted_bytes"] > 0
     scoped = await repository.bank_stats(at, ("bank-b",))
     assert [entry["bank_id"] for entry in scoped] == ["bank-b"]
     assert await repository.bank_stats(at, ()) == []
@@ -587,8 +606,9 @@ async def test_per_bank_capacity_limits_only_that_bank(repository: QuarantineRep
     at = "2026-01-01T00:00:00.000Z"
     capacity = Capacity(10, 0, 100_000, 1)
     await repository.store({**item("q_b1"), "bank_id": "bank-a"}, capacity, mode="id", at=at)
+    value_2 = {**item("q_b2"), "bank_id": "bank-a"}
     with pytest.raises(HttpError) as exhausted:
-        await repository.store({**item("q_b2"), "bank_id": "bank-a"}, capacity, mode="id", at=at)
+        await repository.store(value_2, capacity, mode="id", at=at)
     assert exhausted.value.status == 507
     assert exhausted.value.code == "quarantine_bank_capacity_exceeded"
     await repository.store({**item("q_b3"), "bank_id": "bank-b"}, capacity, mode="id", at=at)
@@ -651,9 +671,11 @@ async def test_bank_id_migration_backfills_recalled_memory_only(tmp_path: Path) 
     try:
         repository = QuarantineRepository(database)
         recalled = await repository.get("q_legacy_mem")
-        assert recalled and recalled["bank_id"] == "bank-a"
+        assert recalled
+        assert recalled["bank_id"] == "bank-a"
         retain = await repository.get("q_legacy_retain")
-        assert retain and retain["bank_id"] is None
+        assert retain
+        assert retain["bank_id"] is None
     finally:
         await database.close()
 

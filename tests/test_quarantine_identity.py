@@ -35,7 +35,8 @@ async def test_delimiter_collisions_store_distinct_bound_envelopes(store: Quaran
         )
         ids.append(result["quarantine_id"])
         saved = await store.repository.find_memory_state(bank, memory)
-        assert saved and saved["quarantine_id"] == result["quarantine_id"]
+        assert saved
+        assert saved["quarantine_id"] == result["quarantine_id"]
         decrypted = decrypt_envelope(saved["encrypted"], rsa_keypair()[1])
         assert decrypted["quarantine_id"] == result["quarantine_id"]
         assert decrypted["payload"] == payload
@@ -86,7 +87,8 @@ async def test_existing_legacy_tuple_keeps_id_before_encryption(store: Quarantin
     result = await store.put(updated)
     assert result["quarantine_id"] == legacy_id
     saved = await store.repository.find_memory_state("a:b", "c")
-    assert saved and saved["quarantine_id"] == legacy_id
+    assert saved
+    assert saved["quarantine_id"] == legacy_id
     assert saved["created_at"] == original["timestamp"]
     assert saved["requarantine_count"] == 1
     decrypted = decrypt_envelope(saved["encrypted"], rsa_keypair()[1])

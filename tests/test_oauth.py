@@ -561,10 +561,9 @@ async def test_metadata_clients_have_their_own_pool(
         METADATA_URL, "renamed", (CLIENT_REDIRECT,)
     )
     await harness.register()
+    client = Client("https://clients.example/two.json", "two", (CLIENT_REDIRECT,))
     with pytest.raises(HttpError) as full:
-        await harness.store.save_metadata_client(
-            Client("https://clients.example/two.json", "two", (CLIENT_REDIRECT,))
-        )
+        await harness.store.save_metadata_client(client)
     assert full.value.status == 429
     async with harness.database.transaction() as tx:
         await tx.execute("UPDATE oauth_clients SET created_at_ms=0")

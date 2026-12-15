@@ -177,8 +177,9 @@ async def test_the_sink_starts_only_with_a_url(database: SqliteDatabase) -> None
     "url", ["http://audit.example/ingest", "https://user:pass@audit.example/", "ftp://x/"]
 )
 def test_an_unsafe_sink_url_stops_startup(url: str) -> None:
+    router_settings = RouterSettings(MEMORY_ROUTER_AUDIT_SINK_URL=url)
     with pytest.raises(RuntimeError, match="MEMORY_ROUTER_AUDIT_SINK_URL"):
-        _assert_warning_webhook(RouterSettings(MEMORY_ROUTER_AUDIT_SINK_URL=url))
+        _assert_warning_webhook(router_settings)
 
 
 async def test_startup_recovery_events_reach_the_outbox(

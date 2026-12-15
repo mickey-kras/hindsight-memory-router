@@ -80,8 +80,9 @@ async def test_blocked_upsert_replaces_evidence_at_writer_capacity(
     assert decrypt_envelope(current["encrypted"], private_key)["payload"]["body"] == later_body
     assert (await repository.stats(iso_now()))["pending_items"] == 1
 
+    admin_actor = AdminActor()
     with pytest.raises(HttpError) as stale:
-        await admin.approve(first["quarantine_id"], {"decrypted": first_evidence}, AdminActor())
+        await admin.approve(first["quarantine_id"], {"decrypted": first_evidence}, admin_actor)
     assert stale.value.code == "quarantine_hash_mismatch"
     assert upstream.retain_calls == []
 
@@ -138,8 +139,9 @@ async def test_replacement_between_review_read_and_mutation_is_protected(
     mutation = admin.reject if action == "reject" else admin.postpone
     with monkeypatch.context() as race:
         race.setattr(admin, "_require_claim_candidate", read_and_replace)
+        admin_actor_2 = AdminActor()
         with pytest.raises(HttpError) as stale:
-            await mutation(quarantine_id, AdminActor(), expected_sha256=observed["sha256"])
+            await mutation(quarantine_id, admin_actor_2, expected_sha256=observed["sha256"])
     assert stale.value.code == "quarantine_review_changed"
     current = await repository.get(quarantine_id)
     assert current is not None

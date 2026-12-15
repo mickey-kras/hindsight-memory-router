@@ -36,7 +36,8 @@ class BlockedWrapProvider(RsaOaepWrapProvider):
 
 async def verify() -> None:
     backend = await create_backend(os.environ["QUARANTINE_DATABASE_URL"])
-    assert backend.database.dialect == "postgres" and backend.rate_limit_database is not None
+    assert backend.database.dialect == "postgres"
+    assert backend.rate_limit_database is not None
     async with AsyncExitStack() as resources:
         resources.push_async_callback(backend.database.close)
         resources.push_async_callback(backend.rate_limit_database.close)
@@ -110,7 +111,8 @@ async def verify() -> None:
             assert repeated[0]["quarantine_id"] == repeated[1]["quarantine_id"]
             assert repeated[0]["sha256"] != repeated[1]["sha256"]
             saved = await repo.get(repeated[0]["quarantine_id"])
-            assert saved and saved["requarantine_count"] == 1
+            assert saved
+            assert saved["requarantine_count"] == 1
             assert saved["sha256"] in {result["sha256"] for result in repeated}
             provider.block_all = False
             for equal_timestamps in (False, True):
@@ -143,11 +145,14 @@ async def verify() -> None:
                     try:
                         await asyncio.wait_for(older, 5)
                     except HttpError as exc:
-                        assert exc.status == 409 and exc.code == "quarantine_write_stale"
+                        assert exc.status == 409
+                        assert exc.code == "quarantine_write_stale"
                     else:
                         raise AssertionError("older wrap replaced newer evidence")
                     saved = await repo.get(newer["quarantine_id"])
-                    assert saved and saved == before and saved["source_content_sha256"] == "newer"
+                    assert saved
+                    assert saved == before
+                    assert saved["source_content_sha256"] == "newer"
                     assert saved["updated_at"] == newer_input["timestamp"]
                     lagging_input = {
                         **newer_input,
@@ -158,7 +163,8 @@ async def verify() -> None:
                     sequential = await asyncio.wait_for(store.put(lagging_input), 5)
                     await provider.started.get()
                     latest = await repo.get(sequential["quarantine_id"])
-                    assert latest and latest["source_content_sha256"] == "lagging-clock-update"
+                    assert latest
+                    assert latest["source_content_sha256"] == "lagging-clock-update"
                 finally:
                     older.cancel()
                     await asyncio.gather(older, return_exceptions=True)

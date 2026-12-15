@@ -140,12 +140,14 @@ async def test_registration_rejects_wrong_origin_or_rp_id(
     key = SoftKey()
     options = await service.registration_options("key", OWNER)
     credential = key.register(options, origin=origin, rp_id=rp_id)
+    step_up_proof_6 = StepUpProof(options["challenge_id"], credential)
+    audit_record = AuditRecord(CREDENTIAL_AUDIT_ID, "credential_enrolled", {}, OWNER)
     with pytest.raises(HttpError) as error:
         await service.register(
-            StepUpProof(options["challenge_id"], credential),
+            step_up_proof_6,
             "key",
             OWNER,
-            AuditRecord(CREDENTIAL_AUDIT_ID, "credential_enrolled", {}, OWNER),
+            audit_record,
         )
     assert error.value.code == "hardware_key_registration_invalid"
     assert await service.store.credential_count() == 0
@@ -251,8 +253,9 @@ async def test_login_rejects_unknown_credential_and_missing_user_verification(
         await service.login(step_up_proof_3)
     assert error.value.code == "hardware_key_assertion_invalid"
     options = await service.login_options()
+    step_up_proof_7 = StepUpProof(options["challenge_id"], {"id": "garbage"})
     with pytest.raises(HttpError):
-        await service.login(StepUpProof(options["challenge_id"], {"id": "garbage"}))
+        await service.login(step_up_proof_7)
 
 
 async def test_replayed_challenge_is_rejected(service: HardwareKeyService) -> None:
@@ -261,8 +264,9 @@ async def test_replayed_challenge_is_rejected(service: HardwareKeyService) -> No
     options = await service.login_options()
     assertion = key.assertion(options, origin=ORIGIN)
     await service.login(StepUpProof(options["challenge_id"], assertion))
+    step_up_proof_8 = StepUpProof(options["challenge_id"], assertion)
     with pytest.raises(HttpError) as error:
-        await service.login(StepUpProof(options["challenge_id"], assertion))
+        await service.login(step_up_proof_8)
     assert error.value.code == "hardware_key_challenge_invalid"
 
 
@@ -465,8 +469,9 @@ async def test_step_up_bound_to_another_item_digest_or_action_is_rejected(
         await service.verify_step_up(session, proof, other, ITEM)
     assert error.value.code == "hardware_key_binding_mismatch"
     # The mismatch consumed the challenge: the original binding cannot reuse it.
+    step_up_binding = StepUpBinding("approve", ITEM, SHA)
     with pytest.raises(HttpError) as error:
-        await service.verify_step_up(session, proof, StepUpBinding("approve", ITEM, SHA), ITEM)
+        await service.verify_step_up(session, proof, step_up_binding, ITEM)
     assert error.value.code == "hardware_key_challenge_invalid"
 
 
@@ -489,8 +494,9 @@ async def test_login_challenge_cannot_confirm_an_action(service: HardwareKeyServ
     session = await _session(service, key)
     options = await service.login_options()
     proof = StepUpProof(options["challenge_id"], key.assertion(options, origin=ORIGIN))
+    step_up_binding_2 = StepUpBinding("reject", ITEM, SHA)
     with pytest.raises(HttpError) as error:
-        await service.verify_step_up(session, proof, StepUpBinding("reject", ITEM, SHA), ITEM)
+        await service.verify_step_up(session, proof, step_up_binding_2, ITEM)
     assert error.value.code == "hardware_key_challenge_invalid"
 
 

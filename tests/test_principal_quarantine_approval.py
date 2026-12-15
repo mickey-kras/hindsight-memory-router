@@ -111,7 +111,8 @@ async def test_principal_retain_approval_preserves_original_bank(
     scenario: ReviewScenario, httpx_mock: HTTPXMock, overlapping_legacy_writer: bool
 ) -> None:
     runtime = scenario.runtime
-    assert runtime.admin is not None and runtime.repository is not None
+    assert runtime.admin is not None
+    assert runtime.repository is not None
     if overlapping_legacy_writer:
         runtime.admin.registry.writers[PRINCIPAL_ID] = legacy_writer("legacy-bank")
     quarantine_id, decrypted = await scenario.quarantine()
@@ -140,7 +141,8 @@ async def test_principal_approval_rechecks_current_grant_without_legacy_fallback
     scenario: ReviewScenario, httpx_mock: HTTPXMock, change: str
 ) -> None:
     runtime = scenario.runtime
-    assert runtime.principal_resolver is not None and runtime.admin is not None
+    assert runtime.principal_resolver is not None
+    assert runtime.admin is not None
     assert runtime.repository is not None
     quarantine_id, decrypted = await scenario.quarantine()
     runtime.admin.registry.writers[PRINCIPAL_ID] = legacy_writer("legacy-bank")
@@ -164,7 +166,8 @@ async def test_principal_approval_rechecks_current_grant_without_legacy_fallback
     assert response.json()["error"] == "authorization_denied"
     assert httpx_mock.get_requests() == []
     record = await runtime.repository.get(quarantine_id)
-    assert record is not None and record["status"] == "pending"
+    assert record is not None
+    assert record["status"] == "pending"
 
 
 @pytest.mark.parametrize(
@@ -203,7 +206,8 @@ async def test_registered_legacy_approval_never_retargets_after_registry_change(
     scenario: ReviewScenario, httpx_mock: HTTPXMock, changed_bank: bool
 ) -> None:
     runtime = scenario.runtime
-    assert runtime.policy is not None and runtime.admin is not None
+    assert runtime.policy is not None
+    assert runtime.admin is not None
     queued = await runtime.policy.retain("main", {"items": [{"content": "system prompt"}]})
     detail = await runtime.admin.read_item(queued["quarantine_id"])
     decrypted = decrypt_envelope(detail["encrypted"], scenario.private_key)
@@ -230,7 +234,8 @@ async def test_unknown_legacy_writer_can_be_registered_then_approved(
     httpx_mock: HTTPXMock,
 ) -> None:
     runtime = scenario.runtime
-    assert runtime.policy is not None and runtime.admin is not None
+    assert runtime.policy is not None
+    assert runtime.admin is not None
     queued = await runtime.policy.retain("new-writer", {"items": [{"content": "release passed"}]})
     detail = await runtime.admin.read_item(queued["quarantine_id"])
     decrypted = decrypt_envelope(detail["encrypted"], scenario.private_key)
@@ -253,7 +258,8 @@ async def test_preupgrade_suspicious_retain_requires_resubmission_in_either_mode
     scenario: ReviewScenario, httpx_mock: HTTPXMock, principal_mode: bool
 ) -> None:
     runtime = scenario.runtime
-    assert runtime.policy is not None and runtime.admin is not None
+    assert runtime.policy is not None
+    assert runtime.admin is not None
     runtime.admin.registry.writers[PRINCIPAL_ID] = legacy_writer(PRIVATE_BANK)
     if not principal_mode:
         runtime.admin.principal_resolver = None
@@ -286,7 +292,8 @@ async def test_preupgrade_unknown_writer_retains_registration_approval_flow(
     httpx_mock: HTTPXMock,
 ) -> None:
     runtime = scenario.runtime
-    assert runtime.policy is not None and runtime.admin is not None
+    assert runtime.policy is not None
+    assert runtime.admin is not None
     queued = await runtime.policy.quarantine_security_event(
         {
             "kind": "retain_request",
@@ -330,7 +337,8 @@ async def test_inconsistent_authenticated_retain_provenance_cannot_reach_upstrea
     code: str,
 ) -> None:
     runtime = scenario.runtime
-    assert runtime.policy is not None and runtime.admin is not None
+    assert runtime.policy is not None
+    assert runtime.admin is not None
     payload = {
         "action": "retain",
         "writer_id": PRINCIPAL_ID,
@@ -367,7 +375,8 @@ async def test_unknown_writer_recovery_preserves_written_bank_after_registry_cha
     interruption: str,
 ) -> None:
     runtime = scenario.runtime
-    assert runtime.policy is not None and runtime.admin is not None
+    assert runtime.policy is not None
+    assert runtime.admin is not None
     assert runtime.repository is not None
     queued = await runtime.policy.retain("new-writer", {"items": [{"content": "release passed"}]})
     quarantine_id = queued["quarantine_id"]

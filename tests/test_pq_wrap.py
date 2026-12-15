@@ -141,8 +141,9 @@ async def test_hybrid_envelope_needs_an_rsa_key_and_an_ml_kem_key() -> None:
         decrypt_envelope(envelope, primary)
     with pytest.raises(ValueError, match="private key is required"):
         decrypt_envelope(envelope, None, PQ_KEYS[0])
+    generate_value = MLKEM768PrivateKey.generate()
     with pytest.raises(RecipientKeyMismatchError):
-        decrypt_envelope(envelope, primary, MLKEM768PrivateKey.generate())
+        decrypt_envelope(envelope, primary, generate_value)
     value_2 = rsa_keypair(identity="outsider")[1]
     with pytest.raises(RecipientKeyMismatchError):
         decrypt_envelope(envelope, value_2, PQ_KEYS[0])
@@ -262,8 +263,9 @@ async def test_review_registry_joins_the_token_share_and_the_ml_kem_share() -> N
     assert key_id == provider.recipient_key_id()
     with pytest.raises(ValueError, match="also needs the ML-KEM share"):
         registry.decrypt(envelope)
+    bytes_value = bytes(32)
     with pytest.raises(InvalidTag):
-        registry.decrypt_with_key_id(envelope, bytes(32))
+        registry.decrypt_with_key_id(envelope, bytes_value)
 
 
 async def test_review_agent_takes_the_ml_kem_share(tmp_path: Path) -> None:

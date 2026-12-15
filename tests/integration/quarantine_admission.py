@@ -87,7 +87,8 @@ async def verify_memory_generation_race(
         stores[first].resume.set()
         winner = await asyncio.wait_for(writes[first], 5)
         before = await repository.find_memory_state("main", value["sourceMemoryId"])
-        assert before and before["quarantine_id"] == winner["quarantine_id"]
+        assert before
+        assert before["quarantine_id"] == winner["quarantine_id"]
         assert (
             decrypt_envelope(before["encrypted"], private_pem)["quarantine_id"]
             == before["quarantine_id"]
@@ -96,7 +97,8 @@ async def verify_memory_generation_race(
         try:
             await asyncio.wait_for(writes[1 - first], 5)
         except HttpError as error:
-            assert error.status == 409 and error.code == "quarantine_write_stale"
+            assert error.status == 409
+            assert error.code == "quarantine_write_stale"
         else:
             raise AssertionError("mixed-generation stale envelope was admitted")
         assert await repository.get(winner["quarantine_id"]) == before
@@ -107,7 +109,8 @@ async def verify_memory_generation_race(
         retry = await asyncio.wait_for(stores[1 - first].put(value), 5)
         assert retry == winner
         saved = await repository.get(winner["quarantine_id"])
-        assert saved and saved["requarantine_count"] == 1
+        assert saved
+        assert saved["requarantine_count"] == 1
         assert (
             decrypt_envelope(saved["encrypted"], private_pem)["quarantine_id"]
             == saved["quarantine_id"]
@@ -206,7 +209,8 @@ async def verify_admission(url: str) -> None:
                 recreated = await asyncio.wait_for(pending, 5)
                 assert recreated["quarantine_id"] == original["quarantine_id"]
                 current = await repository.get(original["quarantine_id"])
-                assert current and current["requarantine_count"] == 0
+                assert current
+                assert current["requarantine_count"] == 0
                 events, families = await budget(limiter)
                 assert events == {
                     "quarantine-writes:writer:main": 2,
@@ -418,7 +422,8 @@ async def verify_admission(url: str) -> None:
         results = await asyncio.gather(*(store.put(value) for _ in range(5)))
         assert all(result == results[0] for result in results)
         row = await repository.get(results[0]["quarantine_id"])
-        assert row and row["requarantine_count"] == 4
+        assert row
+        assert row["requarantine_count"] == 4
         events, _ = await budget(limiter)
         assert 1 <= events["quarantine-writes"] <= 5
         assert events["quarantine-requarantine-ops"] == 4
@@ -435,13 +440,16 @@ async def verify_admission(url: str) -> None:
         results = await asyncio.wait_for(asyncio.gather(*pending_many, return_exceptions=True), 5)
         successful = [result for result in results if isinstance(result, dict)]
         rejected = [result for result in results if isinstance(result, BaseException)]
-        assert len(successful) == 2 and successful[0] == successful[1], results
-        assert len(rejected) == 3 and all(
+        assert len(successful) == 2, results
+        assert successful[0] == successful[1], results
+        assert len(rejected) == 3, results
+        assert all(
             isinstance(error, HttpError) and error.code == "quarantine_rate_limited"
             for error in rejected
         ), results
         row = await repository.get(successful[0]["quarantine_id"])
-        assert row and row["requarantine_count"] == 1
+        assert row
+        assert row["requarantine_count"] == 1
         events, _ = await budget(limiter)
         assert events == {
             "quarantine-writes:writer:main": 5,

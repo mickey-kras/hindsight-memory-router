@@ -90,7 +90,8 @@ class MigrationServer:
             async def execute(self, sql: str, params: Any = ()) -> None:
                 assert "idx_quarantine_capacity_" not in sql
                 # Existing legacy indexes must not request another table lock.
-                assert "CREATE INDEX" not in sql and "CREATE UNIQUE INDEX" not in sql
+                assert "CREATE INDEX" not in sql
+                assert "CREATE UNIQUE INDEX" not in sql
 
         @asynccontextmanager
         async def transaction(*, capacity_lock: bool = False):
@@ -234,8 +235,10 @@ async def test_blocking_lock_statement_prevents_partial_index_snapshot_validatio
             await asyncio.sleep(0)
         server.release_build.set()
         await asyncio.wait_for(server.snapshot_wait_started.wait(), 1)
-        assert not build.done() and not waiting.done()
-        assert owner.owns_lock and waiter.statement_active
+        assert not build.done()
+        assert not waiting.done()
+        assert owner.owns_lock
+        assert waiter.statement_active
         # Aborting the waiting statement releases the snapshot, as in the hosted
         # deadlock detector's victim selection, and permits the index to finish.
         waiting.cancel()
@@ -283,9 +286,11 @@ async def test_invalid_capacity_index_is_repaired_after_failed_build(
     server = MigrationServer()
     server.failure = RuntimeError("build failed")
     monkeypatch.setattr(db_module.AsyncConnection, "connect", server.connect)
+    database_value = server.database()
     with pytest.raises(RuntimeError, match="build failed"):
-        await db_module.initialize_schema(server.database())
-    assert server.connections[0].closed and not server.schema_lock.locked()
+        await db_module.initialize_schema(database_value)
+    assert server.connections[0].closed
+    assert not server.schema_lock.locked()
     server.failure = None
     await db_module.initialize_schema(server.database())
     assert any(sql.startswith("DROP INDEX CONCURRENTLY") for sql in server.connections[1].calls)
@@ -308,11 +313,13 @@ async def test_cancelled_build_drains_close_and_releases_session_lock(
     await asyncio.wait_for(connection.close_started.wait(), 1)
     task.cancel()
     await asyncio.sleep(0)
-    assert not task.done() and server.schema_lock.locked()
+    assert not task.done()
+    assert server.schema_lock.locked()
     connection.release_close.set()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert connection.closed and not server.schema_lock.locked()
+    assert connection.closed
+    assert not server.schema_lock.locked()
     server.release_build.set()
     await db_module.initialize_schema(server.database())
     assert len(server.indices) == len(db_module.CAPACITY_INDEXES)
@@ -336,7 +343,8 @@ async def test_cancelled_waiting_replica_does_not_release_other_session_lock(
         second.cancel()
         with pytest.raises(asyncio.CancelledError):
             await second
-        assert server.connections[1].closed and server.connections[0].owns_lock
+        assert server.connections[1].closed
+        assert server.connections[0].owns_lock
         async with asyncio.timeout(1):
             async with server.capacity_lock:
                 assert server.schema_lock.locked()
@@ -358,9 +366,11 @@ async def test_schema_error_closes_dedicated_session(monkeypatch: pytest.MonkeyP
         "_initialize_schema_transaction",
         AsyncMock(side_effect=RuntimeError("schema failed")),
     )
+    database_value_2 = server.database()
     with pytest.raises(RuntimeError, match="schema failed"):
-        await db_module.initialize_schema(server.database())
-    assert server.connections[0].closed and not server.schema_lock.locked()
+        await db_module.initialize_schema(database_value_2)
+    assert server.connections[0].closed
+    assert not server.schema_lock.locked()
 
 
 @pytest.mark.asyncio

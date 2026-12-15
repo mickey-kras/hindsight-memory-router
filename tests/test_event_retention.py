@@ -90,7 +90,8 @@ async def test_slow_export_keeps_loop_running_and_defers_delete_until_file_close
     worker = BlockedExport()
     monkeypatch.setattr(maintenance, "append_event_export", worker)
     database = repository.db
-    assert isinstance(database, SqliteDatabase) and database.connection is not None
+    assert isinstance(database, SqliteDatabase)
+    assert database.connection is not None
     deleted: list[str] = []
     deleted_after_close: list[bool] = []
 
@@ -115,7 +116,8 @@ async def test_slow_export_keeps_loop_running_and_defers_delete_until_file_close
         result = await asyncio.wait_for(prune, 2)
     assert result == len(rows)
     assert exported_events(export_path) == rows
-    assert len(deleted) == len(rows) and all(deleted_after_close)
+    assert len(deleted) == len(rows)
+    assert all(deleted_after_close)
 
 
 @pytest.mark.asyncio
@@ -174,8 +176,9 @@ async def test_failed_append_preserves_batch_and_retry_duplicates_completed_reco
         raise OSError("write failed after a complete record")
 
     monkeypatch.setattr(maintenance, "append_event_export", fail_after_record)
+    str_value = str(export_path)
     with pytest.raises(OSError, match="write failed"):
-        await maintenance.prune_events_before(repository, CUTOFF, NOW, str(export_path))
+        await maintenance.prune_events_before(repository, CUTOFF, NOW, str_value)
     assert await stored_events(repository) == rows
     assert exported_events(export_path) == rows[:1]
     monkeypatch.setattr(maintenance, "append_event_export", APPEND_EXPORT)
@@ -197,8 +200,9 @@ async def test_database_failure_after_append_rolls_back_deletions_and_retry_dupl
             "CREATE TRIGGER fail_second_delete BEFORE DELETE ON quarantine_events "
             "WHEN OLD.event_id='event-1' BEGIN SELECT RAISE(ABORT, 'delete failed'); END"
         )
+    str_value_2 = str(export_path)
     with pytest.raises(sqlite3.IntegrityError, match="delete failed"):
-        await maintenance.prune_events_before(repository, CUTOFF, NOW, str(export_path))
+        await maintenance.prune_events_before(repository, CUTOFF, NOW, str_value_2)
     assert await stored_events(repository) == rows
     assert exported_events(export_path) == rows
     async with repository.db.transaction() as tx:
@@ -240,7 +244,8 @@ async def test_export_batches_are_bounded_serial_and_keep_cutoff_and_recent_even
     monkeypatch.setattr(maintenance, "append_event_export", append)
     assert await maintenance.prune_events_before(repository, CUTOFF, NOW, str(export_path)) == 1001
     assert batch_sizes == [1000, 1]
-    assert maximum_active == 1 and active == 0
+    assert maximum_active == 1
+    assert active == 0
     assert exported_events(export_path) == rows
     remaining = await stored_events(repository)
     assert {row["event_id"] for row in remaining if row["event_type"] == "quarantined"} == {
@@ -307,4 +312,5 @@ async def test_shutdown_drains_export_before_closing_database(
         monkeypatch.setattr(database, "close", original_close)
     assert closed.is_set()
     assert exported_events(export_path) == rows
-    assert runtime.repository is None and runtime.sweeper is None
+    assert runtime.repository is None
+    assert runtime.sweeper is None

@@ -268,8 +268,9 @@ async def test_a_principal_that_the_configuration_no_longer_serves_stops_alone(
 def test_the_registry_refuses_roles_that_are_not_valid(change: Any, message: str) -> None:
     value = deepcopy(REGISTRY)
     change(value)
+    dumps_value = json.dumps(value)
     with pytest.raises(RuntimeError, match=message):
-        parse_principal_registry(json.dumps(value))
+        parse_principal_registry(dumps_value)
 
 
 def test_a_bank_policy_gives_no_access_by_a_list_of_static_ids() -> None:

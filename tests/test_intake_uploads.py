@@ -284,13 +284,13 @@ async def test_the_upload_route_takes_raw_envelopes(
         "x", request("POST", "/v1/intake/sources/books/uploads", body=_envelope())
     )
     assert response.status_code == 202
+    request_value = request("POST", "/v1/intake/sources/films/uploads", body=b"x")
     with pytest.raises(HttpError) as missing:
-        await app_module.dispatch(
-            "x", request("POST", "/v1/intake/sources/films/uploads", body=b"x")
-        )
+        await app_module.dispatch("x", request_value)
     assert missing.value.status == 404
+    request_value_2 = request("GET", "/v1/intake/sources/books/uploads")
     with pytest.raises(HttpError) as method:
-        await app_module.dispatch("x", request("GET", "/v1/intake/sources/books/uploads"))
+        await app_module.dispatch("x", request_value_2)
     assert method.value.status == 405
 
 
@@ -313,8 +313,9 @@ def test_the_intake_key_comes_from_a_pem_file(tmp_path: Path) -> None:
             serialization.NoEncryption(),
         )
     )
+    str_value = str(path)
     with pytest.raises(RuntimeError, match="X25519"):
-        load_intake_key(str(path))
+        load_intake_key(str_value)
 
 
 async def test_the_cli_seals_an_upload_the_router_accepts(
@@ -409,10 +410,9 @@ async def test_the_route_refuses_an_unknown_key_before_the_body(
     with pytest.raises(HttpError) as error:
         await app_module.dispatch("x", streamed)
     assert (error.value.status, len(sent)) == (403, 1)
+    request_value_3 = request("POST", "/v1/intake/sources/books/uploads", body=b"GARBAGE!" * 4)
     with pytest.raises(HttpError) as garbage:
-        await app_module.dispatch(
-            "x", request("POST", "/v1/intake/sources/books/uploads", body=b"GARBAGE!" * 4)
-        )
+        await app_module.dispatch("x", request_value_3)
     assert garbage.value.code == "invalid_envelope"
 
 
