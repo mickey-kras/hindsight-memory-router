@@ -363,10 +363,10 @@ hindsight-coding-agents agents list
 | Command | Effect |
 | --- | --- |
 | `agents list` | Shows each agent with its state and grants, and each bank with the scopes that you can give |
-| `agents add <name> --bank <bank>[:scope,scope...]` | Makes an agent and prints its one-time enrolment code |
+| `agents add <name> --bank <bank> [--scopes scope,scope...]` | Makes an agent and prints its one-time enrolment code |
 | `agents code <name>` | Prints a new code. Each earlier code and key of the agent stops |
 | `agents suspend <name>`, `agents resume <name>`, `agents revoke <name>` | Changes the state of the agent |
-| `agents grants <name> --bank <bank>[:scope,scope...]` | Replaces the full list of grants of the agent |
+| `agents grants <name> --bank <bank> [--scopes scope,scope...]` | Replaces the full list of grants of the agent |
 | `banks add <name>` | Makes a bank in your namespace |
 
 A name has 1 to 48 characters: lowercase letters, digits, `.`, `_` and `-`. It starts with a letter or a digit.
@@ -375,8 +375,9 @@ Give `--bank` one time for each bank.
 A bank value is the full ID from `agents list`, or the short name of a bank that you made.
 If a short name is also the ID of a different bank, the command refuses the value.
 Then give the full ID of the bank that you made, or put `=` before the ID of the other bank, for example `--bank =notes`.
-Without scopes, the agent gets `bank.list`, `memory.recall`, `memory.reflect` and `memory.retain`, limited to the scopes that the router lets you give for that bank.
-For a read-only link, give the scopes, for example `--bank notes:bank.list,memory.recall`.
+Without `--scopes`, the agent gets `bank.list`, `memory.recall`, `memory.reflect` and `memory.retain`, limited to the scopes that the router lets you give for that bank.
+`--scopes` sets the scopes of the `--bank` before it. Each bank takes one `--scopes` option.
+For a read-only link, give the scopes, for example `--bank notes --scopes bank.list,memory.recall`.
 
 `agents add` and `agents code` print the code only to standard output. The command does not write it to a file or a log.
 The output also shows when the code expires and the command for the agent host:

@@ -157,8 +157,22 @@ describe("argument parsing", () => {
   it.each([
     [["agents", "list"], { action: "list", banks: [] }],
     [
-      ["agents", "add", "researcher", "--bank", "notes", "--bank", "shared:memory.recall"],
-      { action: "add", name: "researcher", banks: ["notes", "shared:memory.recall"] },
+      [
+        "agents",
+        "add",
+        "researcher",
+        "--bank",
+        "notes",
+        "--bank",
+        "shared:x",
+        "--scopes",
+        "memory.recall,bank.list,memory.recall",
+      ],
+      {
+        action: "add",
+        name: "researcher",
+        banks: [{ bank: "notes" }, { bank: "shared:x", scopes: ["memory.recall", "bank.list"] }],
+      },
     ],
     [["agents", "code", "researcher"], { action: "code", name: "researcher", banks: [] }],
     [["agents", "suspend", "a.b_c-1"], { action: "suspend", name: "a.b_c-1", banks: [] }],
@@ -167,7 +181,10 @@ describe("argument parsing", () => {
       { action: "resume", name: "researcher", banks: [], harness: "codex" },
     ],
     [["agents", "revoke", "researcher"], { action: "revoke", name: "researcher", banks: [] }],
-    [["agents", "grants", "--bank", "notes", "researcher"], { action: "grants", name: "researcher", banks: ["notes"] }],
+    [
+      ["agents", "grants", "--bank", "notes", "researcher"],
+      { action: "grants", name: "researcher", banks: [{ bank: "notes" }] },
+    ],
     [["banks", "add", "notes"], { action: "bank", name: "notes", banks: [] }],
   ])("accepts %j", (argv, expected) => {
     expect(parseOwnerCommand(argv)).toEqual({ name: undefined, harness: undefined, ...expected });
@@ -181,6 +198,12 @@ describe("argument parsing", () => {
     [["agents", "add", "researcher"]],
     [["agents", "add", "--bank", "notes"]],
     [["agents", "add", "researcher", "--bank"]],
+    [["agents", "add", "researcher", "--scopes", "memory.recall", "--bank", "notes"]],
+    [["agents", "add", "researcher", "--bank", "notes", "--scopes", "bank.list", "--scopes", "memory.recall"]],
+    [["agents", "add", "researcher", "--bank", "notes", "--scopes"]],
+    [["agents", "add", "researcher", "--bank", "notes", "--scopes", "--bank"]],
+    [["agents", "list", "--scopes", "memory.recall"]],
+    [["agents", "code", "researcher", "--scopes", "memory.recall"]],
     [["agents", "add", "researcher", "--bank", "--harness"]],
     [["agents", "add", "researcher", "second", "--bank", "notes"]],
     [["agents", "grants", "researcher"]],
@@ -229,49 +252,80 @@ describe("grants from --bank values", () => {
   };
 
   it("gives the read and write scopes that the router reports when a bank has no scopes", () => {
-    expect(grantsFor(["human-alice:notes", "shared"], parsed)).toEqual([
+    expect(grantsFor([{ bank: "human-alice:notes" }, { bank: "shared" }], parsed)).toEqual([
       { bank: "human-alice:notes", scopes: ["bank.list", "memory.recall", "memory.retain"] },
       { bank: "shared", scopes: ["bank.list", "memory.recall"] },
     ]);
   });
 
-  it("accepts a short name for an own bank and explicit scopes after the last colon", () => {
-    expect(grantsFor(["notes"], parsed)).toEqual([
+  it("accepts a short name for an own bank and gives exactly the scopes of --scopes", () => {
+    expect(grantsFor([{ bank: "notes" }], parsed)).toEqual([
       { bank: "human-alice:notes", scopes: ["bank.list", "memory.recall", "memory.retain"] },
     ]);
-    expect(grantsFor(["notes:memory.recall,bank.list,memory.recall"], parsed)).toEqual([
-      { bank: "human-alice:notes", scopes: ["memory.recall", "bank.list"] },
-    ]);
-    expect(grantsFor(["human-alice:notes:memory.recall", "shared:bank.list"], parsed)).toEqual([
+    expect(
+      grantsFor(
+        [
+          { bank: "notes", scopes: ["memory.recall"] },
+          { bank: "shared", scopes: ["bank.list"] },
+        ],
+        parsed,
+      ),
+    ).toEqual([
       { bank: "human-alice:notes", scopes: ["memory.recall"] },
       { bank: "shared", scopes: ["bank.list"] },
     ]);
   });
 
+  it("never splits a bank value at a colon", () => {
+    const both = {
+      ...parsed,
+      banks: [...parsed.banks, { bank: "shared:memory.recall", scopes: ["bank.list", "memory.retain"], owned: false }],
+    };
+    expect(grantsFor([{ bank: "shared", scopes: ["memory.recall"] }], both)).toEqual([
+      { bank: "shared", scopes: ["memory.recall"] },
+    ]);
+    expect(grantsFor([{ bank: "shared:memory.recall" }], both)).toEqual([
+      { bank: "shared:memory.recall", scopes: ["bank.list", "memory.retain"] },
+    ]);
+    expect(() => grantsFor([{ bank: "shared:memory.recall" }], parsed)).toThrow("does not name one of your banks");
+    expect(() => grantsFor([{ bank: "notes:memory.recall" }], parsed)).toThrow("does not name one of your banks");
+  });
+
   it("refuses a short name that is also the ID of a different bank", () => {
     const both = { ...parsed, banks: [...parsed.banks, { bank: "notes", scopes: ["memory.recall"], owned: false }] };
-    expect(() => grantsFor(["notes"], both)).toThrow("matches two of your banks");
-    expect(() => grantsFor(["notes:memory.recall"], both)).toThrow("matches two of your banks");
-    expect(grantsFor(["human-alice:notes:bank.list", "=notes"], both)).toEqual([
+    expect(() => grantsFor([{ bank: "notes" }], both)).toThrow("matches two of your banks");
+    expect(() => grantsFor([{ bank: "notes", scopes: ["memory.recall"] }], both)).toThrow("matches two of your banks");
+    expect(grantsFor([{ bank: "human-alice:notes", scopes: ["bank.list"] }, { bank: "=notes" }], both)).toEqual([
       { bank: "human-alice:notes", scopes: ["bank.list"] },
       { bank: "notes", scopes: ["memory.recall"] },
     ]);
-    expect(grantsFor(["=notes:memory.recall"], both)).toEqual([{ bank: "notes", scopes: ["memory.recall"] }]);
-    expect(() => grantsFor(["=shared-x"], both)).toThrow("does not name one of your banks");
+    expect(() => grantsFor([{ bank: "=shared-x" }], both)).toThrow("does not name one of your banks");
   });
 
   it.each([
-    [["unknown"], "does not name one of your banks"],
-    [["unknown:memory.recall"], "does not name one of your banks"],
-    [[":memory.recall"], "does not name one of your banks"],
-    [["notes:"], "scopes of a --bank value are not valid"],
-    [["notes:memory.recall,,bank.list"], "scopes of a --bank value are not valid"],
-    [["notes:MEMORY"], "scopes of a --bank value are not valid"],
-    [["config-only"], "cannot give read or write scopes for this bank"],
-    [["notes", "human-alice:notes:bank.list"], "Give each bank one time"],
-  ])("rejects %j", (values, message) => {
-    expect(() => grantsFor(values, parsed)).toThrow(message);
+    [[{ bank: "unknown" }], "does not name one of your banks"],
+    [[{ bank: "unknown", scopes: ["memory.recall"] }], "does not name one of your banks"],
+    [[{ bank: "" }], "does not name one of your banks"],
+    [[{ bank: "config-only" }], "cannot give read or write scopes for this bank"],
+    [[{ bank: "notes" }, { bank: "human-alice:notes", scopes: ["bank.list"] }], "Give each bank one time"],
+  ])("rejects %j", (requests, message) => {
+    expect(() => grantsFor(requests, parsed)).toThrow(message);
   });
+
+  it.each(["", "memory.recall,,bank.list", "MEMORY", "memory.recall,", "memory recall"])(
+    "rejects the --scopes value %j before a request",
+    async (scopes) => {
+      const calls = routerMock();
+      signIn();
+      const result = await run("agents", "add", "researcher", "--bank", "notes", "--scopes", scopes);
+      expect(result).toEqual({
+        status: 1,
+        out: "",
+        err: "The value of --scopes is not valid. Use --scopes scope,scope.",
+      });
+      expect(calls).toHaveLength(0);
+    },
+  );
 });
 
 describe("owner requests", () => {
@@ -321,7 +375,17 @@ describe("owner requests", () => {
 
   it("adds an agent and prints the code, its end and the next step", async () => {
     const calls = routerMock({ "POST /v1/owner/agents": Response.json(issuedCode) });
-    const result = await run("agents", "add", "researcher", "--bank", "notes", "--bank", "shared:bank.list");
+    const result = await run(
+      "agents",
+      "add",
+      "researcher",
+      "--bank",
+      "notes",
+      "--bank",
+      "shared",
+      "--scopes",
+      "bank.list",
+    );
     expect(result.status).toBe(0);
     expect(result.out.split("\n")).toEqual([
       "Agent human-alice:researcher: one-time enrolment code, valid until 2030-01-02T03:04:05.000Z:",

@@ -8,16 +8,17 @@ const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,47}$/;
 const CODE_PATTERN = /^mre_[0-9a-f]{32}_[0-9a-f]{64}$/;
 const SCOPE_PATTERN = /^[a-z][a-z.]{0,63}$/;
 const RESPONSE_LIMIT = 1_048_576;
-// With no scopes on `--bank`, an agent reads and writes memory. The router reports which of these the person can give.
+// With no `--scopes` for a bank, an agent reads and writes memory. The router reports which of these the person can give.
 const DEFAULT_SCOPES = ["bank.list", "memory.recall", "memory.reflect", "memory.retain"];
 const AGENT_ACTIONS = ["code", "suspend", "resume", "revoke"];
 
 export const OWNER_USAGE = [
   "usage: hindsight-coding-agents agents list",
-  "       hindsight-coding-agents agents add <name> --bank <bank>[:scope,scope...] [--bank ...]",
+  "       hindsight-coding-agents agents add <name> --bank <bank> [--scopes scope,scope...] [--bank ...]",
   "       hindsight-coding-agents agents code|suspend|resume|revoke <name>",
-  "       hindsight-coding-agents agents grants <name> --bank <bank>[:scope,scope...] [--bank ...]",
+  "       hindsight-coding-agents agents grants <name> --bank <bank> [--scopes scope,scope...] [--bank ...]",
   "       hindsight-coding-agents banks add <name>",
+  "--scopes sets the scopes of the --bank before it.",
   "Each command accepts --harness <harness> to select the login session.",
 ].join("\n");
 const SIGN_IN =
@@ -27,6 +28,9 @@ const NO_BANK =
   "A --bank value does not name one of your banks. Run `hindsight-coding-agents agents list` to see your banks.";
 const TWO_BANKS =
   "A --bank value matches two of your banks. Give the full ID of the bank that you made, or put = before the ID of the other bank.";
+const BAD_SCOPES = "The value of --scopes is not valid. Use --scopes scope,scope.";
+const NO_DEFAULT_SCOPES =
+  "You cannot give read or write scopes for this bank. Give the scopes with --scopes scope,scope.";
 const CODE_MESSAGES: Record<string, string> = {
   bank_exists: "A bank with this name exists. Use a different name.",
   grant_not_allowed:
@@ -48,8 +52,13 @@ export interface OwnerIo {
 export interface OwnerCommand {
   action: "list" | "add" | "code" | "suspend" | "resume" | "revoke" | "grants" | "bank";
   name?: string;
-  banks: string[];
+  banks: BankRequest[];
   harness?: string;
+}
+/** One `--bank` value, never split, with the scopes of the `--scopes` option after it. */
+export interface BankRequest {
+  bank: string;
+  scopes?: string[];
 }
 interface Grant {
   bank: string;
@@ -86,22 +95,37 @@ function shown(value: unknown): string {
     .slice(0, 256);
 }
 
-/** Splits the arguments after the action into names and the values of `--bank` and `--harness`. */
-function splitArguments(rest: string[]): { names: string[]; banks: string[]; harnesses: string[] } {
-  const options: Record<string, string[]> = { "--bank": [], "--harness": [] };
+const OPTIONS = ["--bank", "--scopes", "--harness"];
+
+/** Splits the arguments after the action into names, banks with their scopes, and `--harness` values. */
+function splitArguments(rest: string[]): { names: string[]; banks: BankRequest[]; harnesses: string[] } {
   const names: string[] = [];
+  const banks: BankRequest[] = [];
+  const harnesses: string[] = [];
+  const take: Record<string, (value: string) => void> = {
+    "--bank": (bank) => banks.push({ bank }),
+    "--harness": (harness) => harnesses.push(harness),
+    "--scopes": (value) => {
+      // The scopes belong to the bank before them. A bank takes one list.
+      const bank = banks.at(-1);
+      if (!bank || bank.scopes) throw new OwnerCommandError(OWNER_USAGE);
+      const scopes = [...new Set(value.split(","))];
+      if (scopes.some((scope) => !SCOPE_PATTERN.test(scope))) throw new OwnerCommandError(BAD_SCOPES);
+      bank.scopes = scopes;
+    },
+  };
   let option: string | undefined;
   for (const arg of rest) {
-    const target = option ? options[option] : names;
-    if (!option && Object.hasOwn(options, arg)) option = arg;
+    if (!option && OPTIONS.includes(arg)) option = arg;
     else if (arg.startsWith("-")) throw new OwnerCommandError(OWNER_USAGE);
     else {
-      target.push(arg);
+      if (option) take[option](arg);
+      else names.push(arg);
       option = undefined;
     }
   }
   if (option) throw new OwnerCommandError(OWNER_USAGE);
-  return { names, banks: options["--bank"], harnesses: options["--harness"] };
+  return { names, banks, harnesses };
 }
 
 function actionOf(group: string | undefined, verb: string | undefined): OwnerCommand["action"] {
@@ -229,33 +253,20 @@ function overviewOf(data: Record<string, unknown>): Overview {
 }
 
 /**
- * Turns `--bank` values into grants. A bank ID can have a colon, so the banks of the person decide where
- * the scopes start. A short name selects a bank that the person made. When a short name is also the ID of
- * a different bank, the command refuses the value. `=` before a value selects only the bank with that ID.
+ * Turns `--bank` values into grants. A value is never split: a bank ID can have a colon. A value is the ID
+ * of a bank, or the short name of a bank that the person made. When a short name is also the ID of a
+ * different bank, the command refuses the value. `=` before a value selects only the bank with that ID.
  */
-export function grantsFor(values: string[], overview: Overview): Grant[] {
+export function grantsFor(requests: BankRequest[], overview: Overview): Grant[] {
   const available = new Map(overview.banks.map((bank) => [bank.bank, bank.scopes]));
-  const resolve = (bank: string): string | undefined => {
-    const candidates = bank.startsWith("=") ? [bank.slice(1)] : [bank, `${overview.owner}:${bank}`];
-    const [match, second] = candidates.filter((candidate) => available.has(candidate));
+  const grants = requests.map((request) => {
+    const value = request.bank;
+    const candidates = value.startsWith("=") ? [value.slice(1)] : [value, `${overview.owner}:${value}`];
+    const [bank, second] = candidates.filter((candidate) => available.has(candidate));
     if (second !== undefined) throw new OwnerCommandError(TWO_BANKS);
-    return match;
-  };
-  const grants = values.map((value) => {
-    const cut = value.lastIndexOf(":");
-    const whole = resolve(value);
-    const bank = whole ?? (cut > 0 ? resolve(value.slice(0, cut)) : undefined);
-    if (!bank) throw new OwnerCommandError(NO_BANK);
-    const scopes = whole
-      ? DEFAULT_SCOPES.filter((scope) => available.get(bank)?.includes(scope))
-      : [...new Set(value.slice(cut + 1).split(","))];
-    if (scopes.length === 0 || scopes.some((scope) => !SCOPE_PATTERN.test(scope))) {
-      throw new OwnerCommandError(
-        whole
-          ? "You cannot give read or write scopes for this bank. Give the scopes: --bank <bank>:scope,scope."
-          : "The scopes of a --bank value are not valid. Use --bank <bank>:scope,scope.",
-      );
-    }
+    if (bank === undefined) throw new OwnerCommandError(NO_BANK);
+    const scopes = request.scopes ?? DEFAULT_SCOPES.filter((scope) => available.get(bank)?.includes(scope));
+    if (scopes.length === 0) throw new OwnerCommandError(NO_DEFAULT_SCOPES);
     return { bank, scopes };
   });
   if (new Set(grants.map((grant) => grant.bank)).size !== grants.length) {
