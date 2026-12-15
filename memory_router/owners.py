@@ -128,6 +128,23 @@ class Owners:
             await self.enrolled.store_grants(tx, principal_id, checked)
         return principal_id, issued
 
+    async def set_grants(
+        self, owner: str, principal_id: str, grants: object
+    ) -> list[dict[str, Any]]:
+        """Replace the banks and the scopes of an agent. The next request of the agent has them.
+
+        This is how a person links a bank to a second agent as read-only (#1248): the
+        grant has only read scopes, so the agent can recall from the bank and cannot retain.
+        """
+        async with self.db.transaction(capacity_lock=True) as tx:
+            row = await self.enrolled._locked_row(tx, principal_id, owner)
+            if row["state"] == REVOKED:
+                raise HttpError(409, "principal_not_active", "the agent is revoked")
+            checked = await self._checked_grants(tx, owner, grants)
+            await self.enrolled.store_grants(tx, principal_id, checked)
+            await self.enrolled._record(tx, principal_id, "grants", owner, await _now_ms(tx))
+        return [grant.model_dump() for grant in checked]
+
     async def create_bank(self, owner: str, name: object) -> str:
         bank_id = owned_id(owner, name)
         registry = self.resolver.registry

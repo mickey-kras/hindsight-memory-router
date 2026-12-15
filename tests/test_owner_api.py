@@ -572,3 +572,97 @@ async def test_an_owner_without_registry_grants_keeps_a_session_that_refreshes(
     # Without owners, a session that has no grant ends as before.
     assert auth._refresh_grants("human-new", ()) is None
     await runtime.stop()
+
+
+async def test_a_person_links_a_bank_to_a_second_agent_as_read_only(
+    router: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    alice, bob = _token(ALICE), _token(BOB)
+    resolver = app_module.runtime.principal_resolver
+    assert resolver is not None
+    await _call(router, "POST", "/v1/owner/banks", alice, {"name": "research"})
+    research, own = f"{ALICE}:research", "alice-personal"
+    write = ["bank.list", "memory.recall", "memory.retain"]
+    first = await _call(
+        router,
+        "POST",
+        "/v1/owner/agents",
+        alice,
+        {"name": "researcher", "grants": [{"bank": research, "scopes": write}]},
+    )
+    second = await _call(
+        router,
+        "POST",
+        "/v1/owner/agents",
+        alice,
+        {"name": "builder", "grants": [{"bank": own, "scopes": write}]},
+    )
+    await _enrol(router, first.json()["enrolment_code"])
+    token = await _enrol(router, second.json()["enrolment_code"])
+    before = (await _session(token)).session
+    assert before is not None
+    assert not resolver.authorize(before, SCOPE_MEMORY_RECALL, research)
+
+    path = "/v1/owner/agents/builder/grants"
+    link = {"bank": research, "scopes": ["bank.list", "memory.recall"]}
+    linked = await _call(
+        router, "PUT", path, alice, {"grants": [{"bank": own, "scopes": write}, link]}
+    )
+    assert linked.status_code == 200, linked.text
+    assert linked.json()["principal_id"] == f"{ALICE}:builder"
+    assert linked.json()["grants"][1] == link
+    # The same token has the link at its next request, as read-only.
+    agent = (await _session(token)).session
+    assert agent is not None
+    assert resolver.authorize(agent, SCOPE_MEMORY_RECALL, research)
+    assert not resolver.authorize(agent, SCOPE_MEMORY_RETAIN, research)
+    assert resolver.authorize(agent, SCOPE_MEMORY_RETAIN, own)
+    assert research in resolver.list_banks(agent)
+
+    for grants in (
+        [{"bank": "bob-personal", "scopes": ["memory.recall"]}],
+        [{"bank": "team", "scopes": ["memory.retain"]}],
+        [{"bank": own, "scopes": ["bank.admin"]}],
+    ):
+        refused = await _call(router, "PUT", path, alice, {"grants": grants})
+        assert refused.status_code == 403 and refused.json()["error"] == "grant_not_allowed"
+    for body in ({}, [], {"grants": []}, {"grants": [{"bank": own}]}):
+        assert (await _call(router, "PUT", path, alice, body)).status_code == 400
+    other = await _call(router, "PUT", path, bob, {"grants": [link]})
+    assert other.status_code == 404
+    missing = await _call(router, "PUT", "/v1/owner/agents/none/grants", alice, {"grants": [link]})
+    assert missing.status_code == 404
+    still = (await _session(token)).session
+    assert still is not None and resolver.authorize(still, SCOPE_MEMORY_RECALL, research)
+
+    removed = await _call(router, "PUT", path, alice, {"grants": [{"bank": own, "scopes": write}]})
+    assert removed.status_code == 200
+    after = (await _session(token)).session
+    assert after is not None
+    assert not resolver.authorize(after, SCOPE_MEMORY_RECALL, research)
+    assert research not in resolver.list_banks(after)
+
+    admin = f"/admin/principals/{ALICE}:builder"
+    await _call(router, "POST", f"{admin}/suspend", PRINCIPALS_TOKEN, {})
+    locked = await _call(router, "PUT", path, alice, {"grants": [link]})
+    assert locked.status_code == 409 and locked.json()["error"] == "principal_locked"
+    await _call(router, "POST", f"{admin}/resume", PRINCIPALS_TOKEN, {})
+    await _call(router, "POST", "/v1/owner/agents/builder/revoke", alice, {})
+    gone = await _call(router, "PUT", path, alice, {"grants": [link]})
+    assert gone.status_code == 409 and gone.json()["error"] == "principal_not_active"
+
+    enrolled = app_module.runtime.enrolled
+    assert enrolled is not None
+    async with enrolled.db.transaction() as tx:
+        events = await tx.fetchall(
+            "SELECT actor FROM enrolled_principal_events WHERE principal_id=? AND action=?",
+            (f"{ALICE}:builder", "grants"),
+        )
+    assert [event["actor"] for event in events] == [ALICE, ALICE]
+    logged = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "owner_action"
+        and getattr(record, "action", None) == "principal_grants"
+    ]
+    assert len(logged) == 2

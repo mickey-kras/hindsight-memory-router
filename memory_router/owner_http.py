@@ -28,6 +28,7 @@ BANKS_PATH = "/v1/owner/banks"
 AGENT_ACTION_PATH = re.compile(
     r"/v1/owner/agents/([a-z0-9][a-z0-9._-]{0,47})/(code|suspend|resume|revoke)"
 )
+GRANTS_PATH = re.compile(r"/v1/owner/agents/([a-z0-9][a-z0-9._-]{0,47})/grants")
 _NO_STORE = {"Cache-Control": "no-store"}
 _LOG = logging.getLogger("memory_router.owner")
 
@@ -123,6 +124,14 @@ async def _route(
         return _json({"bank": bank_id}, 201)
     if method == "POST" and (match := AGENT_ACTION_PATH.fullmatch(pathname)):
         return await _agent_action(owners, session, match.group(1), match.group(2))
+    if method == "PUT" and (match := GRANTS_PATH.fullmatch(pathname)):
+        body = await json_body(request, max_bytes=limit)
+        principal_id = owned_id(owner, match.group(1))
+        grants = await owners.set_grants(
+            owner, principal_id, body.get("grants") if isinstance(body, dict) else None
+        )
+        _log("principal_grants", session, principal_id)
+        return _json({"principal_id": principal_id, "grants": grants})
     raise HttpError(404, "not_found", "not found")
 
 

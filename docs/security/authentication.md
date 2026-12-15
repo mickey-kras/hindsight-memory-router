@@ -140,6 +140,7 @@ An example is `human-alice:researcher`. A request cannot name a different person
 | List the agents | `GET /v1/owner/agents` |
 | Make an agent | `POST /v1/owner/agents` |
 | New code, suspend, resume, revoke | `POST /v1/owner/agents/{name}/{action}` |
+| Replace the grants of an agent | `PUT /v1/owner/agents/{name}/grants` |
 
 A new agent gets a one-time enrolment code, and the agent host uses it with `memory-router-enrol`.
 The person gives each agent its banks and its scopes.
@@ -151,6 +152,13 @@ When the registry takes a scope or a bank from the person, each agent of the per
 When the registry no longer has the person, or owners are off, each agent of the person stops.
 A bank policy applies to an agent through its owner: the agent passes where `allowedPrincipals` has the person.
 A person gets each scope of `agentScopes` on a bank that they made.
+
+To let agents work together, link the bank of one agent to a second agent as read-only.
+Give the second agent a grant on that bank with read scopes only, for example `bank.list` and `memory.recall`.
+The second agent can then recall from the bank and cannot retain to it.
+`PUT /v1/owner/agents/{name}/grants` replaces the full list of grants, and the next request of the agent has the new list.
+To remove a link, send the list without that bank.
+The scans on retain and recall stay on for a linked bank.
 
 An admin sees each agent and its owner in `GET /admin/principals` and can suspend or revoke it.
 A person cannot resume or change an agent that an admin suspended.
