@@ -113,7 +113,9 @@ async def test_an_uploaded_epub_is_received_as_a_sealed_envelope_of_the_operator
             "SELECT event_type, details FROM quarantine_events WHERE quarantine_id=?",
             (INTAKE_AUDIT_ID,),
         )
-    assert row is not None and stored is not None and event is not None
+    assert row is not None
+    assert stored is not None
+    assert event is not None
     assert (row["contributor"], row["status"], row["format"], row["title"]) == (
         OPERATOR_KEY_ID,
         "received",
@@ -122,7 +124,8 @@ async def test_an_uploaded_epub_is_received_as_a_sealed_envelope_of_the_operator
     )
     # Nothing new is stored in clear: the registry has the envelope only.
     envelope = base64.b64decode(stored["envelope"])
-    assert parse(envelope).key_id == OPERATOR_KEY_ID and b"Chapter one" not in envelope
+    assert parse(envelope).key_id == OPERATOR_KEY_ID
+    assert b"Chapter one" not in envelope
     assert event["event_type"] == "intake_received"
     assert json.loads(event["details"]) == {
         "document_id": f"upload:books:{digest}",
@@ -237,13 +240,16 @@ async def test_the_admin_route_takes_the_file_as_the_body_and_the_fields_in_a_he
         404,
         "intake_source_not_found",
     )
+    request_value = request("POST", PATH, body=TEXT, headers=_header(fields))
+    pipeline_value = _pipeline(uploads)
+    cast_value = cast(Any, None)
     with pytest.raises(HttpError) as error:
         await intake_admin_response(
-            request("POST", PATH, body=TEXT, headers=_header(fields)),
+            request_value,
             PATH,
             ACTOR,
-            _pipeline(uploads),
+            pipeline_value,
             None,
-            cast(Any, None),
+            cast_value,
         )
     assert error.value.code == "intake_source_not_found"

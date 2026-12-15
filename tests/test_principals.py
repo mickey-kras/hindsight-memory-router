@@ -747,12 +747,15 @@ async def test_recall_from_an_intake_bank_takes_the_intake_path(
 async def test_rejected_retain_logs_one_outcome_per_request(
     status: int,
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     code = "quarantine_writer_capacity_exceeded" if status == 507 else "internal_error"
-    app_module.runtime.policy.retain_bank.side_effect = (
+    monkeypatch.setattr(
+        app_module.runtime.policy.retain_bank,
+        "side_effect",
         HttpError(507, code, "private failure")
         if status == 507
-        else RuntimeError("private failure")
+        else RuntimeError("private failure"),
     )
     body = b'{"items":[{"content":"private body"}]}'
     async with AsyncClient(
@@ -994,10 +997,15 @@ async def test_principal_rate_limit_returns_429() -> None:
 @pytest.mark.asyncio
 async def test_rate_limited_bank_list_logs_the_sole_granted_bank(
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _grant_facade_scope("bank.list")
-    app_module.runtime.principal_limiter = SimpleNamespace(
-        consume_many=AsyncMock(side_effect=HttpError(429, "rate_limited", "limited"))
+    monkeypatch.setattr(
+        app_module.runtime,
+        "principal_limiter",
+        SimpleNamespace(
+            consume_many=AsyncMock(side_effect=HttpError(429, "rate_limited", "limited"))
+        ),
     )
     async with AsyncClient(
         transport=ASGITransport(app=app_module.app), base_url="http://router"
@@ -1072,13 +1080,17 @@ async def test_principal_concurrency_limit_returns_429(tmp_path: Path) -> None:
     app_module.runtime.policy.retain_bank.assert_not_awaited()
 
 
-async def test_bank_page_read_burst_succeeds_with_default_limits(tmp_path: Path) -> None:
+async def test_bank_page_read_burst_succeeds_with_default_limits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # Measure request admission separately from process initialization on a loaded test host.
     await asyncio.gather(*(scan_executor.scan_request({}, operation="recall") for _ in range(4)))
     value = _registry_value()
     value["principals"]["agent-alpha"]["grants"][0]["scopes"].append("bank.config.read")  # type: ignore[index]
-    app_module.runtime.principal_resolver = PrincipalResolver(
-        load_principal_registry(_write_registry(tmp_path, value))
+    monkeypatch.setattr(
+        app_module.runtime,
+        "principal_resolver",
+        PrincipalResolver(load_principal_registry(_write_registry(tmp_path, value))),
     )
     bank_list = app_module.runtime.hindsight.list_banks.return_value
 
@@ -1090,9 +1102,12 @@ async def test_bank_page_read_burst_succeeds_with_default_limits(tmp_path: Path)
         await asyncio.sleep(0.025)
         return {"items": [{"text": "Project status is green"}]}
 
-    app_module.runtime.hindsight.list_banks.side_effect = list_banks
-    app_module.runtime.policy.hindsight = SimpleNamespace(
-        openclaw_request=AsyncMock(side_effect=read_bank)
+    monkeypatch.setattr(app_module.runtime.hindsight.list_banks, "side_effect", list_banks)
+    monkeypatch.setattr(
+        app_module.runtime.policy,
+        "hindsight",
+        SimpleNamespace(openclaw_request=AsyncMock(side_effect=read_bank)),
+        raising=False,
     )
     paths = [
         "/v1/default/banks",
@@ -1667,7 +1682,9 @@ async def test_bank_list_safety_failures_cannot_release_metadata(
         scan_executor.shutdown_scan_executor()
     else:
         # Neither record can be written: the content is not stored and the event fails.
-        app_module.runtime.policy.capture_blocked_content.return_value = False
+        monkeypatch.setattr(
+            app_module.runtime.policy.capture_blocked_content, "return_value", False
+        )
         app_module.runtime.policy.quarantine_security_event.side_effect = OSError("audit down")
     try:
         async with AsyncClient(
@@ -1912,15 +1929,18 @@ def test_connector_principals_have_no_keys_and_only_human_scopes(tmp_path: Path)
         {**connector, "grants": [{"bank": "shared", "scopes": ["admin.config.write"]}]},
     ):
         value["principals"]["claude-ai"] = invalid  # type: ignore[index]
+        write_registry_value = _write_registry(tmp_path, value)
         with pytest.raises(RuntimeError):
-            load_principal_registry(_write_registry(tmp_path, value))
+            load_principal_registry(write_registry_value)
 
 
-async def test_connector_sessions_come_only_from_the_edge_scope(tmp_path: Path) -> None:
+async def test_connector_sessions_come_only_from_the_edge_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     resolver = PrincipalResolver(
         load_principal_registry(_write_registry(tmp_path, _connector_registry()))
     )
-    app_module.runtime.principal_resolver = resolver
+    monkeypatch.setattr(app_module.runtime, "principal_resolver", resolver)
     session = resolver.connector_session("claude-ai", "family-1")
     path = "/v1/default/banks/shared/memories/recall"
     edge_request = request("POST", path, body={"query": "what"})

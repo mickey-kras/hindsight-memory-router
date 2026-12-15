@@ -256,8 +256,9 @@ def test_recipient_keys_fail_closed() -> None:
         decode_recipient_public_keys(primary, [small_public])
     with pytest.raises(ValueError, match="must not repeat a recipient key"):
         decode_recipient_public_keys(primary, [primary])
+    value_2 = [second, _b64_pem(second)]
     with pytest.raises(ValueError, match="must not repeat a recipient key"):
-        decode_recipient_public_keys(primary, [second, _b64_pem(second)])
+        decode_recipient_public_keys(primary, value_2)
     with pytest.raises(ValueError, match="QUARANTINE_PUBLIC_KEY is required"):
         decode_recipient_public_keys("", [second])
     too_many = [
@@ -406,8 +407,9 @@ async def test_review_registry_picks_the_wrap_for_the_held_key() -> None:
     ]
 
     outsider = _NativeRecipient(*rsa_keypair(identity="outsider"))
+    review_provider_registry = ReviewProviderRegistry([outsider])
     with pytest.raises(RecipientKeyMismatchError):
-        ReviewProviderRegistry([outsider]).decrypt(envelope)
+        review_provider_registry.decrypt(envelope)
     assert outsider.wrapped == []
 
 
@@ -432,8 +434,9 @@ async def test_review_registry_requires_key_id_for_multi_recipient_envelopes() -
     assert registry.decrypt(legacy) == ITEM
     with pytest.raises(ValueError, match="cannot select a recipient wrapped key"):
         registry.decrypt(envelope)
+    review_provider_registry_2 = ReviewProviderRegistry([BadKeyId()])
     with pytest.raises(ValueError, match="invalid recipient key id"):
-        ReviewProviderRegistry([BadKeyId()]).decrypt(envelope)
+        review_provider_registry_2.decrypt(envelope)
 
 
 async def test_pkcs11_provider_derives_key_id_from_token_public_numbers(

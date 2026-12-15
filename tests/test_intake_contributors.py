@@ -187,7 +187,8 @@ async def test_a_revoked_key_stops_the_conversion_but_an_expired_key_does_not(
     directory = _directory(database, days=1)
     await directory.enroll(_enrolment(), "review", datetime(2020, 1, 1))
     key = await directory.find("carol-1")
-    assert key is not None and key.expired(NOW)
+    assert key is not None
+    assert key.expired(NOW)
     await directory.renew("carol-1", "review", NOW)
     document_id = (await _uploads(directory).receive("books", _carol(), NOW))["document_id"]
     pipeline = _pipeline(directory)
@@ -198,8 +199,9 @@ async def test_a_revoked_key_stops_the_conversion_but_an_expired_key_does_not(
         await tx.execute("UPDATE intake_contributors SET expires_at='2020-01-01T00:00:00.000Z'")
     assert await pipeline._uploaded(document, _carol()) == (b"A plain chapter.", "txt")
     await directory.revoke("carol-1", "review")
+    carol_value = _carol()
     with pytest.raises(ConversionError, match="no longer enrolled"):
-        await pipeline._uploaded(document, _carol())
+        await pipeline._uploaded(document, carol_value)
 
 
 async def test_the_source_file_stays_a_read_only_seed(
@@ -273,10 +275,12 @@ async def test_an_invalid_enrolment_names_the_field_only(
     database: SqliteDatabase,  # noqa: F811
     body: Any,
 ) -> None:
+    directory_value = _directory(database)
     with pytest.raises(HttpError) as error:
-        await _directory(database).enroll(body, "review", NOW)
+        await directory_value.enroll(body, "review", NOW)
     assert (error.value.status, error.value.code) == (400, "invalid_request")
-    assert "AAAA" not in error.value.message and "bad id" not in error.value.message
+    assert "AAAA" not in error.value.message
+    assert "bad id" not in error.value.message
 
 
 async def _admin(
@@ -305,12 +309,14 @@ async def test_the_admin_api_lists_enrolls_renews_and_revokes(
     assert created.headers["cache-control"] == "no-store"
     listed = _json(await _admin(directory, "GET", PATH))["items"]
     assert [item["key_id"] for item in listed] == ["carol-1", "ann-1", "bob-1"]
-    assert listed[0]["origin"] == "database" and listed[0]["state"] == "active"
+    assert listed[0]["origin"] == "database"
+    assert listed[0]["state"] == "active"
     assert "public_key" not in listed[0]
     renewed = _json(await _admin(directory, "POST", f"{PATH}/carol-1/renew", {}))
     assert renewed["key_id"] == "carol-1"
     revoked = _json(await _admin(directory, "POST", f"{PATH}/carol-1/revoke", {}))
-    assert revoked["key_id"] == "carol-1" and revoked["revoked_at"]
+    assert revoked["key_id"] == "carol-1"
+    assert revoked["revoked_at"]
     for method, bad in (("POST", f"{PATH}/nobody/renew"), ("GET", f"{PATH}/carol-1/renew")):
         with pytest.raises(HttpError) as error:
             await _admin(directory, method, bad, {})

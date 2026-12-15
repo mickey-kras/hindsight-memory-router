@@ -248,11 +248,12 @@ async def test_audit_failure_never_releases_unsafe_aggregate(
         if isinstance(error, HttpError)
         else ("unexpected", None, "RuntimeError")
     )
-    assert (
+    observed = (
         vars(event)["error_kind"],
         vars(event).get("http_status"),
         vars(event)["error_fingerprint"],
-    ) == expected
+    )
+    assert observed == expected
     assert vars(event).get("exception_type") == (
         None if isinstance(error, HttpError) else "RuntimeError"
     )

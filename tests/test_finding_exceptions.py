@@ -69,7 +69,8 @@ def test_an_exception_never_waives_another_category_or_a_spanning_hit() -> None:
     findings, used = _scan(_tag_exceptions("<tool>", "</tool>", category="secret_like"), TAGGED)
     assert (findings, used) == ([("<tool>", ("<tool>",))], set())
     findings, used = _scan(_tag_exceptions("<tool>", "</tool>"), "Call <to", "ol>search now")
-    assert findings and not used
+    assert findings
+    assert not used
     exceptions = _tag_exceptions("<tool>", "</tool>", "<system>", "</system>")
     # A held scan consumes no exception, so only the hold matters here.
     assert _scan(exceptions, f"{TAGGED} <sys", "tem>x</system>")[0]
@@ -202,8 +203,9 @@ async def test_an_exception_request_is_validated(
     assert item is not None
     if "bank" in overrides:
         item = {**item, "bank_id": overrides.pop("bank")}
+    request_value = _request("<tool>", **overrides)
     with pytest.raises(HttpError) as caught:
-        finding_exceptions.new_exception(item, _request("<tool>", **overrides))
+        finding_exceptions.new_exception(item, request_value)
     assert caught.value.status == status
 
 

@@ -521,7 +521,8 @@ async def test_storage_failure_denies_and_redacts(
     )
     assert diagnostic["error_kind"] == "storage"
     records = repr([*outcomes, diagnostic])
-    assert STATE not in records and CHALLENGE not in records
+    assert STATE not in records
+    assert CHALLENGE not in records
 
 
 async def test_http_dispatch_disabled_enabled_and_human_admin_denial(
@@ -637,7 +638,8 @@ async def test_refresh_contract_preserves_principal_and_rotates(
 ) -> None:
     issued = await _refreshable(service, provider)
     refresh_token = str(issued["refresh_token"])
-    assert refresh_token.startswith("mrr_") and len(refresh_token) == 101
+    assert refresh_token.startswith("mrr_")
+    assert len(refresh_token) == 101
     response = await _post(service, "refresh", body={"refresh_token": refresh_token})
     assert response.status_code == 200
     body = response.json()
@@ -649,16 +651,20 @@ async def test_refresh_contract_preserves_principal_and_rotates(
         "grants",
         "expires_at",
     }
-    assert body["principal_id"] == "human-test" and body["refresh_token"] != refresh_token
+    assert body["principal_id"] == "human-test"
+    assert body["refresh_token"] != refresh_token
     assert body["expires_at"] <= int(time.time()) + 3600
     authenticated = await service.authenticate("Bearer " + body["token"])
-    assert authenticated.session is not None and authenticated.session.source == "human"
+    assert authenticated.session is not None
+    assert authenticated.session.source == "human"
     replay = await _post(service, "refresh", body={"refresh_token": refresh_token})
-    assert replay.status_code == 401 and replay.json()["error"] == "human_login_required"
+    assert replay.status_code == 401
+    assert replay.json()["error"] == "human_login_required"
     assert (await service.authenticate("Bearer " + body["token"])).session is None
     assert [getattr(record, "reason", None) for record in caplog.records] == ["refresh-token-reuse"]
     logged = str([record.__dict__ for record in caplog.records])
-    assert refresh_token not in logged and body["refresh_token"] not in logged
+    assert refresh_token not in logged
+    assert body["refresh_token"] not in logged
 
 
 async def test_refresh_rechecks_current_grants(service: HumanAuth, provider: Provider) -> None:
@@ -687,7 +693,8 @@ async def test_sign_out_with_refresh_token_after_access_expiry(
         await tx.execute("UPDATE human_auth_sessions SET expires_at_ms=0")
     body = {"refresh_token": str(signed_out["refresh_token"])}
     response = await _post(service, "sign-out", body=body)
-    assert response.status_code == 200 and response.json() == {"signed_out": True}
+    assert response.status_code == 200
+    assert response.json() == {"signed_out": True}
     assert (await _post(service, "refresh", body=body)).status_code == 401
     assert (await _post(service, "sign-out", body=body)).status_code == 200
     unknown = {"refresh_token": "mrr_" + "0" * 32 + "_" + "0" * 64}

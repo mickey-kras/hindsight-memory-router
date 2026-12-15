@@ -75,7 +75,8 @@ async def test_blocked_upsert_replaces_evidence_at_writer_capacity(
     later = await router.retain_bank("writer", "main", later_body, "application")
     assert later["quarantine_id"] == first["quarantine_id"]
     current = await repository.get(later["quarantine_id"])
-    assert current is not None and current["sha256"] != first_item["sha256"]
+    assert current is not None
+    assert current["sha256"] != first_item["sha256"]
     assert decrypt_envelope(current["encrypted"], private_key)["payload"]["body"] == later_body
     assert (await repository.stats(iso_now()))["pending_items"] == 1
 
@@ -141,8 +142,10 @@ async def test_replacement_between_review_read_and_mutation_is_protected(
             await mutation(quarantine_id, AdminActor(), expected_sha256=observed["sha256"])
     assert stale.value.code == "quarantine_review_changed"
     current = await repository.get(quarantine_id)
-    assert current is not None and current["sha256"] != observed["sha256"]
-    assert current["status"] == "pending" and current["postpone_count"] == 0
+    assert current is not None
+    assert current["sha256"] != observed["sha256"]
+    assert current["status"] == "pending"
+    assert current["postpone_count"] == 0
     assert (await repository.stats(iso_now()))["event_count"] == 2
 
     result = await mutation(quarantine_id, AdminActor(), expected_sha256=current["sha256"])

@@ -76,8 +76,9 @@ async def test_failed_delivery_is_retried_and_the_error_hides_the_url(
         httpx_mock.add_exception(httpx.ConnectError(f"cannot reach {URL}"))
     httpx_mock.add_response(url=URL, status_code=200)
     webhook = WarningWebhook(URL)
+    warnings_value = _warnings(expiring=1)
     with pytest.raises(WarningWebhookError) as error:
-        await webhook.notify(_warnings(expiring=1), NOW)
+        await webhook.notify(warnings_value, NOW)
     assert "private-path-token" not in str(error.value)
     assert error.value.__cause__ is None
     # The failed delivery was not recorded, so the next sweep sends it.

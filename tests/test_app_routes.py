@@ -759,9 +759,11 @@ async def test_authorized_admin_without_matching_token_slot_fails_loud(
 
 
 @pytest.mark.parametrize("action", ["reject", "postpone"])
-async def test_admin_review_action_parses_optional_hash(action: str) -> None:
+async def test_admin_review_action_parses_optional_hash(
+    action: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     mutation = AsyncMock(return_value={"ok": True})
-    app_module.runtime.admin = SimpleNamespace(**{action: mutation})
+    monkeypatch.setattr(app_module.runtime, "admin", SimpleNamespace(**{action: mutation}))
     path = f"/admin/quarantine/items/q/{action}"
     headers = {"authorization": "Bearer admin"}
     response = await app_module.dispatch(
@@ -771,10 +773,10 @@ async def test_admin_review_action_parses_optional_hash(action: str) -> None:
     assert mutation.await_args.kwargs == {"expected_sha256": "hash"}
 
     for body in ({"expected_sha256": None}, {"expected_sha256": ""}, {"expected_sha256": 1}, []):
+        lstrip_value = path.lstrip("/")
+        request_value = request("POST", path, headers=headers, body=body)
         with pytest.raises(HttpError) as invalid:
-            await app_module.dispatch(
-                path.lstrip("/"), request("POST", path, headers=headers, body=body)
-            )
+            await app_module.dispatch(lstrip_value, request_value)
         assert invalid.value.status == 400
     assert mutation.await_count == 1
 

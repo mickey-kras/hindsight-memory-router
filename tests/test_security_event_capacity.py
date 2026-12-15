@@ -77,8 +77,9 @@ async def test_capacity_warning_omits_unverified_writer(
 ) -> None:
     store = make_store(repository, max_pending_items=1, max_security_events=0)
     await store.put(event("first"))
+    value = {**event("second", "untrusted-path", None), "reason": reason}
     with pytest.raises(HttpError) as full:
-        await store.put({**event("second", "untrusted-path", None), "reason": reason})
+        await store.put(value)
     assert full.value.code == "quarantine_capacity_exceeded"
     warning = next(
         record for record in caplog.records if record.msg == "quarantine_capacity_rejected"
@@ -175,7 +176,8 @@ async def test_event_limit_removes_the_event_seen_longest_ago(
 
     assert await repository.get(second["quarantine_id"]) is None
     kept = await repository.get(first["quarantine_id"])
-    assert kept is not None and kept["requarantine_count"] == 1
+    assert kept is not None
+    assert kept["requarantine_count"] == 1
 
 
 @pytest.mark.asyncio
@@ -189,7 +191,8 @@ async def test_event_limit_counts_a_repeat_that_keeps_the_stored_envelope(
     second = await store.put({**event("second"), "timestamp": "2026-09-22T00:00:02.000Z"})
     await store.put({**event("first"), "timestamp": "2026-09-22T00:00:03.000Z"})
     kept = await repository.get(first["quarantine_id"])
-    assert kept is not None and kept["updated_at"] == "2026-09-22T00:00:01.000Z"
+    assert kept is not None
+    assert kept["updated_at"] == "2026-09-22T00:00:01.000Z"
     assert kept["requarantine_count"] == 1
 
     await store.put({**event("third"), "timestamp": "2026-09-22T00:00:04.000Z"})
@@ -250,8 +253,9 @@ async def test_event_limit_keeps_the_item_limit_for_other_security_items(
     await store.put(blocked_request("first"))
     await store.put(blocked_request("second"))
 
+    blocked_request_value = blocked_request("third")
     with pytest.raises(HttpError) as error:
-        await store.put(blocked_request("third"))
+        await store.put(blocked_request_value)
 
     assert error.value.code == "quarantine_capacity_exceeded"
     await store.put(event("still-recorded"))
@@ -293,7 +297,8 @@ async def test_a_held_item_keeps_its_latest_twenty_times(repository: QuarantineR
     for at in times:
         stored_event = await store.put({**event("repeat"), "timestamp": at})
     row = await repository.get(stored_event["quarantine_id"])
-    assert row is not None and row["requarantine_count"] == 24
+    assert row is not None
+    assert row["requarantine_count"] == 24
     assert row["occurrences"] == times[-20:]
     assert (await repository.list_reviewable(1, 0, AT))[0]["occurrences"] == times[-20:]
 

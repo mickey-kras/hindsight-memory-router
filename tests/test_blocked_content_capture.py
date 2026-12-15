@@ -40,7 +40,8 @@ async def test_aggregate_review_preserves_exact_join_and_bank_provenance(tmp_pat
         # The blocked content is the only record of the block.
         assert len(rows) == 1
         held = await repository.get(rows[0]["quarantine_id"])
-        assert held is not None and held["kind"] == "blocked_content"
+        assert held is not None
+        assert held["kind"] == "blocked_content"
         assert held["bank_id"] is None
         assert held["source_memory_id"] is None
         assert "previous instructions" not in json.dumps(held)

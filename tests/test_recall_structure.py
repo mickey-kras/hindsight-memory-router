@@ -311,7 +311,8 @@ async def test_each_recall_scan_stage_uses_the_structural_view(
     await scan_recalled(result)
     await scan_recalled(entry, structure="result")
     assert scanned == [result_scan_view(result), response_scan_view(entry), result, entry]
-    assert scanned[0] != result and scanned[1] != entry
+    assert scanned[0] != result
+    assert scanned[1] != entry
 
 
 def content_fields(response: dict[str, Any]) -> list[tuple[str, str, bool]]:
@@ -340,9 +341,11 @@ async def test_structure_uses_no_scan_fields_and_keeps_source_values(
         "fact",
     ]
     values = [text for _, text, is_key in fields if not is_key]
-    assert "caller-supplied" in values and f"main_{'x' * 36}_0" in values
+    assert "caller-supplied" in values
+    assert f"main_{'x' * 36}_0" in values
     assert not any(len(text) == 36 and text.count("-") == 4 for text in values)
-    assert "3" in values and str(_CARD_LIKE_SCORE) not in values
+    assert "3" in values
+    assert str(_CARD_LIKE_SCORE) not in values
     # Without provenance, the scores and all values that are not generated stay content.
     assert len(content_fields(json.loads(json.dumps(response)))) == len(fields) + 3 * 4
 

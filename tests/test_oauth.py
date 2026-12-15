@@ -176,7 +176,8 @@ async def test_full_flow_issues_audience_bound_tokens(harness: Harness) -> None:
     assert body["scope"] == "memory.read memory.write"
     assert tokens.headers["cache-control"] == "no-store"
     grant = await harness.store.access(body["access_token"])
-    assert grant is not None and grant.client_id == client_id
+    assert grant is not None
+    assert grant.client_id == client_id
     assert grant.principal_id == "claude-ai"
     assert await harness.store.access(body["refresh_token"]) is None
     async with harness.database.transaction() as tx:
@@ -210,7 +211,8 @@ async def test_refresh_tokens_rotate_and_a_reuse_revokes_the_family(harness: Har
         grant_type="refresh_token", refresh_token=first["refresh_token"], client_id=client_id
     )
     second = rotated.json()
-    assert rotated.status_code == 200 and second["refresh_token"] != first["refresh_token"]
+    assert rotated.status_code == 200
+    assert second["refresh_token"] != first["refresh_token"]
     assert await harness.store.access(second["access_token"]) is not None
     reuse = await harness.token(
         grant_type="refresh_token", refresh_token=first["refresh_token"], client_id=client_id
@@ -383,7 +385,8 @@ async def test_deny_returns_access_denied_once(harness: Harness) -> None:
     request_id = parse_qs(urlsplit(location).query)["request"][0]
     denied = await harness.consent("deny", {"request": request_id})
     query = parse_qs(urlsplit(denied.json()["redirect"]).query)
-    assert query["error"] == ["access_denied"] and query["state"] == ["xyz"]
+    assert query["error"] == ["access_denied"]
+    assert query["state"] == ["xyz"]
     assert (await harness.consent("deny", {"request": request_id})).status_code == 404
 
 
@@ -394,10 +397,12 @@ async def test_the_consent_page_is_locked_down(harness: Harness) -> None:
     assert script.headers["content-type"].startswith("text/javascript")
     for response in (page, script):
         policy = response.headers["content-security-policy"]
-        assert "script-src 'self'" in policy and "frame-ancestors 'none'" in policy
+        assert "script-src 'self'" in policy
+        assert "frame-ancestors 'none'" in policy
         assert response.headers["referrer-policy"] == "no-referrer"
         assert response.headers["cache-control"] == "no-store"
-    assert "<script src=" in page.text and "<script>" not in page.text
+    assert "<script src=" in page.text
+    assert "<script>" not in page.text
 
 
 @pytest.mark.parametrize(
@@ -430,7 +435,8 @@ async def test_registration_is_rate_limited_and_capped(
         oauth_http._LIMITS, "register", oauth_http._LIMITS["register"]._replace(maximum=1)
     )
     limited = await harness.edge.post("/oauth/register", json={"redirect_uris": [CLIENT_REDIRECT]})
-    assert limited.status_code == 429 and limited.headers["retry-after"] == "60"
+    assert limited.status_code == 429
+    assert limited.headers["retry-after"] == "60"
 
 
 async def test_revocation_ends_the_family(harness: Harness) -> None:
@@ -499,7 +505,8 @@ async def test_turning_the_edge_off_revokes_every_token(harness: Harness) -> Non
         row = await tx.fetchone(
             "SELECT details FROM quarantine_events WHERE event_type='oauth_tokens_revoked'"
         )
-    assert row is not None and json.loads(str(row["details"]))["families"] == 1
+    assert row is not None
+    assert json.loads(str(row["details"]))["families"] == 1
     assert await start_oauth(harness.database, settings, None, None) is None
 
 
@@ -653,7 +660,8 @@ async def test_start_needs_connector_principals_in_the_registry(
     registry = {"principals": {"claude-ai": {"source": "connector", "grants": []}}}
     resolver = PrincipalResolver(parse_principal_registry(json.dumps(registry)))
     server = await start_oauth(harness.database, settings, keys, resolver)
-    assert server is not None and server.settings == EDGE
+    assert server is not None
+    assert server.settings == EDGE
     registry["principals"]["claude-ai"]["source"] = "human"
     for missing in (None, PrincipalResolver(parse_principal_registry(json.dumps(registry)))):
         with pytest.raises(RuntimeError, match="claude-ai"):
@@ -679,9 +687,11 @@ async def test_the_owner_lists_and_revokes_families(harness: Harness) -> None:
     assert all(row["first_used_at_ms"] is None for row in listed)
 
     used = await harness.store.access(first["access_token"])
-    assert used is not None and used.first_use
+    assert used is not None
+    assert used.first_use
     again = await harness.store.access(first["access_token"])
-    assert again is not None and not again.first_use
+    assert again is not None
+    assert not again.first_use
     [event] = await _audit(harness.database, "oauth_token_first_use")
     assert event == {"actor": "oauth", "family": used.family_id, "client_id": client_id}
     rows = {row["family_id"]: row for row in await harness.store.families()}
@@ -692,7 +702,8 @@ async def test_the_owner_lists_and_revokes_families(harness: Harness) -> None:
     assert not await harness.store.revoke_family("unknown", "console:owner")
     assert await harness.store.access(first["access_token"]) is None
     [revoked] = await _audit(harness.database, "oauth_family_revoked")
-    assert revoked["actor"] == "console:owner" and revoked["reason"] == "owner_revoked"
+    assert revoked["actor"] == "console:owner"
+    assert revoked["reason"] == "owner_revoked"
 
     pending = await harness.authorize(client_id)
     assert pending.status_code == 302

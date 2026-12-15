@@ -106,12 +106,14 @@ async def test_from_invite_to_first_upload_with_join_then_send(
 ) -> None:
     invites = _invites(database)
     created = await invites.create(INVITE, "review")
-    assert created["invite"].startswith("mri1.") and created["invite_id"]
+    assert created["invite"].startswith("mri1.")
+    assert created["invite_id"]
     router = Router(invites)
     home = tmp_path / "home"
 
     profile = await router.run(intake_client.join, created["invite"], home)
-    assert profile["key_id"].startswith("carol-reader-") and profile["sources"] == ["books"]
+    assert profile["key_id"].startswith("carol-reader-")
+    assert profile["sources"] == ["books"]
     assert (home / "key.pem").stat().st_mode & 0o777 == 0o600
     assert (home / "profile.json").stat().st_mode & 0o777 == 0o600
     # The private key stays on the machine: the router has the public key only.
@@ -119,10 +121,14 @@ async def test_from_invite_to_first_upload_with_join_then_send(
     async with database.transaction() as tx:
         row = await tx.fetchone("SELECT * FROM intake_contributors")
         token = await tx.fetchone("SELECT token_hash, used_at FROM intake_invites")
-    assert row is not None and token is not None and token["used_at"]
-    assert row["display_name"] == "Carol Reader" and row["created_by"].startswith("invite:")
+    assert row is not None
+    assert token is not None
+    assert token["used_at"]
+    assert row["display_name"] == "Carol Reader"
+    assert row["created_by"].startswith("invite:")
     assert decode_invite(created["invite"])["token"] not in json.dumps(dict(token))
-    assert "PRIVATE" in private and "PRIVATE" not in "\n".join(intake_client.status(home))
+    assert "PRIVATE" in private
+    assert "PRIVATE" not in "\n".join(intake_client.status(home))
 
     book = tmp_path / "guide.epub"
     book.write_bytes(_epub())
@@ -132,7 +138,8 @@ async def test_from_invite_to_first_upload_with_join_then_send(
         document = await tx.fetchone("SELECT title, contributor FROM intake_documents")
     assert document == {"title": "A Field Guide", "contributor": profile["key_id"]}
     again, accepted = await router.run(intake_client.send, [book], home)
-    assert accepted is False and "duplicate" in again[0]
+    assert accepted is False
+    assert "duplicate" in again[0]
 
 
 @pytest.mark.parametrize("problem", ["unknown", "used", "expired", "malformed"])
@@ -241,7 +248,8 @@ async def test_send_asks_for_a_title_and_sends_nothing(
     lines, accepted = await router.run(
         intake_client.send, [notes], home, title="Notes", metadata={"author": "Carol"}
     )
-    assert accepted and lines == ["notes.txt: accepted"]
+    assert accepted
+    assert lines == ["notes.txt: accepted"]
     with pytest.raises(intake_client.ClientError, match="format must be one of"):
         await router.run(intake_client.send, [tmp_path / "x.docx"], home)
 
@@ -285,7 +293,8 @@ async def test_the_tool_names_each_refusal_and_warns_before_the_key_expires(
         lines, accepted = intake_client.send(
             [note], home, title="N", source="docs", poster=lambda *_, r=reply: r
         )
-        assert accepted is False and text in lines[0]
+        assert accepted is False
+        assert text in lines[0]
         assert lines[-1].startswith("warning: your key is expired")
     # A network failure on a later file keeps the results of the earlier files.
     books = [tmp_path / name for name in ("first.epub", "other.epub", "last.epub")]
@@ -300,7 +309,8 @@ async def test_the_tool_names_each_refusal_and_warns_before_the_key_expires(
         return intake_client.Reply(202, {})
 
     lines, accepted = intake_client.send(books, home, source="docs", poster=flaky)
-    assert accepted is False and len(sent) == 2
+    assert accepted is False
+    assert len(sent) == 2
     assert lines[:3] == [
         "first.epub: accepted",
         "other.epub: not sent: cannot reach the intake at https://intake.example",
@@ -346,14 +356,16 @@ def test_join_does_not_replace_a_profile_and_reports_an_unreachable_intake(
     home = tmp_path / "home"
     home.mkdir()
     (home / "profile.json").write_text("{}")
+    invite_string_value = _invite_string()
     with pytest.raises(intake_client.ClientError, match="already has a profile"):
-        intake_client.join(_invite_string(), home)
+        intake_client.join(invite_string_value, home)
 
     def down(*_: Any) -> intake_client.Reply:
         raise intake_client.ClientError("cannot reach the intake")
 
+    invite_string_value_2 = _invite_string()
     with pytest.raises(intake_client.ClientError, match="cannot reach.*run the same join"):
-        intake_client.join(_invite_string(), tmp_path / "other", poster=down)
+        intake_client.join(invite_string_value_2, tmp_path / "other", poster=down)
     # The router can have the key already, so the key stays for the next try.
     assert (tmp_path / "other" / "key.pem").exists()
     with pytest.raises(intake_client.ClientError, match="no profile"):
@@ -387,7 +399,8 @@ async def test_the_routes_make_and_redeem_an_invite(
         json_body,
         invites,
     )
-    assert created is not None and created.status_code == 201
+    assert created is not None
+    assert created.status_code == 201
     token = decode_invite(json.loads(bytes(created.body))["invite"])["token"]
     uploads = Router(invites).uploads
     monkeypatch.setattr(
@@ -591,17 +604,20 @@ def test_join_reports_each_refusal_of_the_router(tmp_path: Path) -> None:
     ]
     for number, (reply, text, kept) in enumerate(replies):
         home = tmp_path / str(number)
+        invite_string_value_5 = _invite_string()
         with pytest.raises(intake_client.ClientError, match=re.escape(text)):
-            intake_client.join(_invite_string(), home, poster=lambda *_, r=reply: r)
+            intake_client.join(invite_string_value_5, home, poster=lambda *_, r=reply: r)
         assert (home / "key.pem").exists() is kept
     (tmp_path / "0" / "key.pem").write_text("not a key")
+    invite_string_value_3 = _invite_string()
     with pytest.raises(intake_client.ClientError, match="the key in .* is damaged"):
-        intake_client.join(_invite_string(), tmp_path / "0")
+        intake_client.join(invite_string_value_3, tmp_path / "0")
     (tmp_path / "3" / "key.pem").write_bytes(
         intake_cli._private_pem(intake_cli.X25519PrivateKey.generate())
     )
+    invite_string_value_4 = _invite_string()
     with pytest.raises(intake_client.ClientError, match="the key in .* is damaged"):
-        intake_client.join(_invite_string(), tmp_path / "3")
+        intake_client.join(invite_string_value_4, tmp_path / "3")
     damaged = decode_invite(_invite_string())
     damaged["intake_public_key"] = "AAAA"
     with pytest.raises(intake_client.ClientError, match="invite is damaged"):

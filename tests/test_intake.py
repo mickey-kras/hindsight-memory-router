@@ -90,10 +90,12 @@ def test_only_the_librarian_writes_to_an_intake_bank(tmp_path: Path) -> None:
     config = _config(tmp_path)
     assert_read_only_banks(config, _principals(["memory.recall", "bank.list"]), None)
     for scope in ("memory.retain", "bank.config.write", "bank.admin", "memory.reflect"):
+        principals_value_2 = _principals(["memory.recall", scope])
         with pytest.raises(RuntimeError, match="write scope on intake bank"):
-            assert_read_only_banks(config, _principals(["memory.recall", scope]), None)
+            assert_read_only_banks(config, principals_value_2, None)
+    principals_value = _principals(["memory.recall"], "librarian")
     with pytest.raises(RuntimeError, match="librarian principal is internal"):
-        assert_read_only_banks(config, _principals(["memory.recall"], "librarian"), None)
+        assert_read_only_banks(config, principals_value, None)
     writers = DEFAULT_REGISTRY.model_copy(deep=True)
     writer = next(iter(writers.writers.values()))
     writer.write_bank, writer.read_banks = "knowledge", ["knowledge"]

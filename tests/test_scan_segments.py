@@ -144,8 +144,9 @@ async def test_a_clean_response_is_not_scanned_again(monkeypatch: pytest.MonkeyP
     assert again is not first
     with pytest.raises(AssertionError):
         await scan_executor.scan_facade_response(value, profile="entities")
+    value_2 = {"items": _items(6)}
     with pytest.raises(AssertionError):
-        await scan_executor.scan_facade_response({"items": _items(6)}, profile="memory_list")
+        await scan_executor.scan_facade_response(value_2, profile="memory_list")
 
 
 @pytest.mark.asyncio

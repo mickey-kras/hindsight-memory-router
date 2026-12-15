@@ -63,7 +63,8 @@ class Bank(FakeBank):
         self, operation: str, method: str, path: str, **options: Any
     ) -> dict[str, Any]:
         if method == "PATCH":
-            assert operation == "intake_bank_config" and path.endswith("/config")
+            assert operation == "intake_bank_config"
+            assert path.endswith("/config")
             self.calls.append(("config", path.split("/")[4], options["body"]))
             return {}
         if method == "GET":
@@ -175,7 +176,8 @@ async def test_a_failed_bank_setting_keeps_the_document_for_the_next_pass(
     bank.openclaw_request = refuse  # type: ignore[method-assign]
     with pytest.raises(RuntimeError):
         await pipeline.run_once()
-    assert await _status(database, document) == "approved" and bank.retains == []
+    assert await _status(database, document) == "approved"
+    assert bank.retains == []
     bank.openclaw_request = real  # type: ignore[method-assign]
     await pipeline.run_once()
     assert await _status(database, document) == "published"
@@ -230,7 +232,8 @@ async def test_the_progress_of_a_published_document_comes_from_hindsight(
     # A complete document needs no more reads, and it gets one event.
     reads = len(bank.status_reads)
     await pipeline.track_once(later + TRACK_INTERVAL + timedelta(seconds=1))
-    assert len(bank.status_reads) == reads and len(retained) == 2
+    assert len(bank.status_reads) == reads
+    assert len(retained) == 2
     listed = _json(await _admin(pipeline, "GET", "/admin/intake/documents"))["items"]
     assert {item["document_id"]: item["retain"]["done"] for item in listed} == {
         waiting: True,
@@ -314,7 +317,8 @@ async def test_the_retain_limit_bounds_the_operations_that_hindsight_works_on(
     free.finish_after = 2
     await _upload(database, _pages(6, "c"), "Free notes")
     await _pipeline(database, free).run_once()
-    assert free.most_running == 6 and free.status_reads == []
+    assert free.most_running == 6
+    assert free.status_reads == []
 
 
 async def test_the_limit_counts_the_operations_of_before_a_restart(
@@ -327,7 +331,8 @@ async def test_the_limit_counts_the_operations_of_before_a_restart(
     bank.finish_after = 4
     await _upload(database, _pages(2))
     await _pipeline(database, bank).run_once()
-    assert len(bank.retains) == 2 and bank.status_reads == []
+    assert len(bank.retains) == 2
+    assert bank.status_reads == []
     # A new process: its list in memory is empty, and the registry has the two operations.
     restarted = _pipeline(database, bank, retain_concurrency=2)
     await _upload(database, _pages(2, "b"), "More notes")
@@ -433,7 +438,8 @@ async def test_the_progress_task_runs_beside_the_publication_task(
         await asyncio.wait_for(retained(), 10)
     finally:
         await pipeline.aclose()
-    assert pipeline._task is None and pipeline._tracker is None
+    assert pipeline._task is None
+    assert pipeline._tracker is None
     # A failed pass does not stop the task.
     failing = _pipeline(database, bank)
 
@@ -443,5 +449,6 @@ async def test_the_progress_task_runs_beside_the_publication_task(
     failing.track_once = broken  # type: ignore[method-assign]
     failing.start()
     await asyncio.sleep(0.05)
-    assert failing._tracker is not None and not failing._tracker.done()
+    assert failing._tracker is not None
+    assert not failing._tracker.done()
     await failing.aclose()

@@ -103,4 +103,5 @@ def test_run_revoke_reports_unknown_key(
     capsys.readouterr()
     assert human_auth.run(["revoke", "--key-id", "0" * 32]) == 1
     output = capsys.readouterr()
-    assert output.out == "" and "No stored session" in output.err
+    assert output.out == ""
+    assert "No stored session" in output.err

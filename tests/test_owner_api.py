@@ -137,7 +137,8 @@ async def test_a_person_makes_a_bank_and_an_agent_inside_what_they_have(
 ) -> None:
     alice = _token(ALICE)
     overview = await _call(router, "GET", "/v1/owner", alice)
-    assert overview.status_code == 200 and overview.headers["cache-control"] == "no-store"
+    assert overview.status_code == 200
+    assert overview.headers["cache-control"] == "no-store"
     assert overview.json() == {
         "owner": ALICE,
         "max_agents": 2,
@@ -154,7 +155,8 @@ async def test_a_person_makes_a_bank_and_an_agent_inside_what_they_have(
     }
 
     made = await _call(router, "POST", "/v1/owner/banks", alice, {"name": "research"})
-    assert made.status_code == 201 and made.json() == {"bank": f"{ALICE}:research"}
+    assert made.status_code == 201
+    assert made.json() == {"bank": f"{ALICE}:research"}
     enrolled = app_module.runtime.enrolled
     assert enrolled is not None
     async with enrolled.db.transaction() as tx:
@@ -165,15 +167,18 @@ async def test_a_person_makes_a_bank_and_an_agent_inside_what_they_have(
         (f"{ALICE}:research", "bank_create", ALICE)
     ]
     again = await _call(router, "POST", "/v1/owner/banks", alice, {"name": "research"})
-    assert again.status_code == 409 and again.json()["error"] == "bank_exists"
+    assert again.status_code == 409
+    assert again.json()["error"] == "bank_exists"
     full = await _call(router, "POST", "/v1/owner/banks", alice, {"name": "second"})
-    assert full.status_code == 429 and full.json()["error"] == "owner_quota"
+    assert full.status_code == 429
+    assert full.json()["error"] == "owner_quota"
     for name in (None, "Bad", "a/b", "x" * 49, ""):
         bad = await _call(router, "POST", "/v1/owner/banks", alice, {"name": name})
         assert bad.status_code == 400
     person = (await _session(alice)).session
     resolver = app_module.runtime.principal_resolver
-    assert person is not None and resolver is not None
+    assert person is not None
+    assert resolver is not None
     # The bank is of the person from the next request.
     assert resolver.authorize(person, SCOPE_MEMORY_RETAIN, f"{ALICE}:research")
     # A later check of a queued retain, without the session, gives the same answer.
@@ -197,7 +202,8 @@ async def test_a_person_makes_a_bank_and_an_agent_inside_what_they_have(
 
     result = await _session(token)
     agent = result.session
-    assert result.status == "ok" and agent is not None
+    assert result.status == "ok"
+    assert agent is not None
     assert (agent.principal_id, agent.source, agent.owner, agent.role) == (
         f"{ALICE}:researcher",
         "enrolled",
@@ -221,7 +227,9 @@ async def test_a_person_makes_a_bank_and_an_agent_inside_what_they_have(
         f"{ALICE}:research",
         "team",
     ]
-    assert "role" not in item and "owner" not in item and token not in listed.text
+    assert "role" not in item
+    assert "owner" not in item
+    assert token not in listed.text
     actions = [
         (getattr(record, "action", None), getattr(record, "principal", None))
         for record in caplog.records
@@ -251,7 +259,8 @@ async def test_an_agent_cannot_get_more_than_its_owner_has(
     refused = await _call(
         router, "POST", "/v1/owner/agents", _token(ALICE), {"name": "a", "grants": grants}
     )
-    assert refused.status_code == 403 and refused.json()["error"] == "grant_not_allowed"
+    assert refused.status_code == 403
+    assert refused.json()["error"] == "grant_not_allowed"
     assert (await _call(router, "GET", "/v1/owner/agents", _token(ALICE))).json() == {"items": []}
 
 
@@ -276,7 +285,8 @@ async def test_a_request_that_is_not_valid_makes_nothing(
     router: httpx.AsyncClient, body: Any
 ) -> None:
     refused = await _call(router, "POST", "/v1/owner/agents", _token(ALICE), body)
-    assert refused.status_code == 400 and refused.json()["error"] == "invalid_request"
+    assert refused.status_code == 400
+    assert refused.json()["error"] == "invalid_request"
 
 
 async def test_a_person_sees_and_changes_only_their_agents(router: httpx.AsyncClient) -> None:
@@ -285,7 +295,8 @@ async def test_a_person_sees_and_changes_only_their_agents(router: httpx.AsyncCl
     first = await _call(router, "POST", "/v1/owner/agents", alice, {"name": "one", **grant})
     await _call(router, "POST", "/v1/owner/agents", alice, {"name": "two", **grant})
     third = await _call(router, "POST", "/v1/owner/agents", alice, {"name": "three", **grant})
-    assert third.status_code == 429 and third.json()["error"] == "owner_quota"
+    assert third.status_code == 429
+    assert third.json()["error"] == "owner_quota"
     same = await _call(router, "POST", "/v1/owner/agents", alice, {"name": "one", **grant})
     assert same.status_code == 429
 
@@ -293,13 +304,15 @@ async def test_a_person_sees_and_changes_only_their_agents(router: httpx.AsyncCl
     for action in ("code", "suspend", "resume", "revoke"):
         # The path of Bob names an agent in the namespace of Bob, so it finds nothing.
         other = await _call(router, "POST", f"/v1/owner/agents/one/{action}", bob, {})
-        assert other.status_code == 404 and other.json()["error"] == "principal_not_found"
+        assert other.status_code == 404
+        assert other.json()["error"] == "principal_not_found"
     token = await _enrol(router, first.json()["enrolment_code"])
 
     rotated = await _call(router, "POST", "/v1/owner/agents/one/code", alice, {})
     assert rotated.status_code == 200
     new = await _enrol(router, rotated.json()["enrolment_code"])
-    assert (await _session(token)).status == "revoked" and (await _session(new)).status == "ok"
+    assert (await _session(token)).status == "revoked"
+    assert (await _session(new)).status == "ok"
     suspended = await _call(router, "POST", "/v1/owner/agents/one/suspend", alice, {})
     assert suspended.json() == {"principal_id": f"{ALICE}:one", "state": "suspended"}
     assert (await _session(new)).status == "revoked"
@@ -314,12 +327,14 @@ async def test_a_person_sees_and_changes_only_their_agents(router: httpx.AsyncCl
     # The admin holds an agent that its owner suspended, and the agent gets no access between.
     await _call(router, "POST", "/v1/owner/agents/one/suspend", alice, {})
     held = await _call(router, "POST", f"{path}/suspend", PRINCIPALS_TOKEN, {})
-    assert held.status_code == 200 and held.json()["state"] == "suspended"
+    assert held.status_code == 200
+    assert held.json()["state"] == "suspended"
     twice = await _call(router, "POST", f"{path}/suspend", PRINCIPALS_TOKEN, {})
     assert twice.status_code == 409
     for action in ("resume", "code", "revoke"):
         locked = await _call(router, "POST", f"/v1/owner/agents/one/{action}", alice, {})
-        assert locked.status_code == 409 and locked.json()["error"] == "principal_locked"
+        assert locked.status_code == 409
+        assert locked.json()["error"] == "principal_locked"
     assert (await _call(router, "GET", "/v1/owner/agents", alice)).json()["items"][0]["locked"]
     await _call(router, "POST", f"{path}/resume", PRINCIPALS_TOKEN, {})
     assert (await _session(new)).status == "ok"
@@ -340,7 +355,8 @@ async def test_a_person_sees_and_changes_only_their_agents(router: httpx.AsyncCl
         PRINCIPALS_TOKEN,
         {"principal_id": f"{BOB}:helper", "role": "x"},
     )
-    assert forged.status_code == 400 and "namespace" in forged.json()["message"]
+    assert forged.status_code == 400
+    assert "namespace" in forged.json()["message"]
 
 
 async def test_the_id_of_a_person_can_have_the_separator(
@@ -370,7 +386,8 @@ async def test_the_id_of_a_person_can_have_the_separator(
             PRINCIPALS_TOKEN,
             {"principal_id": f"{person}:two", "role": "helper"},
         )
-        assert forged.status_code == 400 and "namespace" in forged.json()["message"]
+        assert forged.status_code == 400
+        assert "namespace" in forged.json()["message"]
         free = await _call(
             client,
             "POST",
@@ -518,10 +535,12 @@ async def test_a_name_of_the_configuration_stays_with_the_configuration(
         agent = await _call(
             client, "POST", "/v1/owner/agents", _token(ALICE), {"name": "taken", **grant}
         )
-        assert agent.status_code == 409 and agent.json()["error"] == "principal_exists"
+        assert agent.status_code == 409
+        assert agent.json()["error"] == "principal_exists"
         for name in ("granted", "listed"):
             bank = await _call(client, "POST", "/v1/owner/banks", _token(ALICE), {"name": name})
-            assert bank.status_code == 409 and bank.json()["error"] == "bank_exists"
+            assert bank.status_code == 409
+            assert bank.json()["error"] == "bank_exists"
         long = await _call(client, "POST", "/v1/owner/banks", _token(ALICE), {"name": "x" * 48})
         assert long.status_code == 201
     await runtime.stop()
@@ -529,7 +548,8 @@ async def test_a_name_of_the_configuration_stays_with_the_configuration(
 
 def test_owners_are_off_without_the_policy() -> None:
     registry = parse_principal_registry(json.dumps({"principals": REGISTRY["principals"]}))
-    assert registry.owners.enabled is False and registry.owners.max_agents == 10
+    assert registry.owners.enabled is False
+    assert registry.owners.max_agents == 10
 
 
 async def test_an_owner_without_registry_grants_keeps_a_session_that_refreshes(
@@ -605,7 +625,8 @@ async def test_a_person_links_a_bank_to_a_second_agent_as_read_only(
         [{"bank": own, "scopes": ["bank.admin"]}],
     ):
         refused = await _call(router, "PUT", path, alice, {"grants": grants})
-        assert refused.status_code == 403 and refused.json()["error"] == "grant_not_allowed"
+        assert refused.status_code == 403
+        assert refused.json()["error"] == "grant_not_allowed"
     for body in ({}, [], {"grants": []}, {"grants": [{"bank": own}]}):
         assert (await _call(router, "PUT", path, alice, body)).status_code == 400
     other = await _call(router, "PUT", path, bob, {"grants": [link]})
@@ -613,7 +634,8 @@ async def test_a_person_links_a_bank_to_a_second_agent_as_read_only(
     missing = await _call(router, "PUT", "/v1/owner/agents/none/grants", alice, {"grants": [link]})
     assert missing.status_code == 404
     still = (await _session(token)).session
-    assert still is not None and resolver.authorize(still, SCOPE_MEMORY_RECALL, research)
+    assert still is not None
+    assert resolver.authorize(still, SCOPE_MEMORY_RECALL, research)
 
     removed = await _call(router, "PUT", path, alice, {"grants": [{"bank": own, "scopes": write}]})
     assert removed.status_code == 200
@@ -625,11 +647,13 @@ async def test_a_person_links_a_bank_to_a_second_agent_as_read_only(
     admin = f"/admin/principals/{ALICE}:builder"
     await _call(router, "POST", f"{admin}/suspend", PRINCIPALS_TOKEN, {})
     locked = await _call(router, "PUT", path, alice, {"grants": [link]})
-    assert locked.status_code == 409 and locked.json()["error"] == "principal_locked"
+    assert locked.status_code == 409
+    assert locked.json()["error"] == "principal_locked"
     await _call(router, "POST", f"{admin}/resume", PRINCIPALS_TOKEN, {})
     await _call(router, "POST", "/v1/owner/agents/builder/revoke", alice, {})
     gone = await _call(router, "PUT", path, alice, {"grants": [link]})
-    assert gone.status_code == 409 and gone.json()["error"] == "principal_not_active"
+    assert gone.status_code == 409
+    assert gone.json()["error"] == "principal_not_active"
 
     enrolled = app_module.runtime.enrolled
     assert enrolled is not None

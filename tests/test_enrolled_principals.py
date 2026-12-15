@@ -103,19 +103,19 @@ async def test_an_enrolled_agent_gets_the_grants_and_the_limits_of_its_role(
     store: EnrolledPrincipals,
 ) -> None:
     issued = await store.create("agent-one", "coding-agent", ACTOR)
-    assert issued.code.startswith("mre_") and issued.expires_at_ms > 0
+    assert issued.code.startswith("mre_")
+    assert issued.expires_at_ms > 0
     listed = (await store.principals())[0]
     assert (listed["state"], listed["key_id"], listed["role_known"]) == ("pending", None, True)
     assert listed["code_expires_at_ms"] == issued.expires_at_ms
 
     token = await store.exchange(issued.code)
-    assert (
-        token.principal_id == "agent-one"
-        and token.token == f"mr_{token.key_id}_" + (token.token.rsplit("_", 1)[1])
-    )
+    assert token.principal_id == "agent-one"
+    assert token.token == f"mr_{token.key_id}_" + (token.token.rsplit("_", 1)[1])
     result = await store.resolver.authenticate_request(_bearer(token.token))
     session = result.session
-    assert result.status == "ok" and session is not None
+    assert result.status == "ok"
+    assert session is not None
     assert (session.principal_id, session.source, session.role) == (
         "agent-one",
         "enrolled",
@@ -337,26 +337,31 @@ async def test_the_admin_routes_need_the_principals_token(
     ).status_code == 401
     for body in ({}, {"principal_id": "agent-one"}, {"principal_id": 1, "role": "reader"}):
         invalid = await _call(router, "POST", "/admin/principals", PRINCIPALS_TOKEN, body)
-        assert invalid.status_code == 400 and invalid.json()["error"] == "invalid_request"
+        assert invalid.status_code == 400
+        assert invalid.json()["error"] == "invalid_request"
 
     created = await _call(router, "POST", "/admin/principals", PRINCIPALS_TOKEN, create)
     assert created.status_code == 200, created.text
     assert created.headers["cache-control"] == "no-store"
     code = created.json()["enrolment_code"]
-    assert created.json()["principal_id"] == "agent-one" and created.json()["expires_at_ms"] > 0
+    assert created.json()["principal_id"] == "agent-one"
+    assert created.json()["expires_at_ms"] > 0
     assert code not in caplog.text
 
     listed = await _call(router, "GET", "/admin/principals", REVIEW_TOKEN)
-    assert listed.status_code == 200 and listed.json()["roles"] == ["coding-agent", "reader"]
+    assert listed.status_code == 200
+    assert listed.json()["roles"] == ["coding-agent", "reader"]
     assert [item["state"] for item in listed.json()["items"]] == ["pending"]
     assert code not in listed.text
 
     wrong = await _call(router, "POST", "/auth/enrol", None, {"code": "mre_no"})
-    assert wrong.status_code == 401 and wrong.json()["error"] == "enrolment_refused"
+    assert wrong.status_code == 401
+    assert wrong.json()["error"] == "enrolment_refused"
     assert (await _call(router, "POST", "/auth/enrol", None, {"code": 1})).status_code == 401
     assert (await _call(router, "GET", "/auth/enrol", None)).status_code == 404
     enrolled = await _call(router, "POST", "/auth/enrol", None, {"code": code})
-    assert enrolled.status_code == 200 and enrolled.headers["cache-control"] == "no-store"
+    assert enrolled.status_code == 200
+    assert enrolled.headers["cache-control"] == "no-store"
     token = enrolled.json()["token"]
     assert enrolled.json()["principal_id"] == "agent-one"
     assert token not in caplog.text
@@ -368,11 +373,13 @@ async def test_the_admin_routes_need_the_principals_token(
         "/v1/default/banks",
         headers={"authorization": _bearer(token), "x-memory-router-agent": "agent-two"},
     )
-    assert claim.status_code == 403 and claim.json()["error"] == "agent_claim_mismatch"
+    assert claim.status_code == 403
+    assert claim.json()["error"] == "agent_claim_mismatch"
 
     path = "/admin/principals/agent-one"
     rotated = await _call(router, "POST", f"{path}/code", PRINCIPALS_TOKEN, {})
-    assert rotated.status_code == 200 and rotated.json()["enrolment_code"] != code
+    assert rotated.status_code == 200
+    assert rotated.json()["enrolment_code"] != code
     suspended = await _call(router, "POST", f"{path}/suspend", PRINCIPALS_TOKEN, {})
     assert suspended.json() == {"principal_id": "agent-one", "state": "suspended"}
     assert (await _call(router, "GET", "/v1/default/banks", token)).status_code == 401
