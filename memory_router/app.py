@@ -52,6 +52,7 @@ from .maintenance import prune_events_before, sweep_expired
 from .oauth_http import consent_response, start_oauth
 from .oauth_server import CONSENT_PATH, OAuthServer
 from .observability import current_request_id
+from .owner_review import owner_review
 from .paths import _decode_path_segment, _raw_pathname, _route_class
 from .policy import RouterPolicy
 from .principal_gate import (
@@ -77,11 +78,7 @@ from .request_outcomes import RejectionResponse, RequestOutcomeMiddleware, reque
 from .review_repository import REVIEW_STALE_SECONDS, recover_interrupted
 from .runtime_helpers import apply_process_settings, capacity_principals
 from .runtime_helpers import build_wrap_provider as _build_wrap_provider
-from .scan_executor import (
-    WAIT_FOR_SCAN_CAPACITY,
-    shutdown_scan_executor_async,
-    start_scan_executor,
-)
+from .scan_executor import WAIT_FOR_SCAN_CAPACITY, shutdown_scan_executor_async, start_scan_executor
 from .timestamps import iso_format, iso_now
 from .warning_webhook import WarningWebhook, notify_warnings, warning_webhook
 
@@ -1037,6 +1034,7 @@ async def dispatch(path: str, request: Request) -> Response:
                 concurrency=_with_principal_concurrency,
                 decode_path_segment=_decode_path_segment,
                 intake=runtime.intake,
+                review=owner_review(runtime.admin, runtime.hardware_key),
             )
         ).dispatch(request, pathname, method, principal, route_class)
     if principal is None and runtime.router_token is not None:
