@@ -625,7 +625,8 @@ async def test_a_person_links_a_bank_to_a_second_agent_as_read_only(
         [{"bank": own, "scopes": ["bank.admin"]}],
     ):
         refused = await _call(router, "PUT", path, alice, {"grants": grants})
-        assert refused.status_code == 403 and refused.json()["error"] == "grant_not_allowed"
+        assert refused.status_code == 403
+        assert refused.json()["error"] == "grant_not_allowed"
     for body in ({}, [], {"grants": []}, {"grants": [{"bank": own}]}):
         assert (await _call(router, "PUT", path, alice, body)).status_code == 400
     other = await _call(router, "PUT", path, bob, {"grants": [link]})
@@ -633,7 +634,8 @@ async def test_a_person_links_a_bank_to_a_second_agent_as_read_only(
     missing = await _call(router, "PUT", "/v1/owner/agents/none/grants", alice, {"grants": [link]})
     assert missing.status_code == 404
     still = (await _session(token)).session
-    assert still is not None and resolver.authorize(still, SCOPE_MEMORY_RECALL, research)
+    assert still is not None
+    assert resolver.authorize(still, SCOPE_MEMORY_RECALL, research)
 
     removed = await _call(router, "PUT", path, alice, {"grants": [{"bank": own, "scopes": write}]})
     assert removed.status_code == 200
@@ -645,11 +647,13 @@ async def test_a_person_links_a_bank_to_a_second_agent_as_read_only(
     admin = f"/admin/principals/{ALICE}:builder"
     await _call(router, "POST", f"{admin}/suspend", PRINCIPALS_TOKEN, {})
     locked = await _call(router, "PUT", path, alice, {"grants": [link]})
-    assert locked.status_code == 409 and locked.json()["error"] == "principal_locked"
+    assert locked.status_code == 409
+    assert locked.json()["error"] == "principal_locked"
     await _call(router, "POST", f"{admin}/resume", PRINCIPALS_TOKEN, {})
     await _call(router, "POST", "/v1/owner/agents/builder/revoke", alice, {})
     gone = await _call(router, "PUT", path, alice, {"grants": [link]})
-    assert gone.status_code == 409 and gone.json()["error"] == "principal_not_active"
+    assert gone.status_code == 409
+    assert gone.json()["error"] == "principal_not_active"
 
     enrolled = app_module.runtime.enrolled
     assert enrolled is not None
