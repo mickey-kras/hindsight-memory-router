@@ -13,6 +13,13 @@ EXPECTED_ROUTES = {
         f"/v1/owner/agents/{{name}}/{action}": {"post"}
         for action in ("code", "suspend", "resume", "revoke")
     },
+    "/v1/owner/quarantine/queue": {"get"},
+    "/v1/owner/quarantine/stats": {"get"},
+    "/v1/owner/quarantine/items/{quarantine_id}": {"get"},
+    **{
+        f"/v1/owner/quarantine/items/{{quarantine_id}}/{action}": {"post"}
+        for action in ("approve", "reject", "postpone")
+    },
     "/auth/human/start": {"post"},
     "/auth/human/exchange": {"post"},
     "/auth/human/refresh": {"post"},
@@ -171,6 +178,7 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
             "memory_router/metrics_http.py",
             "memory_router/human_auth.py",
             "memory_router/owner_http.py",
+            "memory_router/owner_review.py",
             "memory_router/hardware_key_http.py",
             "memory_router/intake_http.py",
             "memory_router/intake_admin.py",
@@ -251,6 +259,13 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
         **{
             f"/v1/owner/agents/{{name}}/{action}": "AGENT_ACTION_PATH.fullmatch(pathname)"
             for action in ("code", "suspend", "resume", "revoke")
+        },
+        "/v1/owner/quarantine/queue": "pathname == QUEUE_PATH",
+        "/v1/owner/quarantine/stats": "pathname == STATS_PATH",
+        "/v1/owner/quarantine/items/{quarantine_id}": "ITEM_PATH.fullmatch(pathname)",
+        **{
+            f"/v1/owner/quarantine/items/{{quarantine_id}}/{action}": "(approve|reject|postpone)"
+            for action in ("approve", "reject", "postpone")
         },
     }
     assert set(markers) == set(EXPECTED_ROUTES)

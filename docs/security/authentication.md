@@ -164,6 +164,33 @@ The scans on retain and recall stay on for a linked bank.
 An admin sees each agent and its owner in `GET /admin/principals` and can suspend or revoke it.
 A person cannot resume or change an agent that an admin suspended.
 The router records each owner action in the log as `owner_action` and in `enrolled_principal_events`.
+
+#### Quarantine review by the owner
+
+A person reviews the quarantine items of the banks that they made.
+A bank that the registry grants to the person stays with the central admin.
+
+| Action | Route |
+| --- | --- |
+| List the items | `GET /v1/owner/quarantine/queue` |
+| Count the items for each bank | `GET /v1/owner/quarantine/stats` |
+| Read the metadata and the encrypted envelope | `GET /v1/owner/quarantine/items/{quarantine_id}` |
+| Approve, reject, postpone | `POST /v1/owner/quarantine/items/{quarantine_id}/{action}` |
+
+The router reads the banks of the person before each request.
+An item of a different bank gives the same `404` as an unknown item.
+A decision uses the rules of the [central review](../operations/quarantine-review.md), and its `admin_action` record names the person.
+The router records each read of an item as `owner_action` with the action `quarantine_read`.
+
+The router never decrypts an item for the person.
+To approve, the person decrypts the envelope locally and sends the complete object, as the central admin does.
+A reject and a postpone use only the metadata.
+
+The central admin keeps these functions:
+
+- The approval of blocked content, because it makes a finding exception for each bank.
+- The scan policies, the cleanup, the reconcile action, and the exceptions.
+- Each decision in [hardware-key mode](hardware-key-console.md). There, a person gets only the list, the counts, and the metadata.
 This function gives a person authority to delegate, limited to their own namespace and their own access.
 
 ### Limits
@@ -337,7 +364,8 @@ Application principals must have a minimum of one key.
 
 Allowed human scopes are `bank.list`, `memory.recall`, `memory.retain`, `memory.reflect`, and `bank.config.read`.
 Existing bank access policies and principal limits still apply.
-Human principals have no administrative, control-plane, quarantine, configuration-write, or delegation authority.
+Human principals have no administrative, control-plane, configuration-write, or delegation authority.
+Their only quarantine authority is the [review of the banks that they made](#quarantine-review-by-the-owner), with owners on.
 
 Successful exchange returns an opaque `mrh_<32-hex-key-id>_<64-hex-secret>` access token, principal ID, authorized grants, and expiry.
 When session refresh is on, it also returns an opaque `mrr_<32-hex-key-id>_<64-hex-secret>` refresh token.

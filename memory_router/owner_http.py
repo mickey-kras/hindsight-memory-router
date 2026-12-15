@@ -19,6 +19,8 @@ from .enrolled_principals import EnrolledPrincipals, IssuedCode
 from .errors import HttpError
 from .logging import log_event
 from .observability import current_request_id
+from .owner_review import ITEM_PATH, QUEUE_PATH, STATS_PATH, OwnerReview
+from .owner_review import PREFIX as REVIEW_PREFIX
 from .owners import Owners, owned_id
 from .principals import HUMAN_SOURCE, SCOPE_BANK_ADMIN, PrincipalResolver, PrincipalSession
 
@@ -50,6 +52,8 @@ class Dependencies(Protocol):
     def principal_rate(self) -> Rate: ...
     @property
     def concurrency(self) -> Concurrency: ...
+    @property
+    def review(self) -> OwnerReview | None: ...
 
 
 def _not_found() -> HttpError:
@@ -60,8 +64,10 @@ def _json(body: dict[str, Any], status: int = 200) -> JSONResponse:
     return JSONResponse(body, status_code=status, headers=_NO_STORE)
 
 
-def _log(action: str, session: PrincipalSession, target: str) -> None:
-    # `principal` is the agent or the bank. Its ID starts with the ID of the owner.
+def _log(
+    action: str, session: PrincipalSession, target: str, quarantine_id: str | None = None
+) -> None:
+    # `principal` is the agent, the bank or, for a read of an item, the owner.
     log_event(
         _LOG,
         "info",
@@ -70,6 +76,7 @@ def _log(action: str, session: PrincipalSession, target: str) -> None:
         operation="configuration",
         action=action,
         principal=target,
+        quarantine_id=quarantine_id,
         token_key_id=session.key_id,
         source="http",
         outcome="healthy",
@@ -145,10 +152,42 @@ async def _set_grants(
     return _json({"principal_id": principal_id, "grants": grants})
 
 
-async def _route(
-    request: Request, pathname: str, owners: Owners, session: PrincipalSession, json_body: JsonBody
+async def _review(
+    request: Request,
+    pathname: str,
+    banks: tuple[str, ...],
+    session: PrincipalSession,
+    deps: Dependencies,
 ) -> Response:
-    method = request.method
+    """The quarantine routes. `banks` are the banks that the person made."""
+    review, method = deps.review, request.method
+    if review is None:
+        raise _not_found()
+    if method == "GET" and pathname == QUEUE_PATH:
+        return _json(await review.queue(request.query_params, banks))
+    if method == "GET" and pathname == STATS_PATH:
+        return _json(await review.stats(banks))
+    match = ITEM_PATH.fullmatch(pathname)
+    if match is None:
+        raise _not_found()
+    quarantine_id, action = match.group(1), match.group(2)
+    if method == "GET" and action is None:
+        item = await review.item(quarantine_id, banks)
+        _log("quarantine_read", session, session.principal_id, quarantine_id)
+        return _json(item)
+    if method == "POST" and action is not None:
+        fields = await _fields(request, session, deps.json_body)
+        return _json(await review.decide(action, quarantine_id, fields, banks, session))
+    raise _not_found()
+
+
+async def _route(
+    request: Request, pathname: str, owners: Owners, session: PrincipalSession, deps: Dependencies
+) -> Response:
+    method, json_body = request.method, deps.json_body
+    if pathname.startswith(REVIEW_PREFIX + "/"):
+        banks = await owners.owned_banks(session.principal_id)
+        return await _review(request, pathname, banks, session, deps)
     if method == "GET":
         return await _read(pathname, owners, session.principal_id)
     if method == "POST" and pathname == AGENTS_PATH:
@@ -185,7 +224,7 @@ async def owner_response(
     await deps.principal_rate(session, SCOPE_BANK_ADMIN, route_class)
 
     async def operation() -> Response:
-        return await _route(request, pathname, owners, session, deps.json_body)
+        return await _route(request, pathname, owners, session, deps)
 
     # The same concurrency limit of the person as on each other route of that class.
     response: Response = await deps.concurrency(request, session, SCOPE_BANK_ADMIN, operation)

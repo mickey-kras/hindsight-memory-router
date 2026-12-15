@@ -18,6 +18,7 @@ from .intake_recall import recall_intake
 from .models import WriterRule
 from .openclaw import OpenClawFacade
 from .owner_http import owner_response
+from .owner_review import OwnerReview
 from .policy import RouterPolicy
 from .principal_gate import granted_bank, log_authorization_decision, require_grant
 from .principals import (
@@ -71,6 +72,7 @@ class DispatchDependencies:
     concurrency: ConcurrencyRunner
     decode_path_segment: Callable[[str], str]
     intake: Intake | None = None
+    review: OwnerReview | None = None
 
 
 class AuthenticatedRequestDispatcher:
