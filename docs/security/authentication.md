@@ -183,6 +183,7 @@ A decision uses the rules of the [central review](../operations/quarantine-revie
 The router records each read of an item as `owner_action` with the action `quarantine_read`.
 
 The router never decrypts an item for the person.
+With a wrap provider, your key service can open an item for the person by the [contract for an owner](../operations/quarantine-review.md#review-by-an-owner-with-a-wrap-provider).
 To approve, the person decrypts the envelope locally and sends the complete object, as the central admin does.
 A reject and a postpone use only the metadata.
 

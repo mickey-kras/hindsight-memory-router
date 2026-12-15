@@ -95,7 +95,7 @@ function shown(value: unknown): string {
     .slice(0, 256);
 }
 
-const OPTIONS = ["--bank", "--scopes", "--harness"];
+const OPTIONS = new Set(["--bank", "--scopes", "--harness"]);
 
 /** Splits the arguments after the action into names, banks with their scopes, and `--harness` values. */
 function splitArguments(rest: string[]): { names: string[]; banks: BankRequest[]; harnesses: string[] } {
@@ -116,7 +116,7 @@ function splitArguments(rest: string[]): { names: string[]; banks: BankRequest[]
   };
   let option: string | undefined;
   for (const arg of rest) {
-    if (!option && OPTIONS.includes(arg)) option = arg;
+    if (!option && OPTIONS.has(arg)) option = arg;
     else if (arg.startsWith("-")) throw new OwnerCommandError(OWNER_USAGE);
     else {
       if (option) take[option](arg);
