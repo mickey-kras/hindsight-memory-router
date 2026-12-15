@@ -241,6 +241,8 @@ test("reconcile returns a stuck side-effect item to postponed", async ({ page })
 });
 
 test("mock reconcile guards snapshot, state, and review scope", async ({ page }, testInfo) => {
+  // Skipped on the phone project: this test only sends requests to the mock API and renders nothing,
+  // so the laptop project already covers it and a second viewport adds no coverage.
   test.skip(testInfo.project.name === "phone", "API contract pin is viewport-independent");
   await page.request.post(`${MOCK_ORIGIN}/__seed-stuck`);
   const stale = await page.request.post(
@@ -324,6 +326,8 @@ test("cleanup selection conflict clears the stale preview", async ({ page }, tes
 });
 
 test("mock cleanup honors older_than", async ({ page }, testInfo) => {
+  // Skipped on the phone project: this test only sends requests to the mock API and renders nothing,
+  // so the laptop project already covers it and a second viewport adds no coverage.
   test.skip(testInfo.project.name === "phone", "API contract pin is viewport-independent");
   const response = await page.request.post(`${MOCK_ORIGIN}/admin/quarantine/cleanup`, {
     headers: { authorization: `Bearer ${CLEANUP}` },
@@ -334,6 +338,8 @@ test("mock cleanup honors older_than", async ({ page }, testInfo) => {
 });
 
 test("mock enforces postpone limit and review response contracts", async ({ page }, testInfo) => {
+  // Skipped on the phone project: this test only sends requests to the mock API and renders nothing,
+  // so the laptop project already covers it and a second viewport adds no coverage.
   test.skip(testInfo.project.name === "phone", "API contract pin is viewport-independent");
   for (let count = 1; count <= 3; count += 1) {
     const response = await page.request.post(
