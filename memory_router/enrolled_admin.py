@@ -53,7 +53,9 @@ def stop(resolver: PrincipalResolver | None) -> None:
     """Take the database from the resolver: the configuration stays after a stop."""
     if resolver is not None:
         resolver.enrolled_authenticate = None
-        resolver.enrolled_role = None
+        resolver.enrolled_current = None
+        resolver.person_grants = None
+        resolver.enrolled = None
 
 
 def _text(body: Any, name: str) -> str:

@@ -196,6 +196,17 @@ async def test_exchange_authentication_grants_signout_and_legacy_separation(
     assert service.resolver.authorize(authenticated.session, "memory.recall", "personal")
     assert not service.resolver.authorize(authenticated.session, "memory.retain", "personal")
     assert service.resolver.authenticate(authorization).session is None
+
+    async def made(principal_id: str) -> list[PrincipalGrant]:
+        return [PrincipalGrant(bank=f"{principal_id}:notes", scopes=["memory.retain"])]
+
+    # A bank that the person made through the owner API is in each of their sessions.
+    service.resolver.person_grants = made
+    owner = (await service.authenticate(authorization)).session
+    assert owner is not None
+    assert service.resolver.authorize(owner, "memory.retain", "human-test:notes")
+    assert not service.resolver.authorize(owner, "memory.retain", "personal")
+    service.resolver.person_grants = None
     with pytest.raises(HttpError, match="interactive login"):
         await service.exchange(login)
     signed_out = await service.dispatch(

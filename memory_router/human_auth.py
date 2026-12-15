@@ -132,6 +132,9 @@ class HumanAuth:
         grants = self._current_grants(stored.principal_id, stored.grants)
         if principal is None or grants is None:
             return Authentication("revoked")
+        if self.resolver.person_grants is not None:
+            # The banks that the person made are theirs for the life of each session.
+            grants = (*grants, *await self.resolver.person_grants(stored.principal_id))
         return Authentication(
             "ok",
             PrincipalSession(
@@ -160,7 +163,11 @@ class HumanAuth:
     def _refresh_grants(
         self, principal_id: str, issued: tuple[PrincipalGrant, ...]
     ) -> tuple[PrincipalGrant, ...] | None:
-        return self._current_grants(principal_id, issued) or None
+        grants = self._current_grants(principal_id, issued)
+        if grants == () and self.resolver.owner(principal_id) is not None:
+            # An owner without registry grants keeps the session: they can have their own banks.
+            return grants
+        return grants or None
 
     @staticmethod
     def _log_unavailable(error: Exception) -> None:

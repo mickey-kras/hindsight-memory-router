@@ -47,6 +47,10 @@
     {
       "name": "Enrolled principals",
       "description": "Agent principals of the router database. An admin creates each one, and a one-time code enrols it."
+    },
+    {
+      "name": "Owners",
+      "description": "A person who signs in manages their own agents and banks. The credential is the router session of the person."
     }
   ],
   "paths": {
@@ -4204,6 +4208,607 @@
           }
         }
       }
+    },
+    "/v1/owner": {
+      "get": {
+        "operationId": "getOwnerOverview",
+        "summary": "Show what the person can give to an agent",
+        "description": "Returns the quotas and the banks of the person. For each bank, the response has the scopes that the person can give to an agent.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The quotas and the banks of the person.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerOverview"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/agents": {
+      "get": {
+        "operationId": "listOwnedAgents",
+        "summary": "List the agents of the person",
+        "description": "Returns the agents that the person made, with their states and their grants. The response has no codes and no tokens.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The agents of the person.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnedAgentList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createOwnedAgent",
+        "summary": "Make an agent",
+        "description": "Makes an agent in the namespace of the person and returns a one-time enrolment code. The ID of the agent is the ID of the person, a colon, and the name. Each grant must name a bank of the person and scopes that the person can give. A different grant returns 403 grant_not_allowed. A full quota returns 429 owner_quota.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnedAgentCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The enrolment code of the new agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolmentCode"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/banks": {
+      "post": {
+        "operationId": "createOwnedBank",
+        "summary": "Make a bank",
+        "description": "Makes a bank in the namespace of the person. The person gets each scope of the owner policy on the bank from the next request. A full quota returns 429 owner_quota.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnedBankCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The ID of the new bank.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnedBank"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/agents/{name}/code": {
+      "post": {
+        "operationId": "issueOwnedAgentCode",
+        "summary": "Give a new enrolment code to an agent",
+        "description": "Returns a new code for a pending or active agent of the person. When the agent host uses the code, the new key replaces each earlier key.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/OwnedName"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolledPrincipalAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolmentCode"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/agents/{name}/suspend": {
+      "post": {
+        "operationId": "suspendOwnedAgent",
+        "summary": "Suspend an agent",
+        "description": "Stops the key of the agent from the next request. The person can resume the agent.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/OwnedName"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolledPrincipalAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolledPrincipalChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/agents/{name}/resume": {
+      "post": {
+        "operationId": "resumeOwnedAgent",
+        "summary": "Resume an agent",
+        "description": "Gives a suspended agent its earlier state. An agent that an admin suspended returns 409 principal_locked.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/OwnedName"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolledPrincipalAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolledPrincipalChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/agents/{name}/revoke": {
+      "post": {
+        "operationId": "revokeOwnedAgent",
+        "summary": "Revoke an agent",
+        "description": "Stops the agent for all time. Its name stays taken, and its place in the quota becomes free.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/OwnedName"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolledPrincipalAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrolledPrincipalChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/agents/{name}/grants": {
+      "put": {
+        "operationId": "replaceOwnedAgentGrants",
+        "summary": "Replace the grants of an agent",
+        "description": "Replaces the banks and the scopes of an agent of the person. The next request of the agent has the new list. Each grant must name a bank of the person and scopes that the person can give. A grant with only read scopes links a bank to the agent as read-only. A revoked agent returns 409 principal_not_active.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/OwnedName"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OwnedAgentGrants"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new grants of the agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnedAgentGrantsChanged"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such agent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -8008,7 +8613,9 @@
           "created_at_ms",
           "updated_at_ms",
           "key_id",
-          "code_expires_at_ms"
+          "code_expires_at_ms",
+          "owner",
+          "locked"
         ],
         "properties": {
           "principal_id": {
@@ -8016,7 +8623,7 @@
           },
           "role": {
             "type": "string",
-            "description": "The role of the configuration that gives the grants and the limits."
+            "description": "The role of the configuration that gives the grants and the limits. Empty for a principal of a person."
           },
           "role_known": {
             "type": "boolean",
@@ -8048,6 +8655,17 @@
               "null"
             ],
             "description": "The end of the life of an unused enrolment code. Null when no code waits."
+          },
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person who made the principal through the owner API. Null for a principal that an admin made."
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "True when an admin suspended a principal of a person. The person then cannot change it."
           }
         }
       },
@@ -8171,6 +8789,244 @@
           "token": {
             "type": "string",
             "description": "The `mr_*` token of the principal. Only this response has it. The router keeps its SHA-256 digest."
+          }
+        }
+      },
+      "OwnedName": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,47}$",
+        "description": "The name that the person gives. The router adds the ID of the person in front of it."
+      },
+      "OwnedGrant": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "bank",
+          "scopes"
+        ],
+        "properties": {
+          "bank": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "OwnedAgentCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "grants"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/OwnedName"
+          },
+          "grants": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/OwnedGrant"
+            }
+          }
+        }
+      },
+      "OwnedBankCreate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/OwnedName"
+          }
+        }
+      },
+      "OwnedBank": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "bank"
+        ],
+        "properties": {
+          "bank": {
+            "type": "string"
+          }
+        }
+      },
+      "OwnerOverview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "owner",
+          "max_agents",
+          "max_banks",
+          "banks"
+        ],
+        "properties": {
+          "owner": {
+            "type": "string"
+          },
+          "max_agents": {
+            "type": "integer"
+          },
+          "max_banks": {
+            "type": "integer"
+          },
+          "banks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bank",
+                "scopes",
+                "owned",
+                "created_at_ms"
+              ],
+              "properties": {
+                "bank": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "The scopes that the person can give to an agent for this bank."
+                },
+                "owned": {
+                  "type": "boolean",
+                  "description": "True for a bank that the person made. False for a bank that the registry grants to the person."
+                },
+                "created_at_ms": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "OwnedAgent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "principal_id",
+          "name",
+          "state",
+          "locked",
+          "grants",
+          "created_by",
+          "created_at_ms",
+          "updated_at_ms",
+          "key_id",
+          "code_expires_at_ms"
+        ],
+        "properties": {
+          "principal_id": {
+            "$ref": "#/components/schemas/EnrolledPrincipalId"
+          },
+          "name": {
+            "$ref": "#/components/schemas/OwnedName"
+          },
+          "state": {
+            "$ref": "#/components/schemas/EnrolledPrincipalState"
+          },
+          "locked": {
+            "type": "boolean",
+            "description": "True when an admin suspended the agent. The person then cannot change it."
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnedGrant"
+            },
+            "description": "The grants that apply now. They have only banks and scopes that the person can give now."
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "created_at_ms": {
+            "type": "integer"
+          },
+          "updated_at_ms": {
+            "type": "integer"
+          },
+          "key_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The ID of the live key. Null before the first enrolment and after a revocation."
+          },
+          "code_expires_at_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The end of the life of an unused enrolment code. Null when no code waits."
+          }
+        }
+      },
+      "OwnedAgentList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnedAgent"
+            }
+          }
+        }
+      },
+      "OwnedAgentGrants": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "grants"
+        ],
+        "properties": {
+          "grants": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/OwnedGrant"
+            }
+          }
+        }
+      },
+      "OwnedAgentGrantsChanged": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "principal_id",
+          "grants"
+        ],
+        "properties": {
+          "principal_id": {
+            "$ref": "#/components/schemas/EnrolledPrincipalId"
+          },
+          "grants": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/components/schemas/OwnedGrant"
+            }
           }
         }
       }

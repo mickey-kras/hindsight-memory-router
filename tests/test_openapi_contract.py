@@ -5,6 +5,14 @@ import pathlib
 
 HTTP_METHODS = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
 EXPECTED_ROUTES = {
+    "/v1/owner": {"get"},
+    "/v1/owner/agents": {"get", "post"},
+    "/v1/owner/banks": {"post"},
+    "/v1/owner/agents/{name}/grants": {"put"},
+    **{
+        f"/v1/owner/agents/{{name}}/{action}": {"post"}
+        for action in ("code", "suspend", "resume", "revoke")
+    },
     "/auth/human/start": {"post"},
     "/auth/human/exchange": {"post"},
     "/auth/human/refresh": {"post"},
@@ -118,13 +126,17 @@ def test_human_security_schemes_match_eligible_operations() -> None:
     )
     human = {"HumanToken": []}
     readiness = {"/health", "/health/ready", "/ready"}
-    eligible = readiness | {
-        "/version",
-        "/v1/default/banks",
-        "/v1/default/banks/{writer_id}/memories",
-        "/v1/default/banks/{writer_id}/memories/recall",
-        "/auth/human/sign-out",
-    }
+    eligible = (
+        readiness
+        | {
+            "/version",
+            "/v1/default/banks",
+            "/v1/default/banks/{writer_id}/memories",
+            "/v1/default/banks/{writer_id}/memories/recall",
+            "/auth/human/sign-out",
+        }
+        | {path for path in EXPECTED_ROUTES if path.startswith("/v1/owner")}
+    )
     paths = core["paths"]
     assert isinstance(paths, dict)
     for path, operations in paths.items():
@@ -157,6 +169,7 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
             "memory_router/request_dispatch.py",
             "memory_router/metrics_http.py",
             "memory_router/human_auth.py",
+            "memory_router/owner_http.py",
             "memory_router/hardware_key_http.py",
             "memory_router/intake_http.py",
             "memory_router/intake_admin.py",
@@ -230,6 +243,14 @@ def test_openapi_surface_is_backed_by_dispatch_handlers() -> None:
             for action in ("suspend", "resume", "revoke")
         },
         "/auth/enrol": "pathname == enrolled_admin.ENROL_PATH",
+        "/v1/owner": "pathname == PREFIX",
+        "/v1/owner/agents": "pathname == AGENTS_PATH",
+        "/v1/owner/banks": "pathname == BANKS_PATH",
+        "/v1/owner/agents/{name}/grants": "GRANTS_PATH.fullmatch(pathname)",
+        **{
+            f"/v1/owner/agents/{{name}}/{action}": "AGENT_ACTION_PATH.fullmatch(pathname)"
+            for action in ("code", "suspend", "resume", "revoke")
+        },
     }
     assert set(markers) == set(EXPECTED_ROUTES)
     for path, marker in markers.items():
