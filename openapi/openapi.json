@@ -4809,6 +4809,477 @@
           }
         }
       }
+    },
+    "/v1/owner/quarantine/queue": {
+      "get": {
+        "operationId": "listOwnerQuarantineQueue",
+        "summary": "List the quarantine items of the banks of the person",
+        "description": "Lists the items of the banks that the person made. The response contains metadata only. An item of a bank of a different person is not in the list.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum number of items to return.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 100
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Number of reviewable items to skip.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "bank_id",
+            "in": "query",
+            "description": "Select only items of this bank. A bank that the person did not make gives an empty list.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "writer_id",
+            "in": "query",
+            "description": "Only items stored for this writer identity.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "principal_id",
+            "in": "query",
+            "description": "Only items stored for this principal identity (stored in the writer identity column).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "Only items of this kind.",
+            "schema": {
+              "$ref": "#/components/schemas/QuarantineKind"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Only items in this status, within the reviewable queue.",
+            "schema": {
+              "$ref": "#/components/schemas/QuarantineStatus"
+            }
+          },
+          {
+            "name": "bucket",
+            "in": "query",
+            "description": "Only items in this capacity bucket.",
+            "schema": {
+              "$ref": "#/components/schemas/QuarantineCapacityBucket"
+            }
+          },
+          {
+            "name": "would_pass",
+            "in": "query",
+            "description": "With `true`, only the items that the last scan with the current rules passed. The scan result must be for the current content and the current scanner policy. The router rejects each other value.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The items for review of the banks of the person, in the order of their creation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuarantineQueueResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/quarantine/stats": {
+      "get": {
+        "operationId": "getOwnerQuarantineStats",
+        "summary": "Count the quarantine items of the banks of the person",
+        "description": "Gives the counts of items for each bank that the person made. A bank with no item is not in the list.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The counts for each bank of the person.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuarantineBankList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/quarantine/items/{quarantine_id}": {
+      "get": {
+        "operationId": "getOwnerQuarantineItem",
+        "summary": "Read a quarantine item of a bank of the person",
+        "description": "Gives the metadata and the encrypted envelope of one item. The response never contains plaintext. In hardware-key mode the response has only the metadata. The router records each read with the person as the actor.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/QuarantineId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The metadata of the item and, outside hardware-key mode, its encrypted envelope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnerQuarantineItem"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/quarantine/items/{quarantine_id}/approve": {
+      "post": {
+        "operationId": "approveOwnerQuarantineItem",
+        "summary": "Approve a quarantine item of a bank of the person",
+        "description": "The person decrypts the object locally and sends the complete object without changes. The rules of the admin approval apply, and the audit record names the person.\n\nAn owner cannot approve blocked content, because that approval makes an exception for each bank. Hardware-key mode gives 403 security_key_required: a decision there must come from the review console.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/QuarantineId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The retain approval or the allow decision for a recalled memory.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApproveResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The item has the kind blocked_content (owner_review_not_allowed), or the router is in hardware-key mode (security_key_required). A different cause is that the original principal has no memory.retain for the bank (authorization_denied).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/quarantine/items/{quarantine_id}/reject": {
+      "post": {
+        "operationId": "rejectOwnerQuarantineItem",
+        "summary": "Reject a quarantine item of a bank of the person",
+        "description": "Removes a request that has no approval, or blocks a recalled memory of a bank of the person. The audit record names the person.\n\nSend expected_sha256 from the reviewed item to prevent changes to newer evidence. Send an empty object to act on the current item. Hardware-key mode gives 403 security_key_required: a decision there must come from the review console.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/QuarantineId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewPrecondition"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The rejection, the block decision for a recalled memory, or the true-positive classification of blocked content.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RejectResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The router is in hardware-key mode (security_key_required).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
+    },
+    "/v1/owner/quarantine/items/{quarantine_id}/postpone": {
+      "post": {
+        "operationId": "postponeOwnerQuarantineItem",
+        "summary": "Postpone a quarantine item of a bank of the person",
+        "description": "Moves the item to the end of the review. The audit record names the person.\n\nSend expected_sha256 from the reviewed item to prevent changes to newer evidence. Send an empty object to act on the current item. Hardware-key mode gives 403 security_key_required: a decision there must come from the review console.",
+        "tags": [
+          "Owners"
+        ],
+        "security": [
+          {
+            "HumanToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/QuarantineId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewPrecondition"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The new postpone count.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostponeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "The router is in hardware-key mode (security_key_required).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The owner functions are off, or the caller is not a person, or the person has no such item.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/MemoryRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/PrincipalLimitUnavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -9027,6 +9498,22 @@
             "items": {
               "$ref": "#/components/schemas/OwnedGrant"
             }
+          }
+        }
+      },
+      "OwnerQuarantineItem": {
+        "type": "object",
+        "required": [
+          "record"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "record": {
+            "$ref": "#/components/schemas/QuarantineItemSummary"
+          },
+          "encrypted": {
+            "$ref": "#/components/schemas/EncryptedQuarantineEnvelope",
+            "description": "The encrypted envelope for local decryption. Hardware-key mode omits it."
           }
         }
       }

@@ -353,6 +353,7 @@ ADMIN_ACTIONS = frozenset(
         "principal_revoke",
         "bank_create",
         "principal_grants",
+        "quarantine_read",
     }
 )
 ADMIN_TOKEN_SCOPES = frozenset({"read", "review", "cleanup", "principals", "legacy"})
