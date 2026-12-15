@@ -167,6 +167,10 @@ async def test_a_person_makes_a_bank_and_an_agent_inside_what_they_have(
     assert person is not None and resolver is not None
     # The bank is of the person from the next request.
     assert resolver.authorize(person, SCOPE_MEMORY_RETAIN, f"{ALICE}:research")
+    # A later check of a queued retain, without the session, gives the same answer.
+    assert await resolver.authorize_now(ALICE, SCOPE_MEMORY_RETAIN, f"{ALICE}:research")
+    assert not await resolver.authorize_now(BOB, SCOPE_MEMORY_RETAIN, f"{ALICE}:research")
+    assert not await resolver.authorize_now(ALICE, "bank.admin", f"{ALICE}:research")
 
     grants = [
         {"bank": f"{ALICE}:research", "scopes": ["memory.retain", "memory.recall", "bank.list"]},

@@ -550,6 +550,13 @@ class PrincipalResolver:
             return role in policy.allowed_roles
         return principal_id in policy.allowed_principals
 
+    async def _owns_now(self, principal_id: str, scope: str, bank: str) -> bool:
+        """True when a person has the scope on a bank that they made (#1247)."""
+        if self.person_grants is None or not self._policy_allows(principal_id, HUMAN_SOURCE, bank):
+            return False
+        grants = await self.person_grants(principal_id)
+        return any(grant.bank == bank and scope in grant.scopes for grant in grants)
+
     def owner(self, principal_id: str) -> Principal | None:
         """The person with this ID when the owner functions are on for them, else None."""
         principal = self.registry.principals.get(principal_id)
@@ -579,7 +586,9 @@ class PrincipalResolver:
     async def authorize_now(self, principal_id: str, scope: str, bank: str) -> bool:
         """`authorize_current`, also for a principal of the router database."""
         if principal_id in self.registry.principals or self.enrolled_current is None:
-            return self.authorize_current(principal_id, scope, bank)
+            return self.authorize_current(principal_id, scope, bank) or (
+                await self._owns_now(principal_id, scope, bank)
+            )
         session = await self.enrolled_current(principal_id)
         return session is not None and self.authorize(session, scope, bank)
 

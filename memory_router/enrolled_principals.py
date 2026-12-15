@@ -411,7 +411,9 @@ class EnrolledPrincipals:
             "(SELECT MAX(c.expires_at_ms) FROM enrolment_codes c "
             "WHERE c.principal_id=p.principal_id AND c.used=0 AND c.expires_at_ms>?) "
             "AS code_expires_at_ms "
-            "FROM enrolled_principals p WHERE (? IS NULL OR p.owner=?) ORDER BY p.principal_id",
+            # The cast gives PostgreSQL the type of a parameter that is only in `IS NULL`.
+            "FROM enrolled_principals p WHERE (CAST(? AS TEXT) IS NULL OR p.owner=?) "
+            "ORDER BY p.principal_id",
             (now, owner, owner),
         )
         roles = self.resolver.registry.roles
