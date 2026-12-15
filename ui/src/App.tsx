@@ -335,6 +335,36 @@ function renewedSession(tokens: AdminSession | null, expiry: { token: string; ex
 }
 
 
+// The session of a signed-in person. It is only in the memory of the page.
+function usePersonSession(enabled: boolean) {
+  const [person, setPerson] = useState<PersonSession | null>(null);
+  const [personError, setPersonError] = useState<string | null>(null);
+
+  // A load with the answer of the identity provider completes the sign-in of a person.
+  useEffect(() => {
+    if (!enabled) return;
+    completePersonLogin()
+      .then(setPerson)
+      .catch((err: unknown) => setPersonError(errorMessage(err, "the sign-in did not complete")));
+  }, [enabled]);
+
+  const personSignedOut = useCallback(
+    (reason?: string) => {
+      // A sign-out that the person asked for also ends the session at the router.
+      if (person && reason === undefined) void signOutPerson(person);
+      setPerson(null);
+      setPersonError(reason ?? null);
+    },
+    [person],
+  );
+  return { person, personError, personSignedOut };
+}
+
+// An embedded console cannot leave its frame for the identity provider.
+function personSignInSlot(config: ResolvedUiConfig, error: string | null): ReactNode {
+  return config.auth === "token" && !config.chrome.embed ? <PersonSignIn error={error} /> : null;
+}
+
 export default function App() {
   const [host] = useState<{ config: ResolvedUiConfig | null; error: string | null }>(() => {
     try {
@@ -371,9 +401,7 @@ export default function App() {
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [consoleMode, setConsoleMode] = useState<ConsoleMode | null>(null);
-  // The session of a signed-in person. It is only in the memory of the page.
-  const [person, setPerson] = useState<PersonSession | null>(null);
-  const [personError, setPersonError] = useState<string | null>(null);
+  const { person, personError, personSignedOut } = usePersonSession(host.config?.auth === "token");
   // The router ended the hardware-key session; the console asks for the key again in place.
   const [sessionEnded, setSessionEnded] = useState(false);
   // The latest end time from the router for the session with this token.
@@ -396,24 +424,6 @@ export default function App() {
     saveTheme(next);
     setTheme(next);
   };
-
-  // A load with the answer of the identity provider completes the sign-in of a person.
-  useEffect(() => {
-    if (host.config?.auth !== "token") return;
-    completePersonLogin()
-      .then(setPerson)
-      .catch((err: unknown) => setPersonError(errorMessage(err, "the sign-in did not complete")));
-  }, [host.config]);
-
-  const personSignedOut = useCallback(
-    (reason?: string) => {
-      // A sign-out that the person asked for also ends the session at the router.
-      if (person && reason === undefined) void signOutPerson(person);
-      setPerson(null);
-      setPersonError(reason ?? null);
-    },
-    [person],
-  );
 
   // Token consoles ask the router, without a token, whether hardware-key mode is on.
   useEffect(() => {
@@ -755,8 +765,7 @@ export default function App() {
       />
     );
   }
-  // An embedded console cannot leave its frame for the identity provider.
-  const personSignIn = host.config.auth === "token" && !chrome.embed ? <PersonSignIn error={personError} /> : null;
+  const personSignIn = personSignInSlot(host.config, personError);
   if (consoleMode?.hardwareKeyMode && !isHardwareSession(tokens)) {
     return (
       <HardwareLogin mode={consoleMode} embed={chrome.embed} productName={host.config.productName} theme={theme} onTheme={changeTheme} onSignedIn={signedIn}>
