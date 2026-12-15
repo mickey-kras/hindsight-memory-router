@@ -659,15 +659,19 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
         sha256 = _string(body.get("expected_sha256"), "expected_sha256")
         return _upload_binding(_string(body.get("source_id"), "source_id"), sha256)
     if action in INTAKE_STEP_UP_ACTIONS:
-        binding = await _intake_binding(
-            deps, action, _string(body.get("document_id"), "document_id"), _replaces(body)
-        )
-        if binding.sha256 != _string(body.get("expected_sha256"), "expected_sha256"):
-            raise HttpError(
-                409, "intake_document_changed", "the document changed before confirmation"
-            )
-        return binding
+        return await _requested_intake_binding(action, body, deps)
     return await _requested_item_binding(action, body, deps)
+
+
+async def _requested_intake_binding(
+    action: str, body: dict[str, Any], deps: ConsoleDeps
+) -> StepUpBinding:
+    binding = await _intake_binding(
+        deps, action, _string(body.get("document_id"), "document_id"), _replaces(body)
+    )
+    if binding.sha256 != _string(body.get("expected_sha256"), "expected_sha256"):
+        raise HttpError(409, "intake_document_changed", "the document changed before confirmation")
+    return binding
 
 
 def _enable_decrypt_binding(body: dict[str, Any]) -> StepUpBinding:
@@ -847,12 +851,7 @@ async def _admin_step_up(
         reference = await _confirm(session, header, binding, target, deps)
         return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=sha256)
     if (principal := principal_request(pathname)) is not None:
-        body = await _object_body(request, deps)
-        action, from_path = principal
-        binding = StepUpBinding(action, detail=principal_detail(action, {**body, **from_path}))
-        target = binding.detail["principal_id"]
-        reference = await _confirm(session, body, binding, target, deps)
-        return AdminActor(credential_ref=reference, step_up=True)
+        return await _principal_step_up(request, principal, session, deps)
     if pathname == INVITES_PATH:
         return await _contributor_step_up(request, CONTRIBUTOR_INVITE, None, session, deps)
     if pathname == CONTRIBUTORS_PATH:
@@ -862,15 +861,33 @@ async def _admin_step_up(
         key_id = key_id_segment(contributor.group(1))
         return await _contributor_step_up(request, action, key_id, session, deps)
     if (intake := INTAKE_ACTION_PATH.fullmatch(pathname)) is not None:
-        document_id = _decode_path_segment(intake.group(1))
-        body = await _object_body(request, deps)
-        # The assertion also binds the matched document that an approval replaces.
-        binding = await _intake_binding(
-            deps, f"intake_{intake.group(2)}", document_id, _replaces(body)
-        )
-        reference = await _confirm(session, body, binding, document_id, deps)
-        return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=binding.sha256)
+        return await _intake_step_up(request, intake, session, deps)
     return await _item_step_up(request, pathname, session, deps)
+
+
+async def _principal_step_up(
+    request: Request,
+    principal: tuple[str, dict[str, str]],
+    session: ConsoleSession,
+    deps: ConsoleDeps,
+) -> AdminActor:
+    body = await _object_body(request, deps)
+    action, from_path = principal
+    binding = StepUpBinding(action, detail=principal_detail(action, {**body, **from_path}))
+    target = binding.detail["principal_id"]
+    reference = await _confirm(session, body, binding, target, deps)
+    return AdminActor(credential_ref=reference, step_up=True)
+
+
+async def _intake_step_up(
+    request: Request, intake: re.Match[str], session: ConsoleSession, deps: ConsoleDeps
+) -> AdminActor:
+    document_id = _decode_path_segment(intake.group(1))
+    body = await _object_body(request, deps)
+    # The assertion also binds the matched document that an approval replaces.
+    binding = await _intake_binding(deps, f"intake_{intake.group(2)}", document_id, _replaces(body))
+    reference = await _confirm(session, body, binding, document_id, deps)
+    return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=binding.sha256)
 
 
 async def _item_step_up(

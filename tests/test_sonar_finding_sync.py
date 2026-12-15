@@ -378,3 +378,45 @@ def test_public_finding_bodies_preserve_diagnostics_without_server_links(
     assert "Metric: `new_coverage`" in findings[2].body
     assert "Actual: `79`" in findings[2].body
     assert "actual `LT` threshold `80`" in findings[2].body
+
+
+def test_a_flood_of_findings_becomes_one_issue_for_each_failed_condition(
+    sync_module: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    gate = {
+        "projectStatus": {
+            "conditions": [
+                {
+                    "status": "ERROR",
+                    "metricKey": "new_violations",
+                    "actualValue": "26",
+                    "comparator": "GT",
+                    "errorThreshold": "0",
+                },
+                {"status": "OK", "metricKey": "new_coverage"},
+            ]
+        }
+    }
+    issues = [
+        {
+            "key": f"issue-{number}",
+            "component": "router:tests/test_app.py",
+            "line": number,
+            "message": "Split this assertion",
+            "rule": "python:S9073" if number else "python:S3776",
+        }
+        for number in range(sync_module.MAX_ITEM_FINDINGS + 1)
+    ]
+
+    findings = sync_module.tracked_findings(gate, issues, [], "router")
+
+    assert [finding.key for finding in findings] == ["condition-new_violations"]
+    assert "By rule: python:S9073: 25, python:S3776: 1" in capsys.readouterr().err
+    at_limit = sync_module.tracked_findings(gate, issues[1:], [], "router")
+    assert len(at_limit) == sync_module.MAX_ITEM_FINDINGS
+
+
+def test_the_hotspot_query_uses_the_parameter_names_of_the_present_server() -> None:
+    source = Path(".github/scripts/sync-sonar-findings.py").read_text()
+    assert "project=project_key" in source and "inNewCodePeriod=True" in source
+    assert "sinceLeakPeriod" not in source.replace("`sinceLeakPeriod`", "")
