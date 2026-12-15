@@ -744,7 +744,16 @@ export default function App() {
 
   const chrome = host.config.chrome;
   if (person) {
-    return <PersonConsole session={person} productName={host.config.productName} theme={theme} onTheme={changeTheme} onSignedOut={personSignedOut} />;
+    return (
+      <PersonConsole
+        session={person}
+        productName={host.config.productName}
+        theme={theme}
+        onTheme={changeTheme}
+        decisions={consoleMode?.hardwareKeyMode !== true}
+        onSignedOut={personSignedOut}
+      />
+    );
   }
   // An embedded console cannot leave its frame for the identity provider.
   const personSignIn = host.config.auth === "token" && !chrome.embed ? <PersonSignIn error={personError} /> : null;

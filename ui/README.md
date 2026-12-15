@@ -159,6 +159,7 @@ The button sends the person to the identity provider of the deployment. The cons
 After the sign-in, the person sees only their own agents, banks, and quarantine items.
 The person can add a bank or an agent, and can suspend, resume, or revoke an agent.
 The person can reject or postpone a quarantine item. The console does not show the content of an item to a person.
+In hardware-key mode, the person sees the items, and only an admin decides them.
 
 The console keeps the session token only in the memory of the page. A reload ends the session.
 The session also ends after a maximum of one hour.

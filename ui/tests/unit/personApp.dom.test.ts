@@ -38,7 +38,7 @@ beforeEach(() => {
   vi.mocked(login.signOutPerson).mockResolvedValue();
   vi.mocked(owner.ownerOverview).mockResolvedValue({ owner: "human-alice", max_agents: 1, max_banks: 1, banks: [] });
   vi.mocked(owner.ownedAgents).mockResolvedValue([]);
-  vi.mocked(owner.ownerQueue).mockResolvedValue([]);
+  vi.mocked(owner.ownerQueue).mockResolvedValue({ items: [], total: 0 });
 });
 afterEach(() => {
   cleanup();

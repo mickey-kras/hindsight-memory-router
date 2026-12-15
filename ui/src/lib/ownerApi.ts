@@ -67,8 +67,15 @@ export function changeOwnedAgent(session: PersonSession, name: string, action: O
   return sendJson<Partial<EnrolmentCode>>(`/v1/owner/agents/${encodeURIComponent(name)}/${action}`, bearer(session), post({}));
 }
 
-export async function ownerQueue(session: PersonSession): Promise<QuarantineItemSummary[]> {
-  return (await sendJson<{ items: QuarantineItemSummary[] }>("/v1/owner/quarantine/queue", bearer(session))).items;
+export interface OwnerQueuePage {
+  items: QuarantineItemSummary[];
+  // The number of items in each page together.
+  total: number;
+}
+
+// One page of the queue, oldest first. `offset` is the number of items that the page already has.
+export function ownerQueue(session: PersonSession, offset = 0): Promise<OwnerQueuePage> {
+  return sendJson<OwnerQueuePage>(`/v1/owner/quarantine/queue?offset=${offset}`, bearer(session));
 }
 
 // The digest makes the router refuse the decision if the item changed after the page read it.

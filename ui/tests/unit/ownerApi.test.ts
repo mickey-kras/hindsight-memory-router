@@ -26,8 +26,10 @@ describe("owner API", () => {
     expect(sent()).toEqual({ url: "/v1/owner", method: undefined, body: undefined, authorization: "Bearer mrh_token" });
     expect(await ownedAgents(SESSION)).toEqual(["x"]);
     expect(sent().url).toBe("/v1/owner/agents");
-    expect(await ownerQueue(SESSION)).toEqual(["x"]);
-    expect(sent().url).toBe("/v1/owner/quarantine/queue");
+    expect((await ownerQueue(SESSION)).items).toEqual(["x"]);
+    expect(sent().url).toBe("/v1/owner/quarantine/queue?offset=0");
+    await ownerQueue(SESSION, 100);
+    expect(sent().url).toBe("/v1/owner/quarantine/queue?offset=100");
   });
 
   it("makes a bank and an agent", async () => {

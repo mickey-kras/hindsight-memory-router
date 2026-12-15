@@ -62,8 +62,8 @@ const ITEM = {
 } as QuarantineItemSummary;
 const CODE = { principal_id: "human-alice:laptop", enrolment_code: `mre_${"a".repeat(32)}_${"b".repeat(64)}`, expires_at_ms: Date.UTC(2026, 11, 4) };
 
-function view(onSignedOut = vi.fn()) {
-  render(createElement(PersonConsole, { session: SESSION, productName: "Memory Router", theme: "dark", onTheme: vi.fn(), onSignedOut }));
+function view(onSignedOut = vi.fn(), decisions = true) {
+  render(createElement(PersonConsole, { session: SESSION, productName: "Memory Router", theme: "dark", onTheme: vi.fn(), onSignedOut, decisions }));
   return onSignedOut;
 }
 
@@ -71,7 +71,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(api.ownerOverview).mockResolvedValue(OVERVIEW);
   vi.mocked(api.ownedAgents).mockResolvedValue(AGENTS);
-  vi.mocked(api.ownerQueue).mockResolvedValue([ITEM]);
+  vi.mocked(api.ownerQueue).mockResolvedValue({ items: [ITEM], total: 1 });
 });
 afterEach(() => {
   cleanup();
@@ -149,6 +149,46 @@ describe("PersonConsole", () => {
     await waitFor(() => expect(api.decideOwnerItem).toHaveBeenCalledWith(SESSION, ITEM, "reject"));
   });
 
+  it("reads the data again when the person asks", async () => {
+    vi.mocked(api.ownerQueue).mockResolvedValueOnce({ items: [], total: 0 });
+    view();
+    expect((await screen.findByTestId("person-quarantine")).textContent).toContain("No item waits for a decision.");
+    fireEvent.click(screen.getByTestId("person-refresh"));
+    expect(await screen.findByTestId(`person-item-${ITEM.quarantine_id}`)).toBeTruthy();
+    expect(api.ownerOverview).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the next page of the queue without a second copy of an item", async () => {
+    const second = { ...ITEM, quarantine_id: "q_item_1111111111111111" };
+    vi.mocked(api.ownerQueue).mockResolvedValueOnce({ items: [ITEM], total: 2 });
+    view();
+    const more = await screen.findByTestId("person-items-more");
+    expect(more.textContent).toBe("Show more (1 of 2)");
+    vi.mocked(api.ownerQueue).mockResolvedValueOnce({ items: [ITEM, second], total: 2 });
+    fireEvent.click(more);
+    expect(await screen.findByTestId(`person-item-${second.quarantine_id}`)).toBeTruthy();
+    expect(api.ownerQueue).toHaveBeenLastCalledWith(SESSION, 1);
+    expect(screen.getAllByTestId(/^person-item-q_/)).toHaveLength(2);
+    expect(screen.queryByTestId("person-items-more")).toBeNull();
+  });
+
+  it("reports a next page that the router refuses", async () => {
+    vi.mocked(api.ownerQueue).mockResolvedValueOnce({ items: [ITEM], total: 2 });
+    view();
+    const more = await screen.findByTestId("person-items-more");
+    vi.mocked(api.ownerQueue).mockRejectedValueOnce(new ApiError(503, "unavailable", "try again"));
+    fireEvent.click(more);
+    expect(await screen.findByText("unavailable: try again")).toBeTruthy();
+  });
+
+  it("has no decision in hardware-key mode, and says why", async () => {
+    view(vi.fn(), false);
+    expect(await screen.findByTestId(`person-item-${ITEM.quarantine_id}`)).toBeTruthy();
+    expect(screen.queryByTestId(`person-item-reject-${ITEM.quarantine_id}`)).toBeNull();
+    expect(screen.queryByTestId(`person-item-postpone-${ITEM.quarantine_id}`)).toBeNull();
+    expect(screen.getByTestId("person-items-read-only").textContent).toContain("needs a security key");
+  });
+
   it("still shows agents and banks when the router gives no quarantine review", async () => {
     vi.mocked(api.ownerQueue).mockRejectedValue(new ApiError(404, "not_found", "not found"));
     vi.mocked(api.ownedAgents).mockResolvedValue([]);
@@ -162,7 +202,7 @@ describe("PersonConsole", () => {
 
   it("shows an error of the router and lets the person dismiss it", async () => {
     vi.mocked(api.createOwnedBank).mockRejectedValue(new ApiError(409, "owner_limit", "too many banks"));
-    vi.mocked(api.ownerQueue).mockResolvedValue([]);
+    vi.mocked(api.ownerQueue).mockResolvedValue({ items: [], total: 0 });
     view();
     expect((await screen.findByTestId("person-quarantine")).textContent).toContain("No item waits for a decision.");
     fireEvent.change(screen.getByLabelText("Name of the new bank"), { target: { value: "work" } });

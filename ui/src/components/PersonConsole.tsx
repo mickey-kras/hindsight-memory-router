@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Bot, Database, LogOut, ShieldAlert } from "lucide-react";
+import { Bot, Database, LogOut, RefreshCw, ShieldAlert } from "lucide-react";
 import { formatTime } from "../lib/format";
 import { ApiError } from "../lib/http";
 import {
@@ -31,6 +31,8 @@ interface Props {
   readonly productName: string;
   readonly theme: Theme;
   readonly onTheme: (theme: Theme) => void;
+  // False in hardware-key mode: the router then refuses each decision of a person.
+  readonly decisions?: boolean;
   // The page drops the session. A text says why, when the person did not ask for it.
   readonly onSignedOut: (reason?: string) => void;
 }
@@ -40,6 +42,8 @@ interface Loaded {
   readonly agents: OwnedAgent[];
   // Null when the router gives this person no quarantine review.
   readonly items: QuarantineItemSummary[] | null;
+  // The number of items at the router. The page can have fewer.
+  readonly total: number;
 }
 
 function describe(err: unknown): string {
@@ -60,7 +64,7 @@ function grantText(agent: OwnedAgent): string {
 }
 
 // The view of a signed-in person: only their own agents, banks, and quarantine.
-export function PersonConsole({ session, productName, theme, onTheme, onSignedOut }: Props) {
+export function PersonConsole({ session, productName, theme, onTheme, onSignedOut, decisions = true }: Props) {
   const [data, setData] = useState<Loaded | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [code, setCode] = useState<EnrolmentCode | null>(null);
@@ -83,11 +87,11 @@ export function PersonConsole({ session, productName, theme, onTheme, onSignedOu
     try {
       const [overview, agents] = await Promise.all([ownerOverview(session), ownedAgents(session)]);
       // A router without quarantine review for owners still gives the agents and the banks.
-      const items = await ownerQueue(session).catch((err: unknown) => {
+      const queue = await ownerQueue(session).catch((err: unknown) => {
         if (err instanceof ApiError && err.status === 401) throw err;
         return null;
       });
-      setData({ overview, agents, items });
+      setData({ overview, agents, items: queue?.items ?? null, total: queue?.total ?? 0 });
     } catch (err) {
       failed(err);
     }
@@ -110,6 +114,26 @@ export function PersonConsole({ session, productName, theme, onTheme, onSignedOu
     try {
       await work();
       await load();
+    } catch (err) {
+      failed(err);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refresh = () => {
+    void run(() => Promise.resolve());
+  };
+
+  // Adds the next page of the queue to the items that the page has.
+  const showMore = async () => {
+    const have = data?.items;
+    if (!data || !have) return;
+    setBusy(true);
+    try {
+      const next = await ownerQueue(session, have.length);
+      const known = new Set(have.map((item) => item.quarantine_id));
+      setData({ ...data, items: [...have, ...next.items.filter((item) => !known.has(item.quarantine_id))], total: next.total });
     } catch (err) {
       failed(err);
     } finally {
@@ -167,6 +191,9 @@ export function PersonConsole({ session, productName, theme, onTheme, onSignedOu
           <div className="w-24">
             <ThemeSwitch theme={theme} onChange={onTheme} compact />
           </div>
+          <Button icon={RefreshCw} size="sm" disabled={busy} data-testid="person-refresh" onClick={refresh}>
+            Refresh
+          </Button>
           <Button icon={LogOut} size="sm" data-testid="person-sign-out" onClick={() => onSignedOut()}>
             Sign out
           </Button>
@@ -282,19 +309,31 @@ export function PersonConsole({ session, productName, theme, onTheme, onSignedOu
                       {item.bank_id ?? "no bank"}, {formatTime(item.created_at)}, {item.status}
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-2">
-                    <Button size="sm" disabled={busy} data-testid={`person-item-postpone-${item.quarantine_id}`} onClick={() => decide(item, "postpone")}>
-                      Postpone
-                    </Button>
-                    <Button size="sm" tone="danger" disabled={busy} data-testid={`person-item-reject-${item.quarantine_id}`} onClick={() => decide(item, "reject")}>
-                      {armed === `item:${item.quarantine_id}` ? "Reject now" : "Reject"}
-                    </Button>
-                  </div>
+                  {decisions && (
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" disabled={busy} data-testid={`person-item-postpone-${item.quarantine_id}`} onClick={() => decide(item, "postpone")}>
+                        Postpone
+                      </Button>
+                      <Button size="sm" tone="danger" disabled={busy} data-testid={`person-item-reject-${item.quarantine_id}`} onClick={() => decide(item, "reject")}>
+                        {armed === `item:${item.quarantine_id}` ? "Reject now" : "Reject"}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               ))}
-              {data.items !== null && (
+              {data.items !== null && data.items.length < data.total && (
+                <Button size="sm" className="self-start" disabled={busy} data-testid="person-items-more" onClick={() => void showMore()}>
+                  Show more ({data.items.length} of {data.total})
+                </Button>
+              )}
+              {data.items !== null && decisions && (
                 <p className="text-xs text-muted">
                   The router cannot show the content of an item. To read or approve an item, use the key service of your deployment.
+                </p>
+              )}
+              {data.items !== null && !decisions && (
+                <p className="text-xs text-muted" data-testid="person-items-read-only">
+                  This router needs a security key for each decision. You can see your items here, and an admin decides them.
                 </p>
               )}
             </div>
