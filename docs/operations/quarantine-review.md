@@ -439,6 +439,34 @@ Pre-upgrade `unknown_writer` retains keep the registration procedure.
 You can still finalize completed side effects without a replay.
 A database migration is not necessary.
 
+### Review by an owner with a wrap provider
+
+An [owner](../security/authentication.md#quarantine-review-by-the-owner) gets the encrypted envelope of an item from the router.
+With `https-sidecar`, your key service can open that envelope for the person.
+The key service makes that decision, and the router has no part in it.
+
+The router gets no unwrap endpoint, no key, and no secret that lets a party open a key.
+Thus an attacker who controls the router cannot open the stored items.
+This repository has no key service of this type. The rules below are the contract for yours.
+
+1. Authenticate the person in the key service. Use a different OIDC client from the client of the router, or a different credential. A token that the router can see must not be enough.
+2. Map the identity to the principal ID of the person with the same explicit mapping that the router uses.
+3. Get the complete envelope from the client and unwrap the DEK.
+4. Check AES-256-GCM with the AAD, the SHA-256, and the metadata, as the review agent does.
+5. Read the bank from the verified object. For a retain request, the bank is `payload.target_bank`.
+6. Open the item only when the part of the bank ID before the last colon is the principal ID of the person.
+7. Refuse an object that names no bank.
+8. Send the verified object only to the person, through TLS, and record each decision in the audit log of the key service.
+
+Rule 6 uses the namespace of the owner. The router gives each bank that a person makes the ID `<person>:<name>`, and the name has no colon.
+Do not put a bank ID of that form in the registry. The key service cannot tell such a bank from a bank of the person.
+
+The person then sends the verified object to `POST /v1/owner/quarantine/items/{quarantine_id}/approve`.
+The router compares the SHA-256 of the object with the stored item again.
+
+An attacker who controls the router can make a new envelope with a false bank.
+That attacker already sees the content of each new request, so the false envelope gives no more content.
+
 ## Concurrency and interruption recovery
 
 Review actions claim the item in a short transaction.
