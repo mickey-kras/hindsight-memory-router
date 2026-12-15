@@ -316,29 +316,34 @@ def _is_control_plane(principal_id: str, source: str) -> bool:
     return principal_id == "control-plane" and source == "control-plane"
 
 
+def _validate_role(name: str, role: Role) -> None:
+    if not ROLE_PATTERN.fullmatch(name):
+        raise RuntimeError("role name must match [a-z0-9][a-z0-9._-]{0,63}")
+    for grant in role.grants:
+        _validate_grant(grant)
+    banks = [grant.bank for grant in role.grants]
+    if len(banks) != len(set(banks)):
+        raise RuntimeError("grant banks must be unique per role")
+
+
+def _validate_bank_roles(bank: str, policy: BankAccessPolicy, roles: dict[str, Role]) -> None:
+    if len(policy.allowed_roles) != len(set(policy.allowed_roles)):
+        raise RuntimeError("allowedRoles must be unique")
+    if set(policy.allowed_roles) - set(roles):
+        raise RuntimeError("allowedRoles names an unknown role")
+    granted = {
+        name for name, role in roles.items() if any(grant.bank == bank for grant in role.grants)
+    }
+    if granted - set(policy.allowed_roles):
+        raise RuntimeError("role grant conflicts with bank access policy")
+
+
 def _validate_roles(registry: PrincipalRegistry) -> None:
     for name, role in registry.roles.items():
-        if not ROLE_PATTERN.fullmatch(name):
-            raise RuntimeError("role name must match [a-z0-9][a-z0-9._-]{0,63}")
-        for grant in role.grants:
-            _validate_grant(grant)
-        banks = [grant.bank for grant in role.grants]
-        if len(banks) != len(set(banks)):
-            raise RuntimeError("grant banks must be unique per role")
+        _validate_role(name, role)
     for bank, config in registry.banks.items():
-        policy = config.access_policy
-        if policy is None:
-            continue
-        if len(policy.allowed_roles) != len(set(policy.allowed_roles)):
-            raise RuntimeError("allowedRoles must be unique")
-        if set(policy.allowed_roles) - set(registry.roles):
-            raise RuntimeError("allowedRoles names an unknown role")
-        for name, role in registry.roles.items():
-            if (
-                any(grant.bank == bank for grant in role.grants)
-                and name not in policy.allowed_roles
-            ):
-                raise RuntimeError("role grant conflicts with bank access policy")
+        if config.access_policy is not None:
+            _validate_bank_roles(bank, config.access_policy, registry.roles)
 
 
 def _validate_bank_configuration(

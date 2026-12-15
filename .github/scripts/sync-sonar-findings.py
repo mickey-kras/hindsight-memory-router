@@ -10,12 +10,15 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 PAGE_SIZE = 500
+# More findings than this get one issue for each failed condition, not one for each finding.
+MAX_ITEM_FINDINGS = 25
 ISSUE_MARKER_PREFIX = "sonar-finding"
 AGGREGATE_METRICS = ("coverage", "duplicated")
 HOTSPOT_METRICS = ("security_hotspots",)
@@ -332,6 +335,17 @@ def tracked_findings(
     issues_forbidden: bool = False,
     hotspots_forbidden: bool = False,
 ) -> list[TrackedFinding]:
+    flood = len(issues) + len(hotspots) > MAX_ITEM_FINDINGS
+    if flood:
+        # A new analyzer version can flag hundreds of lines in one run: report the rules.
+        rules = Counter(str(issue.get("rule", "unknown")) for issue in issues)
+        summary = ", ".join(f"{rule}: {count}" for rule, count in rules.most_common())
+        print(
+            f"{len(issues)} issue(s) and {len(hotspots)} hotspot(s) exceed the limit of "
+            f"{MAX_ITEM_FINDINGS} tracked findings. By rule: {summary}",
+            file=sys.stderr,
+        )
+        issues, hotspots = [], []
     findings = [issue_finding(issue, project_key) for issue in issues]
     findings.extend(hotspot_finding(hotspot, project_key) for hotspot in hotspots)
     project_status = _mapping(gate.get("projectStatus"), "projectStatus")
@@ -349,7 +363,7 @@ def tracked_findings(
         aggregate = any(token in metric for token in AGGREGATE_METRICS)
         hotspot = any(token in metric for token in HOTSPOT_METRICS)
         inaccessible = hotspots_forbidden if hotspot else issues_forbidden
-        if not had_findings or aggregate or inaccessible:
+        if not had_findings or aggregate or inaccessible or flood:
             findings.append(condition_finding(condition, project_key))
     return findings
 
@@ -377,9 +391,10 @@ def main() -> int:
         client,
         "/api/hotspots/search",
         "hotspots",
-        projectKey=project_key,
+        # SonarQube 26 refuses the earlier names `projectKey` and `sinceLeakPeriod`.
+        project=project_key,
         status="TO_REVIEW",
-        sinceLeakPeriod=True,
+        inNewCodePeriod=True,
     )
     findings = tracked_findings(
         gate,
