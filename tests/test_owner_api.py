@@ -401,6 +401,23 @@ async def test_an_owner_request_has_the_body_limit_of_the_person(
     await runtime.stop()
 
 
+async def test_an_owner_request_takes_the_concurrency_lease_of_the_person(
+    router: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    leases: list[tuple[str, str]] = []
+    original = app_module._with_principal_concurrency
+
+    async def record(request: Any, session: PrincipalSession, scope: str, operation: Any) -> Any:
+        leases.append((session.principal_id, scope))
+        return await original(request, session, scope, operation)
+
+    monkeypatch.setattr(app_module, "_with_principal_concurrency", record)
+    assert (await _call(router, "GET", "/v1/owner", _token(ALICE))).status_code == 200
+    made = await _call(router, "POST", "/v1/owner/banks", _token(ALICE), {"name": "notes"})
+    assert made.status_code == 201
+    assert leases == [(ALICE, "bank.admin")] * 2
+
+
 async def test_only_a_person_reaches_the_owner_routes(router: httpx.AsyncClient) -> None:
     alice = _token(ALICE)
     grant = {"grants": [{"bank": "alice-personal", "scopes": ["memory.recall", "bank.list"]}]}

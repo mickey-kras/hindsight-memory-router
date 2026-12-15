@@ -33,6 +33,9 @@ _LOG = logging.getLogger("memory_router.owner")
 
 type JsonBody = Callable[..., Awaitable[Any]]
 type Rate = Callable[[PrincipalSession, str, str], Awaitable[None]]
+type Concurrency = Callable[
+    [Request, PrincipalSession, str, Callable[[], Awaitable[Any]]], Awaitable[Any]
+]
 
 
 class Dependencies(Protocol):
@@ -44,6 +47,8 @@ class Dependencies(Protocol):
     def json_body(self) -> JsonBody: ...
     @property
     def principal_rate(self) -> Rate: ...
+    @property
+    def concurrency(self) -> Concurrency: ...
 
 
 def _json(body: dict[str, Any], status: int = 200) -> JSONResponse:
@@ -141,4 +146,10 @@ async def owner_response(
         # An agent, or a deployment without owners, learns nothing about these routes.
         raise HttpError(404, "not_found", "not found")
     await deps.principal_rate(session, SCOPE_BANK_ADMIN, route_class)
-    return await _route(request, pathname, owners, session, deps.json_body)
+
+    async def operation() -> Response:
+        return await _route(request, pathname, owners, session, deps.json_body)
+
+    # The same concurrency limit of the person as on each other route of that class.
+    response: Response = await deps.concurrency(request, session, SCOPE_BANK_ADMIN, operation)
+    return response
