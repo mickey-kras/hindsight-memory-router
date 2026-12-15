@@ -109,7 +109,7 @@ describe("completePersonLogin", () => {
     expect(sent(1).url).toBe("/auth/human/exchange");
     expect(sent(1).body).toEqual({ transaction_id: "t".repeat(43), code: "the-code", state, code_verifier: pending.verifier });
     expect(JSON.stringify(sessionStorage)).not.toContain("mrh_token");
-    expect(localStorage.length).toBe(0);
+    expect(localStorage).toHaveLength(0);
   });
 
   it.each([

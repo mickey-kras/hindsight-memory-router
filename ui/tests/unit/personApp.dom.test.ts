@@ -61,7 +61,7 @@ describe("App with the sign-in of a person", () => {
     expect((await screen.findByTestId("person-id")).textContent).toBe("Signed in as human-alice");
     expect(screen.queryByText("Connect", { selector: "h2" })).toBeNull();
     expect(JSON.stringify(sessionStorage)).not.toContain("mrh_token");
-    expect(localStorage.length).toBe(0);
+    expect(localStorage).toHaveLength(0);
 
     fireEvent.click(screen.getByTestId("person-sign-out"));
     expect(await screen.findByTestId("person-sign-in-button")).toBeTruthy();
