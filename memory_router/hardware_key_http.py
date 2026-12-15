@@ -833,23 +833,14 @@ async def _admin_step_up(
     if pathname == "/admin/quarantine/cleanup":
         return await _cleanup_step_up(request, session, deps)
     if pathname.startswith(BULK_PATH_PREFIX):
-        bulk_action = pathname.removeprefix(BULK_PATH_PREFIX)
-        if bulk_action not in BULK_ACTIONS or not deps.service.needs_step_up(bulk_action):
-            return None
-        return await _bulk_step_up(session, bulk_action, await _object_body(request, deps), deps)
+        return await _bulk_path_step_up(request, pathname, session, deps)
     connector = CONNECTOR_REVOKE_PATH.fullmatch(pathname)
     if connector is not None or pathname == CONNECTORS_REVOKE_ALL_PATH:
         return await _connector_step_up(
             request, connector.group(1) if connector else None, session, deps
         )
     if (upload := OPERATOR_UPLOAD_PATH.fullmatch(pathname)) is not None:
-        # The body is the file, so the header holds the assertion. The gate reads no body.
-        header = upload_header(request)
-        sha256 = upload_fields(header).sha256
-        binding = _upload_binding(upload.group(1), sha256)
-        target = f"upload:{upload.group(1)}:{sha256}"
-        reference = await _confirm(session, header, binding, target, deps)
-        return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=sha256)
+        return await _upload_step_up(request, upload.group(1), session, deps)
     if (principal := principal_request(pathname)) is not None:
         return await _principal_step_up(request, principal, session, deps)
     if pathname == INVITES_PATH:
@@ -863,6 +854,27 @@ async def _admin_step_up(
     if (intake := INTAKE_ACTION_PATH.fullmatch(pathname)) is not None:
         return await _intake_step_up(request, intake, session, deps)
     return await _item_step_up(request, pathname, session, deps)
+
+
+async def _bulk_path_step_up(
+    request: Request, pathname: str, session: ConsoleSession, deps: ConsoleDeps
+) -> AdminActor | None:
+    bulk_action = pathname.removeprefix(BULK_PATH_PREFIX)
+    if bulk_action not in BULK_ACTIONS or not deps.service.needs_step_up(bulk_action):
+        return None
+    return await _bulk_step_up(session, bulk_action, await _object_body(request, deps), deps)
+
+
+async def _upload_step_up(
+    request: Request, source_id: str, session: ConsoleSession, deps: ConsoleDeps
+) -> AdminActor:
+    # The body is the file, so the header holds the assertion. The gate reads no body.
+    header = upload_header(request)
+    sha256 = upload_fields(header).sha256
+    binding = _upload_binding(source_id, sha256)
+    target = f"upload:{source_id}:{sha256}"
+    reference = await _confirm(session, header, binding, target, deps)
+    return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=sha256)
 
 
 async def _principal_step_up(

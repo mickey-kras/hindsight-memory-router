@@ -136,9 +136,12 @@ async def test_commit_failure_rolls_back_pending_writes_and_allows_reuse(
             "DEFERRABLE INITIALLY DEFERRED)"
         )
 
-    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint failed"):
+    async def insert_orphan_child() -> None:
         async with database.transaction() as tx:
             await tx.execute("INSERT INTO children VALUES (99)")
+
+    with pytest.raises(sqlite3.IntegrityError, match="FOREIGN KEY constraint failed"):
+        await insert_orphan_child()
 
     await database.ping()
     async with database.transaction() as tx:
@@ -169,17 +172,23 @@ async def test_rollback_failure_closes_connection_and_preserves_original_error(
         if cancel_body
         else RuntimeError("transaction failed")
     )
-    with pytest.raises(type(original_error)) as raised:
+    waiters: list[asyncio.Task[None]] = []
+
+    async def fail_inside_transaction() -> None:
         async with database.transaction() as tx:
             await tx.execute("INSERT INTO items VALUES (1)")
-            waiter = asyncio.create_task(database.ping())
+            waiters.append(asyncio.create_task(database.ping()))
             await asyncio.sleep(0)
             raise original_error
+
+    with pytest.raises(type(original_error)) as raised:
+        await fail_inside_transaction()
 
     assert raised.value is original_error
     assert isinstance(raised.value.__cause__, sqlite3.DatabaseError)
     with pytest.raises(ValueError, match="no active connection"):
         await connection.execute("SELECT 1")
+    (waiter,) = waiters
     with pytest.raises(RuntimeError, match="database not initialized"):
         await waiter
 

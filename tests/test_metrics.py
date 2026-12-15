@@ -118,9 +118,13 @@ async def test_metrics_endpoint_rejects_anonymous_and_wrong_scope_tokens() -> No
 
 
 @pytest.mark.asyncio
-async def test_metrics_endpoint_allows_principals_with_review_grants() -> None:
-    app_module.runtime.principal_resolver = _principal_resolver()
-    app_module.runtime.principal_limiter = SimpleNamespace(consume_many=AsyncMock())
+async def test_metrics_endpoint_allows_principals_with_review_grants(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "principal_resolver", _principal_resolver())
+    monkeypatch.setattr(
+        app_module.runtime, "principal_limiter", SimpleNamespace(consume_many=AsyncMock())
+    )
 
     response = await app_module.dispatch(
         "metrics",
@@ -152,14 +156,14 @@ async def test_metrics_endpoint_allows_principals_with_review_grants() -> None:
 
 
 @pytest.mark.asyncio
-async def test_metrics_endpoint_stays_closed_when_disabled() -> None:
-    app_module.runtime.metrics_enabled = False
-    app_module.runtime.allow_anonymous = True
-    app_module.runtime.router_token = None
+async def test_metrics_endpoint_stays_closed_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_module.runtime, "metrics_enabled", False)
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", True)
+    monkeypatch.setattr(app_module.runtime, "router_token", None)
     policy = SimpleNamespace(
         deny_endpoint=AsyncMock(return_value={"error": "endpoint_not_allowed"})
     )
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
 
     response = await app_module.dispatch("metrics", request("GET", "/metrics"))
 
@@ -195,7 +199,7 @@ async def test_error_responses_are_counted_by_route_class() -> None:
 
 @pytest.mark.asyncio
 async def test_sweeper_failure_is_counted(monkeypatch: pytest.MonkeyPatch) -> None:
-    app_module.runtime.repository = SimpleNamespace()
+    monkeypatch.setattr(app_module.runtime, "repository", SimpleNamespace())
     monkeypatch.setattr(
         app_module,
         "recover_interrupted",

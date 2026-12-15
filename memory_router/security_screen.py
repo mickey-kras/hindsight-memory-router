@@ -181,7 +181,7 @@ def _stage_walk(source: str, depth: int = 0) -> list[list[frozenset[str]]] | Non
             if end is None:
                 return None
             inner = source[index + 1 : end - 1]
-            if inner.startswith("?P=") or inner.startswith("?("):
+            if inner.startswith(("?P=", "?(")):
                 return None
             if inner.startswith("?#"):
                 index = end

@@ -51,7 +51,9 @@ def runtime_state() -> None:
 
 
 @pytest.mark.asyncio
-async def test_health_endpoints_and_exception_handlers(caplog: pytest.LogCaptureFixture) -> None:
+async def test_health_endpoints_and_exception_handlers(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
     repository = SimpleNamespace(ping=AsyncMock())
     upstream_health = {
         "status": "healthy",
@@ -60,8 +62,8 @@ async def test_health_endpoints_and_exception_handlers(caplog: pytest.LogCapture
         "db_pool_waiting": 0,
     }
     hindsight = SimpleNamespace(health=AsyncMock(return_value=upstream_health))
-    app_module.runtime.repository = repository
-    app_module.runtime.hindsight = hindsight
+    monkeypatch.setattr(app_module.runtime, "repository", repository)
+    monkeypatch.setattr(app_module.runtime, "hindsight", hindsight)
 
     live = await app_module.health_live()
     assert live == {"status": "alive"}
@@ -82,31 +84,31 @@ async def test_health_endpoints_and_exception_handlers(caplog: pytest.LogCapture
     assert isinstance(cached.body, bytes)
     assert probes.readiness.cache is cached
 
-    app_module.runtime.allow_anonymous = False
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", False)
     response = await app_module.health_ready(request("GET", "/health/ready"))
     assert response.status_code == 200
     assert payload(response) == {"status": "healthy"}
-    app_module.runtime.allow_anonymous = True
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", True)
 
     repository.ping.side_effect = RuntimeError("database down")
     hindsight.health.reset_mock()
-    probes.readiness.cache = None
+    monkeypatch.setattr(probes.readiness, "cache", None)
     response = await app_module.health_ready(request("GET", "/health/ready"))
     assert response.status_code == 503
     assert payload(response) == {"status": "unhealthy"}
     hindsight.health.assert_awaited_once()
 
-    app_module.runtime.allow_anonymous = False
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", False)
     response = await app_module.health_ready(request("GET", "/health"))
     assert response.status_code == 503
     assert payload(response) == {"status": "unhealthy"}
-    app_module.runtime.allow_anonymous = True
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", True)
 
     repository.ping.side_effect = None
     hindsight.health.side_effect = HindsightGatewayError(
         "network", operation="health", method="GET"
     )
-    probes.readiness.cache = None
+    monkeypatch.setattr(probes.readiness, "cache", None)
     response = await app_module.health_ready(request("GET", "/health/ready"))
     assert response.status_code == 503
     assert payload(response) == {"status": "unhealthy"}
@@ -129,25 +131,31 @@ async def test_health_endpoints_and_exception_handlers(caplog: pytest.LogCapture
 
 
 @pytest.mark.asyncio
-async def test_principal_mode_readiness_payload_requires_valid_principal() -> None:
-    app_module.runtime.allow_anonymous = False
-    app_module.runtime.router_token = None
-    app_module.runtime.principal_resolver = _review_resolver()
-    app_module.runtime.repository = SimpleNamespace(ping=AsyncMock())
+async def test_principal_mode_readiness_payload_requires_valid_principal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", False)
+    monkeypatch.setattr(app_module.runtime, "router_token", None)
+    monkeypatch.setattr(app_module.runtime, "principal_resolver", _review_resolver())
+    monkeypatch.setattr(app_module.runtime, "repository", SimpleNamespace(ping=AsyncMock()))
     upstream_health = {"status": "healthy", "database": "connected", "db_acquire_ms": 0.4}
-    app_module.runtime.hindsight = SimpleNamespace(health=AsyncMock(return_value=upstream_health))
+    monkeypatch.setattr(
+        app_module.runtime,
+        "hindsight",
+        SimpleNamespace(health=AsyncMock(return_value=upstream_health)),
+    )
 
     response = await app_module.health_ready(request("GET", "/health/ready"))
     assert response.status_code == 200
     assert payload(response) == {"status": "healthy"}
 
     auth = {"authorization": "Bearer mr_review-1_" + "ab" * 32}
-    probes.readiness.cache = None
+    monkeypatch.setattr(probes.readiness, "cache", None)
     response = await app_module.health_ready(request("GET", "/health/ready", headers=auth))
     assert response.status_code == 200
     assert payload(response) == upstream_health
 
-    probes.readiness.cache = None
+    monkeypatch.setattr(probes.readiness, "cache", None)
     response = await app_module.health_ready(
         request(
             "GET", "/health/ready", headers={"authorization": "Bearer mr_review-1_" + "ff" * 32}
@@ -160,14 +168,18 @@ async def test_principal_mode_readiness_payload_requires_valid_principal() -> No
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("healthy", [True, False])
-async def test_readiness_legacy_header_is_request_local(healthy: bool) -> None:
-    app_module.runtime.router_token = "legacy-router"  # noqa: S105 - test credential.
-    app_module.runtime.allow_anonymous = False
-    app_module.runtime.principal_resolver = _review_resolver()
+async def test_readiness_legacy_header_is_request_local(
+    healthy: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "router_token", "legacy-router")  # noqa: S105 - test credential.
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", False)
+    monkeypatch.setattr(app_module.runtime, "principal_resolver", _review_resolver())
     repository = SimpleNamespace(ping=AsyncMock(side_effect=None if healthy else RuntimeError()))
     upstream = {"status": "healthy", "database": "connected"}
-    app_module.runtime.repository = repository
-    app_module.runtime.hindsight = SimpleNamespace(health=AsyncMock(return_value=upstream))
+    monkeypatch.setattr(app_module.runtime, "repository", repository)
+    monkeypatch.setattr(
+        app_module.runtime, "hindsight", SimpleNamespace(health=AsyncMock(return_value=upstream))
+    )
     expected_status = 200 if healthy else 503
     expected_full = upstream if healthy else {"status": "unhealthy"}
 
@@ -203,16 +215,18 @@ async def test_readiness_legacy_header_is_request_local(healthy: bool) -> None:
     repository.ping.assert_awaited_once()
     app_module.runtime.hindsight.health.assert_awaited_once()
 
-    app_module.runtime.router_token = None
-    app_module.runtime.allow_anonymous = True
+    monkeypatch.setattr(app_module.runtime, "router_token", None)
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", True)
     anonymous = await app_module.health_ready(request("GET", "/health/ready"))
     assert payload(anonymous) == expected_full
     assert "deprecation" not in anonymous.headers
 
 
 @pytest.mark.asyncio
-async def test_json_body_bounds_empty_body_and_invalid_json() -> None:
-    app_module.runtime.max_body_bytes = 3
+async def test_json_body_bounds_empty_body_and_invalid_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "max_body_bytes", 3)
     request_value_2 = request("POST", "/", body=b"{}", headers={"content-length": "4"})
     with pytest.raises(HttpError) as declared:
         await app_module._json_body(request_value_2)
@@ -222,7 +236,7 @@ async def test_json_body_bounds_empty_body_and_invalid_json() -> None:
     with pytest.raises(HttpError) as actual:
         await app_module._json_body(request_value_3)
     assert actual.value.code == "payload_too_large"
-    app_module.runtime.max_body_bytes = 100
+    monkeypatch.setattr(app_module.runtime, "max_body_bytes", 100)
     request_value_4 = request("POST", "/", body=b"{")
     with pytest.raises(HttpError) as invalid:
         await app_module._json_body(request_value_4)
@@ -239,10 +253,10 @@ async def test_json_body_bounds_empty_body_and_invalid_json() -> None:
 
 
 @pytest.mark.asyncio
-async def test_router_and_admin_auth_failures_are_audited() -> None:
-    app_module.runtime.allow_anonymous = False
+async def test_router_and_admin_auth_failures_are_audited(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", False)
     auth_value = "route" + "r"
-    app_module.runtime.router_token = auth_value
+    monkeypatch.setattr(app_module.runtime, "router_token", auth_value)
     assert not await app_module._router_auth(request("GET", "/version"))
     app_module.runtime.auditor.log_failure.assert_called_with("version")
     app_module.runtime.auditor.persist.assert_awaited_with("router", "version")
@@ -263,10 +277,16 @@ async def test_router_and_admin_auth_failures_are_audited() -> None:
 
 
 @pytest.mark.asyncio
-async def test_auth_failure_is_logged_but_not_persisted_after_limiter_rejects() -> None:
-    app_module.runtime.allow_anonymous = False
-    app_module.runtime.router_token = "router-token"  # noqa: S105 - synthetic test credential
-    app_module.runtime.auth_limiter.consume_many.side_effect = HttpError(429, "limited", "limited")
+async def test_auth_failure_is_logged_but_not_persisted_after_limiter_rejects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", False)
+    monkeypatch.setattr(app_module.runtime, "router_token", "router-token")  # noqa: S105 - synthetic test credential
+    monkeypatch.setattr(
+        app_module.runtime.auth_limiter.consume_many,
+        "side_effect",
+        HttpError(429, "limited", "limited"),
+    )
 
     request_value_5 = request("GET", "/version")
     with pytest.raises(HttpError) as limited:
@@ -278,21 +298,27 @@ async def test_auth_failure_is_logged_but_not_persisted_after_limiter_rejects() 
 
 
 @pytest.mark.asyncio
-async def test_admin_rate_mapping() -> None:
+async def test_admin_rate_mapping(monkeypatch: pytest.MonkeyPatch) -> None:
     await app_module._admin_rate("GET")
     assert "admin:read" in str(app_module.runtime.admin_limiter.consume_many.await_args)
-    app_module.runtime.admin_limiter.consume_many.side_effect = HttpError(429, "x", "x")
+    monkeypatch.setattr(
+        app_module.runtime.admin_limiter.consume_many, "side_effect", HttpError(429, "x", "x")
+    )
     with pytest.raises(HttpError) as limited:
         await app_module._admin_rate("POST")
     assert limited.value.code == "admin_rate_limited"
-    app_module.runtime.admin_limiter.consume_many.side_effect = HttpError(500, "x", "x")
+    monkeypatch.setattr(
+        app_module.runtime.admin_limiter.consume_many, "side_effect", HttpError(500, "x", "x")
+    )
     with pytest.raises(HttpError) as passthrough:
         await app_module._admin_rate("POST")
     assert passthrough.value.status == 500
 
 
 @pytest.mark.asyncio
-async def test_router_dispatch_version_retain_recall_and_denied() -> None:
+async def test_router_dispatch_version_retain_recall_and_denied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     limits = SimpleNamespace(assert_retain_bounds=Mock(), assert_recall_bounds=Mock())
     policy = SimpleNamespace(
         limits=limits,
@@ -317,12 +343,12 @@ async def test_router_dispatch_version_retain_recall_and_denied() -> None:
         },
     }
     hindsight = SimpleNamespace(version=AsyncMock(return_value=version_response))
-    app_module.runtime.policy = policy
-    app_module.runtime.hindsight = hindsight
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
+    monkeypatch.setattr(app_module.runtime, "hindsight", hindsight)
 
-    app_module.runtime.allow_anonymous = False
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", False)
     auth_value = "route" + "r"
-    app_module.runtime.router_token = auth_value
+    monkeypatch.setattr(app_module.runtime, "router_token", auth_value)
     response = await app_module.dispatch("version", request("GET", "/version"))
     assert response.status_code == 401
     response = await app_module.dispatch(
@@ -334,8 +360,8 @@ async def test_router_dispatch_version_retain_recall_and_denied() -> None:
     assert response.headers["Deprecation"] == "true"
     hindsight.version.assert_awaited_once()
 
-    app_module.runtime.allow_anonymous = True
-    app_module.runtime.router_token = None
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", True)
+    monkeypatch.setattr(app_module.runtime, "router_token", None)
     response = await app_module.dispatch(
         "v1/default/banks/main/memories",
         request("POST", "/v1/default/banks/main/memories", body={"items": [{"content": "ok"}]}),
@@ -361,7 +387,7 @@ async def test_router_dispatch_version_retain_recall_and_denied() -> None:
     assert response.status_code == 404
     assert payload(response)["error"] == "endpoint_not_allowed"
 
-    app_module.runtime.allow_anonymous = False
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", False)
     response = await app_module.dispatch(
         "v1/default/banks/main/memories",
         request("POST", "/v1/default/banks/main/memories", body={"items": [{"content": "ok"}]}),
@@ -372,7 +398,7 @@ async def test_router_dispatch_version_retain_recall_and_denied() -> None:
         "message": "authentication required",
     }
 
-    app_module.runtime.router_token = auth_value
+    monkeypatch.setattr(app_module.runtime, "router_token", auth_value)
     response = await app_module.dispatch(
         "v1/default/banks/main/memories",
         request(
@@ -387,7 +413,7 @@ async def test_router_dispatch_version_retain_recall_and_denied() -> None:
 
 
 @pytest.mark.asyncio
-async def test_encoded_writer_segment_is_rejected() -> None:
+async def test_encoded_writer_segment_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     limits = SimpleNamespace(assert_retain_bounds=Mock(), assert_recall_bounds=Mock())
     policy = SimpleNamespace(
         limits=limits,
@@ -395,7 +421,7 @@ async def test_encoded_writer_segment_is_rejected() -> None:
         recall=AsyncMock(return_value={"results": []}),
         deny_endpoint=AsyncMock(return_value={"error": "endpoint_not_allowed"}),
     )
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
 
     request_value_6 = request(
         "POST",
@@ -411,11 +437,13 @@ async def test_encoded_writer_segment_is_rejected() -> None:
 
 
 @pytest.mark.asyncio
-async def test_malformed_percent_encoding_falls_through_after_auth() -> None:
+async def test_malformed_percent_encoding_falls_through_after_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     policy = SimpleNamespace(
         deny_endpoint=AsyncMock(return_value={"error": "endpoint_not_allowed"})
     )
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
     response = await app_module.dispatch("unused", request("GET", "/bad%ZZ"))
     assert response.status_code == 404
     assert payload(response)["error"] == "endpoint_not_allowed"
@@ -423,12 +451,14 @@ async def test_malformed_percent_encoding_falls_through_after_auth() -> None:
 
 
 @pytest.mark.asyncio
-async def test_denied_bank_path_ignores_malformed_writer_segment() -> None:
+async def test_denied_bank_path_ignores_malformed_writer_segment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     policy = SimpleNamespace(
         registry=SimpleNamespace(writers={"main": object()}),
         deny_endpoint=AsyncMock(return_value={"error": "endpoint_not_allowed"}),
     )
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
 
     response = await app_module.dispatch("unused", request("GET", "/v1/default/banks/%ZZ/webhooks"))
 
@@ -437,12 +467,14 @@ async def test_denied_bank_path_ignores_malformed_writer_segment() -> None:
 
 
 @pytest.mark.asyncio
-async def test_malformed_writer_segment_on_facade_route_is_rejected() -> None:
+async def test_malformed_writer_segment_on_facade_route_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     policy = SimpleNamespace(
         registry=SimpleNamespace(writers={"main": object()}),
         deny_endpoint=AsyncMock(return_value={"error": "endpoint_not_allowed"}),
     )
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
 
     request_value_7 = request("GET", "/v1/default/banks/%ZZ/stats")
     with pytest.raises(HttpError, match="malformed percent-encoding"):
@@ -451,7 +483,7 @@ async def test_malformed_writer_segment_on_facade_route_is_rejected() -> None:
 
 
 @pytest.mark.asyncio
-async def test_admin_dispatch_all_routes_and_validation() -> None:
+async def test_admin_dispatch_all_routes_and_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     admin = SimpleNamespace(
         list_queue=AsyncMock(return_value={"items": []}),
         stats=AsyncMock(return_value={"total_items": 0}),
@@ -461,7 +493,7 @@ async def test_admin_dispatch_all_routes_and_validation() -> None:
         reject=AsyncMock(return_value={"rejected": True}),
         postpone=AsyncMock(return_value={"postponed": True}),
     )
-    app_module.runtime.admin = admin
+    monkeypatch.setattr(app_module.runtime, "admin", admin)
     auth = {"authorization": "Bearer admin"}
     actor = AdminActor(token_scope="legacy")  # noqa: S106 - label, not a secret
 
@@ -639,9 +671,11 @@ async def test_lifespan_cleans_up_runtime_when_scanner_start_fails(
 
 
 @pytest.mark.asyncio
-async def test_authentication_flood_stops_before_shared_storage() -> None:
-    app_module.runtime.allow_anonymous = False
-    app_module.runtime.auth_failure_max = 2
+async def test_authentication_flood_stops_before_shared_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", False)
+    monkeypatch.setattr(app_module.runtime, "auth_failure_max", 2)
     shared = app_module.runtime.auth_limiter.consume_many
     shared.side_effect = HttpError(429, "limited", "limited")
     for _ in range(10):
@@ -695,7 +729,7 @@ async def test_reconcile_is_unreachable_with_read_token(
         "admin_tokens",
         {"legacy": None, "read": "read", "review": "review", "cleanup": None},
     )
-    app_module.runtime.admin = SimpleNamespace(reconcile=AsyncMock())
+    monkeypatch.setattr(app_module.runtime, "admin", SimpleNamespace(reconcile=AsyncMock()))
 
     response = await app_module.dispatch(
         "admin/quarantine/items/q/reconcile",
@@ -724,7 +758,7 @@ async def test_admin_mutation_actor_reflects_matched_token_scope(
         postpone=AsyncMock(return_value={"postponed": True}),
         cleanup=AsyncMock(return_value={"count": 0}),
     )
-    app_module.runtime.admin = admin
+    monkeypatch.setattr(app_module.runtime, "admin", admin)
 
     response = await app_module.dispatch(
         "admin/quarantine/items/q/postpone",
@@ -762,7 +796,7 @@ async def test_authorized_admin_without_matching_token_slot_fails_loud(
         return None
 
     monkeypatch.setattr(app_module, "admin_token_scope", no_slot)
-    app_module.runtime.admin = SimpleNamespace(postpone=AsyncMock())
+    monkeypatch.setattr(app_module.runtime, "admin", SimpleNamespace(postpone=AsyncMock()))
 
     request_value_14 = request(
         "POST",
@@ -828,51 +862,43 @@ async def test_mis_scoped_valid_admin_token_is_logged_and_rate_limited(
 
 
 @pytest.mark.asyncio
-async def test_dispatch_auth_precedes_malformed_path_fallback() -> None:
-    previous_allow = app_module.runtime.allow_anonymous
-    previous_token = app_module.runtime.router_token
-    previous_auditor = app_module.runtime.auditor
-    previous_policy = app_module.runtime.policy
-    try:
-        app_module.runtime.allow_anonymous = False
-        router_token = "sec" + "ret"
-        app_module.runtime.router_token = router_token
-        app_module.runtime.auditor = SimpleNamespace(log_failure=Mock(), persist=AsyncMock())
-        app_module.runtime.policy = SimpleNamespace(
-            deny_endpoint=AsyncMock(return_value={"error": "endpoint_not_allowed"})
-        )
-        response = await app_module.dispatch("unused", request("GET", "/bad%ZZ"))
-        assert response.status_code == 401
+async def test_dispatch_auth_precedes_malformed_path_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", False)
+    router_token = "sec" + "ret"
+    monkeypatch.setattr(app_module.runtime, "router_token", router_token)
+    monkeypatch.setattr(
+        app_module.runtime, "auditor", SimpleNamespace(log_failure=Mock(), persist=AsyncMock())
+    )
+    monkeypatch.setattr(
+        app_module.runtime,
+        "policy",
+        SimpleNamespace(deny_endpoint=AsyncMock(return_value={"error": "endpoint_not_allowed"})),
+    )
+    response = await app_module.dispatch("unused", request("GET", "/bad%ZZ"))
+    assert response.status_code == 401
 
-        app_module.runtime.router_token = None
-        app_module.runtime.allow_anonymous = True
-        response = await app_module.dispatch("unused", request("GET", "/bad%ZZ"))
-        assert response.status_code == 404
-        app_module.runtime.policy.deny_endpoint.assert_awaited_with("GET", "/bad%ZZ")
-    finally:
-        app_module.runtime.allow_anonymous = previous_allow
-        app_module.runtime.router_token = previous_token
-        app_module.runtime.auditor = previous_auditor
-        app_module.runtime.policy = previous_policy
+    monkeypatch.setattr(app_module.runtime, "router_token", None)
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", True)
+    response = await app_module.dispatch("unused", request("GET", "/bad%ZZ"))
+    assert response.status_code == 404
+    app_module.runtime.policy.deny_endpoint.assert_awaited_with("GET", "/bad%ZZ")
 
 
 @pytest.mark.asyncio
-async def test_dot_segments_and_trace_reach_normalized_deny_endpoint() -> None:
-    previous_allow = app_module.runtime.allow_anonymous
-    previous_policy = app_module.runtime.policy
-    try:
-        app_module.runtime.allow_anonymous = True
-        policy = SimpleNamespace(
-            limits=SimpleNamespace(assert_retain_bounds=Mock(), assert_recall_bounds=Mock()),
-            deny_endpoint=AsyncMock(return_value={"error": "endpoint_not_allowed"}),
-        )
-        app_module.runtime.policy = policy
-        response = await app_module.dispatch("unused", request("TRACE", "/a/../blocked"))
-        assert response.status_code == 404
-        policy.deny_endpoint.assert_awaited_with("TRACE", "/blocked")
-    finally:
-        app_module.runtime.allow_anonymous = previous_allow
-        app_module.runtime.policy = previous_policy
+async def test_dot_segments_and_trace_reach_normalized_deny_endpoint(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", True)
+    policy = SimpleNamespace(
+        limits=SimpleNamespace(assert_retain_bounds=Mock(), assert_recall_bounds=Mock()),
+        deny_endpoint=AsyncMock(return_value={"error": "endpoint_not_allowed"}),
+    )
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
+    response = await app_module.dispatch("unused", request("TRACE", "/a/../blocked"))
+    assert response.status_code == 404
+    policy.deny_endpoint.assert_awaited_with("TRACE", "/blocked")
 
 
 def test_matched_segment_decode_remains_strict() -> None:
@@ -941,14 +967,18 @@ def _review_resolver() -> PrincipalResolver:
 
 
 @pytest.mark.asyncio
-async def test_principal_review_scope_lists_grant_scoped_metadata_only() -> None:
-    app_module.runtime.principal_resolver = _review_resolver()
-    app_module.runtime.principal_limiter = SimpleNamespace(consume_many=AsyncMock())
+async def test_principal_review_scope_lists_grant_scoped_metadata_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "principal_resolver", _review_resolver())
+    monkeypatch.setattr(
+        app_module.runtime, "principal_limiter", SimpleNamespace(consume_many=AsyncMock())
+    )
     admin = SimpleNamespace(
         list_queue=AsyncMock(return_value={"items": [], "total": 0}),
         bank_stats=AsyncMock(return_value={"banks": []}),
     )
-    app_module.runtime.admin = admin
+    monkeypatch.setattr(app_module.runtime, "admin", admin)
     auth = {"authorization": "Bearer mr_review-1_" + "ab" * 32}
 
     response = await app_module.dispatch(
@@ -988,13 +1018,17 @@ async def test_principal_review_scope_lists_grant_scoped_metadata_only() -> None
 
 
 @pytest.mark.asyncio
-async def test_principal_review_scope_never_reaches_ciphertext_or_review_actions() -> None:
-    app_module.runtime.principal_resolver = _review_resolver()
-    app_module.runtime.principal_limiter = SimpleNamespace(consume_many=AsyncMock())
-    app_module.runtime.admin = SimpleNamespace(
-        read_item=AsyncMock(),
-        approve=AsyncMock(),
-        cleanup=AsyncMock(),
+async def test_principal_review_scope_never_reaches_ciphertext_or_review_actions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "principal_resolver", _review_resolver())
+    monkeypatch.setattr(
+        app_module.runtime, "principal_limiter", SimpleNamespace(consume_many=AsyncMock())
+    )
+    monkeypatch.setattr(
+        app_module.runtime,
+        "admin",
+        SimpleNamespace(read_item=AsyncMock(), approve=AsyncMock(), cleanup=AsyncMock()),
     )
     auth = {"authorization": "Bearer mr_review-1_" + "ab" * 32}
 
@@ -1031,9 +1065,9 @@ async def test_principal_review_scope_never_reaches_ciphertext_or_review_actions
 
 
 @pytest.mark.asyncio
-async def test_queue_filter_validation_and_passthrough() -> None:
+async def test_queue_filter_validation_and_passthrough(monkeypatch: pytest.MonkeyPatch) -> None:
     admin = SimpleNamespace(list_queue=AsyncMock(return_value={"items": [], "total": 0}))
-    app_module.runtime.admin = admin
+    monkeypatch.setattr(app_module.runtime, "admin", admin)
     auth = {"authorization": "Bearer admin"}
 
     for query in ("kind=bogus", "status=bogus", "bank_id=a&bank_id=b"):

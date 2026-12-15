@@ -381,13 +381,19 @@ async def test_storage_readiness_timeout_is_recorded(
 
 
 @pytest.mark.asyncio
-async def test_readiness_serves_stale_cache_while_refresh_lock_is_held() -> None:
-    probes.readiness.cache = probes.CachedProbe(
-        time.monotonic() - probes.READINESS_CACHE_SECONDS - 0.1,
-        200,
-        b'{"status":"healthy"}',
+async def test_readiness_serves_stale_cache_while_refresh_lock_is_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        probes.readiness,
+        "cache",
+        probes.CachedProbe(
+            time.monotonic() - probes.READINESS_CACHE_SECONDS - 0.1,
+            200,
+            b'{"status":"healthy"}',
+        ),
     )
-    probes.readiness.lock = asyncio.Lock()
+    monkeypatch.setattr(probes.readiness, "lock", asyncio.Lock())
     await probes.readiness.lock.acquire()
     try:
         response = await probes_http.readiness_response(app_module._probes_deps())
@@ -399,13 +405,19 @@ async def test_readiness_serves_stale_cache_while_refresh_lock_is_held() -> None
 
 
 @pytest.mark.asyncio
-async def test_readiness_fails_closed_when_stale_cache_exceeds_bound() -> None:
-    probes.readiness.cache = probes.CachedProbe(
-        time.monotonic() - probes.CACHE_MAX_STALENESS_SECONDS - 0.1,
-        200,
-        b'{"status":"healthy"}',
+async def test_readiness_fails_closed_when_stale_cache_exceeds_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        probes.readiness,
+        "cache",
+        probes.CachedProbe(
+            time.monotonic() - probes.CACHE_MAX_STALENESS_SECONDS - 0.1,
+            200,
+            b'{"status":"healthy"}',
+        ),
     )
-    probes.readiness.lock = asyncio.Lock()
+    monkeypatch.setattr(probes.readiness, "lock", asyncio.Lock())
     await probes.readiness.lock.acquire()
     try:
         response = await probes_http.readiness_response(app_module._probes_deps())
@@ -417,8 +429,10 @@ async def test_readiness_fails_closed_when_stale_cache_exceeds_bound() -> None:
 
 
 @pytest.mark.asyncio
-async def test_readiness_cold_refresh_returns_503_instead_of_queueing() -> None:
-    probes.readiness.lock = asyncio.Lock()
+async def test_readiness_cold_refresh_returns_503_instead_of_queueing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(probes.readiness, "lock", asyncio.Lock())
     await probes.readiness.lock.acquire()
     try:
         response = await probes_http.readiness_response(app_module._probes_deps())
@@ -437,10 +451,14 @@ async def test_readiness_ttl_expiry_refetches_dependencies(
     health = AsyncMock(return_value={"status": "healthy", "database": "connected"})
     monkeypatch.setattr(app_module.runtime, "repository", SimpleNamespace(ping=ping))
     monkeypatch.setattr(app_module.runtime, "hindsight", SimpleNamespace(health=health))
-    probes.readiness.cache = probes.CachedProbe(
-        time.monotonic() - probes.READINESS_CACHE_SECONDS - 0.1,
-        503,
-        b'{"status":"unhealthy"}',
+    monkeypatch.setattr(
+        probes.readiness,
+        "cache",
+        probes.CachedProbe(
+            time.monotonic() - probes.READINESS_CACHE_SECONDS - 0.1,
+            503,
+            b'{"status":"unhealthy"}',
+        ),
     )
 
     response = await probes_http.readiness_response(app_module._probes_deps())
@@ -537,13 +555,13 @@ async def test_readiness_orchestration_failure_throttles_across_refreshes(
     monkeypatch.setattr(app_module.runtime, "repository", None)
 
     for _ in range(3):
-        probes.readiness.cache = None
+        monkeypatch.setattr(probes.readiness, "cache", None)
         response = await probes_http.readiness_response(app_module._probes_deps())
         assert response.status_code == 503
     assert [record.msg for record in caplog.records] == ["readiness_orchestration_failed"]
 
     now += LOG_THROTTLE_INTERVAL_SECONDS
-    probes.readiness.cache = None
+    monkeypatch.setattr(probes.readiness, "cache", None)
     await probes_http.readiness_response(app_module._probes_deps())
     assert [record.msg for record in caplog.records] == [
         "readiness_orchestration_failed",
@@ -570,7 +588,7 @@ async def test_readiness_dependency_failures_do_not_emit_orchestration_logs(
     operation.side_effect = RuntimeError(_SENTINEL)
 
     for _ in range(3):
-        probes.readiness.cache = None
+        monkeypatch.setattr(probes.readiness, "cache", None)
         response = await probes_http.readiness_response(app_module._probes_deps())
         assert response.status_code == 503
         assert json.loads(response.body) == {"status": "unhealthy"}
@@ -621,7 +639,7 @@ async def test_uninitialized_readiness_does_not_emit_storage_transitions(
     monkeypatch.setattr(app_module.runtime, "hindsight", None)
 
     for _ in range(2):
-        probes.readiness.cache = None
+        monkeypatch.setattr(probes.readiness, "cache", None)
         response = await probes_http.readiness_response(app_module._probes_deps())
         assert response.status_code == 503
 
@@ -634,7 +652,7 @@ async def test_uninitialized_readiness_does_not_emit_storage_transitions(
         ),
     )
     for _ in range(2):
-        probes.readiness.cache = None
+        monkeypatch.setattr(probes.readiness, "cache", None)
         response = await probes_http.readiness_response(app_module._probes_deps())
         assert response.status_code == 200
 
@@ -667,10 +685,14 @@ async def test_version_refresh_fails_fast_for_concurrent_cold_request_and_refetc
     version.assert_awaited_once()
 
     assert probes.version.cache is not None
-    probes.version.cache = probes.CachedProbe(
-        time.monotonic() - probes.READINESS_CACHE_SECONDS - 0.1,
-        probes.version.cache.status_code,
-        probes.version.cache.body,
+    monkeypatch.setattr(
+        probes.version,
+        "cache",
+        probes.CachedProbe(
+            time.monotonic() - probes.READINESS_CACHE_SECONDS - 0.1,
+            probes.version.cache.status_code,
+            probes.version.cache.body,
+        ),
     )
     await probes_http.version_response(app_module.runtime.hindsight)
     assert version.await_count == 2
@@ -684,11 +706,15 @@ async def test_version_refresh_fails_fast_for_concurrent_cold_request_and_refetc
     ],
 )
 @pytest.mark.asyncio
-async def test_version_stale_response_is_bounded(age: float, expected_status: int) -> None:
-    probes.version.cache = probes.CachedProbe(
-        time.monotonic() - age, 200, b'{"api_version":"cached"}'
+async def test_version_stale_response_is_bounded(
+    age: float, expected_status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        probes.version,
+        "cache",
+        probes.CachedProbe(time.monotonic() - age, 200, b'{"api_version":"cached"}'),
     )
-    probes.version.lock = asyncio.Lock()
+    monkeypatch.setattr(probes.version, "lock", asyncio.Lock())
     await probes.version.lock.acquire()
     try:
         response = await probes_http.version_response(app_module.runtime.hindsight)
@@ -794,8 +820,10 @@ def test_overlong_request_id_is_deliberately_dropped() -> None:
 
 
 @pytest.mark.asyncio
-async def test_version_without_initialized_gateway_fails_closed() -> None:
-    app_module.runtime.hindsight = None
+async def test_version_without_initialized_gateway_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "hindsight", None)
 
     response = await probes_http.version_response(app_module.runtime.hindsight)
 
@@ -991,9 +1019,12 @@ async def test_lifespan_logs_shutdown_failure_and_preserves_primary_error(
         app_module.runtime, "stop", AsyncMock(side_effect=RuntimeError("shutdown secret"))
     )
 
-    with pytest.raises(ValueError, match="primary"):
+    async def fail_inside_lifespan() -> None:
         async with app_module.lifespan(app_module.app):
             raise ValueError("primary")
+
+    with pytest.raises(ValueError, match="primary"):
+        await fail_inside_lifespan()
 
     record = next(record for record in caplog.records if record.msg == "application_stop_failed")
     assert record.error_fingerprint == "RuntimeError"  # type: ignore[attr-defined]
@@ -1008,9 +1039,12 @@ async def test_lifespan_logs_cancelled_shutdown_and_preserves_primary_error(
     monkeypatch.setattr(app_module.runtime, "start", AsyncMock())
     monkeypatch.setattr(app_module.runtime, "stop", AsyncMock(side_effect=asyncio.CancelledError()))
 
-    with pytest.raises(ValueError, match="primary"):
+    async def fail_inside_lifespan() -> None:
         async with app_module.lifespan(app_module.app):
             raise ValueError("primary")
+
+    with pytest.raises(ValueError, match="primary"):
+        await fail_inside_lifespan()
 
     assert any(record.msg == "application_stop_failed" for record in caplog.records)
 
@@ -1325,7 +1359,7 @@ def test_runtime_formatter_fail_closed_for_direct_stdlib_logs(
     original_uvicorn_disabled = uvicorn_logger.disabled
     access_logger = logging.getLogger("uvicorn.access")
     original_access_disabled = access_logger.disabled
-    original_last_resort = logging.lastResort
+    monkeypatch.setattr(logging, "lastResort", logging.lastResort)
     try:
         configure_logging()
         logger = logging.getLogger("memory_router.test")
@@ -1419,7 +1453,6 @@ def test_runtime_formatter_fail_closed_for_direct_stdlib_logs(
         uvicorn_logger.propagate = original_uvicorn_propagate
         uvicorn_logger.disabled = original_uvicorn_disabled
         access_logger.disabled = original_access_disabled
-        logging.lastResort = original_last_resort
 
 
 def test_configure_logging_preserves_root_and_suppresses_http_clients(
@@ -1451,7 +1484,7 @@ def test_configure_logging_preserves_root_and_suppresses_http_clients(
     httpcore_logger = logging.getLogger("httpcore")
     original_httpx_level = httpx_logger.level
     original_httpcore_level = httpcore_logger.level
-    original_last_resort = logging.lastResort
+    monkeypatch.setattr(logging, "lastResort", logging.lastResort)
     root.handlers[:] = [existing]
     root.setLevel(logging.WARNING)
     output = io.StringIO()
@@ -1486,7 +1519,6 @@ def test_configure_logging_preserves_root_and_suppresses_http_clients(
         access_logger.disabled = original_access_disabled
         httpx_logger.setLevel(original_httpx_level)
         httpcore_logger.setLevel(original_httpcore_level)
-        logging.lastResort = original_last_resort
 
 
 def test_last_resort_handler_enforces_json_contract(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1509,7 +1541,7 @@ def test_last_resort_handler_enforces_json_contract(monkeypatch: pytest.MonkeyPa
     original_uvicorn_propagate = uvicorn_logger.propagate
     original_uvicorn_disabled = uvicorn_logger.disabled
     original_access_disabled = access_logger.disabled
-    original_last_resort = logging.lastResort
+    monkeypatch.setattr(logging, "lastResort", logging.lastResort)
     try:
         root.handlers[:] = []
         logger.handlers[:] = []
@@ -1534,7 +1566,6 @@ def test_last_resort_handler_enforces_json_contract(monkeypatch: pytest.MonkeyPa
         uvicorn_logger.propagate = original_uvicorn_propagate
         uvicorn_logger.disabled = original_uvicorn_disabled
         access_logger.disabled = original_access_disabled
-        logging.lastResort = original_last_resort
 
 
 @pytest.mark.asyncio

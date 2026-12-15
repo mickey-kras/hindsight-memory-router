@@ -551,11 +551,15 @@ async def test_fresh_admin_resumes_committed_side_effect_without_replay(
     monkeypatch.setattr(
         admin, finish_name, AsyncMock(side_effect=RuntimeError("crash after commit"))
     )
-    with pytest.raises(RuntimeError, match="crash after commit"):
+
+    async def review() -> None:
         if kind == "retain_request":
             await client().approve(QID, {"decrypted": decrypted}, actor)
         else:
             await client().reject(QID, actor)
+
+    with pytest.raises(RuntimeError, match="crash after commit"):
+        await review()
     monkeypatch.setattr(admin, finish_name, finish)
     # TTL only expires pending/postponed items, including after a server restart.
     async with repo.db.transaction() as tx:

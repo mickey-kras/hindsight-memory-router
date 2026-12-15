@@ -375,13 +375,12 @@ class PostgresDatabase(Database):
 
     @asynccontextmanager
     async def transaction(self, *, capacity_lock: bool = False) -> AsyncIterator[Tx]:
-        async with self.pool.connection() as connection:
-            async with connection.transaction():
-                tx: Tx = PostgresTx(connection)
-                tx.audit_outbox = self.audit_outbox
-                if capacity_lock:
-                    await tx.execute(f"SELECT pg_advisory_xact_lock({CAPACITY_LOCK_ID})")
-                yield tx
+        async with self.pool.connection() as connection, connection.transaction():
+            tx: Tx = PostgresTx(connection)
+            tx.audit_outbox = self.audit_outbox
+            if capacity_lock:
+                await tx.execute(f"SELECT pg_advisory_xact_lock({CAPACITY_LOCK_ID})")
+            yield tx
 
 
 async def create_database(url: str) -> Database:

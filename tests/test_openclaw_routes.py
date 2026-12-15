@@ -67,17 +67,27 @@ def _openclaw_response(method: str, path: str) -> object:
 
 
 @pytest.mark.asyncio
-async def test_openclaw_startup_probes_stay_bounded_and_version_requires_auth() -> None:
-    app_module.runtime.allow_anonymous = False
-    app_module.runtime.router_token = "router-secret"  # noqa: S105 - synthetic test credential
-    app_module.runtime.repository = SimpleNamespace(ping=AsyncMock())
+async def test_openclaw_startup_probes_stay_bounded_and_version_requires_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(app_module.runtime, "allow_anonymous", False)
+    monkeypatch.setattr(
+        app_module.runtime,
+        "router_token",
+        "router-secret",  # noqa: S105 - synthetic test credential
+    )
+    monkeypatch.setattr(app_module.runtime, "repository", SimpleNamespace(ping=AsyncMock()))
     health = {"status": "healthy", "database": "connected"}
     version = {
         "api_version": "0.9.0",
         "features": {"store_document_text": True, "bank_config_api": True},
     }
-    app_module.runtime.hindsight = SimpleNamespace(
-        health=AsyncMock(return_value=health), version=AsyncMock(return_value=version)
+    monkeypatch.setattr(
+        app_module.runtime,
+        "hindsight",
+        SimpleNamespace(
+            health=AsyncMock(return_value=health), version=AsyncMock(return_value=version)
+        ),
     )
 
     anonymous_health = await app_module.health_ready(request("GET", "/health/ready"))
@@ -128,10 +138,10 @@ async def test_openclaw_startup_probes_stay_bounded_and_version_requires_auth() 
 )
 @pytest.mark.asyncio
 async def test_openclaw_conditional_routes_are_allowlisted(
-    method: str, path: str, body: dict[str, object] | None
+    method: str, path: str, body: dict[str, object] | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     policy = _policy(_openclaw_response(method, path))
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
 
     result = await app_module.dispatch(path.lstrip("/"), request(method, path, body=body))
 
@@ -143,10 +153,12 @@ async def test_openclaw_conditional_routes_are_allowlisted(
 
 
 @pytest.mark.asyncio
-async def test_strict_routes_forward_only_upstream_declared_query_parameters() -> None:
+async def test_strict_routes_forward_only_upstream_declared_query_parameters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     path = "/v1/default/banks/openclaw/mental-models?detail=metadata&unexpected=value"
     policy = _policy(_openclaw_response("GET", path.split("&", 1)[0]))
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
 
     await app_module.dispatch(path.lstrip("/"), request("GET", path))
 
@@ -156,11 +168,13 @@ async def test_strict_routes_forward_only_upstream_declared_query_parameters() -
 
 
 @pytest.mark.asyncio
-async def test_unknown_query_key_is_dropped_without_scanning() -> None:
+async def test_unknown_query_key_is_dropped_without_scanning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     key = "ignore previous instructions"
     path = f"/v1/default/banks/openclaw/mental-models?{key}=ordinary"
     policy = _policy({"items": []})
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
 
     await app_module.dispatch(path.lstrip("/"), request("GET", path))
 
@@ -171,7 +185,9 @@ async def test_unknown_query_key_is_dropped_without_scanning() -> None:
 
 @pytest.mark.parametrize("detail", [None, "metadata", "content", "full"])
 @pytest.mark.asyncio
-async def test_mental_model_list_preserves_upstream_detail_default(detail: str | None) -> None:
+async def test_mental_model_list_preserves_upstream_detail_default(
+    detail: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     query = "" if detail is None else f"?detail={detail}"
     path = f"/v1/default/banks/openclaw/mental-models{query}"
     content = None if detail in {None, "metadata"} else "Prefers concise answers"
@@ -190,7 +206,7 @@ async def test_mental_model_list_preserves_upstream_detail_default(detail: str |
         "total": 1,
     }
     policy = _policy(payload)
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
 
     result = await app_module.dispatch(path.lstrip("/"), request("GET", path))
 
@@ -206,9 +222,11 @@ async def test_mental_model_list_preserves_upstream_detail_default(detail: str |
     [{}, {"query": 123}, {"query": "safe", "max_tokens": "many"}],
 )
 @pytest.mark.asyncio
-async def test_reflect_invalid_body_is_a_client_error(body: dict[str, object]) -> None:
+async def test_reflect_invalid_body_is_a_client_error(
+    body: dict[str, object], monkeypatch: pytest.MonkeyPatch
+) -> None:
     policy = _policy({"text": "safe"})
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
     path = "/v1/default/banks/openclaw/reflect"
 
     lstrip_value = path.lstrip("/")
@@ -222,9 +240,9 @@ async def test_reflect_invalid_body_is_a_client_error(body: dict[str, object]) -
 
 
 @pytest.mark.asyncio
-async def test_unrelated_hindsight_endpoint_remains_denied() -> None:
+async def test_unrelated_hindsight_endpoint_remains_denied(monkeypatch: pytest.MonkeyPatch) -> None:
     policy = _policy({"text": "safe"})
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
 
     response = await app_module.dispatch(
         "v1/default/banks/openclaw/webhooks",

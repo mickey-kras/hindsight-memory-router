@@ -98,6 +98,7 @@ async def test_ungranted_requested_bank_cannot_consume_victim_capacity(
 @pytest.mark.asyncio
 async def test_granted_denied_bank_and_legacy_alias_use_verified_bank_scope(
     audit_policy: RouterPolicy,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async with AsyncClient(
         transport=ASGITransport(app=app_module.app), base_url="http://router"
@@ -107,9 +108,9 @@ async def test_granted_denied_bank_and_legacy_alias_use_verified_bank_scope(
             headers={"authorization": _bearer("alpha-1", ALPHA_SECRET)},
         )
         assert principal.status_code == 404
-        app_module.runtime.principal_resolver = None
+        monkeypatch.setattr(app_module.runtime, "principal_resolver", None)
         legacy_token = secrets.token_urlsafe(24)
-        app_module.runtime.router_token = legacy_token
+        monkeypatch.setattr(app_module.runtime, "router_token", legacy_token)
         audit_policy.registry.writers["alias"] = SimpleNamespace(write_bank="shared")
         legacy = await client.patch(
             "/v1/default/banks/alias/not-supported",

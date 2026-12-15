@@ -97,41 +97,65 @@ async def _agent_action(
     return _json({"principal_id": principal_id, "state": state})
 
 
+async def _fields(
+    request: Request, session: PrincipalSession, json_body: JsonBody
+) -> dict[str, Any]:
+    # The body limit of the person for this class of request, as on each other route.
+    body = await json_body(request, max_bytes=session.limits["admin"].max_body_bytes)
+    return body if isinstance(body, dict) else {}
+
+
+async def _read(pathname: str, owners: Owners, owner: str) -> Response:
+    if pathname == PREFIX:
+        return _json(await owners.overview(owner))
+    if pathname == AGENTS_PATH:
+        return _json({"items": await owners.agents(owner)})
+    raise HttpError(404, "not_found", "not found")
+
+
+async def _create_agent(
+    owners: Owners, session: PrincipalSession, fields: dict[str, Any]
+) -> Response:
+    principal_id, issued = await owners.create_agent(
+        session.principal_id, fields.get("name"), fields.get("grants")
+    )
+    _log("principal_create", session, principal_id)
+    return _code(principal_id, issued)
+
+
+async def _create_bank(
+    owners: Owners, session: PrincipalSession, fields: dict[str, Any]
+) -> Response:
+    bank_id = await owners.create_bank(session.principal_id, fields.get("name"))
+    _log("bank_create", session, bank_id)
+    return _json({"bank": bank_id}, 201)
+
+
+async def _set_grants(
+    owners: Owners, session: PrincipalSession, name: str, fields: dict[str, Any]
+) -> Response:
+    owner = session.principal_id
+    principal_id = owned_id(owner, name)
+    grants = await owners.set_grants(owner, principal_id, fields.get("grants"))
+    _log("principal_grants", session, principal_id)
+    return _json({"principal_id": principal_id, "grants": grants})
+
+
 async def _route(
     request: Request, pathname: str, owners: Owners, session: PrincipalSession, json_body: JsonBody
 ) -> Response:
-    owner, method = session.principal_id, request.method
-    # The body limit of the person for this class of request, as on each other route.
-    limit = session.limits["admin"].max_body_bytes
-    if method == "GET" and pathname == PREFIX:
-        return _json(await owners.overview(owner))
-    if method == "GET" and pathname == AGENTS_PATH:
-        return _json({"items": await owners.agents(owner)})
+    method = request.method
+    if method == "GET":
+        return await _read(pathname, owners, session.principal_id)
     if method == "POST" and pathname == AGENTS_PATH:
-        body = await json_body(request, max_bytes=limit)
-        fields = body if isinstance(body, dict) else {}
-        principal_id, issued = await owners.create_agent(
-            owner, fields.get("name"), fields.get("grants")
-        )
-        _log("principal_create", session, principal_id)
-        return _code(principal_id, issued)
+        return await _create_agent(owners, session, await _fields(request, session, json_body))
     if method == "POST" and pathname == BANKS_PATH:
-        body = await json_body(request, max_bytes=limit)
-        bank_id = await owners.create_bank(
-            owner, body.get("name") if isinstance(body, dict) else None
-        )
-        _log("bank_create", session, bank_id)
-        return _json({"bank": bank_id}, 201)
+        return await _create_bank(owners, session, await _fields(request, session, json_body))
     if method == "POST" and (match := AGENT_ACTION_PATH.fullmatch(pathname)):
         return await _agent_action(owners, session, match.group(1), match.group(2))
     if method == "PUT" and (match := GRANTS_PATH.fullmatch(pathname)):
-        body = await json_body(request, max_bytes=limit)
-        principal_id = owned_id(owner, match.group(1))
-        grants = await owners.set_grants(
-            owner, principal_id, body.get("grants") if isinstance(body, dict) else None
-        )
-        _log("principal_grants", session, principal_id)
-        return _json({"principal_id": principal_id, "grants": grants})
+        fields = await _fields(request, session, json_body)
+        return await _set_grants(owners, session, match.group(1), fields)
     raise HttpError(404, "not_found", "not found")
 
 
