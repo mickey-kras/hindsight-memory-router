@@ -324,11 +324,33 @@ It does not support arbitrary ID-token submission, implicit flow, or password fl
 It never requests identity-provider refresh tokens or `offline_access`. Session refresh uses router-issued tokens only.
 Browser callbacks and exchange responses use `Cache-Control: no-store`.
 Router and identity-provider bearer tokens never appear in URLs.
-The authorization code appears only in the mandatory loopback callback. Logs never contain this code.
+The authorization code appears only in the loopback callback or the console callback. Logs of the router never contain this code.
 
 All installer requests carrying credentials use the configured HTTPS router origin without redirects or protocol downgrade.
 Use HTTP only for the loopback callback.
 The router exchange never accepts a Hindsight URL or returns Hindsight credentials.
+
+### Login of a person in the console
+
+A person can also sign in to the review console in a browser.
+The flow, the checks, and the identity mapping are the same as for the installer. Only the redirect is different.
+The function is off unless the configuration lists the addresses of the console:
+
+```json
+{"console_redirect_uris": ["https://router.example/console/"]}
+```
+
+Each entry is an HTTPS URL without credentials, a query, or a fragment. The list has a maximum of 8 entries.
+Register the same addresses as redirect URIs of the client in your identity provider.
+`POST /auth/human/start` accepts a console address only when it is equal to one entry, character for character.
+`GET /auth/human/mode` tells the console if the function is on. It needs no token.
+
+The router gives a console login no refresh token, with or without session refresh.
+The session ends with its access token after a maximum of one hour, and the person then signs in again.
+The console keeps the token only in the memory of the page. It keeps the state and the PKCE verifier in session storage until the callback.
+The authorization code is in the URL of the console callback one time. The console removes it from the URL before the exchange.
+
+A person in the console has the [owner functions](#owners) and no admin function.
 
 ### Provider metadata and signing-key cache
 

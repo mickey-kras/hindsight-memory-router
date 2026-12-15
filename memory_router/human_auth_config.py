@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from .principals import PrincipalRegistry
 
+MAX_REDIRECT_CHARS = 512
+
 
 def https_url(value: str) -> str:
     parsed = urlsplit(value)
@@ -41,11 +43,23 @@ class HumanAuthConfig(BaseModel):
     # Both lifetimes enable router-issued refresh tokens; omit both to require hourly login.
     session_idle_seconds: int | None = Field(None, ge=3600, le=604_800)
     session_absolute_seconds: int | None = Field(None, ge=3600, le=2_592_000)
+    # The addresses of the review console. A login of a person in a browser returns to one
+    # of them. Without the list, only a login with a loopback redirect is possible.
+    console_redirect_uris: list[str] | None = Field(None, min_length=1, max_length=8)
 
     @field_validator("router_url", "issuer")
     @classmethod
     def validate_url(cls, value: str) -> str:
         return https_url(value)
+
+    @field_validator("console_redirect_uris")
+    @classmethod
+    def validate_console_redirects(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        if len(set(value)) != len(value) or any(len(uri) > MAX_REDIRECT_CHARS for uri in value):
+            raise ValueError("console_redirect_uris must be unique and short")
+        return [https_url(uri) for uri in value]
 
     @field_validator("router_url")
     @classmethod

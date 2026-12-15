@@ -240,7 +240,12 @@ class HumanAuthStore:
             )
 
     async def issue(
-        self, *, activation_epoch: int, principal_id: str, grants: tuple[PrincipalGrant, ...]
+        self,
+        *,
+        activation_epoch: int,
+        principal_id: str,
+        grants: tuple[PrincipalGrant, ...],
+        refreshable: bool = True,
     ) -> IssuedSession:
         async with self.db.transaction(capacity_lock=True) as tx:
             if await self._require_generation(tx) != activation_epoch:
@@ -264,7 +269,8 @@ class HumanAuthStore:
             family_id: str | None = None
             refresh_token: str | None = None
             expires_at_ms = now + _SESSION_TTL_MS
-            if (policy := self.refresh_policy) is not None:
+            # A browser gets no refresh token: its session ends with the access token.
+            if refreshable and (policy := self.refresh_policy) is not None:
                 family_id = secrets.token_hex(16)
                 absolute = now + policy.absolute_ms
                 expires_at_ms = min(expires_at_ms, absolute)

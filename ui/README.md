@@ -149,6 +149,23 @@ Token mode also keeps Disconnect.
 This setting works independently of `auth` and overrides `chrome.header: false` for the action toolbar.
 Without embed, the header and branding behavior does not change.
 
+### Sign-in of a person
+
+In `auth: "token"` mode, the console also asks `GET /auth/human/mode` at startup.
+The router can have the [login of a person in the console](../docs/security/authentication.md#login-of-a-person-in-the-console) on.
+The console then shows a sign-in button below the token form or the security key.
+The button sends the person to the identity provider of the deployment. The console has no code for a specific provider.
+
+After the sign-in, the person sees only their own agents, banks, and quarantine items.
+The person can add a bank or an agent, and can suspend, resume, or revoke an agent.
+The person can reject or postpone a quarantine item. The console does not show the content of an item to a person.
+
+The console keeps the session token only in the memory of the page. A reload ends the session.
+The session also ends after a maximum of one hour.
+An embedded console and host mode do not show the button.
+The proxy must forward `/auth/human/` and `/v1/owner` to the router.
+The address of the console must be in `console_redirect_uris` of the router, character for character.
+
 ### Version and crypto contract
 
 The package semver follows the contract of the router admin API that the package uses.
@@ -213,6 +230,8 @@ server {
     add_header Referrer-Policy no-referrer always;
     location /admin/  { proxy_pass http://memory-router:8890; }
     location /auth/console/ { proxy_pass http://memory-router:8890; }
+    location /auth/human/ { proxy_pass http://memory-router:8890; }
+    location /v1/owner { proxy_pass http://memory-router:8890; }
     location = /health { proxy_pass http://memory-router:8890; }
     location /health/ { proxy_pass http://memory-router:8890; }
     location /version { proxy_pass http://memory-router:8890; }

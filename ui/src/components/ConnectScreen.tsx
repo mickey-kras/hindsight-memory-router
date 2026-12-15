@@ -11,9 +11,11 @@ interface Props {
   readonly theme?: Theme;
   readonly onTheme?: (theme: Theme) => void;
   readonly onConnect: (tokens: AdminTokens) => void;
+  // More ways to sign in, below the token form.
+  readonly children?: React.ReactNode;
 }
 
-export function ConnectScreen({ onConnect, embed = false, productName = DEFAULT_PRODUCT_NAME, theme = "dark", onTheme = () => undefined }: Props) {
+export function ConnectScreen({ onConnect, children, embed = false, productName = DEFAULT_PRODUCT_NAME, theme = "dark", onTheme = () => undefined }: Props) {
   const [read, setRead] = useState("");
   const [review, setReview] = useState("");
   const [cleanup, setCleanup] = useState("");
@@ -103,6 +105,7 @@ export function ConnectScreen({ onConnect, embed = false, productName = DEFAULT_
         The quarantine decryption key is requested later, only when you open an item. It is imported as a
         non-extractable CryptoKey and never leaves the browser.
       </p>
+      {children}
     </AuthFrame>
   );
 }
