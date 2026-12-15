@@ -373,6 +373,8 @@ A name has 1 to 48 characters: lowercase letters, digits, `.`, `_` and `-`. It s
 
 Give `--bank` one time for each bank.
 A bank value is the full ID from `agents list`, or the short name of a bank that you made.
+If a short name is also the ID of a different bank, the command refuses the value.
+Then give the full ID of the bank that you made, or put `=` before the ID of the other bank, for example `--bank =notes`.
 Without scopes, the agent gets `bank.list`, `memory.recall`, `memory.reflect` and `memory.retain`, limited to the scopes that the router lets you give for that bank.
 For a read-only link, give the scopes, for example `--bank notes:bank.list,memory.recall`.
 

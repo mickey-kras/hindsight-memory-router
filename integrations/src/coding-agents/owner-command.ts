@@ -25,6 +25,8 @@ const SIGN_IN =
 const UNEXPECTED = "The router gave an answer that this command does not know.";
 const NO_BANK =
   "A --bank value does not name one of your banks. Run `hindsight-coding-agents agents list` to see your banks.";
+const TWO_BANKS =
+  "A --bank value matches two of your banks. Give the full ID of the bank that you made, or put = before the ID of the other bank.";
 const CODE_MESSAGES: Record<string, string> = {
   bank_exists: "A bank with this name exists. Use a different name.",
   grant_not_allowed:
@@ -228,12 +230,17 @@ function overviewOf(data: Record<string, unknown>): Overview {
 
 /**
  * Turns `--bank` values into grants. A bank ID can have a colon, so the banks of the person decide where
- * the scopes start. A short name selects a bank that the person made.
+ * the scopes start. A short name selects a bank that the person made. When a short name is also the ID of
+ * a different bank, the command refuses the value. `=` before a value selects only the bank with that ID.
  */
 export function grantsFor(values: string[], overview: Overview): Grant[] {
   const available = new Map(overview.banks.map((bank) => [bank.bank, bank.scopes]));
-  const resolve = (bank: string): string | undefined =>
-    [bank, `${overview.owner}:${bank}`].find((candidate) => available.has(candidate));
+  const resolve = (bank: string): string | undefined => {
+    const candidates = bank.startsWith("=") ? [bank.slice(1)] : [bank, `${overview.owner}:${bank}`];
+    const [match, second] = candidates.filter((candidate) => available.has(candidate));
+    if (second !== undefined) throw new OwnerCommandError(TWO_BANKS);
+    return match;
+  };
   const grants = values.map((value) => {
     const cut = value.lastIndexOf(":");
     const whole = resolve(value);
@@ -303,7 +310,7 @@ async function execute(command: OwnerCommand, session: Session, out: OwnerIo["ou
   if (action === "list") return showList(session, out);
   if (action === "bank") {
     const answer = await request(session, "POST", "/banks", { name });
-    out(`Bank ${shown(answer.bank)} is ready. Give it to an agent with --bank ${name}.`);
+    out(`Bank ${shown(answer.bank)} is ready. Give it to an agent with --bank ${shown(answer.bank)}.`);
     return;
   }
   if (action === "add" || action === "grants") {

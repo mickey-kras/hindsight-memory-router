@@ -248,6 +248,18 @@ describe("grants from --bank values", () => {
     ]);
   });
 
+  it("refuses a short name that is also the ID of a different bank", () => {
+    const both = { ...parsed, banks: [...parsed.banks, { bank: "notes", scopes: ["memory.recall"], owned: false }] };
+    expect(() => grantsFor(["notes"], both)).toThrow("matches two of your banks");
+    expect(() => grantsFor(["notes:memory.recall"], both)).toThrow("matches two of your banks");
+    expect(grantsFor(["human-alice:notes:bank.list", "=notes"], both)).toEqual([
+      { bank: "human-alice:notes", scopes: ["bank.list"] },
+      { bank: "notes", scopes: ["memory.recall"] },
+    ]);
+    expect(grantsFor(["=notes:memory.recall"], both)).toEqual([{ bank: "notes", scopes: ["memory.recall"] }]);
+    expect(() => grantsFor(["=shared-x"], both)).toThrow("does not name one of your banks");
+  });
+
   it.each([
     [["unknown"], "does not name one of your banks"],
     [["unknown:memory.recall"], "does not name one of your banks"],
@@ -373,7 +385,7 @@ describe("owner requests", () => {
     const result = await run("banks", "add", "notes");
     expect(result).toEqual({
       status: 0,
-      out: "Bank human-alice:notes is ready. Give it to an agent with --bank notes.",
+      out: "Bank human-alice:notes is ready. Give it to an agent with --bank human-alice:notes.",
       err: "",
     });
     expect(calls).toHaveLength(1);
