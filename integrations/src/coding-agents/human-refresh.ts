@@ -123,11 +123,12 @@ function lockPath(routerUrl: string, credentialRef: string, harness: string): st
   return join(homedir(), ".hindsight", "locks", `human-${key}.lock`);
 }
 
-// Polls every 50 ms until this process holds the lock; a holder that outlasts the deadline fails the request.
+// For a lock that a first try did not get. Polls every 50 ms; a holder that outlasts the deadline fails the request.
+// The caller makes the first try itself, so a free lock adds no asynchronous step.
 async function waitForSessionLock(tryLock: (fd: number) => boolean, fd: number, deadline: number): Promise<void> {
-  if (tryLock(fd)) return;
   if (performance.now() >= deadline) throw new RouterRequestError(503);
   await sleep(50);
+  if (tryLock(fd)) return;
   return waitForSessionLock(tryLock, fd, deadline);
 }
 
@@ -149,7 +150,7 @@ export async function withSessionLock<T>(
     mkdirSync(join(path, ".."), { recursive: true, mode: 0o700 });
     const { tryLock } = await import("fs-native-extensions");
     fd = openSync(`${path}.fd`, "a+", 0o600);
-    await waitForSessionLock(tryLock, fd, deadline);
+    if (!tryLock(fd)) await waitForSessionLock(tryLock, fd, deadline);
     return await action(entry, `${path}.pending`);
   } finally {
     if (fd !== undefined) closeSync(fd);
