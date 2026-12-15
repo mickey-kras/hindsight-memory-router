@@ -226,21 +226,20 @@ async function readUntilFirstAnswer(
   banks: readonly string[],
   readBank: (bank: string) => Promise<BankRecallResult>,
 ): Promise<PromiseSettledResult<BankRecallResult>[]> {
-  const settled: PromiseSettledResult<BankRecallResult>[] = [];
-  let done = false;
-  for (const bank of banks) {
-    if (done) {
-      settled.push({ status: "fulfilled", value: { bank, results: [], blocked: false } });
-      continue;
-    }
-    const [outcome] = await Promise.allSettled([readBank(bank)]);
-    settled.push(outcome);
-    done =
-      outcome.status === "fulfilled"
-        ? !outcome.value.blocked && outcome.value.results.length > 0
-        : !skipsBank(outcome.reason);
-  }
-  return settled;
+  const [bank, ...later] = banks;
+  if (bank === undefined) return [];
+  const [outcome] = await Promise.allSettled([readBank(bank)]);
+  const done =
+    outcome.status === "fulfilled"
+      ? !outcome.value.blocked && outcome.value.results.length > 0
+      : !skipsBank(outcome.reason);
+  // Each later bank is read only after this one settles without ending the read.
+  const rest = done ? later.map(unreadBank) : await readUntilFirstAnswer(later, readBank);
+  return [outcome, ...rest];
+}
+
+function unreadBank(bank: string): PromiseSettledResult<BankRecallResult> {
+  return { status: "fulfilled", value: { bank, results: [], blocked: false } };
 }
 
 function compareBankItems(a: BankItem, b: BankItem): number {

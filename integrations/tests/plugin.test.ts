@@ -164,6 +164,15 @@ function instrumentedStack(
 }
 
 describe("plugin wiring", () => {
+  let queueDir: string;
+  beforeEach(() => {
+    queueDir = mkdtempSync(join(tmpdir(), "plugin-test-"));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    rmSync(queueDir, { recursive: true, force: true });
+  });
+
   it("logs an explicit capacity failure when auto-retain cannot be queued", async () => {
     const api = makeApi(queueDir);
     const stack = instrumentedStack(queueDir, { constructed: [], recalls: [], retains: [] });
@@ -229,14 +238,6 @@ describe("plugin wiring", () => {
     expect(() => buildRoutingStack({ ...config, retainQueueMaxAgeMs: -2 }, logger)).toThrow(
       "retainQueueMaxAgeMs must be -1 or a non-negative integer",
     );
-  });
-  let queueDir: string;
-  beforeEach(() => {
-    queueDir = mkdtempSync(join(tmpdir(), "plugin-test-"));
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    rmSync(queueDir, { recursive: true, force: true });
   });
 
   it("creates a private default queue on first install and replays the first outage write", async () => {
