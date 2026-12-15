@@ -67,6 +67,7 @@ EVENTS = frozenset(
         "principal_throttled",
         "principal_enrolled",
         "enrolled_principal_unusable",
+        "owner_action",
         "principal_concurrency_release_failed",
         "principal_concurrency_unavailable",
         "principal_rate_unavailable",
@@ -281,6 +282,7 @@ THROTTLED_EVENTS = EVENTS - {
     "hardware_key_mode_disabled",
     "principal_throttled",
     "principal_enrolled",
+    "owner_action",
     "hindsight_readiness_failed",
     "logging_contract_violation",
     "request_failed",
@@ -349,6 +351,7 @@ ADMIN_ACTIONS = frozenset(
         "principal_suspend",
         "principal_resume",
         "principal_revoke",
+        "bank_create",
     }
 )
 ADMIN_TOKEN_SCOPES = frozenset({"read", "review", "cleanup", "principals", "legacy"})

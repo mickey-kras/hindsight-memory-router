@@ -109,6 +109,54 @@ The log then has `enrolled_principal_unusable`.
 The router records each change with its actor in the table `enrolled_principal_events`.
 The automatic capacity split counts only registry principals.
 
+### Owners
+
+With owners on, a person who signs in manages their own agents and banks without an admin.
+The credential is the router session of the person from the human login.
+An admin token, an agent token and a connector session get `404` from each owner route.
+Owners are off by default, and a router without the policy works as before.
+
+```json
+{
+  "owners": {
+    "enabled": true,
+    "agentScopes": ["bank.list", "memory.recall", "memory.retain"],
+    "maxAgents": 10,
+    "maxBanks": 10
+  }
+}
+```
+
+`agentScopes` lists the scopes that a person can give to an agent. The default is each scope of a person.
+`limits` in the same block sets the limits of each agent of a person.
+
+The router makes each ID from the ID of the person, a colon, and the name that the person gives.
+An example is `human-alice:researcher`. A request cannot name a different person, and an admin cannot make an ID in that namespace.
+
+| Action | Route |
+| --- | --- |
+| Show the quotas and the banks | `GET /v1/owner` |
+| Make a bank | `POST /v1/owner/banks` |
+| List the agents | `GET /v1/owner/agents` |
+| Make an agent | `POST /v1/owner/agents` |
+| New code, suspend, resume, revoke | `POST /v1/owner/agents/{name}/{action}` |
+
+A new agent gets a one-time enrolment code, and the agent host uses it with `memory-router-enrol`.
+The person gives each agent its banks and its scopes.
+The router accepts only a bank that the person made or that the registry grants to the person.
+It accepts only scopes of `agentScopes` that the person has for that bank.
+
+An agent never has more access than its owner has at the time of the request.
+When the registry takes a scope or a bank from the person, each agent of the person loses it too.
+When the registry no longer has the person, or owners are off, each agent of the person stops.
+A bank policy applies to an agent through its owner: the agent passes where `allowedPrincipals` has the person.
+A person gets each scope of `agentScopes` on a bank that they made.
+
+An admin sees each agent and its owner in `GET /admin/principals` and can suspend or revoke it.
+A person cannot resume or change an agent that an admin suspended.
+The router records each owner action in the log as `owner_action` and in `enrolled_principal_events`.
+This function gives a person authority to delegate, limited to their own namespace and their own access.
+
 ### Limits
 
 | Class | Requests per minute | Concurrency | Body |
