@@ -52,6 +52,12 @@ def _sink(
     return AuditSink(db, URL, TOKEN, transport), httpx.AsyncClient(transport=transport)
 
 
+async def _insert_and_roll_back(database: SqliteDatabase) -> None:
+    async with database.transaction() as tx:
+        await insert_event(tx, "q9", "approved", "2026-12-08T11:00:00.000Z")
+        raise RuntimeError("roll back")
+
+
 async def test_events_queue_only_while_the_sink_runs(database: SqliteDatabase) -> None:
     await _record(database, 1)
     assert await _outbox(database) == []
@@ -59,9 +65,7 @@ async def test_events_queue_only_while_the_sink_runs(database: SqliteDatabase) -
     database.audit_outbox = True
     await _record(database, 2)
     with pytest.raises(RuntimeError):
-        async with database.transaction() as tx:
-            await insert_event(tx, "q9", "approved", "2026-12-08T11:00:00.000Z")
-            raise RuntimeError("roll back")
+        await _insert_and_roll_back(database)
     assert len(await _outbox(database)) == 2
 
 
@@ -163,7 +167,8 @@ async def test_the_sink_starts_only_with_a_url(database: SqliteDatabase) -> None
         MEMORY_ROUTER_AUDIT_SINK_URL=URL, MEMORY_ROUTER_AUDIT_SINK_TOKEN=TOKEN
     )
     sink = start_audit_sink(settings, database)
-    assert sink is not None and database.audit_outbox is True
+    assert sink is not None
+    assert database.audit_outbox is True
     assert sink.headers["Authorization"] == f"Bearer {TOKEN}"
     await sink.aclose()
 

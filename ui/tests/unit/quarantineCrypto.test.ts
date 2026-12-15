@@ -273,7 +273,7 @@ describe("version 3 envelopes (ML-KEM-768)", () => {
     await expect(decryptEnvelope(hybrid, null, undefined, pqKey)).rejects.toThrow("an RSA decryption key is required");
     // The share of the hybrid item is not the item key.
     const share = await pqShareOf(hybrid, pqKey);
-    expect(share.length).toBe(32);
+    expect(share).toHaveLength(32);
     await expect(deriveItemKey("ML-KEM-768", share, share)).rejects.toThrow("unsupported");
     await expect(deriveItemKey("RSA-OAEP-SHA256+ML-KEM-768", new Uint8Array(31), share)).rejects.toThrow("share length");
   });

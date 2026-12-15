@@ -65,7 +65,8 @@ async def test_reevaluation_reports_current_findings_and_stores_codes_only(
 
     result = await admin.reevaluate(quarantine_id, {"decrypted": decrypted}, ACTOR)
 
-    assert result["reevaluated"] is True and result["would_pass"] is False
+    assert result["reevaluated"] is True
+    assert result["would_pass"] is False
     assert result["scan_findings"] == decrypted["scan_findings"]
     record = result["reevaluation"]
     assert set(record) == {"would_pass", "evaluated_at", "sha256", "scanner_policy", "findings"}
@@ -95,7 +96,8 @@ async def test_reevaluation_reports_current_findings_and_stores_codes_only(
         "actor": "review",
     }
     # Nothing is forwarded: only Approve writes to Hindsight.
-    assert router.hindsight.retain_calls == [] and router.hindsight.recall_calls == []
+    assert router.hindsight.retain_calls == []
+    assert router.hindsight.recall_calls == []
 
 
 async def test_item_that_passes_now_is_marked_and_still_needs_approval(
@@ -110,10 +112,12 @@ async def test_item_that_passes_now_is_marked_and_still_needs_approval(
     )
     result = await admin.reevaluate(item["quarantine_id"], {"decrypted": decrypted}, ACTOR)
     assert result["would_pass"] is True
-    assert result["reevaluation"]["findings"] == [] and result["scan_findings"] == []
+    assert result["reevaluation"]["findings"] == []
+    assert result["scan_findings"] == []
     assert router.hindsight.retain_calls == []
     stored = await router.repository.get(item["quarantine_id"])
-    assert stored["status"] == "pending" and stored["reevaluation"]["would_pass"] is True
+    assert stored["status"] == "pending"
+    assert stored["reevaluation"]["would_pass"] is True
 
     router.limits.assert_retain_bounds = Mock()
     approved = await admin.approve(item["quarantine_id"], {"decrypted": decrypted}, ACTOR)
@@ -235,9 +239,11 @@ async def test_each_item_kind_uses_the_scan_that_held_it(
         router.hindsight.openclaw_request = AsyncMock(
             return_value={"text": "ordinary" if request else _SUSPICIOUS}
         )
+        open_claw_facade = OpenClawFacade(router)
+        route = facade_route("POST", "reflect")
         with pytest.raises(HttpError):
-            await OpenClawFacade(router).forward(
-                route=facade_route("POST", "reflect"),
+            await open_claw_facade.forward(
+                route=route,
                 writer_id="main",
                 params={},
                 body={"query": _SUSPICIOUS if request else "ordinary"},
@@ -327,7 +333,8 @@ def test_record_keeps_bounded_distinct_vocabulary_values() -> None:
         {"matched": "prompt_injection", "reason": "prompt_injection"},
     ]
     assert len(record["findings"]) == MAX_REEVALUATION_FINDINGS
-    assert matched_text not in json.dumps(record) and "PRIVATE KEY" not in json.dumps(record)
+    assert matched_text not in json.dumps(record)
+    assert "PRIVATE KEY" not in json.dumps(record)
 
 
 async def test_token_mode_route_needs_the_review_scope_and_calls_no_upstream(
@@ -352,7 +359,8 @@ async def test_token_mode_route_needs_the_review_scope_and_calls_no_upstream(
         assert response.status_code == 200, response.text
         assert response.headers["cache-control"] == "no-store"
         body = response.json()
-        assert body["would_pass"] is False and body["quarantine_id"] == quarantine_id
+        assert body["would_pass"] is False
+        assert body["quarantine_id"] == quarantine_id
         queue = await console.call("GET", "/admin/quarantine/queue", REVIEW_TOKEN)
         assert queue.json()["items"][0]["reevaluation"] == body["reevaluation"]
         assert (await console.item(quarantine_id))["status"] == "pending"

@@ -47,7 +47,8 @@ async def test_a_network_error_is_logged_without_the_url(caplog: pytest.LogCaptu
 def test_an_empty_url_turns_the_webhook_off() -> None:
     assert edge_webhook("") is None
     webhook = edge_webhook(URL)
-    assert webhook is not None and webhook.url == URL
+    assert webhook is not None
+    assert webhook.url == URL
 
 
 async def test_a_slow_receiver_ends_at_the_total_deadline(

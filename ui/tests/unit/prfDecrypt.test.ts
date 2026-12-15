@@ -119,10 +119,10 @@ describe("security-key decrypt keys", () => {
     const body = posted(1);
     expect(body.algorithm).toBe("ML-KEM-768");
     const publicKey = Uint8Array.from(atob(String(body.public_key)), (char) => char.codePointAt(0) ?? 0);
-    expect(publicKey.length).toBe(1184);
+    expect(publicKey).toHaveLength(1184);
     expect(await pqKeyId(publicKey)).toBe(stored.key_id);
     // The seed with the AES-GCM IV and tag: the router gets no decapsulation key.
-    expect(base64urlToBytes(stored.encrypted_private_key).length).toBe(12 + 64 + 16);
+    expect(base64urlToBytes(stored.encrypted_private_key)).toHaveLength(12 + 64 + 16);
 
     get.mockResolvedValueOnce(new FakePublicKeyCredential(PRF_ID.buffer, { prf: { results: { first: prf(1) } } }));
     const unlocked = await unlockDecryptKey("localhost", [stored]);

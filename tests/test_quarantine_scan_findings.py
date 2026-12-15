@@ -231,7 +231,8 @@ async def test_recalled_memory_and_aggregate_findings(configured: Configured) ->
     item = await pending(router, "recalled_suspicious_aggregate")
     findings = decrypt_envelope(item["encrypted"], private)["scan_findings"]
     # The match spans two results, so no single field holds it.
-    assert findings and all("path" not in finding for finding in findings)
+    assert findings
+    assert all("path" not in finding for finding in findings)
 
 
 def _resolve(value: object, pointer: str) -> object:
@@ -266,9 +267,11 @@ async def test_blocked_content_findings_point_into_the_payload(
         router.hindsight.openclaw_request = AsyncMock(
             return_value={"text": "ordinary" if request else _SUSPICIOUS}
         )
+        open_claw_facade_2 = OpenClawFacade(router)
+        route_2 = facade_route("POST", "reflect")
         with pytest.raises(HttpError):
-            await OpenClawFacade(router).forward(
-                route=facade_route("POST", "reflect"),
+            await open_claw_facade_2.forward(
+                route=route_2,
                 writer_id="main",
                 params={},
                 body={"query": _SUSPICIOUS if request else "ordinary"},
@@ -336,9 +339,11 @@ async def _block_read(router: Any, reason: str) -> None:
         router.hindsight.openclaw_request = AsyncMock(
             return_value={"text": "ordinary" if request else _SUSPICIOUS}
         )
+        open_claw_facade_3 = OpenClawFacade(router)
+        route_3 = facade_route("POST", "reflect")
         with pytest.raises(HttpError):
-            await OpenClawFacade(router).forward(
-                route=facade_route("POST", "reflect"),
+            await open_claw_facade_3.forward(
+                route=route_3,
                 writer_id="main",
                 params={},
                 body={"query": _SUSPICIOUS if request else "ordinary"},
@@ -389,9 +394,11 @@ async def test_provider_response_without_capture_still_explains_the_block(
     scan = SafetyResult([SafetyFinding("window_limit", "span_limit")])
     monkeypatch.setattr("memory_router.openclaw.scan_facade_response", AsyncMock(return_value=scan))
     router.hindsight.openclaw_request = AsyncMock(return_value={"text": "ordinary"})
+    open_claw_facade = OpenClawFacade(router)
+    route = facade_route("POST", "reflect")
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(router).forward(
-            route=facade_route("POST", "reflect"),
+        await open_claw_facade.forward(
+            route=route,
             writer_id="main",
             params={},
             body={"query": "ordinary"},

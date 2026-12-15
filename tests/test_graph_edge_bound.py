@@ -212,10 +212,10 @@ async def test_a_graph_over_the_response_limit_after_the_bound_is_a_client_error
     scan = AsyncMock(return_value=SafetyResult())
     monkeypatch.setattr(openclaw_module, "scan_facade_response", scan)
 
+    open_claw_facade = OpenClawFacade(_policy(graph))
+    route_2 = facade_route("GET", "graph")
     with pytest.raises(HindsightGatewayError) as blocked:
-        await OpenClawFacade(_policy(graph)).forward(
-            route=facade_route("GET", "graph"), writer_id="openclaw", params={}
-        )
+        await open_claw_facade.forward(route=route_2, writer_id="openclaw", params={})
 
     assert blocked.value.status == 422
     assert "Retry-After" not in (blocked.value.headers or {})
@@ -275,10 +275,10 @@ async def test_a_scan_budget_422_names_the_bound(monkeypatch) -> None:
         openclaw_module, "scan_facade_response", AsyncMock(return_value=SafetyResult(findings))
     )
 
+    open_claw_facade_2 = OpenClawFacade(_policy({"nodes": []}))
+    route_3 = facade_route("GET", "graph")
     with pytest.raises(HindsightGatewayError) as blocked:
-        await OpenClawFacade(_policy({"nodes": []})).forward(
-            route=facade_route("GET", "graph"), writer_id="openclaw", params={}
-        )
+        await open_claw_facade_2.forward(route=route_3, writer_id="openclaw", params={})
 
     assert blocked.value.status == 422
     assert f"safety scan budget of {MAX_FACADE_SCAN_FIELDS} fields" in blocked.value.message
@@ -299,10 +299,10 @@ async def test_an_upstream_size_422_names_the_bound() -> None:
         response_limit=GRAPH_UPSTREAM_RESPONSE_BYTES,
     )
 
+    open_claw_facade_3 = OpenClawFacade(policy)
+    route_4 = facade_route("GET", "graph")
     with pytest.raises(HindsightGatewayError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("GET", "graph"), writer_id="openclaw", params={}
-        )
+        await open_claw_facade_3.forward(route=route_4, writer_id="openclaw", params={})
 
     assert blocked.value.status == 422
     assert f"limit of {GRAPH_UPSTREAM_RESPONSE_BYTES} bytes" in blocked.value.message
@@ -355,7 +355,8 @@ async def test_the_gateway_treats_a_very_long_declared_length_as_over_the_limit(
     error = await _gateway_error(response, 1024)
 
     assert error.limit_check == "content-length"
-    assert error.response_bytes is not None and error.response_bytes > 1024
+    assert error.response_bytes is not None
+    assert error.response_bytes > 1024
 
 
 @pytest.mark.asyncio
@@ -366,7 +367,8 @@ async def test_the_gateway_records_the_bytes_read_over_the_limit() -> None:
     error = await _gateway_error(response, 1024)
 
     assert error.limit_check == "response-body"
-    assert error.response_bytes is not None and error.response_bytes > 1024
+    assert error.response_bytes is not None
+    assert error.response_bytes > 1024
     assert error.response_limit == 1024
 
 

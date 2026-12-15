@@ -351,21 +351,25 @@ async def test_refresh_rotates_hashed_token_once(
 ) -> None:
     first, second, issued = await _refreshable(stores)
     key_id, secret = _parts(issued.refresh_token)
-    assert issued.refresh_token is not None and issued.refresh_token not in repr(issued)
+    assert issued.refresh_token is not None
+    assert issued.refresh_token not in repr(issued)
     async with first.db.transaction() as tx:
         row = await tx.fetchone("SELECT * FROM human_auth_refresh_tokens WHERE key_id=?", (key_id,))
-        assert row is not None and secret not in str(row)
+        assert row is not None
+        assert secret not in str(row)
         assert row["secret_digest"] == hashlib.sha256(secret.encode()).hexdigest()
     refreshed = await second.refresh(key_id, secret, _accept)
     assert refreshed.refresh_token != issued.refresh_token
-    assert refreshed.principal_id == "human-test" and refreshed.grants == GRANTS
+    assert refreshed.principal_id == "human-test"
+    assert refreshed.grants == GRANTS
     assert await first.authenticate(*_parts(refreshed.token)) is not None
     # The superseded access token keeps only a short grace window.
     async with first.db.transaction() as tx:
         row = await tx.fetchone(
             "SELECT expires_at_ms FROM human_auth_sessions WHERE key_id=?", (issued.key_id,)
         )
-        assert row is not None and int(row["expires_at_ms"]) < refreshed.expires_at * 1000
+        assert row is not None
+        assert int(row["expires_at_ms"]) < refreshed.expires_at * 1000
 
 
 async def test_concurrent_rotation_succeeds_once_and_reuse_revokes_successor(
@@ -380,12 +384,15 @@ async def test_concurrent_rotation_succeeds_once_and_reuse_revokes_successor(
     )
     winners = [result for result in results if isinstance(result, IssuedSession)]
     rejected = [result for result in results if isinstance(result, RefreshRejected)]
-    assert len(winners) == 1 and len(rejected) == 1 and rejected[0].reuse
+    assert len(winners) == 1
+    assert len(rejected) == 1
+    assert rejected[0].reuse
     successor = winners[0]
     assert await first.authenticate(*_parts(successor.token)) is None
     assert await first.authenticate(*_parts(issued.token)) is None
+    parts_value = _parts(successor.refresh_token)
     with pytest.raises(RefreshRejected) as replay:
-        await first.refresh(*_parts(successor.refresh_token), _accept)
+        await first.refresh(*parts_value, _accept)
     assert not replay.value.reuse
 
 
@@ -408,8 +415,9 @@ async def test_idle_and_absolute_expiry(
     async with first.db.transaction() as tx:
         # Column names are fixed by the parametrization, never user input.
         await tx.execute(f"UPDATE human_auth_families SET {column}=1")  # noqa: S608
+    parts_value_2 = _parts(issued.refresh_token)
     with pytest.raises(RefreshRejected):
-        await second.refresh(*_parts(issued.refresh_token), _accept)
+        await second.refresh(*parts_value_2, _accept)
     await second.prune()
     async with first.db.transaction() as tx:
         assert await tx.fetchone("SELECT * FROM human_auth_families") is None
@@ -435,12 +443,14 @@ async def test_lost_permission_revokes_session(
     stores: tuple[HumanAuthStore, HumanAuthStore],
 ) -> None:
     first, second, issued = await _refreshable(stores)
+    parts_value_3 = _parts(issued.refresh_token)
     with pytest.raises(RefreshRejected) as rejected:
-        await second.refresh(*_parts(issued.refresh_token), lambda _principal, _grants: None)
+        await second.refresh(*parts_value_3, lambda _principal, _grants: None)
     assert not rejected.value.reuse
     assert await first.authenticate(*_parts(issued.token)) is None
+    parts_value_4 = _parts(issued.refresh_token)
     with pytest.raises(RefreshRejected):
-        await first.refresh(*_parts(issued.refresh_token), _accept)
+        await first.refresh(*parts_value_4, _accept)
 
 
 async def test_sign_out_after_access_expiry_and_harness_isolation(
@@ -453,8 +463,9 @@ async def test_sign_out_after_access_expiry_and_harness_isolation(
     await set_expired(first.db, "sessions")
     assert await second.sign_out_refresh(*_parts(signed_out.refresh_token))
     assert not await second.sign_out_refresh("0" * 32, "0" * 64)
+    parts_value_5 = _parts(signed_out.refresh_token)
     with pytest.raises(RefreshRejected):
-        await first.refresh(*_parts(signed_out.refresh_token), _accept)
+        await first.refresh(*parts_value_5, _accept)
     refreshed = await first.refresh(*_parts(other.refresh_token), _accept)
     assert await second.authenticate(*_parts(refreshed.token)) is not None
 
@@ -472,8 +483,9 @@ async def test_operator_revocation_invalidates_whole_session(
     await second.revoke(target)
     for token in (issued.token, refreshed.token):
         assert await first.authenticate(*_parts(token)) is None
+    parts_value_6 = _parts(refreshed.refresh_token)
     with pytest.raises(RefreshRejected):
-        await first.refresh(*_parts(refreshed.refresh_token), _accept)
+        await first.refresh(*parts_value_6, _accept)
     assert await first.authenticate(*_parts(other.token)) is not None
 
 
@@ -482,11 +494,13 @@ async def test_activation_revokes_refreshable_sessions_and_disabled_policy_rejec
 ) -> None:
     first, second, issued = await _refreshable(stores)
     await second.activate()
+    parts_value_7 = _parts(issued.refresh_token)
     with pytest.raises(RefreshRejected):
-        await first.refresh(*_parts(issued.refresh_token), _accept)
+        await first.refresh(*parts_value_7, _accept)
     first.refresh_policy = None
+    parts_value_8 = _parts(issued.refresh_token)
     with pytest.raises(RefreshRejected):
-        await first.refresh(*_parts(issued.refresh_token), _accept)
+        await first.refresh(*parts_value_8, _accept)
     assert (
         await first.issue(
             activation_epoch=await first.require_generation(),
@@ -507,9 +521,10 @@ async def test_refresh_sessions_count_against_per_principal_cap(
             grants=GRANTS,
         )
     await set_expired(first.db, "sessions")
+    activation_epoch = await second.require_generation()
     with pytest.raises(HttpError) as full:
         await second.issue(
-            activation_epoch=await second.require_generation(),
+            activation_epoch=activation_epoch,
             principal_id="human-test",
             grants=GRANTS,
         )
@@ -520,7 +535,8 @@ async def test_refresh_sessions_count_against_per_principal_cap(
         row = await tx.fetchone(
             "SELECT idle_expires_at_ms FROM human_auth_families WHERE revoked=1"
         )
-        assert row is not None and int(row["idle_expires_at_ms"]) <= time.time() * 1000 + 3_600_000
+        assert row is not None
+        assert int(row["idle_expires_at_ms"]) <= time.time() * 1000 + 3_600_000
 
 
 async def test_initialize_migrates_sessions_without_family_column(tmp_path: Path) -> None:
@@ -557,8 +573,9 @@ async def test_operator_revokes_refreshed_session_by_pruned_access_key(
     await second.prune()
     assert await second.revoke(issued.key_id)
     assert await first.authenticate(*_parts(refreshed.token)) is None
+    parts_value_9 = _parts(refreshed.refresh_token)
     with pytest.raises(RefreshRejected):
-        await first.refresh(*_parts(refreshed.refresh_token), _accept)
+        await first.refresh(*parts_value_9, _accept)
     assert not await second.revoke("0" * 32)
 
 
@@ -569,5 +586,6 @@ async def test_activation_bounds_revoked_session_retention(
     await second.activate()
     async with first.db.transaction() as tx:
         row = await tx.fetchone("SELECT revoked, idle_expires_at_ms FROM human_auth_families")
-    assert row is not None and int(row["revoked"]) == 1
+    assert row is not None
+    assert int(row["revoked"]) == 1
     assert int(row["idle_expires_at_ms"]) <= time.time() * 1000 + 3_600_000

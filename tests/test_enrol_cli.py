@@ -47,8 +47,9 @@ def test_enrol_reports_a_refusal_without_the_code(answer: object, message: str) 
         assert isinstance(answer, httpx.Response)
         return answer
 
+    client_value = _client(handler)
     with pytest.raises(RuntimeError, match=message) as raised:
-        cli.enrol(ROUTER, "mre_code", _client(handler))
+        cli.enrol(ROUTER, "mre_code", client_value)
     assert "mre_code" not in str(raised.value)
 
 
@@ -67,7 +68,8 @@ def test_main_writes_the_token_to_a_private_new_file(
     assert target.read_text() == ANSWER["token"] + "\n"
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
     captured = capsys.readouterr()
-    assert captured.out == "" and "enrolled agent-one" in captured.err
+    assert captured.out == ""
+    assert "enrolled agent-one" in captured.err
     assert ANSWER["token"] not in captured.err
 
     # An existing file stays as it is, and the command does not use the code.
@@ -77,7 +79,8 @@ def test_main_writes_the_token_to_a_private_new_file(
         monkeypatch.setattr("sys.stdin", io.StringIO("mre_code\n"))
         assert cli.main(["--router", ROUTER, "--token-file", str(path)]) == 1
         assert "memory-router-enrol:" in capsys.readouterr().err
-    assert used == [] and target.read_text() == ANSWER["token"] + "\n"
+    assert used == []
+    assert target.read_text() == ANSWER["token"] + "\n"
 
     # A refused code leaves no file, so the next try can use the same path.
     def refuse(router: str, code: str) -> dict[str, str]:

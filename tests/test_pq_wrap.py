@@ -143,8 +143,9 @@ async def test_hybrid_envelope_needs_an_rsa_key_and_an_ml_kem_key() -> None:
         decrypt_envelope(envelope, None, PQ_KEYS[0])
     with pytest.raises(RecipientKeyMismatchError):
         decrypt_envelope(envelope, primary, MLKEM768PrivateKey.generate())
+    value_2 = rsa_keypair(identity="outsider")[1]
     with pytest.raises(RecipientKeyMismatchError):
-        decrypt_envelope(envelope, rsa_keypair(identity="outsider")[1], PQ_KEYS[0])
+        decrypt_envelope(envelope, value_2, PQ_KEYS[0])
 
 
 async def test_ml_kem_only_envelope_has_no_rsa_recipient() -> None:
@@ -154,10 +155,11 @@ async def test_ml_kem_only_envelope_has_no_rsa_recipient() -> None:
     assert envelope["encryption"]["key_wrap"] == PQ_ONLY_KEY_WRAP
     assert "wrapped_keys" not in envelope["encryption"]
     assert decrypt_envelope(envelope, None, PQ_KEYS[0])["payload"] == INPUT["payload"]
+    review_provider_registry = ReviewProviderRegistry(
+        [_NativeRecipient(*rsa_keypair(identity="primary"))]
+    )
     with pytest.raises(ValueError, match="only the review console"):
-        ReviewProviderRegistry([_NativeRecipient(*rsa_keypair(identity="primary"))]).decrypt(
-            envelope
-        )
+        review_provider_registry.decrypt(envelope)
 
 
 async def test_envelope_binds_the_recipient_lists() -> None:
@@ -200,8 +202,9 @@ async def test_parse_rejects_malformed_version_3_envelopes() -> None:
     ):
         with pytest.raises(ValueError, match=message):
             parse_envelope(envelope)
+    value_3 = parse_envelope(hybrid)["encryption"]
     with pytest.raises(RecipientKeyMismatchError):
-        pq_wrap_for(parse_envelope(hybrid)["encryption"], "0" * 64)
+        pq_wrap_for(value_3, "0" * 64)
 
 
 async def test_store_writes_rsa_envelopes_without_an_ml_kem_key() -> None:

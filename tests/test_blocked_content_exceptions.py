@@ -286,7 +286,8 @@ async def test_exception_denials_and_cleanup(
         # The same block returns the expired exception to review. It adds no second item.
         reopened = await pending(router, "recalled_suspicious_aggregate")
         assert reopened["quarantine_id"] == identity
-        assert reopened["encrypted"] is not None and reopened["expires_at"] is None
+        assert reopened["encrypted"] is not None
+        assert reopened["expires_at"] is None
         assert await sweep_expired(router.repository, iso_now()) == 0
         async with router.repository.db.transaction() as tx:
             rows = await tx.fetchall("SELECT 1 FROM quarantine_items WHERE kind='blocked_content'")

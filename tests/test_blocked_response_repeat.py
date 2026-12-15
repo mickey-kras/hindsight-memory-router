@@ -42,8 +42,9 @@ class Harness:
     wraps: list[str]
 
     async def poll(self, response: dict[str, Any] = DIRECTIVES) -> None:
+        open_claw_facade = OpenClawFacade(self.router)
         with pytest.raises(HttpError) as error:
-            await OpenClawFacade(self.router).validate_safe_response(
+            await open_claw_facade.validate_safe_response(
                 "directives", "main", "control-plane", response, "main"
             )
         assert error.value.code == "hindsight_unsafe_response"
@@ -107,7 +108,8 @@ async def test_identical_blocked_responses_count_on_the_original_records(
     repeated = await harness.rows()
     for kind, original in first.items():
         times = repeated[kind].pop("occurrences")
-        assert len(times) == 5 and repeated[kind].pop("last_seen_at") == times[-1]
+        assert len(times) == 5
+        assert repeated[kind].pop("last_seen_at") == times[-1]
         assert original.pop("occurrences") == [original.pop("last_seen_at")]
         assert repeated[kind] == {**original, "requarantine_count": 4}
         decrypted = decrypt_envelope(repeated[kind]["encrypted"], harness.private_key)
@@ -115,7 +117,8 @@ async def test_identical_blocked_responses_count_on_the_original_records(
     assert harness.wraps == ["blocked_content"]
     assert await harness.events() == ["quarantined"]
     stats = await harness.repository.stats("2026-12-03T11:00:00.000Z")
-    assert stats["pending_items"] == 1 and stats["event_count"] == 1
+    assert stats["pending_items"] == 1
+    assert stats["event_count"] == 1
 
 
 @pytest.mark.parametrize("action", ["approve", "reject"])
@@ -160,7 +163,8 @@ async def test_fallback_event_confirmed_before_a_repeat_poll_can_still_be_reject
 
     repeated = await harness.rows()
     times = repeated["security_event"]["occurrences"]
-    assert len(times) == 2 and repeated["security_event"]["last_seen_at"] == times[-1]
+    assert len(times) == 2
+    assert repeated["security_event"]["last_seen_at"] == times[-1]
     # The repeat adds a time and a count. The rest stays as the reviewer read it.
     assert repeated["security_event"] == {
         **rows["security_event"],
@@ -221,7 +225,8 @@ async def test_changed_evidence_on_one_identity_is_wrapped_and_recorded(
     assert changed["sha256"] != original["sha256"]
     saved = await harness.repository.get(original["quarantine_id"])
     assert saved is not None
-    assert saved["sha256"] == changed["sha256"] and saved["requarantine_count"] == 1
+    assert saved["sha256"] == changed["sha256"]
+    assert saved["requarantine_count"] == 1
     assert decrypt_envelope(saved["encrypted"], harness.private_key)["payload"]["path"] == "/second"
     assert await harness.events() == ["quarantined", "requarantined"]
 

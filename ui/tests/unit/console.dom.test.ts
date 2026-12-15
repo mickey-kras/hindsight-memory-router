@@ -395,11 +395,11 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(await screen.findByTestId("row-q_1")).toBeTruthy();
     expect(screen.getByTestId("stats")).toBeTruthy();
-    expect(sessionStorage.length).toBe(1);
+    expect(sessionStorage).toHaveLength(1);
     expect(screen.getByTestId("session-card").textContent).toContain("Tokens stay in this tab (sessionStorage).");
     fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
-    expect(sessionStorage.length).toBe(0);
+    expect(sessionStorage).toHaveLength(0);
   });
 
   it("resumes a saved token session and explains a 401", async () => {

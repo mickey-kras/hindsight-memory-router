@@ -137,13 +137,16 @@ async def _matches(pipeline: IntakePipeline, document_id: str) -> list[dict[str,
 def test_the_text_hash_ignores_case_spacing_and_punctuation() -> None:
     one = fingerprint(["The quick  brown fox.\n\nIt jumps!"], KEY)
     two = fingerprint(["the QUICK brown fox", "it — jumps"], KEY)
-    assert one.text_hash == two.text_hash and one.sketch == two.sketch and one.words == 6
+    assert one.text_hash == two.text_hash
+    assert one.sketch == two.sketch
+    assert one.words == 6
     assert fingerprint(["The quick brown cat. It jumps."], KEY).text_hash != one.text_hash
     # The values need the intake key: another key gives other values for the same text.
     other = fingerprint(
         ["the quick brown fox it jumps"], similarity_key(X25519PrivateKey.generate())
     )
-    assert other.text_hash != one.text_hash and not set(other.sketch) & set(one.sketch)
+    assert other.text_hash != one.text_hash
+    assert not set(other.sketch) & set(one.sketch)
     assert decode_sketch(one.encoded_sketch()) == one.sketch
 
 
@@ -158,7 +161,8 @@ def test_the_similarity_follows_the_share_of_common_text() -> None:
     assert similarity(guide.sketch, fingerprint([" ".join(OTHER)], KEY).sketch) < 0.05
     # A text of fewer than three words has no sketch, and it matches nothing.
     short = fingerprint(["Two words"], KEY)
-    assert short.sketch == () and similarity(short.sketch, guide.sketch) == 0.0
+    assert short.sketch == ()
+    assert similarity(short.sketch, guide.sketch) == 0.0
 
 
 async def test_the_same_epub_with_changed_metadata_is_an_exact_text_match(
@@ -185,7 +189,8 @@ async def test_the_same_epub_with_changed_metadata_is_an_exact_text_match(
     ]
     view = _json(await _admin(pipeline, "GET", f"/admin/intake/documents/{second}"))
     # The finding does not block an approval.
-    assert view["blocking"] is False and view["status"] == "pending_review"
+    assert view["blocking"] is False
+    assert view["status"] == "pending_review"
     async with database.transaction() as tx:
         stored = await tx.fetchall("SELECT * FROM intake_fingerprints ORDER BY created_at")
     assert [row["bank"] for row in stored] == ["knowledge", "knowledge"]
@@ -211,7 +216,8 @@ async def test_the_same_book_as_epub_and_as_pdf_is_a_near_match(
     pdf = await _upload(database, "books", _pdf_book(GUIDE), "Field Guide (print)", format_="pdf")
     await pipeline.run_once()
     (match,) = await _matches(pipeline, pdf)
-    assert match["document_id"] == epub and match["exact"] is False
+    assert match["document_id"] == epub
+    assert match["exact"] is False
     assert 90 <= match["similarity"] < 100
 
 
@@ -301,8 +307,9 @@ async def test_two_workers_that_review_the_same_text_find_the_document_of_the_ot
     # Each document names the other. Only one of them can replace the other.
     path = "/admin/intake/documents/{}/approve"
     await _admin(one, "POST", path.format(first), {"replaces": second})
+    format_value = path.format(second)
     with pytest.raises(HttpError) as error:
-        await _admin(one, "POST", path.format(second), {"replaces": first})
+        await _admin(one, "POST", format_value, {"replaces": first})
     assert (error.value.status, error.value.code) == (409, "intake_state_conflict")
     await one.run_once()
     assert await _status(database, first) == "published"
@@ -322,7 +329,8 @@ async def test_an_exact_match_stays_in_the_list_when_near_matches_have_the_same_
         print_ = await tx.fetchone(
             "SELECT * FROM intake_fingerprints WHERE document_id=?", (first,)
         )
-        assert document is not None and print_ is not None
+        assert document is not None
+        assert print_ is not None
         for number in range(3):
             near = f"upload:books:{number:064d}"
             for table, row, change in (

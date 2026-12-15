@@ -456,7 +456,8 @@ async def test_a_blocking_finding_holds_an_auto_source_for_review(
     # Findings keep no matched text; the reviewer sees it in the reconverted excerpts only.
     assert all("hits" not in finding for finding in detail["findings"])
     stored = json.dumps(detail["findings"])
-    assert "search" not in stored and "Secret" not in stored
+    assert "search" not in stored
+    assert "Secret" not in stored
 
 
 async def test_a_file_that_does_not_convert_fails_with_a_reason(
@@ -505,7 +506,8 @@ async def test_a_shorter_publish_of_the_same_document_deletes_the_extra_chunks(
     pipeline = _pipeline(database, bank)
     await pipeline.run_once()
     document = await pipeline.document(document_id)
-    assert document is not None and bank.deletes == []
+    assert document is not None
+    assert bank.deletes == []
     # A pulled page keeps its document ID when its content changes.
     await pipeline._retain("notes-bank", document, ["Short now."])
     assert [path.rsplit("%23", 1)[1] for path in bank.deletes] == ["00001", "00002"]
@@ -513,7 +515,8 @@ async def test_a_shorter_publish_of_the_same_document_deletes_the_extra_chunks(
         row = await tx.fetchone(
             "SELECT parts FROM intake_parts WHERE document_id=?", (document_id,)
         )
-    assert row is not None and row["parts"] == 1
+    assert row is not None
+    assert row["parts"] == 1
 
 
 async def test_a_new_version_supersedes_the_old_one(
@@ -637,7 +640,8 @@ async def test_publishing_waits_for_the_retain_of_the_older_version(
         "published",
         "approved",
     )
-    assert bank.deletes == [] and len(bank.retains) == 1
+    assert bank.deletes == []
+    assert len(bank.retains) == 1
     bank.operations["op-1"] = "completed"
     await pipeline.run_once()
     assert (await _status(database, first), await _status(database, second)) == (
@@ -655,7 +659,8 @@ async def test_removal_waits_for_a_queued_retain(database: SqliteDatabase, bank:
     with pytest.raises(HttpError) as busy:
         await _admin(pipeline, "POST", path, {})
     assert (busy.value.status, busy.value.code) == (409, "intake_retain_in_progress")
-    assert bank.deletes == [] and await _status(database, document_id) == "published"
+    assert bank.deletes == []
+    assert await _status(database, document_id) == "published"
     bank.operations["op-1"] = "completed"
     assert _json(await _admin(pipeline, "POST", path, {}))["status"] == "removed"
     assert bank.status_reads == ["op-1", "op-1"]
@@ -768,9 +773,11 @@ async def test_the_console_previews_and_approves_a_document(
     assert _json(removed)["status"] == "removed"
     assert len(bank.deletes) == 1
     gone = _json(await _admin(pipeline, "GET", path))
-    assert "preview" not in gone and "preview_error" not in gone
+    assert "preview" not in gone
+    assert "preview_error" not in gone
     audit = [(event[0], event[1]) for event in await _events(database)]
-    assert ("intake_approved", "review") in audit and ("intake_removed", "review") in audit
+    assert ("intake_approved", "review") in audit
+    assert ("intake_removed", "review") in audit
 
 
 async def test_rejecting_drops_the_envelope(database: SqliteDatabase, bank: FakeBank) -> None:
@@ -815,8 +822,9 @@ async def test_the_console_refuses_bad_requests(
     status: int,
     code: str,
 ) -> None:
+    pipeline_value = _pipeline(database, bank)
     with pytest.raises(HttpError) as refused:
-        await _admin(_pipeline(database, bank), method, path, body)
+        await _admin(pipeline_value, method, path, body)
     assert (refused.value.status, refused.value.code) == (status, code)
 
 
@@ -882,7 +890,8 @@ async def test_removing_a_partly_published_document_deletes_its_batches(
     removed = await _admin(pipeline, "POST", f"/admin/intake/documents/{document_id}/remove", {})
     assert _json(removed)["status"] == "removed"
     # Removal deletes each chunk document of the attempt, also the ones not sent yet.
-    assert bank.status_reads == ["op-1"] and len(bank.deletes) == 3
+    assert bank.status_reads == ["op-1"]
+    assert len(bank.deletes) == 3
 
 
 async def test_a_retry_waits_for_and_keeps_the_batches_of_the_failed_attempt(
@@ -906,7 +915,8 @@ async def test_a_retry_waits_for_and_keeps_the_batches_of_the_failed_attempt(
         row = await tx.fetchone(
             "SELECT operation_ids FROM intake_operations WHERE document_id=?", (document_id,)
         )
-    assert row is not None and json.loads(row["operation_ids"])[0] == "op-1"
+    assert row is not None
+    assert json.loads(row["operation_ids"])[0] == "op-1"
 
 
 async def test_an_acknowledgement_without_an_operation_id_is_invalid(
@@ -914,8 +924,9 @@ async def test_an_acknowledgement_without_an_operation_id_is_invalid(
 ) -> None:
     document_id = await _upload(database, "notes", b"Published.")
     bank.ack_without_id = True
+    pipeline_value_2 = _pipeline(database, bank)
     with pytest.raises(HindsightGatewayError):
-        await _pipeline(database, bank).run_once()
+        await pipeline_value_2.run_once()
     assert await _status(database, document_id) == "approved"
 
 
@@ -980,7 +991,9 @@ async def test_the_worker_does_not_publish_a_document_while_it_is_removed(
     bank.on_status = race
     removed = await _admin(pipeline, "POST", f"/admin/intake/documents/{document_id}/remove", {})
     assert _json(removed)["status"] == "removed"
-    assert "removing" in seen and len(bank.retains) == 1 and len(bank.deletes) == 3
+    assert "removing" in seen
+    assert len(bank.retains) == 1
+    assert len(bank.deletes) == 3
 
 
 async def test_a_stopped_removal_can_be_removed_again_after_the_lease(

@@ -153,7 +153,8 @@ async def test_a_valid_upload_is_registered_with_its_ciphertext(database: Sqlite
         events = await tx.fetchall(
             "SELECT event_type FROM quarantine_events WHERE quarantine_id=?", (INTAKE_AUDIT_ID,)
         )
-    assert row is not None and stored is not None
+    assert row is not None
+    assert stored is not None
     assert (row["contributor"], row["status"], row["format"]) == ("ann-1", "received", "txt")
     assert base64.b64decode(stored["envelope"]) == data
     assert b"A plain chapter." not in base64.b64decode(stored["envelope"])

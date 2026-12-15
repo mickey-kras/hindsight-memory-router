@@ -69,7 +69,8 @@ def test_enabled_edge_settings(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_edge_webhook_url(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
     loaded = _settings(monkeypatch, **{**_ENABLED, "MEMORY_ROUTER_PUBLIC_EDGE_WEBHOOK_URL": url})
     edge = config.public_edge_settings(loaded)
-    assert edge is not None and edge.webhook_url == url
+    assert edge is not None
+    assert edge.webhook_url == url
 
 
 @pytest.mark.parametrize(
@@ -119,8 +120,9 @@ def test_enabled_edge_fails_closed(
     monkeypatch: pytest.MonkeyPatch, override: dict[str, str], message: str
 ) -> None:
     values = {**_ENABLED, **override}
+    value_2 = {name: value for name, value in values.items() if value}
     with pytest.raises(RuntimeError, match=message):
-        _settings(monkeypatch, **{name: value for name, value in values.items() if value})
+        _settings(monkeypatch, **value_2)
 
 
 def test_edge_serves_only_oauth_metadata() -> None:

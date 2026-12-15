@@ -221,10 +221,11 @@ async def test_login_rejects_wrong_origin_or_rp_id(
     key = SoftKey()
     await enroll(service, key)
     options = await service.login_options()
+    step_up_proof = StepUpProof(
+        options["challenge_id"], key.assertion(options, origin=origin, rp_id=rp_id)
+    )
     with pytest.raises(HttpError) as error:
-        await service.login(
-            StepUpProof(options["challenge_id"], key.assertion(options, origin=origin, rp_id=rp_id))
-        )
+        await service.login(step_up_proof)
     assert error.value.code == "hardware_key_assertion_invalid"
     assert "hardware-key-assertion-invalid" in [
         getattr(record, "reason", None) for record in caplog.records
@@ -236,18 +237,18 @@ async def test_login_rejects_unknown_credential_and_missing_user_verification(
 ) -> None:
     await enroll(service, SoftKey())
     options = await service.login_options()
+    step_up_proof_2 = StepUpProof(
+        options["challenge_id"], SoftKey().assertion(options, origin=ORIGIN)
+    )
     with pytest.raises(HttpError):
-        await service.login(
-            StepUpProof(options["challenge_id"], SoftKey().assertion(options, origin=ORIGIN))
-        )
+        await service.login(step_up_proof_2)
     no_pin = SoftKey()
     await enroll(service, no_pin)
     no_pin.user_verified = False
     options = await service.login_options()
+    step_up_proof_3 = StepUpProof(options["challenge_id"], no_pin.assertion(options, origin=ORIGIN))
     with pytest.raises(HttpError) as error:
-        await service.login(
-            StepUpProof(options["challenge_id"], no_pin.assertion(options, origin=ORIGIN))
-        )
+        await service.login(step_up_proof_3)
     assert error.value.code == "hardware_key_assertion_invalid"
     options = await service.login_options()
     with pytest.raises(HttpError):
@@ -271,10 +272,9 @@ async def test_sign_count_regression_is_rejected(service: HardwareKeyService) ->
     await login(service, key)
     key.sign_count = 3  # a cloned key reports an older counter
     options = await service.login_options()
+    step_up_proof_4 = StepUpProof(options["challenge_id"], key.assertion(options, origin=ORIGIN))
     with pytest.raises(HttpError) as error:
-        await service.login(
-            StepUpProof(options["challenge_id"], key.assertion(options, origin=ORIGIN))
-        )
+        await service.login(step_up_proof_4)
     assert error.value.code == "hardware_key_assertion_invalid"
 
 
@@ -508,10 +508,9 @@ async def test_expired_challenge_is_rejected(
         return await real_now(tx) + 3_600_000
 
     monkeypatch.setattr(store_module, "now_ms", later)
+    step_up_proof_5 = StepUpProof(options["challenge_id"], key.assertion(options, origin=ORIGIN))
     with pytest.raises(HttpError) as error:
-        await service.login(
-            StepUpProof(options["challenge_id"], key.assertion(options, origin=ORIGIN))
-        )
+        await service.login(step_up_proof_5)
     assert error.value.code == "hardware_key_challenge_invalid"
 
 
@@ -596,16 +595,19 @@ async def test_public_edge_fails_closed_without_an_owner_key(database: Database)
 
 
 async def test_startup_fails_closed_with_fewer_than_two_keys(database: Database) -> None:
+    settings_value = settings()
     with pytest.raises(RuntimeError, match="at least 2 enrolled security keys; 0 enrolled"):
-        await start_hardware_key_mode(database, settings())
+        await start_hardware_key_mode(database, settings_value)
     store = HardwareKeyStore(database)
     service = HardwareKeyService(settings(), store)
     await enroll(service, SoftKey())
+    settings_value_2 = settings()
     with pytest.raises(RuntimeError, match="1 enrolled"):
-        await start_hardware_key_mode(database, settings())
+        await start_hardware_key_mode(database, settings_value_2)
     await enroll(service, SoftKey())
     started = await start_hardware_key_mode(database, settings())
-    assert started is not None and started.mode
+    assert started is not None
+    assert started.mode
 
 
 async def test_startup_fails_when_decrypt_keys_exceed_the_recipient_limit(
@@ -625,8 +627,9 @@ async def test_startup_fails_when_decrypt_keys_exceed_the_recipient_limit(
         return replace(settings(), recipients=recipients)
 
     assert await start_hardware_key_mode(database, with_recipients(7)) is not None
+    with_recipients_value = with_recipients(8)
     with pytest.raises(RuntimeError, match="must not exceed 8; 9 found"):
-        await start_hardware_key_mode(database, with_recipients(8))
+        await start_hardware_key_mode(database, with_recipients_value)
 
 
 async def test_startup_with_mode_off_and_enrolled_keys_is_audited(
@@ -766,4 +769,5 @@ def test_sidecar_mode_skips_recipient_check(monkeypatch: pytest.MonkeyPatch) -> 
         QUARANTINE_WRAP_SIDECAR_URL="https://wrap.internal/wrap",
     )
     service_settings = config.webauthn_settings(loaded)
-    assert service_settings is not None and service_settings.mode
+    assert service_settings is not None
+    assert service_settings.mode

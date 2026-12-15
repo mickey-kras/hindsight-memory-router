@@ -144,7 +144,8 @@ def test_chain_to_another_root_fails(keys: Keys, yubikey: Device) -> None:
     assert "does not lead" in _failure(keys[0], stranger.attest(keys[0]), yubikey.anchors)
     # The bundled Yubico roots never trust a test chain.
     (check,) = check_recipients([keys[0]], yubikey.attest(keys[0]))
-    assert check.failure is not None and "does not lead" in check.failure
+    assert check.failure is not None
+    assert "does not lead" in check.failure
     lone = entry(keys[0], slot_certificate(keys[0], yubikey.f9))
     assert "does not lead" in _failure(keys[0], lone, yubikey.anchors)
 
@@ -245,15 +246,19 @@ def test_startup_fails_closed_without_valid_attestations(
     monkeypatch: pytest.MonkeyPatch, pems: tuple[str, str], keys: Keys, yubikey: Device
 ) -> None:
     first = recipient_key_id(keys[0])
+    mode_on_value = _mode_on(pems)
     with pytest.raises(RuntimeError, match=f"recipient key_id {first}: no attestation is set"):
-        _settings(monkeypatch, **_mode_on(pems))
+        _settings(monkeypatch, **mode_on_value)
     one = yubikey.attest(keys[0])
     test_chains = f"{one},{yubikey.attest(keys[1])}"
+    mode_on_value_2 = _mode_on(pems, QUARANTINE_RECIPIENT_ATTESTATIONS=test_chains)
     with pytest.raises(RuntimeError, match=f"key_id {first}: the chain does not lead") as caught:
-        _settings(monkeypatch, **_mode_on(pems, QUARANTINE_RECIPIENT_ATTESTATIONS=test_chains))
-    assert "BEGIN" not in str(caught.value) and one[70:110] not in str(caught.value)
+        _settings(monkeypatch, **mode_on_value_2)
+    assert "BEGIN" not in str(caught.value)
+    assert one[70:110] not in str(caught.value)
+    mode_on_value_3 = _mode_on(pems, QUARANTINE_RECIPIENT_ATTESTATIONS="junk")
     with pytest.raises(RuntimeError, match="entry 1 must be"):
-        _settings(monkeypatch, **_mode_on(pems, QUARANTINE_RECIPIENT_ATTESTATIONS="junk"))
+        _settings(monkeypatch, **mode_on_value_3)
 
 
 def test_mode_on_reports_each_recipient(pems: tuple[str, str], keys: Keys) -> None:
@@ -279,7 +284,8 @@ def test_mode_off_ignores_attestations(
     values = _mode_on(pems, QUARANTINE_RECIPIENT_ATTESTATIONS="junk")
     values["QUARANTINE_HARDWARE_KEY_MODE"] = "false"
     service_settings = config.webauthn_settings(_settings(monkeypatch, **values))
-    assert service_settings is not None and not service_settings.mode
+    assert service_settings is not None
+    assert not service_settings.mode
     assert service_settings.recipients == ()
 
 
@@ -292,7 +298,8 @@ def test_sidecar_needs_no_attestation(monkeypatch: pytest.MonkeyPatch) -> None:
         "QUARANTINE_WRAP_SIDECAR_URL": "https://wrap.internal/wrap",
     }
     service_settings = config.webauthn_settings(_settings(monkeypatch, **sidecar))
-    assert service_settings is not None and service_settings.mode
+    assert service_settings is not None
+    assert service_settings.mode
     assert service_settings.recipients == ()
     with pytest.raises(RuntimeError, match="requires QUARANTINE_WRAP_PROVIDER=rsa-oaep"):
         _settings(monkeypatch, **sidecar, QUARANTINE_RECIPIENT_ATTESTATIONS="junk")

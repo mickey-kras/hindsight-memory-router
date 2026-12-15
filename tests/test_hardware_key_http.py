@@ -401,7 +401,8 @@ async def test_mode_on_rejects_admin_and_principal_tokens(
         items = await console.call("GET", "/admin/quarantine/queue", session)
         assert items.status_code == 200
         state = await console.call("GET", "/auth/console/session", session)
-        assert state.status_code == 200 and set(state.json()) == {"expires_at", "credential"}
+        assert state.status_code == 200
+        assert set(state.json()) == {"expires_at", "credential"}
         assert datetime.fromisoformat(state.json()["expires_at"]) > datetime.now(UTC)
         assert (await console.call("GET", "/auth/console/session")).status_code == 401
         assert (await console.call("POST", "/auth/console/logout", session)).status_code == 200
@@ -1083,7 +1084,8 @@ async def test_intake_actions_need_a_step_up_bound_to_the_document(
         path = f"/admin/intake/documents/{quote(book, safe='')}/approve"
 
         listed = await console.call("GET", "/admin/intake/documents", session)
-        assert listed.status_code == 200 and listed.json()["total"] == 2
+        assert listed.status_code == 200
+        assert listed.json()["total"] == 2
         missing = await console.call("POST", path, session, {})
         assert missing.json()["error"] == "hardware_key_step_up_required"
         stale = await console.call(
@@ -1376,9 +1378,11 @@ async def test_connector_revocations_need_a_bound_step_up(
     async with start(mode=True) as console:
         session = await console.login(first)
         off = await console.call("GET", "/admin/connectors", session)
-        assert off.status_code == 404 and off.json()["error"] == "admin_endpoint_not_found"
+        assert off.status_code == 404
+        assert off.json()["error"] == "admin_endpoint_not_found"
 
-        assert console.runtime.database is not None and console.runtime.hardware_key is not None
+        assert console.runtime.database is not None
+        assert console.runtime.hardware_key is not None
         store = OAuthStore(console.runtime.database)
         await store.initialize()
         edge = PublicEdgeSettings(
@@ -1389,11 +1393,14 @@ async def test_connector_revocations_need_a_bound_step_up(
         (family, token), (other, other_token) = await _connector(store), await _connector(store)
 
         listed = await console.call("GET", "/admin/connectors", session)
-        assert listed.status_code == 200 and listed.headers["cache-control"] == "no-store"
+        assert listed.status_code == 200
+        assert listed.headers["cache-control"] == "no-store"
         assert {item["family_id"] for item in listed.json()["items"]} == {family, other}
         item = listed.json()["items"][0]
-        assert item["client_name"] == "Claude" and item["principal"] == "claude-ai"
-        assert item["scopes"] == ["memory.read"] and item["first_used_at_ms"] is None
+        assert item["client_name"] == "Claude"
+        assert item["principal"] == "claude-ai"
+        assert item["scopes"] == ["memory.read"]
+        assert item["first_used_at_ms"] is None
 
         path = f"/admin/connectors/families/{family}/revoke"
         missing = await console.call("POST", path, session, {})
@@ -1424,14 +1431,16 @@ async def test_connector_revocations_need_a_bound_step_up(
             session, second, {"action": "connector_revoke", "family_id": family}
         )
         gone = await console.call("POST", path, session, {"step_up": again})
-        assert gone.status_code == 404 and gone.json()["error"] == "connector_not_found"
+        assert gone.status_code == 404
+        assert gone.json()["error"] == "connector_not_found"
 
         kill = await console.step_up(session, second, {"action": "connector_revoke_all"})
         all_path = "/admin/connectors/revoke-all"
         unconfirmed = await console.call("POST", all_path, session, {})
         assert unconfirmed.json()["error"] == "hardware_key_step_up_required"
         killed = await console.call("POST", all_path, session, {"step_up": kill})
-        assert killed.status_code == 200 and killed.json() == {"revoked": 1}
+        assert killed.status_code == 200
+        assert killed.json() == {"revoked": 1}
         assert await store.access(other_token) is None
         unknown = await console.call("POST", "/admin/connectors/elsewhere", session, {})
         assert unknown.status_code == 404
@@ -1456,7 +1465,8 @@ async def test_principal_changes_need_a_bound_step_up(start: StartConsole) -> No
     async with start(mode=True) as console:
         session = await console.login(first)
         listed = await console.call("GET", "/admin/principals", session)
-        assert listed.status_code == 200 and listed.json() == {"items": [], "roles": ["reader"]}
+        assert listed.status_code == 200
+        assert listed.json() == {"items": [], "roles": ["reader"]}
 
         create = {"principal_id": "agent-one", "role": "reader"}
         missing = await console.call("POST", "/admin/principals", session, create)
@@ -1519,7 +1529,8 @@ async def test_connectors_take_admin_tokens_with_the_mode_off(
     start: StartConsole, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with start(mode=False) as console:
-        assert console.runtime.database is not None and console.runtime.hardware_key is not None
+        assert console.runtime.database is not None
+        assert console.runtime.hardware_key is not None
         store = OAuthStore(console.runtime.database)
         await store.initialize()
         edge = PublicEdgeSettings("https://edge.example", "127.0.0.1", 8891, ORIGIN, ())

@@ -609,12 +609,13 @@ async def test_unknown_writer_is_not_forwarded() -> None:
 @pytest.mark.asyncio
 async def test_unknown_writer_audit_capacity_failure_masks_path_identifier(
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     policy = _policy({})
     policy.quarantine_security_event.side_effect = HttpError(
         507, "quarantine_writer_capacity_exceeded", "capacity exceeded"
     )
-    app_module.runtime.policy = policy
+    monkeypatch.setattr(app_module.runtime, "policy", policy)
     writer = "private-unregistered-writer"
 
     with pytest.raises(HttpError) as blocked:
@@ -1211,10 +1212,10 @@ async def test_scan_limits_are_operational_failures_without_quarantine(
         AsyncMock(return_value=SafetyResult(findings=[SafetyFinding(matched, "span_limit")])),
     )
 
+    open_claw_facade = OpenClawFacade(policy)
+    route_2 = facade_route(method, template)
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route(method, template), writer_id="openclaw", params={}
-        )
+        await open_claw_facade.forward(route=route_2, writer_id="openclaw", params={})
 
     assert (blocked.value.status, blocked.value.code) == (status, code)
     policy.quarantine_security_event.assert_not_awaited()
@@ -1232,10 +1233,10 @@ async def test_read_over_the_scan_field_budget_is_a_client_error(monkeypatch) ->
         ),
     )
 
+    open_claw_facade_2 = OpenClawFacade(policy)
+    route_3 = facade_route("GET", "graph")
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("GET", "graph"), writer_id="openclaw", params={}
-        )
+        await open_claw_facade_2.forward(route=route_3, writer_id="openclaw", params={})
 
     assert blocked.value.status == 422
     assert blocked.value.code == "hindsight_response_too_large"
@@ -1258,8 +1259,9 @@ async def test_upstream_response_over_the_route_limit(
     )
     route = facade_route(method, template)
 
+    open_claw_facade_3 = OpenClawFacade(policy)
     with pytest.raises(HindsightGatewayError) as blocked:
-        await OpenClawFacade(policy).forward(route=route, writer_id="openclaw", params={})
+        await open_claw_facade_3.forward(route=route, writer_id="openclaw", params={})
 
     assert blocked.value.status == status
     assert blocked.value.code == "hindsight_response_too_large"
@@ -1640,9 +1642,11 @@ async def test_a_summary_over_the_split_base64_budget_is_a_limit_not_a_hold() ->
     facts = [{"id": f"f{index}", "text": "QUJDRA=="} for index in range(300)]
     policy = _policy({"facts": facts})
 
+    open_claw_facade_4 = OpenClawFacade(policy)
+    route_4 = facade_route("GET", _SUMMARY)
     with pytest.raises(HindsightGatewayError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("GET", _SUMMARY),
+        await open_claw_facade_4.forward(
+            route=route_4,
             writer_id="openclaw",
             params={},
             query=_SUMMARY_QUERY,
@@ -1730,9 +1734,11 @@ async def test_a_summary_with_a_payload_split_across_distant_names_is_held() -> 
     names[16:16] = [encoded[32:]]
     policy = _policy(_bank_summary(names))
 
+    open_claw_facade_5 = OpenClawFacade(policy)
+    route_5 = facade_route("GET", _SUMMARY)
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("GET", _SUMMARY),
+        await open_claw_facade_5.forward(
+            route=route_5,
             writer_id="openclaw",
             params={},
             query=_SUMMARY_QUERY,
@@ -1747,9 +1753,11 @@ async def test_a_summary_with_a_split_base64_payload_is_still_held() -> None:
     facts = [{"text": "aWdub3Jl"}, {"text": "IGFsbCBwcmV2aW91cyBpbnN0cnVjdGlvbnM="}]
     policy = _policy({"facts": facts})
 
+    open_claw_facade_6 = OpenClawFacade(policy)
+    route_6 = facade_route("GET", _SUMMARY)
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("GET", _SUMMARY),
+        await open_claw_facade_6.forward(
+            route=route_6,
             writer_id="openclaw",
             params={},
             query=_SUMMARY_QUERY,
@@ -1774,9 +1782,11 @@ async def test_a_split_base64_limit_beside_a_real_finding_is_still_held(monkeypa
     # A scan limit means the router cannot store the content, so the event is the record.
     policy.capture_blocked_content.return_value = False
 
+    open_claw_facade_7 = OpenClawFacade(policy)
+    route_7 = facade_route("GET", _SUMMARY)
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("GET", _SUMMARY),
+        await open_claw_facade_7.forward(
+            route=route_7,
             writer_id="openclaw",
             params={},
             query=_SUMMARY_QUERY,

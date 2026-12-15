@@ -36,9 +36,11 @@ async def test_config_patch_rejects_cross_bank_references_before_quota_or_hindsi
 ) -> None:
     policy = _policy()
 
+    open_claw_facade = OpenClawFacade(policy)
+    route = facade_route("PATCH", "config")
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("PATCH", "config"),
+        await open_claw_facade.forward(
+            route=route,
             writer_id="openclaw",
             params={},
             body={"updates": {key: ["physical-other"]}},

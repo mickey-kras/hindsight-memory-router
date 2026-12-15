@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -81,8 +81,8 @@ class Site:
 
 
 @pytest.fixture
-async def site() -> AsyncIterator[Site]:
-    yield Site()
+async def site() -> Site:
+    return Site()
 
 
 def _pipeline(db: SqliteDatabase, fake: FakeBank, source: PullSource) -> IntakePipeline:
@@ -166,18 +166,19 @@ async def test_the_listing_stops_at_max_items_and_fails_on_a_bad_sitemap(site: S
         ).encode(),
     )
     async with site.client() as client:
+        web_fetcher = WebFetcher(_source(sitemaps=[f"{SITE}/s.xml"], max_items=2), None, client)
         with pytest.raises(WebFetchError, match="max_items"):
-            await WebFetcher(
-                _source(sitemaps=[f"{SITE}/s.xml"], max_items=2), None, client
-            ).list_items()
+            await web_fetcher.list_items()
+        web_fetcher_2 = WebFetcher(_source(sitemaps=[f"{SITE}/gone.xml"]), None, client)
         with pytest.raises(WebFetchError, match="sitemap cannot be read"):
-            await WebFetcher(_source(sitemaps=[f"{SITE}/gone.xml"]), None, client).list_items()
+            await web_fetcher_2.list_items()
         # A well-formed XML error page is not an empty sitemap.
         site.pages[f"{SITE}/error.xml"] = httpx.Response(
             200, content=b"<Error><Code>AccessDenied</Code></Error>"
         )
+        web_fetcher_3 = WebFetcher(_source(sitemaps=[f"{SITE}/error.xml"]), None, client)
         with pytest.raises(WebFetchError, match="not a sitemap"):
-            await WebFetcher(_source(sitemaps=[f"{SITE}/error.xml"]), None, client).list_items()
+            await web_fetcher_3.list_items()
 
 
 async def test_a_redirect_to_another_origin_never_carries_the_credential(site: Site) -> None:
@@ -190,7 +191,8 @@ async def test_a_redirect_to_another_origin_never_carries_the_credential(site: S
             await fetcher.fetch(f"{SITE}/a", None, None)
         page = await fetcher.fetch(f"{SITE}/b", None, None)
     assert "secret-token" not in str(caught.value)
-    assert page is not None and page.title == "Moved"
+    assert page is not None
+    assert page.title == "Moved"
     assert [r.url.host for r in site.requests] == ["docs.example"] * 3
     assert all(r.headers["authorization"] == "Bearer secret-token" for r in site.requests)
 
@@ -207,14 +209,16 @@ async def test_a_fetch_is_conditional_bounded_and_typed(site: Site) -> None:
     async with site.client() as client:
         fetcher = WebFetcher(_source(max_bytes=1024), None, client)
         page = await fetcher.fetch(f"{SITE}/a", None, None)
-        assert page is not None and (page.format, page.title, page.etag) == (
+        assert page is not None
+        assert (page.format, page.title, page.etag) == (
             "html",
             "A & B",
             '"v1"',
         )
         assert await fetcher.fetch(f"{SITE}/a", '"v1"', None) is None
         latin = await fetcher.fetch(f"{SITE}/latin", None, None)
-        assert latin is not None and latin.data.decode() == "café"
+        assert latin is not None
+        assert latin.data.decode() == "café"
         with pytest.raises(WebFetchError, match="max_bytes"):
             await fetcher.fetch(f"{SITE}/big", None, None)
         with pytest.raises(WebFetchError, match="format"):
@@ -351,7 +355,8 @@ async def test_a_failed_or_shrunken_listing_removes_nothing(
         result = await shrunk.run(4)
     assert (failed.outcome, failed.error) == ("failed", "a sitemap cannot be read")
     assert result.outcome == "partial"
-    assert result.error is not None and "max_shrink_percent" in result.error
+    assert result.error is not None
+    assert "max_shrink_percent" in result.error
     assert result.counts.removed == 0
     assert bank.deletes == []
     assert len(await _rows(database, "intake_pull_items")) == 4
@@ -439,14 +444,16 @@ async def test_a_worker_does_not_claim_a_version_that_a_sync_replaced(
         sync = _sync(database, bank, source, client)
         await sync.run(None)
         stale = await sync.pipeline.document(document_id)
-        assert stale is not None and stale.status == "received"
+        assert stale is not None
+        assert stale.status == "received"
         site.page(f"{SITE}/a", "A", "Second.")
         assert (await sync.run(1)).counts.updated == 1
     await sync.pipeline._review(stale)
     assert await _status(database, document_id) == "received"
     await sync.pipeline.run_once()
     assert await _status(database, document_id) == "published"
-    assert bank.retains and "Second." in json.dumps(bank.retains[-1])
+    assert bank.retains
+    assert "Second." in json.dumps(bank.retains[-1])
 
 
 def test_the_credential_comes_from_its_file_only(tmp_path: Path) -> None:
@@ -454,12 +461,14 @@ def test_the_credential_comes_from_its_file_only(tmp_path: Path) -> None:
     path.write_text("Bearer from-file\n", encoding="utf-8")
     assert read_credential(_source(credential_file=str(path))) == "Bearer from-file"
     assert read_credential(_source()) is None
+    source_value = _source(credential_file=str(tmp_path / "missing"))
     with pytest.raises(SyncError, match="credential file cannot be read") as caught:
-        read_credential(_source(credential_file=str(tmp_path / "missing")))
+        read_credential(source_value)
     assert str(tmp_path) not in str(caught.value)
     path.write_text("Bearer a\nX-Injected: b", encoding="utf-8")
+    source_value_2 = _source(credential_file=str(path))
     with pytest.raises(SyncError, match="one line") as caught:
-        read_credential(_source(credential_file=str(path)))
+        read_credential(source_value_2)
     assert "Injected" not in str(caught.value)
 
 
@@ -504,7 +513,8 @@ def test_git_files_match_paths_and_formats_and_skip_known_versions() -> None:
     assert files[0]["version"] == ""
     request["known"] = {"guide.md": files[1]["version"], "big.md": "old-blob"}
     again = _files(repo, commit, request)
-    assert again[0]["version"] == "old-blob" and again[1]["data"] is None
+    assert again[0]["version"] == "old-blob"
+    assert again[1]["data"] is None
     with pytest.raises(GitFetchError, match="max_items"):
         _files(repo, commit, {**request, "formats": ["md", "txt"], "max_items": 1})
 
@@ -647,7 +657,8 @@ async def test_the_console_lists_pull_sources_and_syncs_one_now(
         None,
         _body,
     )
-    assert unconfigured is not None and json.loads(unconfigured.body) == {"items": []}
+    assert unconfigured is not None
+    assert json.loads(unconfigured.body) == {"items": []}
 
 
 async def test_a_queued_retain_delays_the_removal_and_the_republish(
@@ -667,13 +678,15 @@ async def test_a_queued_retain_delays_the_removal_and_the_republish(
         first = await _sync(database, bank, shorter, client).run(2)
         await pipeline.run_once()
         # Neither the delete of b nor the new version of a goes out while a retain waits.
-        assert first.counts.removed == 0 and bank.deletes == []
+        assert first.counts.removed == 0
+        assert bank.deletes == []
         assert len(bank.retains) == 2
         assert await _status(database, f"pull:docs:{SITE}/a") == "approved"
         bank.operations.clear()
         second = await _sync(database, bank, shorter, client).run(2)
         await pipeline.run_once()
-    assert second.counts.removed == 1 and len(bank.deletes) == 1
+    assert second.counts.removed == 1
+    assert len(bank.deletes) == 1
     assert len(bank.retains) == 3
     assert await _status(database, f"pull:docs:{SITE}/a") == "published"
 

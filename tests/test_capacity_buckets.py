@@ -156,8 +156,9 @@ async def test_reads_and_security_events_never_block_retains(
     # Fill the read bucket and add security events for the same principal.
     for index in range(3):
         await store.put(blocked_read("alice", f"q{index}"))
+    blocked_read_value = blocked_read("alice", "q3")
     with pytest.raises(HttpError) as read_full:
-        await store.put(blocked_read("alice", "q3"))
+        await store.put(blocked_read_value)
     assert read_full.value.code == "quarantine_read_capacity_exceeded"
     assert "blocked reads" in read_full.value.message
     for index in range(4):
@@ -165,8 +166,9 @@ async def test_reads_and_security_events_never_block_retains(
     # The write bucket is untouched: alice's share is (4 - 0 reserve) // 1, bounded to 3.
     for index in range(3):
         await store.put(retain("alice", f"body-{index}"))
+    retain_value = retain("alice", "body-3")
     with pytest.raises(HttpError) as write_full:
-        await store.put(retain("alice", "body-3"))
+        await store.put(retain_value)
     assert write_full.value.code == "quarantine_writer_capacity_exceeded"
 
 
@@ -177,13 +179,15 @@ async def test_two_writers_cannot_exceed_their_shares(repository: QuarantineRepo
     assert share == (100 - 10) // 2
     for index in range(share):
         await store.put(retain("alice", f"a{index}"))
+    retain_value_2 = retain("alice", "one-more")
     with pytest.raises(HttpError) as alice_full:
-        await store.put(retain("alice", "one-more"))
+        await store.put(retain_value_2)
     assert alice_full.value.code == "quarantine_writer_capacity_exceeded"
     for index in range(share):
         await store.put(retain("bob", f"b{index}"))
+    retain_value_3 = retain("bob", "one-more")
     with pytest.raises(HttpError):
-        await store.put(retain("bob", "one-more"))
+        await store.put(retain_value_3)
 
 
 @pytest.mark.asyncio
@@ -192,8 +196,9 @@ async def test_unknown_writers_share_a_reserve(repository: QuarantineRepository)
     assert store.capacity.unknown_writer_reserve == 10
     for index in range(10):
         await store.put(retain(f"stranger-{index}", "x", reason="unknown_writer"))
+    retain_value_4 = retain("stranger-10", "x", reason="unknown_writer")
     with pytest.raises(HttpError) as reserve_full:
-        await store.put(retain("stranger-10", "x", reason="unknown_writer"))
+        await store.put(retain_value_4)
     assert reserve_full.value.message.startswith("unknown-writer quarantine reserve")
     # Unknown writers never consume a registered writer's share.
     await store.put(retain("alice", "x"))
