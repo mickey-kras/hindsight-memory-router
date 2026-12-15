@@ -461,6 +461,7 @@ This repository has no key service of this type. The rules below are the contrac
 
 Rule 6 uses the namespace of the owner. The router gives each bank that a person makes the ID `<person>:<name>`, and the name has no colon.
 Do not put a bank ID of that form in the registry. The key service cannot tell such a bank from a bank of the person.
+For a bank that the registry assigns with `owner`, give the key service the same assignment.
 
 The person then sends the verified object to `POST /v1/owner/quarantine/items/{quarantine_id}/approve`.
 The router compares the SHA-256 of the object with the stored item again.

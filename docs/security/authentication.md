@@ -50,6 +50,7 @@ Omit `banks` to preserve existing behavior.
 Every bank operation must have an explicit principal grant and membership in `allowedPrincipals`.
 Grants come only from the registry, not from the policy. If a restricted bank does not list the principal, startup rejects grants to that bank.
 An empty list denies agent access.
+`owner` in the same block [assigns the quarantine review](#quarantine-review-by-the-owner) of the bank to a person.
 
 The dedicated `control-plane` principal with `source: "control-plane"` keeps its explicit provisioning grants.
 The same authorization gate audits this principal.
@@ -167,8 +168,17 @@ The router records each owner action in the log as `owner_action` and in `enroll
 
 #### Quarantine review by the owner
 
-A person reviews the quarantine items of the banks that they made.
-A bank that the registry grants to the person stays with the central admin.
+A person reviews the quarantine items of their banks.
+These are the banks that the person made and the banks that the registry assigns to the person.
+To assign a bank, set `owner` in the bank policy to the ID of a human principal:
+
+```json
+{"banks":{"alice-personal":{"owner":"human-alice"}}}
+```
+
+Use this when a different system makes the bank of each person.
+A grant alone does not assign a bank. A bank without `owner` stays with the central admin.
+`owner` gives only the review. The grants of the person still set what they and their agents can read and write.
 
 | Action | Route |
 | --- | --- |
@@ -366,7 +376,7 @@ Application principals must have a minimum of one key.
 Allowed human scopes are `bank.list`, `memory.recall`, `memory.retain`, `memory.reflect`, and `bank.config.read`.
 Existing bank access policies and principal limits still apply.
 Human principals have no administrative, control-plane, configuration-write, or delegation authority.
-Their only quarantine authority is the [review of the banks that they made](#quarantine-review-by-the-owner), with owners on.
+Their only quarantine authority is the [review of their banks](#quarantine-review-by-the-owner), with owners on.
 
 Successful exchange returns an opaque `mrh_<32-hex-key-id>_<64-hex-secret>` access token, principal ID, authorized grants, and expiry.
 When session refresh is on, it also returns an opaque `mrr_<32-hex-key-id>_<64-hex-secret>` refresh token.

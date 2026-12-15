@@ -159,7 +159,7 @@ async def _review(
     session: PrincipalSession,
     deps: Dependencies,
 ) -> Response:
-    """The quarantine routes. `banks` are the banks that the person made."""
+    """The quarantine routes. `banks` are the banks of the person: made or assigned."""
     review, method = deps.review, request.method
     if review is None:
         raise _not_found()

@@ -97,12 +97,14 @@ class Owners:
         }
 
     async def owned_banks(self, owner: str) -> tuple[str, ...]:
-        """The banks that the person made. A bank of the configuration is not one."""
+        """The banks of the person: each one that they made or that the registry assigns to them."""
         async with self.db.transaction() as tx:
-            rows = await tx.fetchall(
-                "SELECT bank_id FROM owned_banks WHERE owner=? ORDER BY bank_id", (owner,)
-            )
-        return tuple(str(row["bank_id"]) for row in rows)
+            rows = await tx.fetchall("SELECT bank_id FROM owned_banks WHERE owner=?", (owner,))
+        made = {str(row["bank_id"]) for row in rows}
+        assigned = {
+            bank for bank, config in self.resolver.registry.banks.items() if config.owner == owner
+        }
+        return tuple(sorted(made | assigned))
 
     async def agents(self, owner: str) -> list[dict[str, Any]]:
         items = []

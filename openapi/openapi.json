@@ -4814,7 +4814,7 @@
       "get": {
         "operationId": "listOwnerQuarantineQueue",
         "summary": "List the quarantine items of the banks of the person",
-        "description": "Lists the items of the banks that the person made. The response contains metadata only. An item of a bank of a different person is not in the list.",
+        "description": "Lists the items of the banks of the person. These are the banks that the person made and the banks that the registry assigns to the person. The response contains metadata only. An item of a bank of a different person is not in the list.",
         "tags": [
           "Owners"
         ],
@@ -4848,7 +4848,7 @@
           {
             "name": "bank_id",
             "in": "query",
-            "description": "Select only items of this bank. A bank that the person did not make gives an empty list.",
+            "description": "Select only items of this bank. A bank of a different person gives an empty list.",
             "schema": {
               "type": "string"
             }
@@ -4945,7 +4945,7 @@
       "get": {
         "operationId": "getOwnerQuarantineStats",
         "summary": "Count the quarantine items of the banks of the person",
-        "description": "Gives the counts of items for each bank that the person made. A bank with no item is not in the list.",
+        "description": "Gives the counts of items for each bank of the person. A bank with no item is not in the list.",
         "tags": [
           "Owners"
         ],
