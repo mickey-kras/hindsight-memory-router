@@ -14,6 +14,8 @@
 - Optional human mode resolves a short-lived session from native OS secure storage on every request.
   Browser login uses the router's loopback OIDC exchange with PKCE. Sign-out revokes and deletes the session.
   Persistent application credentials remain separate.
+- The `agents` and `banks` commands call the owner API of the router with that human session and no other credential.
+  They print a one-time enrolment code only to standard output.
 - The client blocks redirects and raw server error bodies. The integration disables automatic upstream replacement and installer token migration.
 - At every verbosity, diagnostic and ordinary log files contain only timing, counts, booleans and bounded classifications.
   They omit prompts, answers, failure text, identifiers, paths, URLs and arbitrary progress messages.

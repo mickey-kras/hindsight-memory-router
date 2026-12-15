@@ -143,6 +143,7 @@ An example is `human-alice:researcher`. A request cannot name a different person
 | Replace the grants of an agent | `PUT /v1/owner/agents/{name}/grants` |
 
 A new agent gets a one-time enrolment code, and the agent host uses it with `memory-router-enrol`.
+The `agents` and `banks` commands of [`hindsight-coding-agents`](../../integrations/integrations/coding-agents/README.md#agents-and-banks-of-a-person) call these routes with the session of the person.
 The person gives each agent its banks and its scopes.
 The router accepts only a bank that the person made or that the registry grants to the person.
 It accepts only scopes of `agentScopes` that the person has for that bank.

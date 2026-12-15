@@ -1,9 +1,9 @@
 diff --git a/DEVIATIONS.md b/DEVIATIONS.md
 new file mode 100644
-index 0000000..5b24e6d
+index 0000000..bbdcd90
 --- /dev/null
 +++ b/DEVIATIONS.md
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,181 @@
 +# Router deviations
 +
 +- Managed harness identity, HTTPS endpoint, token environment references, and explicit path mappings replace upstream configuration for endpoints, tokens and dynamic banks.
@@ -20,6 +20,8 @@ index 0000000..5b24e6d
 +- Optional human mode resolves a short-lived session from native OS secure storage on every request.
 +  Browser login uses the router's loopback OIDC exchange with PKCE. Sign-out revokes and deletes the session.
 +  Persistent application credentials remain separate.
++- The `agents` and `banks` commands call the owner API of the router with that human session and no other credential.
++  They print a one-time enrolment code only to standard output.
 +- The client blocks redirects and raw server error bodies. The integration disables automatic upstream replacement and installer token migration.
 +- At every verbosity, diagnostic and ordinary log files contain only timing, counts, booleans and bounded classifications.
 +  They omit prompts, answers, failure text, identifiers, paths, URLs and arbitrary progress messages.
@@ -20725,7 +20727,7 @@ index d7c757b..ffa8243 100644
 +    expect(withoutSkill.sort((a, b) => a.localeCompare(b))).toEqual(NO_SKILL_MECHANISM);
    });
 diff --git a/src/installer.ts b/src/installer.ts
-index d42fce2..906200b 100644
+index d42fce2..339f470 100644
 --- a/src/installer.ts
 +++ b/src/installer.ts
 @@ -1,2 +1,3 @@
@@ -20744,7 +20746,7 @@ index d42fce2..906200b 100644
    readFileSync,
 -  readSync,
    realpathSync,
-@@ -39,17 +38,23 @@ import { homedir, tmpdir } from "node:os";
+@@ -39,17 +38,24 @@ import { homedir, tmpdir } from "node:os";
  import { isatty } from "node:tty";
 -import { dirname, join } from "node:path";
 +import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -20756,6 +20758,7 @@ index d42fce2..906200b 100644
 +import { requireBank } from "@memory-router/shared/bank-access";
 +import { managedBank, harnessTransport } from "@memory-router/coding-agents/runtime";
 +import { runHumanAuth } from "@memory-router/coding-agents/human-login";
++import { runOwnerCommand } from "@memory-router/coding-agents/owner-command";
 +import { HumanLoginRequiredError } from "@memory-router/coding-agents/human-session";
 +import { stageNativeKeychain } from "./native-storage";
 +import { assertUnlinkedTree, InstallTransaction } from "./install-transaction";
@@ -20777,26 +20780,26 @@ index d42fce2..906200b 100644
 -  ensureWorkspaceMcpEnabled,
 -  markWorkspaceMcpEnabled,
    registerTraecodeWorkspaceMcp,
-@@ -59,3 +64,2 @@ import {
+@@ -59,3 +65,2 @@ import {
    traecodeUserSettingsPath,
 -  removeWorkspaceMcpEnabledKeys,
    workspaceMcpGateState,
-@@ -70,3 +74,3 @@ import { createInstallerUi, type SelectOption } from "./install-ui";
+@@ -70,3 +75,3 @@ import { createInstallerUi, type SelectOption } from "./install-ui";
   * It must appear in the package path under BOTH layouts: npm
 - * (`node_modules/@vectorize-io/hindsight-coding-agents/...`) and a repo checkout
 + * (`node_modules/@mickey-kras/hindsight-memory-router-coding-agents/...`) and a repo checkout
   * (`hindsight-integrations/coding-agents/...`). The old value was the full package name, which the
-@@ -90,2 +94,4 @@ export interface InstallCtx {
+@@ -90,2 +95,4 @@ export interface InstallCtx {
    claudeMcp?: (args: string[]) => boolean;
 +  ownedMcpNames?: Record<string, string[]>;
 +  traecodePaths?: { repos: string[]; hooks: string; sandbox: string; mcp: string; storage: string; skills: string };
    /** Runs `qwen mcp ...`; injectable for tests. Returns false when the CLI isn't usable. */
-@@ -107,4 +113,2 @@ export interface InstallCtx {
+@@ -107,4 +114,2 @@ export interface InstallCtx {
    readLegacy?: (home: string, prefer: readonly string[]) => ReturnType<typeof readLegacyEndpoint>;
 -  /** The raw CLI arguments after the command word — harness installers read flags off this
 -   *  (e.g. traecode's --enable-workspace-mcp) without each one re-parsing argv. */
    args?: readonly string[];
-@@ -153,13 +157,7 @@ function readJson(path: string): Record<string, any> {
+@@ -153,13 +158,7 @@ function readJson(path: string): Record<string, any> {
  export function parseJsonc(text: string): Record<string, any> | null {
 -  const stripped = text
 -    // Blank out comments, preserving anything inside string literals.
@@ -20815,7 +20818,7 @@ index d42fce2..906200b 100644
 +    ? value as Record<string, any>
 +    : null;
  }
-@@ -258,2 +256,70 @@ const mcpServerEntry = (
+@@ -258,2 +257,70 @@ const mcpServerEntry = (
  
 +/** Name ownership alone is insufficient: users can legitimately register another server as
 + * `hindsight`. Match the exact script shape this package has emitted under its source, npm, and
@@ -20886,11 +20889,11 @@ index d42fce2..906200b 100644
 +}
 +
  /** Install/uninstall consume the same lifecycle declaration as the runtime entrypoints. Keeping
-@@ -304,2 +370,3 @@ function stripHarnessHooks(hooks: Record<string, any>, harness: HookHarnessName)
+@@ -304,2 +371,3 @@ function stripHarnessHooks(hooks: Record<string, any>, harness: HookHarnessName)
  function skillsBaseFor(c: InstallCtx, harness: string): string {
 +  if (harness === "traecode" && c.traecodePaths) return c.traecodePaths.skills;
    const parts = resolveSkillDirs(harness, c.home);
-@@ -317,5 +384,11 @@ function installSkill(c: InstallCtx, harness: string): void {
+@@ -317,5 +385,11 @@ function installSkill(c: InstallCtx, harness: string): void {
    const skillsBase = skillsBaseFor(c, harness);
 -  const dst = join(skillsBase, "hindsight-coding-agent");
 +  const prefix = loadValidatedManagedConfig(process.env).toolPrefix;
@@ -20903,7 +20906,7 @@ index d42fce2..906200b 100644
 +  writeFileSync(join(dst, "SKILL.md"), rendered);
 +  for (const previous of owned) if (previous !== dst) rmSync(previous, { recursive: true, force: true });
    c.log?.(`${harness}: skill installed at ${dst}`);
-@@ -324,6 +397,3 @@ function installSkill(c: InstallCtx, harness: string): void {
+@@ -324,6 +398,3 @@ function installSkill(c: InstallCtx, harness: string): void {
  function uninstallSkill(c: InstallCtx, harness: string): void {
 -  rmSync(join(skillsBaseFor(c, harness), "hindsight-coding-agent"), {
 -    recursive: true,
@@ -20911,48 +20914,48 @@ index d42fce2..906200b 100644
 -  });
 +  for (const path of ownedCompanionSkills(skillsBaseFor(c, harness))) rmSync(path, { recursive: true, force: true });
  }
-@@ -401,3 +471,3 @@ function runDcodePlugin(args: string[]): boolean {
+@@ -401,3 +472,3 @@ function runDcodePlugin(args: string[]): boolean {
   */
 -function registerOpencodePlugin(c: InstallCtx, name: string): void {
 +function registerOpencodePlugin(c: InstallCtx, name: string): void | boolean {
    const path = opencodeConfigPath(c);
-@@ -408,3 +478,3 @@ function registerOpencodePlugin(c: InstallCtx, name: string): void {
+@@ -408,3 +479,3 @@ function registerOpencodePlugin(c: InstallCtx, name: string): void {
        c.log?.(`${name}: SKIPPED — could not parse ${path}; add the plugin entry manually`);
 -      return;
 +      return false;
      }
-@@ -545,3 +615,3 @@ const kilo: HarnessInstaller = {
+@@ -545,3 +616,3 @@ const kilo: HarnessInstaller = {
          c.log?.(`kilo: SKIPPED — could not parse ${path}; add the plugin entry manually`);
 -        return;
 +        return false;
        }
-@@ -587,3 +657,3 @@ const claudeCode: HarnessInstaller = {
+@@ -587,3 +658,3 @@ const claudeCode: HarnessInstaller = {
      // wiring is replaced rather than skipped.
 -    mcp(["mcp", "remove", "--scope", "user", "hindsight"]);
 +    for (const name of nativeRegistrationNames(c, "claude-code")) mcp(["mcp", "remove", "--scope", "user", name]);
      if (
-@@ -594,3 +664,3 @@ const claudeCode: HarnessInstaller = {
+@@ -594,3 +665,3 @@ const claudeCode: HarnessInstaller = {
          "user",
 -        "hindsight",
 +        registrationName(),
          "--env",
-@@ -603,2 +673,3 @@ const claudeCode: HarnessInstaller = {
+@@ -603,2 +674,3 @@ const claudeCode: HarnessInstaller = {
        c.log?.("claude-code: MCP server registered (claude mcp add, user scope)");
 +      return true;
      } else {
-@@ -606,4 +677,5 @@ const claudeCode: HarnessInstaller = {
+@@ -606,4 +678,5 @@ const claudeCode: HarnessInstaller = {
          `claude-code: could not run \`claude mcp add\` — register the tools manually:\n` +
 -          `  claude mcp add --scope user hindsight --env HINDSIGHT_MCP_HARNESS=claude-code -- node "${join(c.dist, "mcp-server.js")}"`
 +          `  claude mcp add --scope user ${registrationName()} --env HINDSIGHT_MCP_HARNESS=claude-code -- node "${join(c.dist, "mcp-server.js")}"`
        );
 +      return false;
      }
-@@ -621,3 +693,3 @@ const claudeCode: HarnessInstaller = {
+@@ -621,3 +694,3 @@ const claudeCode: HarnessInstaller = {
      const mcp = c.claudeMcp ?? defaultClaudeMcp;
 -    mcp(["mcp", "remove", "--scope", "user", "hindsight"]);
 +    for (const name of nativeRegistrationNames(c, "claude-code", false)) mcp(["mcp", "remove", "--scope", "user", name]);
      uninstallSkill(c, "claude-code");
-@@ -640,8 +712,125 @@ function defaultClaudeMcp(args: string[]): boolean {
+@@ -640,8 +713,125 @@ function defaultClaudeMcp(args: string[]): boolean {
   */
 -const CODEX_MCP_BLOCK_RE = /^\[mcp_servers\.hindsight(?:\.[^\]]+)?\][^\n]*\n(?:(?!\[)[^\n]*\n?)*/gm;
  
@@ -21083,7 +21086,7 @@ index d42fce2..906200b 100644
 +  }).trimEnd();
 +}
  
-@@ -651,9 +840,5 @@ const codex: HarnessInstaller = {
+@@ -651,9 +841,5 @@ const codex: HarnessInstaller = {
    install(c) {
 -    const hooksPath = join(c.home, ".codex", "hooks.json");
 -    const cfg = readJson(hooksPath);
@@ -21096,14 +21099,14 @@ index d42fce2..906200b 100644
 +    const existing = existsSync(tomlPath) ? readFileSync(tomlPath, "utf8") : "";
 +    const mcpBlock = codexMcpBlock(c.dist, existing);
      // config.toml: append-only for anything that is not ours (TOML round-tripping is not worth the
-@@ -662,5 +847,3 @@ const codex: HarnessInstaller = {
+@@ -662,5 +848,3 @@ const codex: HarnessInstaller = {
      // attributed every Codex write to claude-code could never be repaired by re-running install.
 -    const tomlPath = join(c.home, ".codex", "config.toml");
 -    const existing = existsSync(tomlPath) ? readFileSync(tomlPath, "utf8") : "";
 -    const toml = existing.replace(CODEX_MCP_BLOCK_RE, "");
 +    const toml = stripOwnedMcpToml(existing, "codex");
      const additions: string[] = [];
-@@ -677,4 +860,11 @@ const codex: HarnessInstaller = {
+@@ -677,4 +861,11 @@ const codex: HarnessInstaller = {
      }
 -    additions.push(codexMcpBlock(c.dist));
 +    additions.push(mcpBlock);
@@ -21116,23 +21119,23 @@ index d42fce2..906200b 100644
 +    writeJson(hooksPath, cfg);
 +    c.log?.(`codex: hooks merged into ${hooksPath}`);
      if (next !== existing) {
-@@ -702,3 +892,3 @@ const codex: HarnessInstaller = {
+@@ -702,3 +893,3 @@ const codex: HarnessInstaller = {
        const toml = readFileSync(tomlPath, "utf8");
 -      const cleaned = toml.replace(CODEX_MCP_BLOCK_RE, "");
 +      const cleaned = stripOwnedMcpToml(toml, "codex");
        if (cleaned !== toml) writeFileSync(tomlPath, cleaned);
-@@ -742,3 +932,3 @@ const antigravity: HarnessInstaller = {
+@@ -742,3 +933,3 @@ const antigravity: HarnessInstaller = {
        ...(mcp.mcpServers ?? {}),
 -      hindsight: mcpServerEntry(c.dist, "antigravity-cli"),
 +      [registrationName()]: mcpServerEntry(c.dist, "antigravity-cli"),
      };
-@@ -787,4 +977,3 @@ const antigravity: HarnessInstaller = {
+@@ -787,4 +978,3 @@ const antigravity: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "antigravity-cli")) {
          writeJson(mcpPath, mcp);
-@@ -853,8 +1042,48 @@ export const ORIGIN_FILE = ".install-origin.json";
+@@ -853,8 +1043,48 @@ export const ORIGIN_FILE = ".install-origin.json";
   *
 - * Copying is skipped when there is nothing to copy — running from a checkout whose dist has not
 - * been built, and in tests — so the wiring falls back to the source path rather than a directory
@@ -21185,7 +21188,7 @@ index d42fce2..906200b 100644
 +
 +function stageRuntime(c: InstallCtx, prefix: string, needsNativeStorage: boolean): InstallCtx {
    const target = runtimeDir(c.home);
-@@ -870,4 +1099,9 @@ function stageRuntime(c: InstallCtx): InstallCtx {
+@@ -870,4 +1100,9 @@ function stageRuntime(c: InstallCtx): InstallCtx {
    };
 -  if (same(c.pkgRoot, target)) return c;
 -  if (!existsSync(join(c.dist, "installer.js"))) return c;
@@ -21197,13 +21200,13 @@ index d42fce2..906200b 100644
 +    assertUnlinkedTree(source);
 +  }
    try {
-@@ -878,2 +1112,5 @@ function stageRuntime(c: InstallCtx): InstallCtx {
+@@ -878,2 +1113,5 @@ function stageRuntime(c: InstallCtx): InstallCtx {
      cpSync(c.dist, join(target, "dist"), { recursive: true });
 +    if (!stageNativeKeychain(c.pkgRoot, target, needsNativeStorage) && !existsSync(join(target, "node_modules/@napi-rs/keyring/package.json"))) {
 +      c.log?.("Native secure storage is not installed; human login requires reinstalling from a verified package with native support.");
 +    }
      const skill = join(c.pkgRoot, "skill");
-@@ -902,244 +1139,8 @@ function stageRuntime(c: InstallCtx): InstallCtx {
+@@ -902,244 +1140,8 @@ function stageRuntime(c: InstallCtx): InstallCtx {
      c.log?.(`runtime staged at ${target}`);
 -    return { ...c, pkgRoot: target, dist: join(target, "dist") };
 +    const staged = { ...c, pkgRoot: target, dist: join(target, "dist") };
@@ -21453,50 +21456,50 @@ index d42fce2..906200b 100644
 +    // The transaction restores the previous runtime; never wire a half-written copy.
 +    throw new Error("runtime staging failed", { cause: error });
    }
-@@ -1173,3 +1174,3 @@ const devin: HarnessInstaller = {
+@@ -1173,3 +1175,3 @@ const devin: HarnessInstaller = {
        ...(mcp.mcpServers ?? {}),
 -      hindsight: mcpServerEntry(c.dist, "devin-cli"),
 +      [registrationName()]: mcpServerEntry(c.dist, "devin-cli"),
      };
-@@ -1191,4 +1192,3 @@ const devin: HarnessInstaller = {
+@@ -1191,4 +1193,3 @@ const devin: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "devin-cli")) {
          writeJson(mcpPath, mcp);
-@@ -1218,3 +1218,3 @@ const cursor: HarnessInstaller = {
+@@ -1218,3 +1219,3 @@ const cursor: HarnessInstaller = {
        ...(mcp.mcpServers ?? {}),
 -      hindsight: mcpServerEntry(c.dist, "cursor-cli", ["${workspaceFolder}"]),
 +      [registrationName()]: mcpServerEntry(c.dist, "cursor-cli", ["${workspaceFolder}"]),
      };
-@@ -1237,4 +1237,3 @@ const cursor: HarnessInstaller = {
+@@ -1237,4 +1238,3 @@ const cursor: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "cursor-cli")) {
          writeJson(mcpPath, mcp);
-@@ -1260,3 +1259,3 @@ const copilot: HarnessInstaller = {
+@@ -1260,3 +1260,3 @@ const copilot: HarnessInstaller = {
        ...(mcp.mcpServers ?? {}),
 -      hindsight: mcpServerEntry(c.dist, "copilot-cli"),
 +      [registrationName()]: mcpServerEntry(c.dist, "copilot-cli"),
      };
-@@ -1273,4 +1272,3 @@ const copilot: HarnessInstaller = {
+@@ -1273,4 +1273,3 @@ const copilot: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "copilot-cli")) {
          writeJson(mcpPath, mcp);
-@@ -1320,3 +1318,3 @@ function hasUnmarkedGrokEntries(text: string): boolean {
+@@ -1320,3 +1319,3 @@ function hasUnmarkedGrokEntries(text: string): boolean {
      return /\[\s*mcp_servers\s*\.\s*hindsight\s*[.\]]/.test(text) || GROK_HOOK_SCRIPT_RE.test(text);
 -  if (cfg.mcp_servers && "hindsight" in cfg.mcp_servers) return true;
 +  if (Object.values(cfg.mcp_servers ?? {}).some(entry => belongsToHarness(entry, "grok-build"))) return true;
    return Object.values(cfg.hooks ?? {}).some((entries) =>
-@@ -1357,3 +1355,3 @@ function stripUnmarkedGrokEntries(toml: string): string {
+@@ -1357,3 +1356,3 @@ function stripUnmarkedGrokEntries(toml: string): string {
    const drop = sections.map((s) => {
 -    if (/^\[mcp_servers\.hindsight(\.|\])/.test(s.header)) return true;
 +    // MCP tables are removed separately only after command-based ownership validation.
      if (/^\[\[hooks\..+\.hooks\]\]$/.test(s.header)) return isOurs(s);
-@@ -1401,4 +1399,5 @@ const grok: HarnessInstaller = {
+@@ -1401,4 +1400,5 @@ const grok: HarnessInstaller = {
      // install-once-only: after the package moved, a re-install silently left the old (now dead)
 -    // paths in place, which is exactly the case `install` is meant to repair. Replacing also
 -    // drops the hook tables older releases kept in this block.
@@ -21504,7 +21507,7 @@ index d42fce2..906200b 100644
 +    const parsed = parseGrokToml(existing);
 +    if (parsed?.mcp_servers?.[registrationName()] && !belongsToHarness(parsed.mcp_servers[registrationName()], "grok-build")) throw new ToolPrefixError("unrelated MCP registration name collision");
      const stripped = existing.replace(GROK_BLOCK_RE, "\n");
-@@ -1407,5 +1406,6 @@ const grok: HarnessInstaller = {
+@@ -1407,5 +1407,6 @@ const grok: HarnessInstaller = {
      // servers configured" and every MCP server, ours included, silently stops working.
 -    const withoutOurs = hasUnmarkedGrokEntries(stripped)
 -      ? stripUnmarkedGrokEntries(stripped)
@@ -21514,12 +21517,12 @@ index d42fce2..906200b 100644
 +      ? stripUnmarkedGrokEntries(strippedMcp)
 +      : strippedMcp;
      const tomlString = (value: string) => JSON.stringify(value);
-@@ -1413,3 +1413,3 @@ const grok: HarnessInstaller = {
+@@ -1413,3 +1414,3 @@ const grok: HarnessInstaller = {
        `\n${GROK_MARKER_START}\n` +
 -      `[mcp_servers.hindsight]\ncommand = \"node\"\nargs = [${tomlString(join(c.dist, "mcp-server.js"))}]\n` +
 +      `[mcp_servers.${registrationName()}]\ncommand = \"node\"\nargs = [${tomlString(join(c.dist, "mcp-server.js"))}]\n` +
        `env = { HINDSIGHT_MCP_HARNESS = \"grok-build\" }\n${GROK_MARKER_END}\n`;
-@@ -1441,3 +1441,6 @@ const grok: HarnessInstaller = {
+@@ -1441,3 +1442,6 @@ const grok: HarnessInstaller = {
        const existing = readFileSync(path, "utf8");
 -      const stripped = existing.replace(GROK_BLOCK_RE, "\n");
 +      const withoutMarked = existing.replace(GROK_BLOCK_RE, "\n");
@@ -21527,74 +21530,74 @@ index d42fce2..906200b 100644
 +        ? withoutMarked
 +        : stripOwnedMcpToml(withoutMarked, "grok-build");
        const cleaned = hasUnmarkedGrokEntries(stripped)
-@@ -1512,3 +1515,3 @@ const kimi: HarnessInstaller = {
+@@ -1512,3 +1516,3 @@ const kimi: HarnessInstaller = {
      const mcp = readJson(mcpPath);
 -    mcp.mcpServers = { ...(mcp.mcpServers ?? {}), hindsight: mcpServerEntry(c.dist, "kimi-code") };
 +    mcp.mcpServers = { ...(mcp.mcpServers ?? {}), [registrationName()]: mcpServerEntry(c.dist, "kimi-code") };
      writeJson(mcpPath, mcp);
-@@ -1527,4 +1530,3 @@ const kimi: HarnessInstaller = {
+@@ -1527,4 +1531,3 @@ const kimi: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "kimi-code")) {
          writeJson(mcpPath, mcp);
-@@ -1539,3 +1541,3 @@ const CLINE_HOOK_MARKER = "HINDSIGHT_CODING_AGENTS_CLINE";
+@@ -1539,3 +1542,3 @@ const CLINE_HOOK_MARKER = "HINDSIGHT_CODING_AGENTS_CLINE";
  const CLINE_OLD_HOOK_EVENTS = ["TaskStart", "UserPromptSubmit", "TaskComplete"];
 -const CLINE_PLUGIN_NAME = "@vectorize-io/hindsight-coding-agents";
 +const CLINE_PLUGIN_NAME = "@mickey-kras/hindsight-memory-router-coding-agents";
  
-@@ -1568,3 +1570,3 @@ const cline: HarnessInstaller = {
+@@ -1568,3 +1571,3 @@ const cline: HarnessInstaller = {
        ...(mcp.mcpServers ?? {}),
 -      hindsight: mcpServerEntry(c.dist, "cline-cli"),
 +      [registrationName()]: mcpServerEntry(c.dist, "cline-cli"),
      };
-@@ -1577,2 +1579,3 @@ const cline: HarnessInstaller = {
+@@ -1577,2 +1580,3 @@ const cline: HarnessInstaller = {
      );
 +    return installed;
    },
-@@ -1586,4 +1589,3 @@ const cline: HarnessInstaller = {
+@@ -1586,4 +1590,3 @@ const cline: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "cline-cli")) {
          writeJson(mcpPath, mcp);
-@@ -1750,3 +1752,3 @@ function dshHome(c: InstallCtx): string {
+@@ -1750,3 +1753,3 @@ function dshHome(c: InstallCtx): string {
   *
 - * The alternative is `dsh plugin --profile <name> add @vectorize-io/hindsight-coding-agents`, which
 + * The alternative is `dsh plugin --profile <name> add @mickey-kras/hindsight-memory-router-coding-agents`, which
   * pnpm-installs the package into ONE profile and picks up the `dsh.bundle.patch` this package
-@@ -1773,3 +1775,3 @@ const dsh: HarnessInstaller = {
+@@ -1773,3 +1776,3 @@ const dsh: HarnessInstaller = {
        `- insert:\n` +
 -      `    - id: hindsight\n` +
 +      `    - id: ${registrationName()}\n` +
        `      name: ${JSON.stringify(entry)}\n` +
-@@ -1820,3 +1822,3 @@ const qwen: HarnessInstaller = {
+@@ -1820,3 +1823,3 @@ const qwen: HarnessInstaller = {
      // re-install could never repoint a stale server. Remove first (a no-op when absent).
 -    mcp(["mcp", "remove", "hindsight"]);
 +    for (const name of nativeRegistrationNames(c, "qwen-code")) mcp(["mcp", "remove", name]);
      if (
-@@ -1829,3 +1831,3 @@ const qwen: HarnessInstaller = {
+@@ -1829,3 +1832,3 @@ const qwen: HarnessInstaller = {
          "HINDSIGHT_MCP_HARNESS=qwen-code",
 -        "hindsight",
 +        registrationName(),
          "node",
-@@ -1835,2 +1837,3 @@ const qwen: HarnessInstaller = {
+@@ -1835,2 +1838,3 @@ const qwen: HarnessInstaller = {
        c.log?.("qwen-code: MCP server registered (qwen mcp add, user scope)");
 +      return true;
      } else {
-@@ -1838,4 +1841,5 @@ const qwen: HarnessInstaller = {
+@@ -1838,4 +1842,5 @@ const qwen: HarnessInstaller = {
          `qwen-code: could not run \`qwen mcp add\` — register the tools manually:\n` +
 -          `  qwen mcp add -s user -e HINDSIGHT_MCP_HARNESS=qwen-code hindsight node "${join(c.dist, "mcp-server.js")}"`
 +          `  qwen mcp add -s user -e HINDSIGHT_MCP_HARNESS=qwen-code ${registrationName()} node "${join(c.dist, "mcp-server.js")}"`
        );
 +      return false;
      }
-@@ -1853,3 +1857,3 @@ const qwen: HarnessInstaller = {
+@@ -1853,3 +1858,3 @@ const qwen: HarnessInstaller = {
      const mcp = c.qwenMcp ?? defaultQwenMcp;
 -    mcp(["mcp", "remove", "hindsight"]);
 +    for (const name of nativeRegistrationNames(c, "qwen-code", false)) mcp(["mcp", "remove", name]);
      uninstallSkill(c, "qwen-code");
-@@ -1886,6 +1890,6 @@ const factoryDroid: HarnessInstaller = {
+@@ -1886,6 +1891,6 @@ const factoryDroid: HarnessInstaller = {
      const mcpPath = join(c.home, ".factory", "mcp.json");
 -    const existing = readJson(mcpPath).mcpServers?.hindsight;
 +    const existing = readJson(mcpPath).mcpServers?.[registrationName()];
@@ -21603,23 +21606,23 @@ index d42fce2..906200b 100644
 -        `${mcpPath} already contains a user-managed MCP server named "hindsight". ` +
 +        `${mcpPath} already contains a user-managed MCP server named "${registrationName()}". ` +
          "Rename or remove that entry, then re-run install."
-@@ -1913,3 +1917,3 @@ const factoryDroid: HarnessInstaller = {
+@@ -1913,3 +1918,3 @@ const factoryDroid: HarnessInstaller = {
      mcp.mcpServers = mcp.mcpServers ?? {};
 -    mcp.mcpServers.hindsight = mcpServerEntry(c.dist, "factory-droid");
 +    mcp.mcpServers[registrationName()] = mcpServerEntry(c.dist, "factory-droid");
      writeJson(mcpPath, mcp);
-@@ -1928,4 +1932,3 @@ const factoryDroid: HarnessInstaller = {
+@@ -1928,4 +1933,3 @@ const factoryDroid: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (isOurMcpEntry(mcp.mcpServers?.hindsight)) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "factory-droid")) {
          if (Object.keys(mcp.mcpServers).length) writeJson(mcpPath, mcp);
-@@ -1955,3 +1958,3 @@ const factoryDroid: HarnessInstaller = {
+@@ -1955,3 +1959,3 @@ const factoryDroid: HarnessInstaller = {
   *
 - * - `mcp.servers.hindsight` runs the same stdio `dist/mcp-server.js` as every other host, tagged
 + * - `mcp.servers[registrationName()]` runs the same stdio `dist/mcp-server.js` as every other host, tagged
   *   `HINDSIGHT_MCP_HARNESS=zcode`. ZCode's schema is `{type, command, args?, cwd?, env?}` and its
-@@ -1970,6 +1973,6 @@ const zcode: HarnessInstaller = {
+@@ -1970,6 +1974,6 @@ const zcode: HarnessInstaller = {
      const configPath = zcodeConfigPath(c);
 -    const existing = readJson(configPath).mcp?.servers?.hindsight;
 +    const existing = readJson(configPath).mcp?.servers?.[registrationName()];
@@ -21628,18 +21631,18 @@ index d42fce2..906200b 100644
 -        `${configPath} already contains a user-managed MCP server named "hindsight". ` +
 +        `${configPath} already contains a user-managed MCP server named "${registrationName()}". ` +
          "Rename or remove that entry, then re-run install."
-@@ -1988,3 +1991,3 @@ const zcode: HarnessInstaller = {
+@@ -1988,3 +1992,3 @@ const zcode: HarnessInstaller = {
      config.mcp.servers = config.mcp.servers ?? {};
 -    config.mcp.servers.hindsight = mcpServerEntry(c.dist, "zcode");
 +    config.mcp.servers[registrationName()] = mcpServerEntry(c.dist, "zcode");
      writeJson(configPath, config);
-@@ -1997,4 +2000,3 @@ const zcode: HarnessInstaller = {
+@@ -1997,4 +2001,3 @@ const zcode: HarnessInstaller = {
        const config = readJson(configPath);
 -      if (isOurMcpEntry(config.mcp?.servers?.hindsight)) {
 -        delete config.mcp.servers.hindsight;
 +      if (removeOwnedMcpRegistrations(config.mcp?.servers, "zcode")) {
          if (!Object.keys(config.mcp.servers).length) delete config.mcp;
-@@ -2025,3 +2027,20 @@ const zcode: HarnessInstaller = {
+@@ -2025,3 +2028,20 @@ const zcode: HarnessInstaller = {
  const traecodeMcpPath = (c: InstallCtx): string =>
 -  join(traecodeUserDataDir(c.home), "User", "mcp.json");
 +  c.traecodePaths?.mcp ?? join(traecodeUserDataDir(c.home), "User", "mcp.json");
@@ -21661,7 +21664,7 @@ index d42fce2..906200b 100644
 +  return state.sandboxPath === sandboxPath ? state.added : [];
 +}
  
-@@ -2036,5 +2055,7 @@ function removeTraecodeUserMcpEntry(c: InstallCtx): boolean {
+@@ -2036,5 +2056,7 @@ function removeTraecodeUserMcpEntry(c: InstallCtx): boolean {
      const mcp = readJson(mcpPath);
 -    if (!isOurMcpEntry(mcp.mcpServers?.hindsight)) return false;
 -    delete mcp.mcpServers.hindsight;
@@ -21672,7 +21675,7 @@ index d42fce2..906200b 100644
 +    if (!Object.keys(mcp.mcpServers).length) delete mcp.mcpServers;
 +    if (Object.keys(mcp).length) writeJson(mcpPath, mcp);
      else rmSync(mcpPath);
-@@ -2046,45 +2067,6 @@ function removeTraecodeUserMcpEntry(c: InstallCtx): boolean {
+@@ -2046,45 +2068,6 @@ function removeTraecodeUserMcpEntry(c: InstallCtx): boolean {
  
 -/**
 - * Trae gates workspace-level MCP files behind `trae.mcp.enableWorkspaceMcp` (global, default
@@ -21721,101 +21724,101 @@ index d42fce2..906200b 100644
 +  if (workspaceMcpGateState(traecodeUserSettingsPath(c.home)) !== "on")
 +    c.log?.('traecode: enableWorkspaceMcp must be enabled in Trae settings before using workspace MCP.');
  }
-@@ -2120,3 +2102,3 @@ const traecode: HarnessInstaller = {
+@@ -2120,3 +2103,3 @@ const traecode: HarnessInstaller = {
    install(c) {
 -    const hooksPath = join(c.home, traecodeDotDirName(c.home), "hooks.json");
 +    const hooksPath = c.traecodePaths?.hooks ?? join(c.home, traecodeDotDirName(c.home), "hooks.json");
      const doc = readJson(hooksPath);
-@@ -2145,3 +2127,3 @@ const traecode: HarnessInstaller = {
+@@ -2145,3 +2128,3 @@ const traecode: HarnessInstaller = {
      // workspace's MCP enable switch there (core/traecode-mcp.ts).
 -    const sandboxPath = join(c.home, traecodeDotDirName(c.home), "sandbox.json");
 +    const sandboxPath = c.traecodePaths?.sandbox ?? join(c.home, traecodeDotDirName(c.home), "sandbox.json");
      const sandbox = readJson(sandboxPath);
-@@ -2149,3 +2131,4 @@ const traecode: HarnessInstaller = {
+@@ -2149,3 +2132,4 @@ const traecode: HarnessInstaller = {
      const readWrite = (fsRules.readWrite = fsRules.readWrite ?? []);
 -    const needed = [join(c.home, ".hindsight"), traecodeWorkspaceStorageDir(c.home)];
 +    const needed = [join(c.home, ".hindsight"), c.traecodePaths?.storage ?? traecodeWorkspaceStorageDir(c.home)];
 +    const added = traecodeSandboxGrants(c, sandboxPath);
      let sandboxChanged = false;
-@@ -2154,2 +2137,3 @@ const traecode: HarnessInstaller = {
+@@ -2154,2 +2138,3 @@ const traecode: HarnessInstaller = {
          readWrite.push(dir);
 +        if (!added.includes(dir)) added.push(dir);
          sandboxChanged = true;
-@@ -2159,2 +2143,3 @@ const traecode: HarnessInstaller = {
+@@ -2159,2 +2144,3 @@ const traecode: HarnessInstaller = {
        writeJson(sandboxPath, sandbox);
 +      writePrivateFileAtomic(traecodeSandboxOwnershipPath(c), JSON.stringify({ sandboxPath, added }) + "\n");
        c.log?.(`traecode: sandbox readWrite rules added (${needed.join(", ")})`);
-@@ -2168,4 +2153,3 @@ const traecode: HarnessInstaller = {
+@@ -2168,4 +2154,3 @@ const traecode: HarnessInstaller = {
      // writing, a pre-seeded repo turns every later session into a read-only no-op.
 -    const config = readJson(hindsightConfigPath(c));
 -    const repos = Object.keys(config.mapPathToBank ?? {}).sort();
 +    const repos = c.traecodePaths?.repos ?? traecodeRepos(true);
      if (repos.length) {
-@@ -2174,3 +2158,2 @@ const traecode: HarnessInstaller = {
+@@ -2174,3 +2159,2 @@ const traecode: HarnessInstaller = {
        const skipped: string[] = [];
 -      let seeded = 0;
        for (const repo of repos) {
-@@ -2185,3 +2168,3 @@ const traecode: HarnessInstaller = {
+@@ -2185,3 +2169,3 @@ const traecode: HarnessInstaller = {
          else skipped.push(repo);
 -        if (ensureWorkspaceMcpEnabled(repo, { home: c.home }) !== "failed") seeded++;
 +        // Workspace enable switches remain user-managed.
        }
-@@ -2189,4 +2172,3 @@ const traecode: HarnessInstaller = {
+@@ -2189,4 +2173,3 @@ const traecode: HarnessInstaller = {
          `traecode: per-repo MCP registration — ${written.length} written, ${current.length} ` +
 -          `already current, ${skipped.length} skipped across ${repos.length} opted-in repo(s); ` +
 -          `enable switch on for ${seeded}`
 +          `already current, ${skipped.length} skipped across ${repos.length} managed repo(s)`
        );
-@@ -2212,3 +2194,3 @@ const traecode: HarnessInstaller = {
+@@ -2212,3 +2195,3 @@ const traecode: HarnessInstaller = {
    uninstall(c) {
 -    const hooksPath = join(c.home, traecodeDotDirName(c.home), "hooks.json");
 +    const hooksPath = c.traecodePaths?.hooks ?? join(c.home, traecodeDotDirName(c.home), "hooks.json");
      if (existsSync(hooksPath)) {
-@@ -2231,4 +2213,3 @@ const traecode: HarnessInstaller = {
+@@ -2231,4 +2214,3 @@ const traecode: HarnessInstaller = {
      // hook's. Missing repos skip silently; the storage sweep below still catches their switches.
 -    const config = readJson(hindsightConfigPath(c));
 -    const repoEntries = Object.keys(config.mapPathToBank ?? {}).sort();
 +    const repoEntries = c.traecodePaths?.repos ?? traecodeRepos(false);
      const cleaned = repoEntries.filter((repo) =>
-@@ -2239,3 +2220,3 @@ const traecode: HarnessInstaller = {
+@@ -2239,3 +2221,3 @@ const traecode: HarnessInstaller = {
      }
 -    const sandboxPath = join(c.home, traecodeDotDirName(c.home), "sandbox.json");
 +    const sandboxPath = c.traecodePaths?.sandbox ?? join(c.home, traecodeDotDirName(c.home), "sandbox.json");
      if (existsSync(sandboxPath)) {
-@@ -2244,3 +2225,3 @@ const traecode: HarnessInstaller = {
+@@ -2244,3 +2226,3 @@ const traecode: HarnessInstaller = {
        if (Array.isArray(readWrite)) {
 -        const ours = [join(c.home, ".hindsight"), traecodeWorkspaceStorageDir(c.home)];
 +        const ours = traecodeSandboxGrants(c, sandboxPath);
          const filtered = readWrite.filter((p: string) => !ours.includes(p));
-@@ -2252,4 +2233,5 @@ const traecode: HarnessInstaller = {
+@@ -2252,4 +2234,5 @@ const traecode: HarnessInstaller = {
      }
 +    rmSync(traecodeSandboxOwnershipPath(c), { force: true });
      // The per-workspace enable switches the installer/hook seeded — an uninstall leaves no storage behind.
 -    removeWorkspaceMcpEnabledKeys(c.home);
 +    // Workspace enable switches remain user-managed.
      uninstallSkill(c, "traecode");
-@@ -2289,3 +2271,3 @@ const genieInstaller = (
+@@ -2289,3 +2272,3 @@ const genieInstaller = (
      mcp.mcpServers = mcp.mcpServers ?? {};
 -    mcp.mcpServers.hindsight = mcpServerEntry(c.dist, name);
 +    mcp.mcpServers[registrationName()] = mcpServerEntry(c.dist, name);
      writeJson(mcpPath, mcp);
-@@ -2308,4 +2290,3 @@ const genieInstaller = (
+@@ -2308,4 +2291,3 @@ const genieInstaller = (
        const mcp = readJson(mcpPath);
 -      if (isOurMcpEntry(mcp.mcpServers?.hindsight)) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, name)) {
          if (!Object.keys(mcp.mcpServers).length) delete mcp.mcpServers;
-@@ -2377,3 +2358,3 @@ function importConversations(harness: string, ctx: InstallCtx): void {
+@@ -2377,3 +2359,3 @@ function importConversations(harness: string, ctx: InstallCtx): void {
    const repo = process.cwd();
 -  const found = importLocalHistory(harness, repo);
 +  const found = importLocalHistory(harness, repo, ctx.home);
    if (!found.supported) {
-@@ -2401,3 +2382,3 @@ function importConversations(harness: string, ctx: InstallCtx): void {
+@@ -2401,3 +2383,3 @@ function importConversations(harness: string, ctx: InstallCtx): void {
    try {
 -    execFileSync("node", [join(ctx.dist, "deepen.js"), "--repo", repo, "--conversations", file], {
 +    execFileSync("node", [join(ctx.dist, "deepen.js"), "--harness", harness, "--repo", repo, "--conversations", file], {
        stdio: "inherit",
-@@ -2407,3 +2388,77 @@ function importConversations(harness: string, ctx: InstallCtx): void {
+@@ -2407,3 +2389,77 @@ function importConversations(harness: string, ctx: InstallCtx): void {
      ctx.log?.(`${harness}: conversation import did not finish — re-run it any time with:`);
 -    ctx.log?.(`  node "${join(ctx.dist, "deepen.js")}" --repo "${repo}" --conversations "${file}"`);
 +    ctx.log?.(`  node "${join(ctx.dist, "deepen.js")}" --harness "${harness}" --repo "${repo}" --conversations "${file}"`);
@@ -21894,7 +21897,7 @@ index d42fce2..906200b 100644
 +    }
 +    managedBank(target.name, process.cwd());
    }
-@@ -2412,127 +2467,128 @@ function importConversations(harness: string, ctx: InstallCtx): void {
+@@ -2412,127 +2468,128 @@ function importConversations(harness: string, ctx: InstallCtx): void {
  export function run(argv: string[], ctxIn: InstallCtx): number {
 -  let ctx = ctxIn;
 -  const [command, ...rawArgs] = argv;
@@ -21958,7 +21961,7 @@ index d42fce2..906200b 100644
 -        `  agents/CI: without a TTY nothing ever prompts — pass --server (and --api-url/--api-token) to choose`
 -    );
 +  if (!["install", "uninstall", "update"].includes(command)) {
-+    ctxIn.log?.("usage: hindsight-coding-agents login|sign-out [harness] | install [harness...|all] [--import-conversations] | uninstall <harness...|all> | update | stats");
++    ctxIn.log?.("usage: hindsight-coding-agents login|sign-out [harness] | agents list|add|code|suspend|resume|revoke|grants | banks add | install [harness...|all] [--import-conversations] | uninstall <harness...|all> | update | stats");
      return command ? 1 : 0;
    }
 -  let targets: HarnessInstaller[];
@@ -22137,7 +22140,7 @@ index d42fce2..906200b 100644
 -  // No completion message here: the CLI entry's InstallerUi outro reports success (and where the
 -  // settings live), so run() stays a silent-on-success engine for programmatic use.
    return 0;
-@@ -2568,2 +2624,7 @@ if (isMain || mainPath?.endsWith("installer.js")) {
+@@ -2568,2 +2625,7 @@ if (isMain || mainPath?.endsWith("installer.js")) {
      harnessNames: INSTALLERS.map((i) => i.name),
 +    toolPrefix: (() => {
 +      if (process.argv[2] === "update" && process.argv.length === 3) return undefined;
@@ -22145,21 +22148,28 @@ index d42fce2..906200b 100644
 +      catch { return undefined; }
 +    })(),
      // configureServer's messages render as their own "server" group, but don't count as an agent.
-@@ -2572,4 +2633,6 @@ if (isMain || mainPath?.endsWith("installer.js")) {
+@@ -2572,4 +2634,13 @@ if (isMain || mainPath?.endsWith("installer.js")) {
    });
 -  ui.intro();
 -  const code = run(process.argv.slice(2), {
++  if (["agents", "banks"].includes(process.argv[2])) {
++    // Plain lines, no installer UI: only standard output gets a one-time enrolment code.
++    process.exit(await runOwnerCommand(process.argv.slice(2), {
++      out: (line) => { process.stdout.write(`${line}\n`); },
++      err: (line) => { process.stderr.write(`${line}\n`); },
++    }));
++  }
 +  const messages: string[] = [];
 +  const code = ["login", "sign-out"].includes(process.argv[2])
 +    ? await runHumanAuth(process.argv.slice(2), (message) => messages.push(message), Boolean(isatty(0) && isatty(1)))
 +    : run(process.argv.slice(2), {
      home: homedir(),
-@@ -2581,3 +2644,3 @@ if (isMain || mainPath?.endsWith("installer.js")) {
+@@ -2581,3 +2652,3 @@ if (isMain || mainPath?.endsWith("installer.js")) {
      interactive: Boolean(isatty(0) && isatty(1)),
 -    log: ui.log,
 +    log: (message) => messages.push(message),
      promptStyle: ui.prompt,
-@@ -2585,3 +2648,9 @@ if (isMain || mainPath?.endsWith("installer.js")) {
+@@ -2585,3 +2656,9 @@ if (isMain || mainPath?.endsWith("installer.js")) {
    });
 -  ui.outro(code);
 +  if (code === 0) {

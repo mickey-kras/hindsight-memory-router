@@ -43,6 +43,7 @@ import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { requireBank } from "@memory-router/shared/bank-access";
 import { managedBank, harnessTransport } from "@memory-router/coding-agents/runtime";
 import { runHumanAuth } from "@memory-router/coding-agents/human-login";
+import { runOwnerCommand } from "@memory-router/coding-agents/owner-command";
 import { HumanLoginRequiredError } from "@memory-router/coding-agents/human-session";
 import { stageNativeKeychain } from "./native-storage";
 import { assertUnlinkedTree, InstallTransaction } from "./install-transaction";
@@ -2479,7 +2480,7 @@ export function run(argv: string[], ctxIn: InstallCtx): number {
     return 0;
   }
   if (!["install", "uninstall", "update"].includes(command)) {
-    ctxIn.log?.("usage: hindsight-coding-agents login|sign-out [harness] | install [harness...|all] [--import-conversations] | uninstall <harness...|all> | update | stats");
+    ctxIn.log?.("usage: hindsight-coding-agents login|sign-out [harness] | agents list|add|code|suspend|resume|revoke|grants | banks add | install [harness...|all] [--import-conversations] | uninstall <harness...|all> | update | stats");
     return command ? 1 : 0;
   }
   if (args.some((arg) => arg.startsWith("--") && arg !== "--import-conversations")) return fail();
@@ -2631,6 +2632,13 @@ if (isMain || mainPath?.endsWith("installer.js")) {
     auxNames: ["server"],
     configPath: process.env.HINDSIGHT_CONFIG || undefined,
   });
+  if (["agents", "banks"].includes(process.argv[2])) {
+    // Plain lines, no installer UI: only standard output gets a one-time enrolment code.
+    process.exit(await runOwnerCommand(process.argv.slice(2), {
+      out: (line) => { process.stdout.write(`${line}\n`); },
+      err: (line) => { process.stderr.write(`${line}\n`); },
+    }));
+  }
   const messages: string[] = [];
   const code = ["login", "sign-out"].includes(process.argv[2])
     ? await runHumanAuth(process.argv.slice(2), (message) => messages.push(message), Boolean(isatty(0) && isatty(1)))
