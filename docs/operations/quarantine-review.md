@@ -454,9 +454,10 @@ This repository has no key service of this type. The rules below are the contrac
 3. Get the complete envelope from the client and unwrap the DEK.
 4. Check AES-256-GCM with the AAD, the SHA-256, and the metadata, as the review agent does.
 5. Read the bank from the verified object. For a retain request, the bank is `payload.target_bank`.
-6. Open the item only when the part of the bank ID before the last colon is the principal ID of the person.
+6. Compare the principal ID of the person with the part of the bank ID before the last colon. If they are not the same, refuse the item.
 7. Refuse an object that names no bank.
-8. Send the verified object only to the person, through TLS, and record each decision in the audit log of the key service.
+8. Send the verified object only to the person, through TLS.
+9. Record each decision in the audit log of the key service.
 
 Rule 6 uses the namespace of the owner. The router gives each bank that a person makes the ID `<person>:<name>`, and the name has no colon.
 Do not put a bank ID of that form in the registry. The key service cannot tell such a bank from a bank of the person.

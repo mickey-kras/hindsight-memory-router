@@ -23,7 +23,7 @@
 
   Preparation does not run Docker. Missing
   semver metadata does not block this checksum repair. Auto-merge still needs the normal update metadata and compatibility score.
-- npm updates use npm 11.19.1, matching CI and release packaging. Preparation
+- Updates of npm packages use npm 11.19.1, matching CI and release packaging. Preparation
   verifies the selected version before changing inputs or generating hashes.
 
   Updates regenerate provenance and package hash pins in a read-only build.

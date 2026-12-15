@@ -357,7 +357,7 @@ The retry check does not bypass provenance.
 - **Version-bump follow-up failure:** Select **Re-run failed jobs**.
   The branch stays until automation queues the version PR.
   Retries use that PR again and keep its required checks.
-- **npm visibility delay:** After npm accepts a package, the publisher checks its metadata for up to 20 minutes.
+- **Delay of npm visibility:** After npm accepts a package, the publisher checks its metadata for up to 20 minutes.
   Temporary registry failures do not stop these checks. Integrity or provenance mismatches stop publication.
 - **Bytes must change after publication began, or saved image expired:** Use a new version.
 - **Released:** Automation deletes the branch.
