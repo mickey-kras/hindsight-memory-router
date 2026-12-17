@@ -19,7 +19,7 @@
   },
   "devDependencies": {
     "@redocly/cli": "2.91.0",
-    "aislop": "0.24.1"
+    "aislop": "0.24.2"
   },
   "overrides": {
     "postcss": {
