@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -72,6 +73,8 @@ class OpenClawFacade:
         if route.max_limit is not None:
             forwarded_query = _clamp_limit(forwarded_query, route.max_limit)
         _validate_required_query(route, forwarded_query)
+        if route.template == "pages/search":
+            _validate_page_scores(forwarded_query)
         request_evidence = _request_evidence(route, writer_id, params, body, forwarded_query)
 
         self._validate_request_bounds(route, body)
@@ -559,6 +562,38 @@ def _request_evidence(
     if body is not None:
         evidence["body"] = body
     return evidence
+
+
+def _score_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    scores = dict(pairs)
+    if len(scores) != len(pairs):
+        raise ValueError("duplicate score floor")
+    return scores
+
+
+def _validate_page_scores(query: list[tuple[str, str]]) -> None:
+    values = [value for key, value in query if key == "min_scores"]
+    if not values:
+        return
+    if len(values) != 1:
+        raise HttpError(400, "invalid_request", "supply min_scores only once")
+    try:
+        scores = json.loads(values[0], object_pairs_hook=_score_object)
+    except (ValueError, RecursionError) as exc:
+        raise HttpError(400, "invalid_request", "invalid min_scores JSON") from exc
+    if not isinstance(scores, dict) or scores.keys() - {"semantic", "keyword"}:
+        raise HttpError(400, "invalid_request", "min_scores accepts only semantic and keyword")
+    for name, floor in scores.items():
+        if floor is None:
+            continue
+        if (
+            isinstance(floor, bool)
+            or not isinstance(floor, (int, float))
+            or (isinstance(floor, float) and not math.isfinite(floor))
+            or floor < 0
+            or (name == "semantic" and floor > 1)
+        ):
+            raise HttpError(400, "invalid_request", f"invalid {name} score floor")
 
 
 def _validate_required_query(route: FacadeRoute, query: list[tuple[str, str]]) -> None:

@@ -1,12 +1,12 @@
 {
   "name": "@mickey-kras/hindsight-memory-router-openclaw",
-  "version": "0.14.35",
+  "version": "0.14.36",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "@mickey-kras/hindsight-memory-router-openclaw",
-      "version": "0.14.35",
+      "version": "0.14.36",
       "license": "MIT",
       "dependencies": {
         "@vectorize-io/hindsight-agent-sdk": "0.1.1",
@@ -17,7 +17,7 @@
         "@biomejs/biome": "2.6.11",
         "@types/node": "22.20.8",
         "@vitest/coverage-v8": "5.1.2",
-        "aislop": "0.24.1",
+        "aislop": "0.24.2",
         "typescript": "^7.0.2",
         "vitest": "^5.0.0"
       },
@@ -2334,13 +2334,13 @@
       }
     },
     "node_modules/aislop": {
-      "version": "0.24.1",
-      "resolved": "https://registry.npmjs.org/aislop/-/aislop-0.24.1.tgz",
-      "integrity": "sha512-dJUR2skuUmeCRs7u1imNA9cClLQNcQMroqdRsl1AQlJHr1NKwAhAe0HK9WylX4da+BJ9jEO13vXKM9XvlzrC5Q==",
+      "version": "0.24.2",
+      "resolved": "https://registry.npmjs.org/aislop/-/aislop-0.24.2.tgz",
+      "integrity": "sha512-cedVXA4R0YpW6lzHG/dO/0KoiD91P3nMZxWb1BoDwPhVOO6rNCombRNULhGyXELKCtcMggw9Q7mBTFFa25iztQ==",
       "dev": true,
       "license": "MIT",
       "dependencies": {
-        "@biomejs/biome": "^2.6.9",
+        "@biomejs/biome": "^2.6.10",
         "@clack/prompts": "^1.9.0",
         "@modelcontextprotocol/sdk": "^1.32.2",
         "adm-zip": "^0.6.1",
@@ -2348,8 +2348,8 @@
         "expo-doctor-node20": "npm:expo-doctor@~1.20.6",
         "ink": "^6.8.0",
         "ink-select-input": "^6.2.0",
-        "knip": "^6.52.0",
-        "oxlint": "^1.96.0",
+        "knip": "6.55.0",
+        "oxlint": "^1.97.0",
         "picocolors": "^1.1.1",
         "picomatch": "^4.0.7",
         "react": "^19.3.1",
