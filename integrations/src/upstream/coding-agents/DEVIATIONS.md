@@ -179,3 +179,5 @@ Two asynchronous writes from the same persisted head can overlap after HEAD chan
 This fork does not import the append implementation until that concurrency contract exists.
 
 Authorization denials remain terminal. The maintained git-log tests cover pending writes across changed heads.
+
+The survey prompt starts with `Hindsight survey: <repository>`. Agent apps then give each survey session a clear title.

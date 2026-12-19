@@ -5,7 +5,12 @@ import {
   SURVEY_AGENT,
   SURVEY_AGENT_CONFIG,
   SURVEY_PROMPT,
+  surveyPrompt,
 } from "./survey";
+import { projectNameOf } from "./bank";
+/** The prompt a survey of the fake "/repo" is launched with. */
+const REPO_PROMPT = surveyPrompt(projectNameOf("/repo"));
+
 import { releaseLease, SURVEY_SPEC_ENV, type SurveySupervisorSpec } from "./survey-lease";
 
 import { EventEmitter } from "node:events";
@@ -39,6 +44,19 @@ function startCodebaseSurvey(repoDir: string, opts: Parameters<typeof startSurve
     ...opts,
   });
 }
+
+describe("surveyPrompt", () => {
+  it("opens with a title line naming the repository, then the survey instructions", () => {
+    const prompt = surveyPrompt("stream-bullets");
+    expect(prompt.split("\n")[0]).toBe("Hindsight survey: stream-bullets");
+    expect(prompt.endsWith(SURVEY_PROMPT)).toBe(true);
+  });
+
+  it("titles a survey with the repository name", () => {
+    expect(REPO_PROMPT.startsWith(`Hindsight survey: ${projectNameOf("/repo")}\n`)).toBe(true);
+    expect(projectNameOf("/repo")).not.toBe("");
+  });
+});
 
 describe("resolveClaudeBin", () => {
   const ORIGINAL_ENV = process.env.HINDSIGHT_CLAUDE_BIN;
@@ -107,7 +125,7 @@ describe("startCodebaseSurvey", () => {
     expect(bin).toBe("/bin/claude");
 
     expect(argv).toContain("-p");
-    expect(argv).toContain(SURVEY_PROMPT);
+    expect(argv).toContain(REPO_PROMPT);
     expect(argv).toContain("--model");
     expect(argv).toContain("sonnet");
     expect(argv).toContain("--mcp-config");
@@ -163,7 +181,7 @@ describe("startCodebaseSurvey", () => {
     const [bin, argv, options] = launched(spawn);
     expect(bin).toBe("codex");
     expect(argv.slice(0, 3)).toEqual(["exec", "--sandbox", "read-only"]);
-    expect(argv).toContain(SURVEY_PROMPT);
+    expect(argv).toContain(REPO_PROMPT);
     expect(argv).toContain(`mcp_servers.hindsight.command="node"`);
     expect(argv).toContain(`mcp_servers.hindsight.args=["/x/mcp-server.js"]`);
     // Without this the survey's findings were stamped harness:claude-code and landed in Claude
@@ -186,7 +204,7 @@ describe("startCodebaseSurvey", () => {
     });
     const [bin, argv, options] = launched(spawn);
     expect(bin).toBe("agy");
-    expect(argv).toEqual(["-p", SURVEY_PROMPT, "--mode=plan"]);
+    expect(argv).toEqual(["-p", REPO_PROMPT, "--mode=plan"]);
     expect(options.env.HINDSIGHT_DISABLE_HOOKS).toBe("1");
   });
 
@@ -201,7 +219,7 @@ describe("startCodebaseSurvey", () => {
     });
     const [bin, argv, options] = launched(spawn);
     expect(bin).toBe("opencode");
-    expect(argv).toEqual(["run", "--agent", SURVEY_AGENT, SURVEY_PROMPT]);
+    expect(argv).toEqual(["run", "--agent", SURVEY_AGENT, REPO_PROMPT]);
     // `plan` appends a read-only system-reminder that talks models out of the ingest call the
     // survey exists to make (#3450) — the whole point is not to run under it.
     expect(argv).not.toContain("plan");
