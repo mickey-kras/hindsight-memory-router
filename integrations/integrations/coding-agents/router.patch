@@ -1801,7 +1801,7 @@ diff --git a/package-lock.json b/npm-shrinkwrap.json
 similarity index 72%
 rename from package-lock.json
 rename to npm-shrinkwrap.json
-index db7c1f9..c1f3f1a 100644
+index db7c1f9..91dbdb0 100644
 --- a/package-lock.json
 +++ b/npm-shrinkwrap.json
 @@ -1,4 +1,4 @@
@@ -6764,9 +6764,9 @@ index db7c1f9..c1f3f1a 100644
 -      "version": "6.4.4",
 -      "resolved": "https://registry.npmjs.org/vite/-/vite-6.4.4.tgz",
 -      "integrity": "sha512-xGjU/SyjeNyb0E4KxXBvYz/1C+3JXuujvf2hXNOtnlcE+58o5ajd9N2/n2VhkiJvpCP2qQasnUpx5PXNeI+p1Q==",
-+      "version": "6.4.5",
-+      "resolved": "https://registry.npmjs.org/vite/-/vite-6.4.5.tgz",
-+      "integrity": "sha512-4enwjFfi4IwtEh0w+jPzpLVOFQiPHmmzPxcHXQOyEur47o6u0jE573DmGpjA+7irXoMLYRZD5ZaFUEneS3abPg==",
++      "version": "6.4.6",
++      "resolved": "https://registry.npmjs.org/vite/-/vite-6.4.6.tgz",
++      "integrity": "sha512-RtsraAwEG68idOA6iUOoIpOlcSKROnf815aIq9qHTSrDNpLoBrBa12suyfcEd8qn0xwOVQI1Yhm1GbmTjF600A==",
        "dev": true,
        "license": "MIT",
 +      "peer": true,
@@ -7052,7 +7052,7 @@ index db7c1f9..c1f3f1a 100644
 -      "dev": true,
        "license": "ISC",
 diff --git a/package.json b/package.json
-index 93436a9..c5b6afd 100644
+index 93436a9..b5a290e 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,8 +1,8 @@
@@ -7135,7 +7135,7 @@ index 93436a9..c5b6afd 100644
 +    "ip-address": ">=10.7.4 <11.0.0",
      "postcss": ">=8.5.23 <9.0.0",
 -    "vite": ">=6.4.3 <7.0.0"
-+    "vite": ">=6.4.3 <7.0.0",
++    "vite": ">=6.4.6 <7.0.0",
 +    "toml": ">=5.0.1 <6.0.0",
 +    "glob": "14.0.6",
 +    "minimatch": "11.0.10",
