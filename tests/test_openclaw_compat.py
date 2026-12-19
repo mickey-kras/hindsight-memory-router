@@ -746,3 +746,60 @@ async def test_facade_response_audit_stamps_path_bank_in_principal_mode() -> Non
         policy, "suspicious_provider_response", writer_id="agent-alpha", bank_id="shared"
     )
     assert call.args[4]["context"]["bank_ids"] == ["shared"]
+
+
+@pytest.mark.parametrize(
+    "scores", ['{"semantic":0,"keyword":2.5}', '{"semantic":1}', '{"keyword":null}', "{}"]
+)
+@pytest.mark.asyncio
+async def test_page_search_preserves_score_filters_and_ranked_results(scores: str) -> None:
+    hit = {
+        "id": "p1",
+        "name": "Preferences",
+        "snippet": "Tea",
+        "scores": {"semantic": 0.8, "keyword": None, "final": 0.2},
+    }
+    response = {"results": [hit], "total": 1}
+    policy = make_policy(response)
+    query = [("q", "tea"), ("tags", "first"), ("tags", "second"), ("min_scores", scores)]
+    result = await OpenClawFacade(policy).forward(
+        route=facade_route("GET", "pages/search"), writer_id="openclaw", params={}, query=query
+    )
+    path = policy.hindsight.openclaw_request.await_args.args[2]
+    assert parse_qsl(urlsplit(path).query) == query
+    assert result["results"][0]["scores"] == {"semantic": 0.8, "keyword": None, "final": 0.2}
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["{"],
+        ["[]"],
+        ["null"],
+        ['{"semantic":-0.1}'],
+        ['{"semantic":1.1}'],
+        ['{"keyword":-1}'],
+        ['{"keyword":true}'],
+        ['{"keyword":"1"}'],
+        ['{"keyword":NaN}'],
+        ['{"keyword":1e999}'],
+        ['{"final":0}'],
+        ['{"reranker":0}'],
+        ['{"semantic":0,"semantic":1}'],
+        ["{}", "{}"],
+    ],
+)
+@pytest.mark.asyncio
+async def test_invalid_page_search_floors_rejected_before_quota(values: list[str]) -> None:
+    policy = make_policy({})
+    with pytest.raises(HttpError) as blocked:
+        await OpenClawFacade(policy).forward(
+            route=facade_route("GET", "pages/search"),
+            writer_id="openclaw",
+            params={},
+            query=[("q", "tea"), *(("min_scores", v) for v in values)],
+        )
+    assert blocked.value.status == 400
+    assert blocked.value.code == "invalid_request"
+    policy.limits.consume_recall.assert_not_awaited()
+    policy.hindsight.openclaw_request.assert_not_awaited()

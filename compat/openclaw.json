@@ -9,10 +9,10 @@
     "tools": "hindsight-integrations/openclaw/src/tools.ts"
   },
   "source_blob_shas": {
-    "plugin": "96bac22aad3f28e90b5db4542a4d5370755971eb",
+    "plugin": "354c27b1084c32de8e47f99a3c356ee93c294b94",
     "bank_defaults": "e559899ea6e5902483eb2de0bd95c5646f47dcb0",
-    "client": "78ef0cd142e46b796240296b30d756f78109c303",
-    "facade_spec": "a837a466aabf9c8735513f984979c5fec099679b",
+    "client": "f8343d2cd48ce8d7f0bf2f8612df8dcac817cd90",
+    "facade_spec": "044f44f2c2f1b45e1ebaab3768f9abb61867fa8a",
     "memory_provider": "d7037deb856c8ad5d724afec6cc0a09c56b7f672",
     "tools": "1fe7d7f63bd9fd2f361736a3b9936aba1cabc201"
   },
@@ -40,13 +40,18 @@
     "knowledge-base/pages/{page_id}",
     "knowledge-base/search",
     "knowledge-base/tree",
+    "llm-requests/{request_id}",
     "mental-models/search",
     "observations/tree",
     "pages/export",
     "profile",
+    "sessions",
+    "sessions/search",
+    "sessions/{session_id}",
+    "sessions/{session_id}/turns",
     "webhooks",
     "webhooks/{webhook_id}/deliveries"
   ],
-  "upstream_version": "1.3.2",
-  "upstream_commit": "a37f1f3bc7541195ffbb1492b34d957198475698"
+  "upstream_version": "1.3.3",
+  "upstream_commit": "b4d4232574d8c9065118b011e4aab92bb3ea6131"
 }
