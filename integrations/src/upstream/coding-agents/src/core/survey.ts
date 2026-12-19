@@ -44,6 +44,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { binOnPath } from "./util";
+import { projectNameOf } from "./bank";
 import { resolveHostConfig } from "./host-client";
 import {
   acquireLease,
@@ -173,6 +174,15 @@ export const SURVEY_PROMPT =
   "notable features the project provides.\n" +
   "Keep each a few hundred words. When done, stop.";
 
+/** The survey prompt with a title line first. Agent apps (Claude Code, the Codex app's session
+ *  import) name a session after its first line, so without it every survey shows up as an
+ *  anonymous "You are performing a one-time structural survey…" thread that looks like a
+ *  stranger's prompt. The name is worktree-aware (`projectNameOf`), so a survey started in an
+ *  `agent-…` worktree is titled with the repository it belongs to. */
+export function surveyPrompt(repoName: string): string {
+  return `Hindsight survey: ${repoName}\n\n${SURVEY_PROMPT}`;
+}
+
 /**
  * Tools the survey session must NEVER be able to invoke, no matter what a prompt injection in a
  * repo file (README, source comment, commit message, etc.) tries to talk it into. This is a
@@ -209,7 +219,7 @@ function buildSurveyPlan(
   opts: { model?: string; budgetUsd?: number; mcpServerPath: string; toolPrefix?: string }
 ): SpawnPlan {
   const prefix = validatedToolPrefix(opts.toolPrefix);
-  const prompt = renderBrandText(SURVEY_PROMPT, prefix);
+  const prompt = renderBrandText(surveyPrompt(projectNameOf(repoDir)), prefix);
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     // Anti-recursion: the survey's own agent session must not fire our hooks (session-start,

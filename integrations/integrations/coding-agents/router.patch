@@ -1,9 +1,9 @@
 diff --git a/DEVIATIONS.md b/DEVIATIONS.md
 new file mode 100644
-index 0000000..bbdcd90
+index 0000000..0503c86
 --- /dev/null
 +++ b/DEVIATIONS.md
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,183 @@
 +# Router deviations
 +
 +- Managed harness identity, HTTPS endpoint, token environment references, and explicit path mappings replace upstream configuration for endpoints, tokens and dynamic banks.
@@ -185,6 +185,8 @@ index 0000000..bbdcd90
 +This fork does not import the append implementation until that concurrency contract exists.
 +
 +Authorization denials remain terminal. The maintained git-log tests cover pending writes across changed heads.
++
++The survey prompt starts with `Hindsight survey: <repository>`. Agent apps then give each survey session a clear title.
 diff --git a/LICENSE b/LICENSE
 new file mode 100644
 index 0000000..f572d61
@@ -1799,7 +1801,7 @@ diff --git a/package-lock.json b/npm-shrinkwrap.json
 similarity index 72%
 rename from package-lock.json
 rename to npm-shrinkwrap.json
-index db7c1f9..95fc072 100644
+index db7c1f9..91dbdb0 100644
 --- a/package-lock.json
 +++ b/npm-shrinkwrap.json
 @@ -1,4 +1,4 @@
@@ -1807,14 +1809,14 @@ index db7c1f9..95fc072 100644
 -  "name": "@vectorize-io/hindsight-coding-agents",
 -  "version": "0.8.2",
 +  "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+  "version": "0.8.37",
++  "version": "0.8.38",
    "lockfileVersion": 3,
 @@ -7,4 +7,12 @@
      "": {
 -      "name": "@vectorize-io/hindsight-coding-agents",
 -      "version": "0.8.2",
 +      "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+      "version": "0.8.37",
++      "version": "0.8.38",
 +      "dependencies": {
 +        "@modelcontextprotocol/sdk": "^1.32.1",
 +        "@napi-rs/keyring": "2.1.2",
@@ -6762,9 +6764,9 @@ index db7c1f9..95fc072 100644
 -      "version": "6.4.4",
 -      "resolved": "https://registry.npmjs.org/vite/-/vite-6.4.4.tgz",
 -      "integrity": "sha512-xGjU/SyjeNyb0E4KxXBvYz/1C+3JXuujvf2hXNOtnlcE+58o5ajd9N2/n2VhkiJvpCP2qQasnUpx5PXNeI+p1Q==",
-+      "version": "6.4.5",
-+      "resolved": "https://registry.npmjs.org/vite/-/vite-6.4.5.tgz",
-+      "integrity": "sha512-4enwjFfi4IwtEh0w+jPzpLVOFQiPHmmzPxcHXQOyEur47o6u0jE573DmGpjA+7irXoMLYRZD5ZaFUEneS3abPg==",
++      "version": "6.4.6",
++      "resolved": "https://registry.npmjs.org/vite/-/vite-6.4.6.tgz",
++      "integrity": "sha512-RtsraAwEG68idOA6iUOoIpOlcSKROnf815aIq9qHTSrDNpLoBrBa12suyfcEd8qn0xwOVQI1Yhm1GbmTjF600A==",
        "dev": true,
        "license": "MIT",
 +      "peer": true,
@@ -7050,7 +7052,7 @@ index db7c1f9..95fc072 100644
 -      "dev": true,
        "license": "ISC",
 diff --git a/package.json b/package.json
-index 93436a9..461e81b 100644
+index 93436a9..b5a290e 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,8 +1,8 @@
@@ -7058,7 +7060,7 @@ index 93436a9..461e81b 100644
 -  "name": "@vectorize-io/hindsight-coding-agents",
 -  "version": "0.8.2",
 +  "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+  "version": "0.8.37",
++  "version": "0.8.38",
    "repository": {
      "type": "git",
 -    "url": "https://github.com/vectorize-io/hindsight.git",
@@ -7133,7 +7135,7 @@ index 93436a9..461e81b 100644
 +    "ip-address": ">=10.7.4 <11.0.0",
      "postcss": ">=8.5.23 <9.0.0",
 -    "vite": ">=6.4.3 <7.0.0"
-+    "vite": ">=6.4.3 <7.0.0",
++    "vite": ">=6.4.6 <7.0.0",
 +    "toml": ">=5.0.1 <6.0.0",
 +    "glob": "14.0.6",
 +    "minimatch": "11.0.10",
@@ -16980,45 +16982,106 @@ index c282e49..da4911c 100644
 +      activeOps === 0,
    };
 diff --git a/src/core/survey.test.ts b/src/core/survey.test.ts
-index 41c59c7..0126504 100644
+index 41c59c7..b7ed926 100644
 --- a/src/core/survey.test.ts
 +++ b/src/core/survey.test.ts
-@@ -248,3 +248,3 @@ describe("startCodebaseSurvey", () => {
+@@ -7,3 +7,8 @@ import {
+   SURVEY_PROMPT,
++  surveyPrompt,
+ } from "./survey";
++import { projectNameOf } from "./bank";
++/** The prompt a survey of the fake "/repo" is launched with. */
++const REPO_PROMPT = surveyPrompt(projectNameOf("/repo"));
++
+ import { releaseLease, SURVEY_SPEC_ENV, type SurveySupervisorSpec } from "./survey-lease";
+@@ -42,2 +47,15 @@ function startCodebaseSurvey(repoDir: string, opts: Parameters<typeof startSurve
+ 
++describe("surveyPrompt", () => {
++  it("opens with a title line naming the repository, then the survey instructions", () => {
++    const prompt = surveyPrompt("stream-bullets");
++    expect(prompt.split("\n")[0]).toBe("Hindsight survey: stream-bullets");
++    expect(prompt.endsWith(SURVEY_PROMPT)).toBe(true);
++  });
++
++  it("titles a survey with the repository name", () => {
++    expect(REPO_PROMPT.startsWith(`Hindsight survey: ${projectNameOf("/repo")}\n`)).toBe(true);
++    expect(projectNameOf("/repo")).not.toBe("");
++  });
++});
++
+ describe("resolveClaudeBin", () => {
+@@ -109,3 +127,3 @@ describe("startCodebaseSurvey", () => {
+     expect(argv).toContain("-p");
+-    expect(argv).toContain(SURVEY_PROMPT);
++    expect(argv).toContain(REPO_PROMPT);
+     expect(argv).toContain("--model");
+@@ -165,3 +183,3 @@ describe("startCodebaseSurvey", () => {
+     expect(argv.slice(0, 3)).toEqual(["exec", "--sandbox", "read-only"]);
+-    expect(argv).toContain(SURVEY_PROMPT);
++    expect(argv).toContain(REPO_PROMPT);
+     expect(argv).toContain(`mcp_servers.hindsight.command="node"`);
+@@ -188,3 +206,3 @@ describe("startCodebaseSurvey", () => {
+     expect(bin).toBe("agy");
+-    expect(argv).toEqual(["-p", SURVEY_PROMPT, "--mode=plan"]);
++    expect(argv).toEqual(["-p", REPO_PROMPT, "--mode=plan"]);
+     expect(options.env.HINDSIGHT_DISABLE_HOOKS).toBe("1");
+@@ -203,3 +221,3 @@ describe("startCodebaseSurvey", () => {
+     expect(bin).toBe("opencode");
+-    expect(argv).toEqual(["run", "--agent", SURVEY_AGENT, SURVEY_PROMPT]);
++    expect(argv).toEqual(["run", "--agent", SURVEY_AGENT, REPO_PROMPT]);
+     // `plan` appends a read-only system-reminder that talks models out of the ingest call the
+@@ -248,3 +266,3 @@ describe("startCodebaseSurvey", () => {
        .map(([k]) => k)
 -      .sort();
 +      .sort((a, b) => a.localeCompare(b));
      expect(allowed).toEqual(["glob", "grep", "hindsight_ingest_document", "read"]);
 diff --git a/src/core/survey.ts b/src/core/survey.ts
-index feb3e4a..67d9d04 100644
+index feb3e4a..33422ee 100644
 --- a/src/core/survey.ts
 +++ b/src/core/survey.ts
 @@ -1 +1,2 @@
 +import { renderBrandText, toolBrand, validatedToolPrefix } from "@memory-router/shared/tool-prefix";
  /**
-@@ -207,4 +208,6 @@ function buildSurveyPlan(
+@@ -45,2 +46,3 @@ import { fileURLToPath } from "node:url";
+ import { binOnPath } from "./util";
++import { projectNameOf } from "./bank";
+ import { resolveHostConfig } from "./host-client";
+@@ -174,2 +176,11 @@ export const SURVEY_PROMPT =
+ 
++/** The survey prompt with a title line first. Agent apps (Claude Code, the Codex app's session
++ *  import) name a session after its first line, so without it every survey shows up as an
++ *  anonymous "You are performing a one-time structural survey…" thread that looks like a
++ *  stranger's prompt. The name is worktree-aware (`projectNameOf`), so a survey started in an
++ *  `agent-…` worktree is titled with the repository it belongs to. */
++export function surveyPrompt(repoName: string): string {
++  return `Hindsight survey: ${repoName}\n\n${SURVEY_PROMPT}`;
++}
++
+ /**
+@@ -207,4 +218,6 @@ function buildSurveyPlan(
    repoDir: string,
 -  opts: { model?: string; budgetUsd?: number; mcpServerPath: string }
 +  opts: { model?: string; budgetUsd?: number; mcpServerPath: string; toolPrefix?: string }
  ): SpawnPlan {
 +  const prefix = validatedToolPrefix(opts.toolPrefix);
-+  const prompt = renderBrandText(SURVEY_PROMPT, prefix);
++  const prompt = renderBrandText(surveyPrompt(projectNameOf(repoDir)), prefix);
    const env: NodeJS.ProcessEnv = {
-@@ -223,3 +226,3 @@ function buildSurveyPlan(
+@@ -223,3 +236,3 @@ function buildSurveyPlan(
          mcpServers: {
 -          hindsight: {
 +          [toolBrand(prefix).id]: {
              command: "node",
-@@ -238,3 +241,3 @@ function buildSurveyPlan(
+@@ -238,3 +251,3 @@ function buildSurveyPlan(
            "-p",
 -          SURVEY_PROMPT,
 +          prompt,
            "--model",
-@@ -248,3 +251,3 @@ function buildSurveyPlan(
+@@ -248,3 +261,3 @@ function buildSurveyPlan(
            "Grep",
 -          "mcp__hindsight__hindsight_ingest_document",
 +          `mcp__${toolBrand(prefix).id}__${prefix}ingest_document`,
            "--disallowedTools",
-@@ -270,10 +273,10 @@ function buildSurveyPlan(
+@@ -270,10 +283,10 @@ function buildSurveyPlan(
            "-c",
 -          `mcp_servers.hindsight.command="node"`,
 +          `mcp_servers.${toolBrand(prefix).id}.command="node"`,
@@ -17034,24 +17097,24 @@ index feb3e4a..67d9d04 100644
 +          `mcp_servers.${toolBrand(prefix).id}.env.HINDSIGHT_MCP_HARNESS="codex"`,
 +          prompt,
          ],
-@@ -288,3 +291,3 @@ function buildSurveyPlan(
+@@ -288,3 +301,3 @@ function buildSurveyPlan(
          bin,
 -        args: ["-p", SURVEY_PROMPT, "--mode=plan"],
 +        args: ["-p", prompt, "--mode=plan"],
          env,
-@@ -302,3 +305,3 @@ function buildSurveyPlan(
+@@ -302,3 +315,3 @@ function buildSurveyPlan(
          bin,
 -        args: ["run", "--agent", SURVEY_AGENT, SURVEY_PROMPT],
 +        args: ["run", "--agent", `${toolBrand(prefix).id}-survey`, prompt],
          env,
-@@ -362,2 +365,6 @@ export async function startCodebaseSurvey(
+@@ -362,2 +375,6 @@ export async function startCodebaseSurvey(
  
 +      // Resolve the actual managed destination, including fallback harnesses and bank overrides.
 +      // Credential rotation must not start a second survey for the same destination.
 +      const { cfg, bankId } = resolveHostConfig(harness, repoDir);
 +      if (cfg.disabled) return false;
        const plan = buildSurveyPlan(harness, bin, repoDir, {
-@@ -366,11 +373,10 @@ export async function startCodebaseSurvey(
+@@ -366,11 +383,10 @@ export async function startCodebaseSurvey(
          mcpServerPath,
 +        toolPrefix: cfg.toolPrefix,
        });
