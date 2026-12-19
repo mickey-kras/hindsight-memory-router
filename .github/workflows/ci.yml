@@ -640,7 +640,7 @@ jobs:
         run: node scripts/verify-runtime-contract.mjs
       - name: Install Nix
         if: ${{ needs.changes.outputs.integrations != 'false' }}
-        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c
       - name: Cache Nix dependency hash
         id: nix-deps
         if: ${{ needs.changes.outputs.integrations != 'false' }}
@@ -995,7 +995,7 @@ jobs:
 
       - name: Upload Trivy SARIF
         if: github.event.pull_request.head.repo.full_name == github.repository
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: trivy-results.sarif
           # Match the established default-branch configuration required by the ruleset.
