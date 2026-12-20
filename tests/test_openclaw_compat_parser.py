@@ -9,6 +9,7 @@ import pytest
 import yaml
 from yaml.constructor import ConstructorError
 
+from memory_router.facade_routes import match_facade_route
 from scripts import check_openclaw_compat as compat
 from scripts.check_openclaw_compat import (
     REQUIRED_COVERAGE_MARKERS,
@@ -322,3 +323,20 @@ def test_denied_reads_inventory_does_not_shadow_forwarded_routes() -> None:
 
     assert denied == sorted(set(denied))
     assert not forwarded & set(denied)
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "llm-requests/{request_id}",
+        "sessions",
+        "sessions/search",
+        "sessions/{session_id}",
+        "sessions/{session_id}/turns",
+    ],
+)
+def test_session_and_llm_reads_stay_unavailable(template: str) -> None:
+    inventory = json.loads((Path(__file__).parents[1] / "compat/openclaw.json").read_text())
+    assert template in inventory["denied_facade_reads"]
+    path = template.format(request_id="req-1", session_id="session-1")
+    assert match_facade_route("GET", f"/v1/default/banks/openclaw/{path}") is None

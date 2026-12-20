@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sourced by smoke.sh after the router and fake Hindsight are ready.
-# integration-behavior-sha256: cc5833050481c40ff731e0ffd5b0662f015a51eb5273ffb07a33956655545704
+# integration-behavior-sha256: da7c4d50cb418c83b96c053d298d70cc9ea01df190a1a3669d0e701a69fa2aa0
 
 openclaw_request() {
   local method="$1"
@@ -220,7 +220,7 @@ compound_filter='[{"or":[{"tags":["\u0074eam"]}]}]'
 for filter_route in entities entities/graph entities/entity-1 pages/tree pages/search; do
   filter_args=(--get)
   if [[ "$filter_route" == "pages/search" ]]; then
-    filter_args+=(--data-urlencode "q=preferences")
+    filter_args+=(--data-urlencode "q=preferences" --data-urlencode 'min_scores={"semantic":0.5,"keyword":2}')
   fi
   curl -fsS -H "Authorization: Bearer ${router_token}" "${filter_args[@]}" --data-urlencode "tags=first" --data-urlencode "tags=second" --data-urlencode "tags_match=all_strict" "${router_url}/v1/default/banks/main/${filter_route}" >/dev/null
   curl -fsS -H "Authorization: Bearer ${router_token}" "${filter_args[@]}" --data-urlencode "tag_groups=${compound_filter}" "${router_url}/v1/default/banks/main/${filter_route}" >/dev/null
@@ -237,7 +237,9 @@ assert len(facade) == 2 * len(routes)
 assert {event["path"] for event in facade} == routes
 for route in routes:
     queries = [parse_qsl(event["query"].removeprefix("?")) for event in facade if event["path"] == route]
-    prefix = [("q", "preferences")] if route == "pages/search" else []
+    prefix = []
+    if route == "pages/search":
+        prefix = [("q", "preferences"), ("min_scores", '{"semantic":0.5,"keyword":2}')]
     # The router adds its limit to an entity graph request that has none.
     suffix = [("limit", "200")] if route == "entities/graph" else []
     assert queries == [

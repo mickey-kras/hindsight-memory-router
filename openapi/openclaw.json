@@ -2976,6 +2976,15 @@
               "type": "string"
             },
             "description": "JSON-encoded compound tag filter."
+          },
+          {
+            "name": "min_scores",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "JSON object with optional semantic (0 to 1) and keyword (nonnegative) score floors. Each applies only to its own search method. A null floor disables filtering for that method."
           }
         ],
         "responses": {

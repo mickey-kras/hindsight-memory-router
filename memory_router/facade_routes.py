@@ -376,7 +376,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "pages/search",
         read=True,
         body="none",
-        query=("q", "limit", "tags", "tags_match", "tag_groups"),
+        query=("q", "limit", "tags", "tags_match", "tag_groups", "min_scores"),
         required_query=("q",),
     ),
     _route(
