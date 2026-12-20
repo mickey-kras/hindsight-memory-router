@@ -335,7 +335,7 @@ def _append_rule_matches(
             continue
         matches = pattern.finditer(candidate)
         first = next(matches, None)
-        hits = () if first is None else (first.group(0),)
+        hits: tuple[str, ...] = () if first is None else (first.group(0),)
         if all_hits and first is not None:
             hits = tuple(dict.fromkeys((*hits, *(match.group(0) for match in matches))))
         signature = matched, reason
