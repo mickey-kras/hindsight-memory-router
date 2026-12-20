@@ -792,13 +792,11 @@ async def test_page_search_preserves_score_filters_and_ranked_results(scores: st
 @pytest.mark.asyncio
 async def test_invalid_page_search_floors_rejected_before_quota(values: list[str]) -> None:
     policy = make_policy({})
+    facade = OpenClawFacade(policy)
+    route = facade_route("GET", "pages/search")
+    query = [("q", "tea"), *(("min_scores", value) for value in values)]
     with pytest.raises(HttpError) as blocked:
-        await OpenClawFacade(policy).forward(
-            route=facade_route("GET", "pages/search"),
-            writer_id="openclaw",
-            params={},
-            query=[("q", "tea"), *(("min_scores", v) for v in values)],
-        )
+        await facade.forward(route=route, writer_id="openclaw", params={}, query=query)
     assert blocked.value.status == 400
     assert blocked.value.code == "invalid_request"
     policy.limits.consume_recall.assert_not_awaited()
