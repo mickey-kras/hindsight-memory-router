@@ -6,12 +6,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { resolveConfig } from "./config";
 import { resolveHostConfig } from "./host-client";
-import { startCodebaseSurvey } from "./survey";
+import { startCodebaseSurvey, SURVEY_PROMPT } from "./survey";
+import { SURVEY_SPEC_ENV, type SurveySupervisorSpec } from "./survey-lease";
 
 vi.mock("./host-client", () => ({ resolveHostConfig: vi.fn() }));
 
 let directory: string;
-const spawn = vi.fn(() => {
+const spawn = vi.fn((_bin: string, _args: string[], _options: { env: NodeJS.ProcessEnv }) => {
   const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
   queueMicrotask(() => child.emit("spawn"));
   return child;
@@ -31,6 +32,12 @@ beforeEach(() => {
   destination();
 });
 afterEach(() => rmSync(directory, { recursive: true, force: true }));
+
+it("sends the repository title and survey instructions to the supervisor", async () => {
+  expect(await start("/stream-bullets")).toBe(true);
+  const spec = JSON.parse(spawn.mock.calls[0][2].env[SURVEY_SPEC_ENV]!) as SurveySupervisorSpec;
+  expect(spec.args).toContain(`Hindsight survey: stream-bullets\n\n${SURVEY_PROMPT}`);
+});
 
 it("admits only one concurrent survey for a managed destination across repositories", async () => {
   const results = await Promise.all(Array.from({ length: 6 }, (_, i) => start(`/repo-${i}`)));
