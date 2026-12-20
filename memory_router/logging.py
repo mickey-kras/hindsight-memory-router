@@ -393,12 +393,12 @@ def _admit_event(event: str, fields: dict[str, Any]) -> bool:
             fields["route_class"],
             safe_text(fields.get("error_kind", "unexpected"), fallback="unexpected", limit=32),
         )
-    if event == "quarantine_sweeper_failed" and "maintenance_phase" in fields:
-        key = (*key, fields["maintenance_phase"])
-    if event == "quarantine_capacity_rejected":
-        key = (*key, str(fields.get("reason", "")))
-    if event in {"recall_aggregate_blocked", "intake_result_withheld"}:
-        key = (*key, str(fields.get("reason", "")), str(fields.get("detector", "")))
+        if event == "quarantine_sweeper_failed" and "maintenance_phase" in fields:
+            key = (*key, fields["maintenance_phase"])
+        elif event == "quarantine_capacity_rejected":
+            key = (*key, str(fields.get("reason", "")))
+        elif event in {"recall_aggregate_blocked", "intake_result_withheld"}:
+            key = (*key, str(fields.get("reason", "")), str(fields.get("detector", "")))
     now = time.monotonic()
     last_emitted = _last_emitted.get(key)
     if last_emitted is not None and now - last_emitted < LOG_THROTTLE_INTERVAL_SECONDS:
