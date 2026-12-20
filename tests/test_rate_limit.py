@@ -438,7 +438,8 @@ async def test_queued_principal_admission_stays_bounded_and_reclaims_cancelled_s
 ) -> None:
     monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_PER_BUCKET", 2)
     monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_TOTAL", 2)
-    monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_TIMEOUT", 0.1)
+    # Exercise cancellation without racing the separate deadline test on a busy runner.
+    monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_TIMEOUT", 30.0)
     limiter = InMemoryConcurrencyLimiter()
     limiter.active = {"agent:config": 1, "other:config": 1}
     operation = AsyncMock(return_value="admitted")
@@ -446,6 +447,7 @@ async def test_queued_principal_admission_stays_bounded_and_reclaims_cancelled_s
     second = asyncio.create_task(limiter.run("agent:config", 1, operation, wait=True))
     try:
         await asyncio.sleep(0)
+        assert limiter._queue.count == 2
         with pytest.raises(HttpError, match="too many concurrent requests"):
             await limiter.run("other:config", 1, operation, wait=True)
         first.cancel()
@@ -453,15 +455,29 @@ async def test_queued_principal_admission_stays_bounded_and_reclaims_cancelled_s
             await first
         del limiter.active["other:config"]
         assert await limiter.run("other:config", 1, operation, wait=True) == "admitted"
-        with pytest.raises(HttpError) as busy:
-            await second
-        assert busy.value.code == "principal_concurrency_limited"
-        assert busy.value.headers == {"retry-after": "1"}
-        operation.assert_awaited_once()
+        del limiter.active["agent:config"]
+        assert await asyncio.wait_for(second, timeout=5) == "admitted"
+        assert operation.await_count == 2
     finally:
         first.cancel()
         second.cancel()
         await asyncio.gather(first, second, return_exceptions=True)
+    assert limiter._queue.count == 0
+    assert limiter._queue.buckets == {}
+
+
+@pytest.mark.asyncio
+async def test_queued_principal_timeout_releases_waiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rate_limit, "_PRINCIPAL_QUEUE_TIMEOUT", 0.1)
+    limiter = InMemoryConcurrencyLimiter()
+    limiter.active = {"agent:config": 1}
+    operation = AsyncMock()
+    with pytest.raises(HttpError) as busy:
+        await limiter.run("agent:config", 1, operation, wait=True)
+    assert busy.value.status == 429
+    assert busy.value.code == "principal_concurrency_limited"
+    assert busy.value.headers == {"retry-after": "1"}
+    operation.assert_not_awaited()
     assert limiter._queue.count == 0
     assert limiter._queue.buckets == {}
 
