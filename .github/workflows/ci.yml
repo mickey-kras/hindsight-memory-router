@@ -96,7 +96,7 @@ jobs:
         with:
           ref: ${{ inputs.candidate_sha }}
           persist-credentials: false
-      - uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Resolve Hindsight once
         id: resolve
         env:
@@ -127,12 +127,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         if: ${{ needs.changes.outputs.python != 'false' }}
         with:
           egress-policy: audit
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: ${{ needs.changes.outputs.python != 'false' }}
         with:
           python-version: '3.12'
@@ -315,12 +315,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         if: ${{ needs.changes.outputs.ui != 'false' }}
         with:
           egress-policy: audit
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: ${{ needs.changes.outputs.ui != 'false' }}
         with:
           python-version: '3.12'
@@ -436,12 +436,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         if: ${{ needs.changes.outputs.release != 'false' }}
         with:
           egress-policy: audit
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         if: ${{ needs.changes.outputs.release != 'false' }}
         with:
           python-version: '3.12'
@@ -537,7 +537,7 @@ jobs:
       - name: Explicit successful no-op
         if: needs.changes.outputs.integrations == 'false'
         run: echo 'integrations validation is unaffected by the complete PR diff.'
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         if: ${{ needs.changes.outputs.integrations != 'false' }}
         with:
           egress-policy: audit
@@ -699,7 +699,7 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft != true || inputs.candidate_sha != '' || inputs.candidate_ref != ''
     runs-on: ubuntu-latest
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - name: Check out trusted scanner implementation
@@ -716,7 +716,7 @@ jobs:
           path: candidate
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -881,7 +881,7 @@ jobs:
       SOURCE_IMAGE: hindsight-memory-router:ci
       TRIVY_SKIP_VERSION_CHECK: "true"
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
@@ -891,7 +891,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: docker/setup-buildx-action@594f3bf4285d9ea8dc53c9a0c9c4092420091003 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build image once
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
