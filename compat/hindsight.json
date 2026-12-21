@@ -1,3 +1,6 @@
 {
-  "channel": "latest"
+  "channel": "release",
+  "version": "1.4.0",
+  "sha": "cdeaebc53b7fbdc609f885ae00a013625675b684",
+  "image": "ghcr.io/vectorize-io/hindsight:1.4.0@sha256:608bcc867c373e7f2728d192b1c24def4f45ccbf2b31b3275fe16296ed2d59a2"
 }
