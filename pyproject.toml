@@ -11,7 +11,7 @@ dependencies = [
   "agent-memory-guard==0.4.0",
   "aiosqlite==0.22.1",
   "Pebble==5.2.3",
-  "croniter==7.0.0",
+  "croniter==8.0.0",
   "cryptography==51.0.1",
   "dulwich==1.2.22",
   "fastapi==0.168.3",
