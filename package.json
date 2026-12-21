@@ -18,7 +18,7 @@
     "hooks:install": "git config core.hooksPath .githooks"
   },
   "devDependencies": {
-    "@redocly/cli": "2.94.0",
+    "@redocly/cli": "2.95.1",
     "aislop": "0.24.3"
   },
   "overrides": {
