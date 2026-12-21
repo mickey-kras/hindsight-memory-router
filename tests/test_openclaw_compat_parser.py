@@ -330,6 +330,7 @@ def test_denied_reads_inventory_does_not_shadow_forwarded_routes() -> None:
     [
         "llm-requests/{request_id}",
         "sessions",
+        "sessions/activity",
         "sessions/search",
         "sessions/{session_id}",
         "sessions/{session_id}/turns",
