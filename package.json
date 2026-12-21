@@ -18,8 +18,8 @@
     "hooks:install": "git config core.hooksPath .githooks"
   },
   "devDependencies": {
-    "@redocly/cli": "2.95.1",
-    "aislop": "0.24.3"
+    "@redocly/cli": "2.98.0",
+    "aislop": "0.25.1"
   },
   "overrides": {
     "postcss": {
