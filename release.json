@@ -1,0 +1,52 @@
+{
+  "schema": 3,
+  "version": "0.3.18",
+  "base": "0996a100c8103759d8344f94cc771e3973b6e729",
+  "preparation_run": 50975196296,
+  "publication_run": 50975196296,
+  "hindsight": {
+    "version": "1.4.0",
+    "sha": "cdeaebc53b7fbdc609f885ae00a013625675b684",
+    "image": "ghcr.io/vectorize-io/hindsight:1.4.0@sha256:608bcc867c373e7f2728d192b1c24def4f45ccbf2b31b3275fe16296ed2d59a2"
+  },
+  "router": {
+    "version": "0.1.45",
+    "source": "sha256:14d3db59536352c45f013a5772796dfa00b946ec4668636ace2c73a6cf96d5ab",
+    "reuse": {
+      "release": "v0.3.17",
+      "image": "ghcr.io/mickey-kras/hindsight-memory-router@sha256:0e86c083125b05553bab4d544bc935ebff7fd42c1bcbdd193c3127f61796547b",
+      "dockerhub_image": "docker.io/mickeykrasilnikov/hindsight-memory-router@sha256:0e86c083125b05553bab4d544bc935ebff7fd42c1bcbdd193c3127f61796547b"
+    }
+  },
+  "ui": {
+    "version": "0.2.20",
+    "source": "sha256:273dedbe62a3921f91bd20b8a95eba74ef4a3ff630934d0e8c51eb23a343a4b3"
+  },
+  "packages": [
+    {
+      "name": "@mickey-kras/hindsight-memory-router-openclaw",
+      "path": "integrations/packages/mickey-kras-hindsight-memory-router-openclaw-0.14.38.tgz",
+      "version": "0.14.38",
+      "sha256": "63854ec7d3518472f43e47e0260821e734955fe5ade79dd55097d1c58a1375f4"
+    },
+    {
+      "name": "@mickey-kras/hindsight-memory-router-coding-agents",
+      "path": "integrations/packages/mickey-kras-hindsight-memory-router-coding-agents-0.8.41.tgz",
+      "version": "0.8.41",
+      "sha256": "38e430d2d3e7d85eb6fdf1b4056f7bf2b164744d05bb66eb8d3c2ef91c90d7ef"
+    }
+  ],
+  "integration_upstreams": {
+    "openclaw": {
+      "version": "1.0.0",
+      "sha": "a5a619b5ca59c5c39e0f96be6f7a31fabd136bd5",
+      "path": "hindsight-integrations/openclaw"
+    },
+    "coding_agents": {
+      "version": "0.8.2",
+      "sha": "a5a619b5ca59c5c39e0f96be6f7a31fabd136bd5",
+      "path": "hindsight-integrations/coding-agents"
+    }
+  },
+  "nix_openclaw": "bfecef4e2ab48e4afc6ade2aa24f8563068404ff"
+}
