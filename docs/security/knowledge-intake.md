@@ -39,6 +39,7 @@ The optional `translation` value selects what the bank gets of a document in a d
 
 The optional `extraction` value selects the Hindsight extraction mode of the bank. See [extraction mode](#extraction-mode).
 The optional `observations` value selects whether Hindsight makes observations from the bank. See [observations](#observations).
+
 The optional `duplicate_hold` value is the text similarity, in percent, at which an `auto` source holds a document. See [the same text in a different file](#the-same-text-in-a-different-file).
 Each contributor key names the sources that it can upload to.
 
