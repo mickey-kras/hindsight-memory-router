@@ -27,7 +27,7 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
 from .db import Database, Tx
 from .hindsight import HindsightGateway, HindsightGatewayError
-from .intake_config import LIBRARIAN, IntakeConfig
+from .intake_config import LIBRARIAN, IntakeConfig, IntakeSource
 from .intake_contributors import ContributorDirectory
 from .intake_convert import ConversionError, convert
 from .intake_envelope import (
@@ -171,8 +171,8 @@ class IntakePipeline(TranslationStep):
         self._outstanding: list[tuple[str, str]] = []
         # False until the first paced publish reads the unfinished operations of the registry.
         self._restored = False
-        # The extraction mode that this replica set on each bank.
-        self._extraction: dict[str, str] = {}
+        # The settings that this replica set on each bank.
+        self._bank_settings: dict[str, dict[str, Any]] = {}
         self.config = config
         self.db = db
         self.private_key = private_key
@@ -328,12 +328,16 @@ class IntakePipeline(TranslationStep):
         await insert_event(tx, INTAKE_AUDIT_ID, "intake_retained", stamp, details, actor=LIBRARIAN)
 
     async def _documents(self, status: str) -> list[Document]:
+        # A document of a source that the config no longer has waits: it must not stop the pass.
+        sources = [source.id for source in self.config.sources]
+        marks = ",".join("?" * len(sources))
         async with self.db.transaction() as tx:
             rows = await tx.fetchall(
-                "SELECT document_id, source_id, contributor, file_sha256, format, title, "
+                "SELECT document_id, source_id, contributor, file_sha256, format, title, "  # nosec B608  # noqa: S608
                 "supersedes, status FROM intake_documents WHERE status=? "
+                f"AND source_id IN ({marks}) "
                 "ORDER BY received_at, document_id LIMIT 20",
-                (status,),
+                (status, *sources),
             )
         return [Document(**row) for row in rows]
 
@@ -593,7 +597,7 @@ class IntakePipeline(TranslationStep):
                 if await self.retains_pending(source.bank, pending):
                     raise RetainInProgress(pending)
             parts, layout = await self._parts(document, source.translation)
-            await self._set_extraction(source.bank, source.extraction)
+            await self._configure_bank(source)
             operations = await self._retain(source.bank, document, parts, layout)
             for ancestor in published:
                 await self.remove_from_bank(source.bank, ancestor)
@@ -718,19 +722,25 @@ class IntakePipeline(TranslationStep):
             raise
         return str(status.get("status")) if isinstance(status, dict) else "unknown"
 
-    async def _set_extraction(self, bank: str, mode: str | None) -> None:
-        """Set the extraction mode of the source on its bank, one time for each replica.
+    async def _configure_bank(self, source: IntakeSource) -> None:
+        """Set the bank settings of the source on its bank, one time for each replica.
 
         The chunk size keeps each intake chunk as one memory: Hindsight divides larger text.
         """
-        if mode is None or self._extraction.get(bank) == mode:
+        bank = source.bank
+        updates: dict[str, Any] = {}
+        if source.extraction is not None:
+            updates["retain_extraction_mode"] = source.extraction
+            updates["retain_chunk_size"] = CHUNK_CHARS
+        if source.observations is not None:
+            updates["enable_observations"] = source.observations
+        if not updates or self._bank_settings.get(bank) == updates:
             return
-        updates = {"retain_extraction_mode": mode, "retain_chunk_size": CHUNK_CHARS}
         path = f"/v1/default/banks/{quote(bank, safe='')}/config"
         await self.hindsight.openclaw_request(
             "intake_bank_config", "PATCH", path, body={"updates": updates}
         )
-        self._extraction[bank] = mode
+        self._bank_settings[bank] = updates
 
     async def _pace(self, document: Document) -> None:
         """Wait while Hindsight works on the allowed number of intake retains.

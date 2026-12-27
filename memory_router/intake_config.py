@@ -62,6 +62,9 @@ class UploadSource(BaseModel):
     duplicate_hold: int = Field(90, ge=50, le=100)
     # The Hindsight extraction mode that the librarian sets on the bank (#1178).
     extraction: Extraction | None = None
+    # Whether Hindsight consolidates the bank into observations, with LLM calls.
+    # Absent: the bank keeps its own setting.
+    observations: bool | None = None
     # What the bank gets of a document in another language, when the translator is on (#1184).
     translation: Translation = "both"
     uploads_per_hour: int = Field(20, ge=1, le=10_000)
@@ -93,6 +96,9 @@ class PullSource(BaseModel):
     bank: str = Field(pattern=_BANK)
     # The Hindsight extraction mode that the librarian sets on the bank (#1178).
     extraction: Extraction | None = None
+    # Whether Hindsight consolidates the bank into observations, with LLM calls.
+    # Absent: the bank keeps its own setting.
+    observations: bool | None = None
     # What the bank gets of a document in another language, when the translator is on (#1184).
     translation: Translation = "both"
     # web: the pages; git: one repository URL.
@@ -170,11 +176,14 @@ class IntakeConfig(BaseModel):
             raise ValueError("source ids and contributor key ids must be unique")
         if any(set(c.sources) - set(ids) for c in self.contributors):
             raise ValueError("a contributor names an unknown source")
-        modes: dict[str, str | None] = {}
+        settings: dict[str, IntakeSource] = {}
         for source in self.sources:
-            # The mode is a setting of the bank, so the sources of one bank must agree.
-            if modes.setdefault(source.bank, source.extraction) != source.extraction:
+            # These are settings of the bank, so the sources of one bank must agree.
+            first = settings.setdefault(source.bank, source)
+            if first.extraction != source.extraction:
                 raise ValueError("the sources of one bank must have the same extraction")
+            if first.observations != source.observations:
+                raise ValueError("the sources of one bank must have the same observations")
         return self
 
     def source(self, source_id: str) -> IntakeSource | None:

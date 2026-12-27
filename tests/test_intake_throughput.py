@@ -11,6 +11,7 @@ import pytest
 from memory_router import intake_pipeline
 from memory_router.config import RouterSettings
 from memory_router.db import SqliteDatabase
+from memory_router.errors import HttpError
 from memory_router.hindsight import HindsightGateway
 from memory_router.intake_config import IntakeConfig
 from memory_router.intake_pipeline import CHUNK_CHARS, TRACK_INTERVAL, IntakePipeline
@@ -160,6 +161,53 @@ async def test_a_chunks_source_sets_the_bank_before_it_publishes_a_large_documen
     await _upload(database, _pages(1, "c"), "Plain notes")
     await _pipeline(database, plain).run_once()
     assert [call[0] for call in plain.calls] == ["retain"]
+
+
+async def test_a_source_can_stop_the_observations_of_its_bank(
+    database: SqliteDatabase,  # noqa: F811
+) -> None:
+    bank = Bank()
+    await _upload(database, _pages(1))
+    await _pipeline(database, bank, _config(observations=False)).run_once()
+    assert bank.calls[0] == ("config", "notes-bank", {"updates": {"enable_observations": False}})
+    both = Bank()
+    await _upload(database, _pages(1, "b"), "More notes")
+    pipeline = _pipeline(database, both, _config(extraction="chunks", observations=False))
+    await pipeline.run_once()
+    assert both.calls[0][2]["updates"] == {
+        "retain_extraction_mode": "chunks",
+        "retain_chunk_size": CHUNK_CHARS,
+        "enable_observations": False,
+    }
+    shared = {"kind": "upload", "review": "auto", "bank": "one", "formats": ["txt"]}
+    with pytest.raises(ValueError, match="same observations"):
+        IntakeConfig.model_validate(
+            {"sources": [{"id": "a", **shared, "observations": False}, {"id": "b", **shared}]}
+        )
+
+
+async def test_a_document_of_a_removed_source_waits_and_does_not_stop_the_pass(
+    database: SqliteDatabase,  # noqa: F811
+) -> None:
+    bank = Bank()
+    config = _config()
+    without = IntakeConfig(sources=[source for source in config.sources if source.id != "notes"])
+    document = await _upload(database, _pages(1))
+    await _pipeline(database, bank, without).run_once()
+    assert await _status(database, document) == "received"
+    assert bank.calls == []
+    await _pipeline(database, bank, config).run_once()
+    assert await _status(database, document) == "published"
+    # The router does not know the bank of the document, so it cannot remove it there.
+    with pytest.raises(HttpError) as refused:
+        await _admin(
+            _pipeline(database, bank, without),
+            "POST",
+            f"/admin/intake/documents/{document}/remove",
+            {},
+        )
+    assert (refused.value.status, refused.value.code) == (409, "intake_source_removed")
+    assert await _status(database, document) == "published"
 
 
 async def test_a_failed_bank_setting_keeps_the_document_for_the_next_pass(

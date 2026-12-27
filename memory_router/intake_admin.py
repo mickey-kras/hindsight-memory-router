@@ -295,7 +295,11 @@ async def _act(
     replaces = _replaced(body, row, action)
     claimed = row["status"]
     if action == "remove":
-        source = next(s for s in pipeline.config.sources if s.id == row["source_id"])
+        source = pipeline.config.source(row["source_id"])
+        if source is None:
+            raise HttpError(
+                409, "intake_source_removed", "the source of the document is not in the config"
+            )
         try:
             await pipeline.remove(source.bank, document_id, row["status"])
         except RemovalConflict as exc:
