@@ -38,6 +38,8 @@ The `uploads_per_hour` value limits the uploads of each contributor key.
 The optional `translation` value selects what the bank gets of a document in a different language. See [documents in other languages](#documents-in-other-languages).
 
 The optional `extraction` value selects the Hindsight extraction mode of the bank. See [extraction mode](#extraction-mode).
+The optional `observations` value selects whether Hindsight makes observations from the bank. See [observations](#observations).
+
 The optional `duplicate_hold` value is the text similarity, in percent, at which an `auto` source holds a document. See [the same text in a different file](#the-same-text-in-a-different-file).
 Each contributor key names the sources that it can upload to.
 
@@ -645,6 +647,18 @@ Recall then finds a chunk by its words and its meaning, and not through entity l
 In `verbatim` mode, the bank has entities and dates, but each chunk still needs one LLM call.
 Measured times for each mode are not in this document yet.
 
+### Observations
+
+By default, Hindsight consolidates the new memories of a bank into observations.
+This step uses the LLM after each retain, also in `chunks` mode.
+On a small local model, the consolidation of one book can take hours, and it delays the retains of agents.
+
+Set `observations: false` on a source to stop this step for its bank.
+Set `observations: true` to start it.
+Without a value, the bank keeps its own setting.
+The librarian sets `enable_observations` on the bank before a publication, together with the extraction mode.
+All the sources of one bank must have the same `observations` value.
+
 ### Progress
 
 The `published` state means that Hindsight accepted each batch.
@@ -697,6 +711,13 @@ It shows a warning for a key that expires in 14 days or less, and for an expired
 The operator can renew or revoke a database key there.
 The **Invite** action makes an invite for a new contributor.
 The Upload section sends files of the operator to an upload source. See [operator upload](#operator-upload).
+
+## Remove a source
+
+Before you remove a source from the file, remove or reject its documents in the console.
+The router does not convert or publish a document of a source that the file does not have.
+It also cannot remove a published document of such a source from the bank: the action gets 409 `intake_source_removed`.
+To complete the removal, add the source to the file again.
 
 ## Limitations
 
