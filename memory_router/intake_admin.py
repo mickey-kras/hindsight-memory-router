@@ -280,6 +280,24 @@ async def _check_replacement(tx: Tx, document_id: str, replaces: str) -> None:
         raise HttpError(409, "intake_state_conflict", "the match already has a later version")
 
 
+async def _remove_from_bank(pipeline: IntakePipeline, row: Any, document_id: str) -> None:
+    source = pipeline.config.source(row["source_id"])
+    if source is None:
+        raise HttpError(
+            409, "intake_source_removed", "the source of the document is not in the config"
+        )
+    try:
+        await pipeline.remove(source.bank, document_id, row["status"])
+    except RemovalConflict as exc:
+        raise HttpError(409, "intake_state_conflict", str(exc)) from exc
+    except RetainInProgress as exc:
+        raise HttpError(
+            409,
+            "intake_retain_in_progress",
+            "Hindsight has not finished the retain. Try again later.",
+        ) from exc
+
+
 async def _act(
     pipeline: IntakePipeline, body: Any, document_id: str, action: str, actor: AdminActor
 ) -> Response:
@@ -295,21 +313,7 @@ async def _act(
     replaces = _replaced(body, row, action)
     claimed = row["status"]
     if action == "remove":
-        source = pipeline.config.source(row["source_id"])
-        if source is None:
-            raise HttpError(
-                409, "intake_source_removed", "the source of the document is not in the config"
-            )
-        try:
-            await pipeline.remove(source.bank, document_id, row["status"])
-        except RemovalConflict as exc:
-            raise HttpError(409, "intake_state_conflict", str(exc)) from exc
-        except RetainInProgress as exc:
-            raise HttpError(
-                409,
-                "intake_retain_in_progress",
-                "Hindsight has not finished the retain. Try again later.",
-            ) from exc
+        await _remove_from_bank(pipeline, row, document_id)
         claimed = "removing"
     status = {"approve": "approved", "reject": "rejected", "remove": "removed"}[action]
     at = utc_now()
