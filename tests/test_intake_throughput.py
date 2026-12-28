@@ -199,13 +199,10 @@ async def test_a_document_of_a_removed_source_waits_and_does_not_stop_the_pass(
     await _pipeline(database, bank, config).run_once()
     assert await _status(database, document) == "published"
     # The router does not know the bank of the document, so it cannot remove it there.
+    pipeline = _pipeline(database, bank, without)
+    path = f"/admin/intake/documents/{document}/remove"
     with pytest.raises(HttpError) as refused:
-        await _admin(
-            _pipeline(database, bank, without),
-            "POST",
-            f"/admin/intake/documents/{document}/remove",
-            {},
-        )
+        await _admin(pipeline, "POST", path, {})
     assert (refused.value.status, refused.value.code) == (409, "intake_source_removed")
     assert await _status(database, document) == "published"
 
