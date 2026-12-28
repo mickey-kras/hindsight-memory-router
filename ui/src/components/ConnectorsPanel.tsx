@@ -122,7 +122,7 @@ export function ConnectorsPanel({ session, onUnauthorized, onChanged }: PanelPro
     </Button>
   );
   return (
-    <Section title="Connectors" icon={PlugZap} aside={killSwitch} testId="connectors">
+    <Section title="Connected apps" icon={PlugZap} aside={killSwitch} testId="connectors">
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}
       {notice && <Banner kind="ok" text={notice} onDismiss={() => setNotice(null)} />}
       <ul className="-mx-4 -my-3 flex flex-col divide-y divide-line">

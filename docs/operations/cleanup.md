@@ -4,6 +4,22 @@
 
 Use the scoped cleanup token for preview and execution.
 
+## Clean up in the console
+
+Open **Clean up** and select one of these options:
+
+- Items older than 7, 30, or 90 days
+- One type of item
+- All items that wait for a review
+
+The console counts the items and shows one delete button with the number.
+Select the button, then confirm.
+In hardware-key console mode, touch the security key.
+If the items change after the count, the console deletes nothing and counts again.
+The console deletes only pending and postponed items. To include reviewed items, use the endpoint.
+
+## Clean up with the endpoint
+
 `older_than` selects items created strictly before that instant.
 Supply an ISO date-time with seconds and an explicit timezone (`Z` or `+/-HH:MM`), as in the examples below.
 Timezone offsets for the same instant select the same items.

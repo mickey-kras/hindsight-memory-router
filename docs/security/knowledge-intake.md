@@ -120,7 +120,7 @@ The router does not start with a different HTTP URL, and the contributor tool do
 
 An invite is the short procedure to add a contributor.
 Set `MEMORY_ROUTER_INTAKE_URL` to the base URL that contributors use, for example `https://intake.example`.
-Then the operator selects **Invite** in the Contributors section of the Intake page.
+Then the operator selects **Invite** in **Contributors** on the **Access** page of the console.
 The operator gives a display name and one or more upload sources.
 The page shows one invite string, one time.
 
@@ -219,7 +219,9 @@ The router registers the versions of one contributor and edition one at a time, 
 ### Operator upload
 
 The operator can add documents in the console, without the contributor tool.
-The **Upload documents** action of the Intake page takes an upload source and one or more files.
+On the **Documents** page, the operator selects an upload source and adds one or more files.
+**Select files** opens the file selection, and the operator can also drop files on the form.
+The list shows each file before the upload, and the operator can remove files or add more.
 For one file, the operator can give a title, an author, and an ISBN.
 Without a title, the file name is the title.
 
@@ -706,11 +708,11 @@ A document in `publishing` or `published` shows the progress of its retain opera
 A `duplicate_text` finding shows the matched document and the similarity.
 For such a document, the page also has an **Approve and replace** action for each match.
 
-The Contributors section of the Intake page shows each key with its state and its expiry.
+**Contributors** on the **Access** page shows each key with its state and its expiry.
 It shows a warning for a key that expires in 14 days or less, and for an expired key.
 The operator can renew or revoke a database key there.
 The **Invite** action makes an invite for a new contributor.
-The Upload section sends files of the operator to an upload source. See [operator upload](#operator-upload).
+The **Documents** page sends files of the operator to an upload source. See [operator upload](#operator-upload).
 
 ## Remove a source
 

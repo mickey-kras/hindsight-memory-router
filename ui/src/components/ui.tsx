@@ -1,6 +1,6 @@
-import { useEffect, useId, useLayoutEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, type ButtonHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
-import { Moon, Sun, type LucideIcon } from "lucide-react";
+import { ChevronDown, Moon, Sun, type LucideIcon } from "lucide-react";
 import type { Theme } from "../lib/theme";
 import type { Tone } from "../lib/format";
 
@@ -41,6 +41,21 @@ export function Button({ tone = "secondary", size = "md", icon: Icon, className 
       {Icon && <Icon aria-hidden="true" className={size === "sm" ? "size-3.5" : "size-4"} />}
       {children}
     </button>
+  );
+}
+
+// A dropdown with its own arrow: the arrow of the browser ignores the padding of the field.
+export function Select({ className = "", children, ...rest }: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <span className="relative inline-flex min-w-0 items-center">
+      <select
+        className={`w-full min-w-0 cursor-pointer appearance-none truncate rounded-lg border border-line bg-page py-1.5 pl-3 pr-9 text-sm text-fg outline-none focus-visible:border-brand disabled:cursor-not-allowed disabled:opacity-45 ${className}`}
+        {...rest}
+      >
+        {children}
+      </select>
+      <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 size-4 text-muted" />
+    </span>
   );
 }
 

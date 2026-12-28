@@ -33,73 +33,105 @@ function choose(files: File[]) {
   fireEvent.change(screen.getByTestId("intake-upload-files"), { target: { files } });
 }
 
+const names = () => [...screen.getByTestId("intake-upload-list").querySelectorAll("li")].map((row) => row.textContent);
+
 describe("UploadSection", () => {
   it("renders nothing without an upload source, and needs a review token", () => {
     const { unmount } = renderSection([]);
     expect(screen.queryByTestId("intake-upload")).toBeNull();
     unmount();
     renderSection(["books"], { read: "r", review: "", cleanup: "" });
-    expect(screen.getByTestId<HTMLButtonElement>("intake-upload-open").disabled).toBe(true);
+    expect(screen.getByTestId("intake-upload").textContent).toContain("An upload needs the review token.");
+    expect(screen.queryByTestId("intake-upload-form")).toBeNull();
+  });
+
+  it("opens the file picker, and adds, removes and clears files", () => {
+    const click = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
+    renderSection();
+    fireEvent.click(screen.getByTestId("intake-upload-select"));
+    expect(click).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("intake-upload-send")).toBeNull();
+    choose([BOOK]);
+    expect(screen.getByTestId("intake-upload-send").textContent).toBe("Upload 1 file");
+    // The same file stays in the list once.
+    choose([BOOK, NOTES]);
+    expect(names()).toEqual(["guide.epub4 B", "<b>notes</b>.txt5 B"]);
+    expect(screen.getByTestId("intake-upload-send").textContent).toBe("Upload 2 files");
+    fireEvent.click(screen.getByLabelText("Remove guide.epub"));
+    expect(names()).toEqual(["<b>notes</b>.txt5 B"]);
+    fireEvent.click(screen.getByTestId("intake-upload-clear"));
+    expect(screen.getByTestId("intake-upload-select")).toBeTruthy();
+    click.mockRestore();
+  });
+
+  it("takes dropped files and refuses other file types", () => {
+    renderSection();
+    fireEvent.drop(screen.getByTestId("intake-upload-form"), { dataTransfer: { files: [BOOK, new File(["x"], "photo.png")] } });
+    expect(names()).toEqual(["guide.epub4 B"]);
+    expect(screen.getByTestId("intake-upload-problem").textContent).toBe("Only EPUB, PDF, TXT and MD files can be uploaded.");
   });
 
   it("sends one file with its title and metadata to the only source", async () => {
     renderSection();
-    fireEvent.click(screen.getByTestId("intake-upload-open"));
-    expect(screen.queryByTestId("intake-upload-source")).toBeNull();
-    const send = screen.getByTestId<HTMLButtonElement>("intake-upload-send");
-    expect(send.disabled).toBe(true);
+    expect(screen.queryByTestId("intake-upload-source-books")).toBeNull();
     choose([BOOK]);
     fireEvent.change(screen.getByTestId("intake-upload-title"), { target: { value: " A Field Guide " } });
     fireEvent.change(screen.getByTestId("intake-upload-author"), { target: { value: "Ann Writer" } });
     fireEvent.change(screen.getByTestId("intake-upload-isbn"), { target: { value: "978-0-00-000000-2" } });
-    fireEvent.click(send);
+    fireEvent.click(screen.getByTestId("intake-upload-send"));
     await waitFor(() => expect(handlers.onUploaded).toHaveBeenCalled());
     expect(api.uploadIntakeFile).toHaveBeenCalledWith(TOKENS, "books", BOOK, {
       title: "A Field Guide",
       metadata: { author: "Ann Writer", isbn: "978-0-00-000000-2" },
     });
     expect(handlers.onChanged).toHaveBeenCalled();
-    expect(screen.getByTestId("intake-upload-results").textContent).toBe("guide.epub: accepted");
+    expect(screen.getByTestId("intake-upload-results").textContent).toBe("guide.epub: uploaded");
+    // The form is ready for the next files.
+    expect(screen.getByTestId("intake-upload-select")).toBeTruthy();
   });
 
-  it("sends several files one at a time and shows each result in plain words", async () => {
+  it("needs a destination, then sends several files one at a time with each result in plain words", async () => {
     vi.mocked(api.uploadIntakeFile)
       .mockRejectedValueOnce(new ApiError(409, "intake_duplicate", "this content was already uploaded"))
       .mockRejectedValueOnce(new ApiError(400, "invalid_request", "the file is empty"))
       .mockRejectedValueOnce(new TypeError("x"));
-    const { container } = renderSection(["books", "docs"]);
-    fireEvent.click(screen.getByTestId("intake-upload-open"));
-    choose([BOOK, NOTES, BOOK]);
-    // A source is necessary when the router has more than one.
-    expect(screen.getByTestId<HTMLButtonElement>("intake-upload-send").disabled).toBe(true);
+    const { container } = renderSection(["library", "team-docs"]);
+    expect(screen.getByTestId("intake-upload").textContent).toContain("LibraryBooks and manuals");
+    expect(screen.getByTestId("intake-upload").textContent).toContain("Team docs");
+    const last = new File(["last"], "last.md");
+    choose([BOOK, NOTES, last]);
     expect(screen.queryByTestId("intake-upload-title")).toBeNull();
-    fireEvent.change(screen.getByTestId("intake-upload-source"), { target: { value: "docs" } });
+    fireEvent.click(screen.getByTestId("intake-upload-send"));
+    expect(screen.getByTestId("intake-upload-problem").textContent).toBe("Choose where the files should go first.");
+    expect(api.uploadIntakeFile).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("intake-upload-source-team-docs"));
+    expect(screen.getByTestId("intake-upload-problem").textContent).toBe("");
     fireEvent.submit(screen.getByTestId("intake-upload-form"));
     await waitFor(() => expect(api.uploadIntakeFile).toHaveBeenCalledTimes(3));
-    expect(api.uploadIntakeFile).toHaveBeenNthCalledWith(2, TOKENS, "docs", NOTES, {});
+    expect(api.uploadIntakeFile).toHaveBeenNthCalledWith(2, TOKENS, "team-docs", NOTES, {});
     const results = await screen.findByTestId("intake-upload-results");
     await waitFor(() => expect(results.querySelectorAll("li")).toHaveLength(3));
     expect(results.textContent).toContain("guide.epub: duplicate: the source already has this file");
     expect(results.textContent).toContain("<b>notes</b>.txt: the file is empty");
-    expect(results.textContent).toContain("guide.epub: not sent");
-    expect(container.querySelector("[data-testid=intake-upload-results] b")).toBeNull();
+    expect(results.textContent).toContain("last.md: not sent");
+    expect(container.querySelector("[data-testid=intake-upload] b")).toBeNull();
     // A failure that is not an answer of the router goes to the page also.
     expect(handlers.onError).toHaveBeenCalledTimes(1);
     // Nothing was accepted, so the page does not load the documents again.
     expect(handlers.onUploaded).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("intake-upload-close"));
-    expect(screen.queryByTestId("intake-upload-form")).toBeNull();
+    // The file that the router did not get stays for another try.
+    await waitFor(() => expect(names()).toEqual(["last.md4 B"]));
   });
 
-  it("stops at an expired session", async () => {
+  it("stops at an expired session and keeps the files", async () => {
     const expired = new ApiError(401, "authentication_required", "authentication required");
     vi.mocked(api.uploadIntakeFile).mockRejectedValue(expired);
     render(createElement(UploadSection, { session: "host", sources: ["books"], ...handlers }));
-    fireEvent.click(screen.getByTestId("intake-upload-open"));
     choose([BOOK, NOTES]);
     fireEvent.click(screen.getByTestId("intake-upload-send"));
     await waitFor(() => expect(handlers.onError).toHaveBeenCalledWith(expired, "could not upload the file"));
     expect(api.uploadIntakeFile).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(names()).toHaveLength(2));
   });
 });
 

@@ -13,13 +13,14 @@ import {
   CONTRIBUTOR_STATE_TONE,
   contributorActions,
   contributorNeedsAttention,
+  destination,
   intakeNotConfigured,
 } from "../lib/intake";
 import { formatTime, plural, timeAgo } from "../lib/format";
 import type { IntakeContributor, IntakeContributorAction, IntakeInvite } from "../lib/types";
 import { Button, Chip, Section } from "./ui";
 
-// The contributor keys of the Intake page (#1175): the expiry of each key, a
+// The contributor keys of the Access page (#1175): the expiry of each key, a
 // warning for a key that expires soon, and the Renew and Revoke actions.
 // A key ID and a display name are untrusted: React renders them as plain text only.
 
@@ -31,8 +32,6 @@ interface Props {
   readonly onNotice: (text: string) => void;
   // An action was confirmed; the confirmation renewed a hardware-key session.
   readonly onChanged?: () => void;
-  // The upload sources of the router, for the Upload section of the page.
-  readonly onSources?: (sources: readonly string[]) => void;
 }
 
 const ACTION_LABEL: Record<IntakeContributorAction, string> = { renew: "Renew", revoke: "Revoke" };
@@ -271,7 +270,7 @@ function InviteForm({ session, sources, canReview, onStart, onError, onChanged }
               data-testid={`intake-invite-source-${source}`}
               onChange={() => toggle(source)}
             />
-            <span>{source}</span>
+            <span title={source}>{destination(source).name}</span>
           </label>
         ))}
       </fieldset>
@@ -288,7 +287,7 @@ function InviteForm({ session, sources, canReview, onStart, onError, onChanged }
 }
 
 // Renders nothing while it loads, and when the router has no contributor and no upload source.
-export function ContributorsSection({ session, onStart, onError, onNotice, onChanged, onSources }: Props) {
+export function ContributorsSection({ session, onStart, onError, onNotice, onChanged }: Props) {
   const [contributors, setContributors] = useState<IntakeContributor[] | null>(null);
   const [sources, setSources] = useState<readonly string[]>([]);
   const [busy, setBusy] = useState(false);
@@ -303,7 +302,6 @@ export function ContributorsSection({ session, onStart, onError, onNotice, onCha
         if (!current) return;
         setContributors(result.items);
         setSources(result.upload_sources ?? []);
-        onSources?.(result.upload_sources ?? []);
       },
       (err: unknown) => {
         if (!current) return;
@@ -315,7 +313,7 @@ export function ContributorsSection({ session, onStart, onError, onNotice, onCha
     return () => {
       current = false;
     };
-  }, [session, version, onError, onSources]);
+  }, [session, version, onError]);
 
   const act = async (contributor: IntakeContributor, action: IntakeContributorAction) => {
     const id = contributor.key_id;

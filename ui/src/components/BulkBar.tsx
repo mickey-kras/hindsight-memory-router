@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Clock, Info, KeyRound, LockOpen, ScanSearch, X } from "lucide-react";
+import { Check, Clock, KeyRound, LockOpen, ScanSearch, X } from "lucide-react";
 import { Button, Dialog, type ButtonTone } from "./ui";
 import {
   bulkReview,
@@ -12,6 +12,7 @@ import {
 import { isHardwareSession } from "../lib/hardwareKey";
 import { itemTitle } from "../lib/itemSummary";
 import { DecryptError } from "../lib/quarantineCrypto";
+import { plural } from "../lib/format";
 import { bulkFailureText, describeError, errorText, type BulkFailure } from "../lib/reviewText";
 import type { BulkApproveItem, BulkItemSnapshot, DecryptedQuarantineObject, QuarantineItemSummary } from "../lib/types";
 import type { ImportedKey } from "./ItemDetail";
@@ -56,14 +57,26 @@ function rescanNote(record: QuarantineItemSummary): string {
   return record.reevaluation.would_pass ? "passes the current rules" : "still held by the current rules";
 }
 
-// The note when the selection holds only the oldest items of a larger group.
-function groupNoteText(selected: number, groupTotal: number): string | null {
-  if (groupTotal <= selected || selected !== MAX_BULK_ITEMS) return null;
-  return `Selected the ${MAX_BULK_ITEMS} oldest of ${groupTotal} in this group. The other ${groupTotal - MAX_BULK_ITEMS} stay in the list.`;
+type Kind = QuarantineItemSummary["kind"];
+
+const NOT_SENT = "Not sent. You stopped before this part.";
+
+// The label of an action on the kinds of the selection: the exact label for one
+// kind, and the general one when the kinds have different labels.
+function kindLabel(kinds: readonly Kind[], label: (kind: Kind) => string, general: string): string {
+  const labels = new Set(kinds.map(label));
+  return labels.size === 1 ? ([...labels][0] ?? general) : general;
+}
+
+// What an action does to each kind of a mixed selection, for example "Keep memory: 2 items".
+function effects(records: readonly QuarantineItemSummary[], label: (kind: Kind) => string): string[] {
+  const counts = new Map<string, number>();
+  for (const record of records) counts.set(label(record.kind), (counts.get(label(record.kind)) ?? 0) + 1);
+  return counts.size < 2 ? [] : [...counts].map(([text, count]) => `${text}: ${plural(count, "item")}`);
 }
 
 interface HintState {
-  readonly overLimit: boolean;
+  readonly parts: number;
   readonly scannable: boolean;
   readonly approvable: boolean;
   readonly keyImported: boolean;
@@ -71,21 +84,31 @@ interface HintState {
   readonly hardware: boolean;
 }
 
+// How the selection is confirmed. A set above the router limit goes in parts.
+function confirmText(parts: number, hardware: boolean): string[] {
+  if (parts > 1) return [`Sent in ${parts} parts of up to ${MAX_BULK_ITEMS} items. You confirm each part${hardware ? " with one security key touch" : ""}.`];
+  return hardware ? ["One security key touch confirms the full set."] : [];
+}
+
 // What the reviewer must give, or should know, before an action on the set.
-function bulkHint({ overLimit, scannable, approvable, keyImported, canOpen, hardware }: HintState): string | null {
+function bulkHint({ parts: partCount, scannable, approvable, keyImported, canOpen, hardware }: HintState): string | null {
   const parts: string[] = [];
-  if (overLimit) parts.push(`One request takes at most ${MAX_BULK_ITEMS} items.`);
   if (scannable && !keyImported) {
     const goal = approvable ? "To approve or scan a set," : "To scan a set,";
     const need = hardware ? "give the review agent credential." : "import the decryption key in an item or give the review agent credential.";
     parts.push(`${goal} ${need}`);
   }
   if (approvable && canOpen) parts.push("Approval decrypts each item and shows the list before it sends anything.");
-  if (hardware) parts.push("One security key touch confirms the full set.");
+  parts.push(...confirmText(partCount, hardware));
   return parts.length > 0 ? parts.join(" ") : null;
 }
 
 const CONFIRM_TONE: Record<BulkAction, ButtonTone> = { approve: "approve", reject: "solidDanger", postpone: "primary" };
+
+function confirmButtonText(busy: boolean, part: number, parts: number): string {
+  if (busy) return "Working...";
+  return parts > 1 ? `Confirm part ${part + 1} of ${parts}` : "Confirm";
+}
 
 interface ConfirmDialogProps {
   readonly action: BulkAction;
@@ -96,13 +119,20 @@ interface ConfirmDialogProps {
   readonly approval: Prepared | null;
   readonly listed: ReadonlyArray<{ readonly record: QuarantineItemSummary; readonly decrypted: DecryptedQuarantineObject | null }>;
   readonly notReviewable: number;
+  // What the action does to each kind of a mixed selection.
+  readonly effects: readonly string[];
+  // The part that the next confirmation sends, from 0.
+  readonly part: number;
+  readonly parts: number;
+  // Items of the earlier parts that the router did not change.
+  readonly unchanged: number;
   readonly hardware: boolean;
   readonly busy: boolean;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }
 
-function ConfirmDialog({ action, actionText, count, selected, approval, listed, notReviewable, hardware, busy, onCancel, onConfirm }: ConfirmDialogProps) {
+function ConfirmDialog({ action, actionText, count, selected, approval, listed, notReviewable, effects: effectLines, part, parts, unchanged, hardware, busy, onCancel, onConfirm }: ConfirmDialogProps) {
   return (
     <Dialog
       title={`${actionText} ${count} ${count === 1 ? "item" : "items"}?`}
@@ -113,14 +143,26 @@ function ConfirmDialog({ action, actionText, count, selected, approval, listed, 
       footer={
         <>
           <Button tone="secondary" disabled={busy} onClick={onCancel}>
-            Cancel
+            {part > 0 ? "Stop here" : "Cancel"}
           </Button>
           <Button tone={CONFIRM_TONE[action]} icon={hardware ? KeyRound : undefined} disabled={busy} data-testid="bulk-confirm" onClick={onConfirm}>
-            {busy ? "Working..." : "Confirm"}
+            {confirmButtonText(busy, part, parts)}
           </Button>
         </>
       }
     >
+      {part > 0 && (
+        <p data-testid="bulk-part" className="font-medium">
+          Part {part} of {parts} is done{unchanged > 0 && `, ${plural(unchanged, "item")} not changed`}. Confirm part {part + 1}.
+        </p>
+      )}
+      {effectLines.length > 0 && (
+        <ul data-testid="bulk-effects" className="flex flex-col gap-0.5 font-medium">
+          {effectLines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
       {approval && <p className="text-muted">These items are decrypted and each digest is correct. Examine the list, then confirm.</p>}
       <ul data-testid={approval ? "bulk-approve-list" : "bulk-list"} className="flex max-h-72 flex-col divide-y divide-line overflow-y-auto rounded-lg border border-line">
         {listed.map(({ record, decrypted }) => (
@@ -140,7 +182,9 @@ function ConfirmDialog({ action, actionText, count, selected, approval, listed, 
       {!approval && notReviewable > 0 && (
         <p className="text-warn-fg">{notReviewable} selected items wait for a reconcile or a finalize step and stay unchanged.</p>
       )}
-      {hardware && <p className="text-muted">One security key touch confirms the full set.</p>}
+      {confirmText(parts, hardware).map((line) => (
+        <p key={line} className="text-muted">{line}</p>
+      ))}
     </Dialog>
   );
 }
@@ -149,6 +193,14 @@ function ConfirmDialog({ action, actionText, count, selected, approval, listed, 
 interface ScanResult {
   readonly selection: string;
   readonly text: string;
+  readonly failed: readonly BulkFailure[];
+}
+
+// What is left of an action that goes in parts.
+interface Progress {
+  // The part that the next confirmation sends, from 0.
+  readonly part: number;
+  readonly rest: ReadonlyArray<BulkItemSnapshot | BulkApproveItem>;
   readonly failed: readonly BulkFailure[];
 }
 
@@ -163,30 +215,30 @@ interface Props {
   readonly onDone: (message: string, failed: readonly BulkFailure[]) => void;
   readonly onClear: () => void;
   readonly onUnauthorized: () => void;
-  // Items in the group of the selection; more than the limit means only the oldest are selected.
-  readonly groupTotal?: number;
 }
 
-// Approves, rejects, or postpones one group of items. Each action goes to the
-// router as one request; a hardware-key session confirms the set with one
-// touch. Approval first decrypts and digest-checks each item, then shows the
+// Approves, rejects, or postpones the selected items, from one group or more.
+// Each part of up to MAX_BULK_ITEMS items is one request; a hardware-key session
+// confirms it with one touch. Approval first decrypts and digest-checks each item, then shows the
 // list for the reviewer to confirm. The decryption uses the imported key in the
 // browser, or the review agent when no key is imported or the item needs it.
-export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUnauthorized, onReevaluated, groupTotal = 0 }: Props) {
+export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUnauthorized, onReevaluated }: Props) {
   const [pending, setPending] = useState<BulkAction | null>(null);
   const [busy, setBusy] = useState(false);
   const [agentCredential, setAgentCredential] = useState("");
   const [prepared, setPrepared] = useState<Prepared | null>(null);
+  // Set after the first part of a larger set; null before it.
+  const [progress, setProgress] = useState<Progress | null>(null);
   const [scanState, setScanState] = useState<ScanResult | null>(null);
-  const first = items[0];
-  if (!first) return null;
-  const rejectText = rejectLabel(false, first.kind);
-  const approveText = approveLabel(false, first.kind);
+  if (items.length === 0) return null;
+  const kinds = [...new Set(items.map((item) => item.kind))];
+  const labelOf = { approve: (kind: Kind) => approveLabel(false, kind), reject: (kind: Kind) => rejectLabel(false, kind) } as const;
+  const rejectText = kindLabel(kinds, labelOf.reject, "Reject");
+  const approveText = kindLabel(kinds, labelOf.approve, "Approve");
   const actionText = { approve: approveText, reject: rejectText, postpone: "Postpone" } as const;
   const selection = items.map((item) => `${item.quarantine_id} ${item.updated_at}`).join("\n");
   // A list prepared for another selection is not shown and not sent.
   const current = prepared?.selection === selection ? prepared : null;
-  const overLimit = items.length > MAX_BULK_ITEMS;
   // The bulk routes refuse the full set when one item is in a reconcile or finalize state.
   const reviewable = items.filter((item) => item.status === "pending" || item.status === "postponed");
   const notReviewable: BulkFailure[] = items
@@ -198,6 +250,7 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
     setBusy(false);
     setPending(null);
     setPrepared(null);
+    setProgress(null);
   };
 
   // The selection stays; the reviewer signs in again and repeats the action.
@@ -275,17 +328,21 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
     setScanState({ selection, text: `Scanned ${scanned.length} of ${items.length} items: ${passed} pass the current rules.`, failed });
   };
 
-  const runBulk = async (action: BulkAction) => {
-    const opened = current?.opened ?? [];
-    const failed: BulkFailure[] = action === "approve" ? [...(current?.failed ?? [])] : [...notReviewable];
-    const entries: BulkItemSnapshot[] | BulkApproveItem[] =
-      action === "approve"
-        ? opened.map((entry) => ({
-            ...snapshot(entry.record),
-            decrypted: entry.decrypted,
-            ...(entry.keyId ? { key_id: entry.keyId } : {}),
-          }))
-        : reviewable.map(snapshot);
+  // Everything that one action sends, and the selected items that it never sends.
+  const firstPart = (action: BulkAction): Progress => {
+    if (action !== "approve") return { part: 0, rest: reviewable.map(snapshot), failed: notReviewable };
+    const rest = (current?.opened ?? []).map((entry) => ({
+      ...snapshot(entry.record),
+      decrypted: entry.decrypted,
+      ...(entry.keyId ? { key_id: entry.keyId } : {}),
+    }));
+    return { part: 0, rest, failed: current?.failed ?? [] };
+  };
+
+  const runPart = async (action: BulkAction) => {
+    const { part, rest, failed: before } = progress ?? firstPart(action);
+    const entries = rest.slice(0, MAX_BULK_ITEMS);
+    const failed = [...before];
     if (entries.length > 0) {
       try {
         const response = await bulkReview(tokens, action, entries);
@@ -294,28 +351,40 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
         }
       } catch (err) {
         if (stopIfSessionEnded(err)) return;
-        // The router refused the full set, or the touch was cancelled: nothing changed.
+        // The router refused the full part, or the touch was cancelled: nothing in it changed.
         const reason = describeError(err, "The request failed.").text;
         failed.push(...entries.map((entry) => ({ id: entry.quarantine_id, reason })));
       }
     }
+    if (rest.length > entries.length) {
+      // Each part waits for its own click: a browser can refuse a security key prompt without one.
+      setProgress({ part: part + 1, rest: rest.slice(entries.length), failed });
+      setBusy(false);
+      return;
+    }
     finish(action, failed);
+  };
+
+  // Before the first part, cancel changes nothing. After it, the parts that were not sent are reported.
+  const cancel = (action: BulkAction) => {
+    if (progress === null) reset();
+    else finish(action, [...progress.failed, ...progress.rest.map((entry) => ({ id: entry.quarantine_id, reason: NOT_SENT }))]);
   };
 
   const confirm = (action: BulkAction) => {
     setBusy(true);
-    runBulk(action).catch(() => undefined);
+    runPart(action).catch(() => undefined);
   };
 
-  const approvable = APPROVABLE_KINDS.has(first.kind);
+  const approvable = kinds.every((kind) => APPROVABLE_KINDS.has(kind));
   // The router can scan each kind again, but a security event holds no content.
-  const scannable = first.kind !== "security_event";
+  const scannable = !kinds.includes("security_event");
   const counts = { approve: current?.opened.length ?? 0, reject: reviewable.length, postpone: reviewable.length };
   // The review agent decrypts when no key is imported; it needs its credential.
   const canOpen = localKey !== null || agentCredential.length >= MIN_AGENT_CREDENTIAL;
   const scanned = scanState?.selection === selection ? scanState : null;
-  const groupNote = groupNoteText(items.length, groupTotal);
-  const hint = bulkHint({ overLimit, scannable, approvable, keyImported: localKey !== null, canOpen, hardware });
+  const partsOf = (count: number) => Math.max(1, Math.ceil(count / MAX_BULK_ITEMS));
+  const hint = bulkHint({ parts: partsOf(reviewable.length), scannable, approvable, keyImported: localKey !== null, canOpen, hardware });
 
   const approveList = pending === "approve" ? current : null;
   const listed = approveList ? approveList.opened.map(({ record, decrypted }) => ({ record, decrypted })) : reviewable.map((record) => ({ record, decrypted: null }));
@@ -325,11 +394,9 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
       data-testid="bulk-bar"
       className="sticky bottom-0 z-20 -mx-1 flex flex-col gap-2 rounded-lg border border-brand/40 bg-card px-3 py-2.5 shadow-[0_-8px_24px_rgba(0,0,0,0.25)]"
     >
-      {groupNote && <p data-testid="bulk-group-note" className="flex items-center gap-1.5 text-xs text-muted"><Info aria-hidden="true" className="size-3.5 text-brand-fg" />{groupNote}</p>}
       <div className="flex flex-wrap items-center gap-2">
         <Button tone="ghost" size="sm" icon={X} aria-label="Clear selection" disabled={busy} onClick={onClear} />
         <span className="text-sm font-medium">{items.length} selected</span>
-        <span className={`text-xs ${overLimit ? "text-danger-fg" : "text-muted"}`}>max {MAX_BULK_ITEMS}</span>
         {scannable && (
           <input
             type="password"
@@ -357,10 +424,10 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
               Scan again
             </Button>
           )}
-          <Button tone="secondary" size="sm" icon={Clock} disabled={busy || overLimit} data-testid="bulk-postpone" onClick={() => setPending("postpone")}>
+          <Button tone="secondary" size="sm" icon={Clock} disabled={busy} data-testid="bulk-postpone" onClick={() => setPending("postpone")}>
             Postpone
           </Button>
-          <Button tone="danger" size="sm" icon={X} disabled={busy || overLimit} data-testid="bulk-reject" onClick={() => setPending("reject")}>
+          <Button tone="danger" size="sm" icon={X} disabled={busy} data-testid="bulk-reject" onClick={() => setPending("reject")}>
             {rejectText}
           </Button>
           {approvable && (
@@ -368,7 +435,7 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
               tone="approve"
               size="sm"
               icon={busy ? LockOpen : Check}
-              disabled={busy || overLimit || !canOpen}
+              disabled={busy || !canOpen}
               data-testid="bulk-approve"
               onClick={() => {
                 prepareApproval().catch(() => undefined);
@@ -395,9 +462,13 @@ export function BulkBar({ items, tokens, localKey = null, onDone, onClear, onUna
           approval={approveList}
           listed={listed}
           notReviewable={notReviewable.length}
+          effects={pending === "postpone" ? [] : effects(listed.map((entry) => entry.record), labelOf[pending])}
+          part={progress?.part ?? 0}
+          unchanged={progress?.failed.length ?? 0}
+          parts={partsOf(counts[pending])}
           hardware={hardware}
           busy={busy}
-          onCancel={reset}
+          onCancel={() => cancel(pending)}
           onConfirm={() => confirm(pending)}
         />
       )}

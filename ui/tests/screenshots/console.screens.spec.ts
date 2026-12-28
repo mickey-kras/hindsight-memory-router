@@ -23,7 +23,8 @@ async function connect(page: Page, theme: (typeof THEMES)[number]) {
 
 async function shot(page: Page, name: string) {
   await page.mouse.move(0, 0);
-  await page.screenshot({ path: path.join(OUT, `${name}.png`) });
+  // Disabled animations end each color transition before the image.
+  await page.screenshot({ path: path.join(OUT, `${name}.png`), animations: "disabled" });
 }
 
 for (const theme of THEMES) {
@@ -44,13 +45,27 @@ for (const theme of THEMES) {
     await expect(page.getByTestId("transcript")).toBeVisible();
     await shot(page, `${prefix}-2-item`);
 
-    if (phone) {
-      await page.getByLabel("close detail").click();
-      await page.getByTestId("tab-more").click();
-    }
+    if (phone) await page.getByLabel("close detail").click();
+    await page.getByTestId("select-group").nth(0).check();
+    await page.getByTestId("select-group").nth(1).check();
+    await shot(page, `${prefix}-3-select-groups`);
+
+    await page.getByTestId("nav-intake").click();
+    await page.getByTestId("intake-upload-source-library").check();
+    await shot(page, `${prefix}-4-documents`);
+    await page.getByTestId("intake-upload-files").setInputFiles([
+      { name: "garden-guide.epub", mimeType: "application/epub+zip", buffer: Buffer.alloc(182_000) },
+      { name: "pump-manual.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(2_400_000) },
+    ]);
+    await shot(page, `${prefix}-5-documents-files`);
+
     await page.getByTestId("nav-cleanup").click();
-    await page.getByTestId("cleanup-preview-run").click();
-    await expect(page.getByTestId("cleanup-preview")).toBeVisible();
-    await shot(page, `${prefix}-3-cleanup`);
+    await page.getByTestId("cleanup-all").check();
+    await expect(page.getByTestId("cleanup-execute")).toBeVisible();
+    await shot(page, `${prefix}-6-cleanup`);
+
+    if (phone) await page.getByTestId("tab-more").click();
+    await page.getByTestId("nav-access").click();
+    await shot(page, `${prefix}-7-access`);
   });
 }

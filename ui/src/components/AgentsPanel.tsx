@@ -13,7 +13,7 @@ import { HardwareKeyError, isHardwareSession } from "../lib/hardwareKey";
 import { formatTime } from "../lib/format";
 import type { EnrolledPrincipal, EnrolmentCode } from "../lib/types";
 import { Banner } from "./Banner";
-import { Button, Section } from "./ui";
+import { Button, Section, Select } from "./ui";
 
 const FIELD = "rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-brand";
 
@@ -227,13 +227,13 @@ export function AgentsPanel({ session, onUnauthorized, onChanged }: PanelProps) 
           </label>
           <label className="flex flex-col gap-1">
             <span>Role</span>
-            <select value={role} disabled={busy || !canChange} data-testid="agent-role" className={FIELD} onChange={(event) => setRole(event.target.value)}>
+            <Select value={role} disabled={busy || !canChange} data-testid="agent-role" onChange={(event) => setRole(event.target.value)}>
               {roles.map((item) => (
                 <option key={item} value={item}>
                   {item}
                 </option>
               ))}
-            </select>
+            </Select>
           </label>
           <Button type="submit" size="sm" icon={Plus} disabled={!ready} data-testid="agent-create">
             {busy ? "Waiting..." : "Add agent"}

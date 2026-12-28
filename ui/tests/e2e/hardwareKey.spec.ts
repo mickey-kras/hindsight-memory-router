@@ -97,15 +97,17 @@ async function backToList(page: Page) {
 
 async function openItem(page: Page, id: string) {
   await backToList(page);
+  await page.getByTestId("nav-review").click();
   await page.getByTestId(`tab-${id === RECALL_ID ? "read" : "write"}`).click();
   // A row holds a bulk checkbox and one button that opens the item.
   await page.getByTestId(`row-${id}`).getByRole("button").click();
 }
 
-// Cleanup and Security keys are in the sidebar, or under More on a phone.
-async function openPage(page: Page, phone: boolean, testId: "nav-cleanup" | "nav-intake" | "security-keys-toggle") {
+// Security keys are a part of the Access page, which is under More on a phone.
+async function openKeys(page: Page, phone: boolean) {
   if (phone) await page.getByTestId("tab-more").click();
-  await page.getByTestId(testId).click();
+  await page.getByTestId("nav-access").click();
+  await page.getByTestId("access-open-keys").click();
 }
 
 // Hardware-key mode shows no pasted key: the local review agent decrypts the open item.
@@ -199,25 +201,27 @@ test("one touch confirms a bulk reject and a bulk approve; a scan needs none", a
   ]);
 });
 
-test("a cleanup execution needs a touch bound to the preview", async ({ page }, testInfo) => {
+test("a cleanup execution needs a touch bound to the preview", async ({ page }) => {
   await hardwareMode(page);
   await signIn(page);
-  await openPage(page, testInfo.project.name === "phone", "nav-cleanup");
-  await page.getByTestId("cleanup-preview-run").click();
+  await page.getByTestId("nav-cleanup").click();
+  await page.getByTestId("cleanup-all").check();
   await expect(page.getByTestId("cleanup-preview")).toContainText("3 items");
   expect(await confirmations(page)).toEqual([]);
   await page.getByTestId("cleanup-execute").click();
-  await expect(page.getByText(/cleanup removed 3 items/)).toBeVisible();
+  expect(await confirmations(page)).toEqual([]);
+  await page.getByTestId("cleanup-confirm").click();
+  await expect(page.getByText(/^3 items deleted/)).toBeVisible();
   expect((await confirmations(page)).map(({ action }) => action)).toEqual(["cleanup"]);
 });
 
-test("an intake approval needs a touch bound to the document and its file digest", async ({ page }, testInfo) => {
+test("an intake approval needs a touch bound to the document and its file digest", async ({ page }) => {
   // The pending document that tests/e2e/mockIntake.mjs seeds.
   const fileSha = createHash("sha256").update("field guide").digest("hex");
   const documentId = `upload:books:${fileSha}`;
   await hardwareMode(page);
   await signIn(page);
-  await openPage(page, testInfo.project.name === "phone", "nav-intake");
+  await page.getByTestId("nav-intake").click();
   await page.getByTestId(`intake-row-${documentId}`).getByRole("button").click();
   const options = page.waitForRequest((request) => request.url().endsWith("/auth/console/step-up/options"));
   const action = page.waitForRequest((request) => request.url().endsWith(`${encodeURIComponent(documentId)}/approve`));
@@ -306,7 +310,7 @@ test("an ended session found by a refresh keeps the list and signs in again in p
 test("enrolls and removes a key with a confirmation and keeps two", async ({ page }, testInfo) => {
   await hardwareMode(page);
   await signIn(page);
-  await openPage(page, testInfo.project.name === "phone", "security-keys-toggle");
+  await openKeys(page, testInfo.project.name === "phone");
   const panel = page.getByTestId("security-keys");
   await expect(panel.getByRole("button", { name: "Remove" })).toHaveCount(2);
   for (const button of await panel.getByRole("button", { name: "Remove" }).all()) await expect(button).toBeDisabled();
@@ -334,7 +338,7 @@ test("a security key decrypts an item quarantined after decryption was enabled",
   const reference = createHash("sha256").update(key.id).digest("hex");
   await signIn(page);
 
-  await openPage(page, phone, "security-keys-toggle");
+  await openKeys(page, phone);
   await expect(page.getByTestId("decrypt-keys-note")).toContainText("only the items quarantined after");
   await page.getByTestId(`enable-decrypt-${reference}`).click();
   await expect(page.getByTestId(`decrypts-${reference}`)).toBeVisible();

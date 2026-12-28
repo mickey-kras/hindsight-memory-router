@@ -1,14 +1,13 @@
 import { useEffect, useReducer, useState, type ReactNode } from "react";
 import {
-  BookOpen,
   ChevronRight,
   Clock,
   Ellipsis,
   Gauge,
-  Inbox,
+  FileText,
   KeyRound,
+  ListChecks,
   Moon,
-  PencilLine,
   RefreshCw,
   Shield,
   Trash2,
@@ -23,16 +22,36 @@ import { Button, CARD, ThemeSwitch } from "./ui";
 
 // The frame of the console: navigation, page header and the warning strip.
 
-export type View = CapacityBucket | "cleanup" | "intake" | "keys";
+export type View = CapacityBucket | "intake" | "cleanup" | "access";
 
-// The pages under Manage; the other views are review lists.
-const MANAGE_VIEWS: ReadonlySet<View> = new Set<View>(["cleanup", "intake", "keys"]);
+// A page of the navigation. Review holds the three review lists.
+export type Page = "review" | "intake" | "cleanup" | "access";
+
+export const PAGES: ReadonlyArray<{ readonly page: Page; readonly label: string; readonly icon: LucideIcon; readonly testId: string }> = [
+  { page: "review", label: "Review", icon: ListChecks, testId: "nav-review" },
+  { page: "intake", label: "Documents", icon: FileText, testId: "nav-intake" },
+  { page: "cleanup", label: "Clean up", icon: Trash2, testId: "nav-cleanup" },
+  { page: "access", label: "Access", icon: KeyRound, testId: "nav-access" },
+];
 
 export function isReviewView(view: View): view is CapacityBucket {
-  return !MANAGE_VIEWS.has(view);
+  return view !== "cleanup" && view !== "intake" && view !== "access";
 }
 
-const BUCKET_ICON: Record<CapacityBucket, LucideIcon> = { write: PencilLine, read: BookOpen, security: Shield };
+export function pageOf(view: View): Page {
+  return isReviewView(view) ? "review" : view;
+}
+
+// The open items of all review lists; undefined until each list has its count.
+export function reviewCount(counts: Partial<Record<CapacityBucket, number>>): number | undefined {
+  let sum = 0;
+  for (const bucket of BUCKETS) {
+    const count = counts[bucket];
+    if (count === undefined) return undefined;
+    sum += count;
+  }
+  return sum;
+}
 
 // Wide screens get the sidebar and the split view; narrow screens get the tab bar.
 export const WIDE_QUERY = "(min-width: 1024px)";
@@ -53,11 +72,15 @@ export function useMediaQuery(query: string): boolean {
 
 export interface NavState {
   readonly view: View;
-  readonly onView: (view: View) => void;
+  readonly onView: (page: Page) => void;
   // Open items in each review list; undefined until loaded.
   readonly counts: Partial<Record<CapacityBucket, number>>;
   // Lists with a warning get an amber dot.
   readonly warned: ReadonlySet<CapacityBucket>;
+}
+
+interface ReviewTabsProps extends Omit<NavState, "onView"> {
+  readonly onView: (bucket: CapacityBucket) => void;
 }
 
 function CountBadge({ value, active }: Readonly<{ value: number | undefined; active: boolean }>) {
@@ -81,8 +104,7 @@ function NavButton({ active, icon: Icon, label, testId, onClick, children }: Rea
   return (
     <button
       type="button"
-      role="tab"
-      aria-selected={active}
+      aria-current={active ? "page" : undefined}
       data-testid={testId}
       onClick={onClick}
       className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm transition ${
@@ -116,14 +138,13 @@ export function Brand({ productName }: Readonly<{ productName: string }>) {
 }
 
 interface SidebarProps extends NavState {
-  readonly showKeys: boolean;
   readonly productName: string | null;
   readonly theme: Theme;
   readonly onTheme: (theme: Theme) => void;
   readonly session: ReactNode;
 }
 
-export function Sidebar({ productName, view, onView, counts, warned, showKeys, theme, onTheme, session }: SidebarProps) {
+export function Sidebar({ productName, view, onView, counts, warned, theme, onTheme, session }: SidebarProps) {
   return (
     <aside className="sticky top-0 flex h-dvh w-60 shrink-0 flex-col gap-6 border-r border-line bg-card px-3 py-4">
       {productName !== null && (
@@ -131,33 +152,20 @@ export function Sidebar({ productName, view, onView, counts, warned, showKeys, t
           <Brand productName={productName} />
         </div>
       )}
-      <nav aria-label="Review" data-testid="stats" className="flex flex-col gap-1">
-        <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Review</p>
-        <div role="tablist" aria-label="Review" aria-orientation="vertical" className="flex flex-col gap-1">
-          {BUCKETS.map((bucket) => (
-            <NavButton
-              key={bucket}
-              active={view === bucket}
-              icon={BUCKET_ICON[bucket]}
-              label={BUCKET_NAV[bucket]}
-              testId={`tab-${bucket}`}
-              onClick={() => onView(bucket)}
-            >
-              <CountBadge value={counts[bucket]} active={view === bucket} />
-              <WarnDot on={warned.has(bucket)} />
+      <nav aria-label="Pages" className="flex flex-col gap-1">
+        {PAGES.map(({ page, label, icon, testId }) => {
+          const active = pageOf(view) === page;
+          return (
+            <NavButton key={page} active={active} icon={icon} label={label} testId={testId} onClick={() => onView(page)}>
+              {page === "review" && (
+                <>
+                  <CountBadge value={reviewCount(counts)} active={active} />
+                  <WarnDot on={warned.size > 0} />
+                </>
+              )}
             </NavButton>
-          ))}
-        </div>
-      </nav>
-      <nav aria-label="Manage" className="flex flex-col gap-1">
-        <p className="px-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-muted">Manage</p>
-        <div role="tablist" aria-label="Manage" aria-orientation="vertical" className="flex flex-col gap-1">
-          <NavButton active={view === "cleanup"} icon={Trash2} label="Cleanup" testId="nav-cleanup" onClick={() => onView("cleanup")} />
-          <NavButton active={view === "intake"} icon={Inbox} label="Intake" testId="nav-intake" onClick={() => onView("intake")} />
-          {showKeys && (
-            <NavButton active={view === "keys"} icon={KeyRound} label="Security keys" testId="security-keys-toggle" onClick={() => onView("keys")} />
-          )}
-        </div>
+          );
+        })}
       </nav>
       <div className="mt-auto flex flex-col gap-3">
         <ThemeSwitch theme={theme} onChange={onTheme} />
@@ -167,64 +175,76 @@ export function Sidebar({ productName, view, onView, counts, warned, showKeys, t
   );
 }
 
-const TAB_LABEL: Record<CapacityBucket, string> = { write: "Writes", read: "Reads", security: "Events" };
+// The three lists of the Review page.
+export function ReviewTabs({ view, onView, counts, warned }: ReviewTabsProps) {
+  return (
+    <div role="tablist" aria-label="Review" data-testid="stats" className="flex gap-1 overflow-x-auto border-b border-line">
+      {BUCKETS.map((bucket) => {
+        const active = view === bucket;
+        return (
+          <button
+            key={bucket}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            data-testid={`tab-${bucket}`}
+            onClick={() => onView(bucket)}
+            className={`-mb-px flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm transition ${
+              active ? "border-brand font-medium text-brand-fg" : "border-transparent text-muted hover:text-fg"
+            }`}
+          >
+            {BUCKET_NAV[bucket]}
+            <CountBadge value={counts[bucket]} active={active} />
+            <WarnDot on={warned.has(bucket)} />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 interface BottomTabsProps extends NavState {
   readonly moreOpen: boolean;
   readonly onMore: () => void;
 }
 
-// The tab bar of a narrow screen.
+// The tab bar of a narrow screen. More holds the Access page, the theme and the session.
 export function BottomTabs({ view, onView, counts, warned, moreOpen, onMore }: BottomTabsProps) {
   const tab = (active: boolean) =>
     `relative flex flex-1 flex-col items-center gap-0.5 py-2 text-[11px] ${active ? "font-medium text-brand-fg" : "text-muted"}`;
+  const current = moreOpen || view === "access" ? "more" : pageOf(view);
   return (
-    <nav aria-label="Review" data-testid="stats" className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-card pb-[env(safe-area-inset-bottom)]">
-      <div role="tablist" aria-label="Review" className="flex">
-        {BUCKETS.map((bucket) => {
-          const Icon = BUCKET_ICON[bucket];
-          const active = view === bucket && !moreOpen;
-          return (
-            <button key={bucket} type="button" role="tab" aria-selected={active} data-testid={`tab-${bucket}`} onClick={() => onView(bucket)} className={tab(active)}>
-              <span className="relative">
-                <Icon aria-hidden="true" className="size-5" />
-                <span className="absolute -right-3 -top-1.5 rounded-full bg-brand px-1 text-[10px] font-semibold leading-4 text-white">
-                  {counts[bucket] ?? "…"}
-                </span>
-                {warned.has(bucket) && <span data-testid="warn-dot" className="absolute -left-1.5 -top-1 size-2 rounded-full bg-warn" />}
-              </span>
-              {TAB_LABEL[bucket]}
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={moreOpen || !isReviewView(view)}
-          data-testid="tab-more"
-          onClick={onMore}
-          className={tab(moreOpen || !isReviewView(view))}
-        >
-          <Ellipsis aria-hidden="true" className="size-5" />
-          More
+    <nav aria-label="Pages" className="fixed inset-x-0 bottom-0 z-30 flex border-t border-line bg-card pb-[env(safe-area-inset-bottom)]">
+      {PAGES.filter(({ page }) => page !== "access").map(({ page, label, icon: Icon, testId }) => (
+        <button key={page} type="button" aria-current={current === page ? "page" : undefined} data-testid={testId} onClick={() => onView(page)} className={tab(current === page)}>
+          <span className="relative">
+            <Icon aria-hidden="true" className="size-5" />
+            {page === "review" && (
+              <span className="absolute -right-3 -top-1.5 rounded-full bg-brand px-1 text-[10px] font-semibold leading-4 text-white">{reviewCount(counts) ?? "…"}</span>
+            )}
+            {page === "review" && warned.size > 0 && <span className="absolute -left-1.5 -top-1 size-2 rounded-full bg-warn" />}
+          </span>
+          {label}
         </button>
-      </div>
+      ))}
+      <button type="button" aria-current={current === "more" ? "page" : undefined} data-testid="tab-more" onClick={onMore} className={tab(current === "more")}>
+        <Ellipsis aria-hidden="true" className="size-5" />
+        More
+      </button>
     </nav>
   );
 }
 
 interface MoreSheetProps {
-  readonly onView: (view: View) => void;
-  readonly showKeys: boolean;
+  readonly onView: (page: Page) => void;
   readonly theme: Theme;
   readonly onTheme: (theme: Theme) => void;
   readonly session: ReactNode;
   readonly onClose: () => void;
 }
 
-// The More tab: the manage pages, the theme and the session.
-export function MoreSheet({ onView, showKeys, theme, onTheme, session, onClose }: MoreSheetProps) {
-  const row = "flex w-full items-center gap-3 px-4 py-3.5 text-sm hover:bg-raised";
+// The More tab: the Access page, the theme and the session.
+export function MoreSheet({ onView, theme, onTheme, session, onClose }: MoreSheetProps) {
   return (
     <section data-testid="more-sheet" className="flex flex-col gap-4">
       <header className="flex items-center">
@@ -232,23 +252,11 @@ export function MoreSheet({ onView, showKeys, theme, onTheme, session, onClose }
         <Button tone="ghost" size="sm" icon={X} aria-label="close" onClick={onClose} className="ml-auto" />
       </header>
       <div className={`${CARD} divide-y divide-line overflow-hidden`}>
-        <button type="button" data-testid="nav-cleanup" className={row} onClick={() => onView("cleanup")}>
-          <Trash2 aria-hidden="true" className="size-4 text-muted" />
-          Cleanup
+        <button type="button" data-testid="nav-access" className="flex w-full items-center gap-3 px-4 py-3.5 text-sm hover:bg-raised" onClick={() => onView("access")}>
+          <KeyRound aria-hidden="true" className="size-4 text-muted" />
+          Access
           <ChevronRight aria-hidden="true" className="ml-auto size-4 text-muted" />
         </button>
-        <button type="button" data-testid="nav-intake" className={row} onClick={() => onView("intake")}>
-          <Inbox aria-hidden="true" className="size-4 text-muted" />
-          Intake
-          <ChevronRight aria-hidden="true" className="ml-auto size-4 text-muted" />
-        </button>
-        {showKeys && (
-          <button type="button" data-testid="security-keys-toggle" className={row} onClick={() => onView("keys")}>
-            <KeyRound aria-hidden="true" className="size-4 text-muted" />
-            Security keys
-            <ChevronRight aria-hidden="true" className="ml-auto size-4 text-muted" />
-          </button>
-        )}
         <div className="flex items-center gap-3 px-4 py-3 text-sm">
           <Moon aria-hidden="true" className="size-4 text-muted" />
           Appearance

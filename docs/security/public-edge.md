@@ -85,7 +85,7 @@ Registered clients stay, but they must get a new approval.
 
 ## Manage connections
 
-The **Connectors** section of the **Security keys** page in the console shows each live connection.
+In the console, **Connected apps** on the **Access** page shows each live connection.
 A connection is one token family. The console shows its client, its principal, its scopes, and the time of the first token use.
 The section is not on the page while the edge is off.
 

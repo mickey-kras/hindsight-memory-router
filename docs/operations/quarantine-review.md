@@ -122,19 +122,24 @@ Later retains of this writer then pass this excerpt.
 A different excerpt of the same rule stays held.
 The exception does not release the current item: approve or reject it as usual.
 
-The **Security keys** page lists each exception with its uses, and **Revoke** stops it.
+On the **Access** page, **Allowed exceptions** lists each exception with its uses, and **Revoke** stops it.
 Refer to [Scoped exceptions](../security/quarantine.md#scoped-exceptions).
 
 ### Review a set of items in the console
 
-Select the checkboxes of items in one group.
+Select the checkboxes of items, of one or more groups, or **Select all**.
+**Select all** takes the loaded items that the filter shows.
+A selection can contain items with different kinds, reasons, and writers.
+For different kinds, the confirmation shows what the action does to each kind.
 An open item shows the number of other loaded items with the same kind, reason, and writer.
 Its button selects all of them.
 
 The console then shows a bar with the actions for the selection: approve, reject, and postpone.
-Each action sends one bulk request for the full selection.
-In hardware-key console mode, one PIN entry and one touch confirm the full selection.
-One bulk request has a maximum of 50 items, so the console disables these actions for a larger selection.
+The bar shows approve only when the router can approve each selected item.
+Each action sends one bulk request for a selection of 50 items or less.
+In hardware-key console mode, one PIN entry and one touch confirm that request.
+One bulk request has a maximum of 50 items, so the console sends a larger selection in parts.
+You confirm each part, and you can stop before the next part.
 
 To approve a selection, first import the decryption key in one item.
 If you do not import a key, or an item has a provider-wrapped key, type the review agent credential in the bar.

@@ -40,14 +40,25 @@ import { CleanupPanel } from "./components/CleanupPanel";
 import { Banner } from "./components/Banner";
 import { BulkBar } from "./components/BulkBar";
 import { HardwareLogin } from "./components/HardwareLogin";
-import { SecurityKeysPanel } from "./components/SecurityKeysPanel";
-import { ExceptionsPanel } from "./components/ExceptionsPanel";
-import { ConnectorsPanel } from "./components/ConnectorsPanel";
-import { AgentsPanel } from "./components/AgentsPanel";
+import { AccessPanel } from "./components/AccessPanel";
 import { IntakePanel } from "./components/IntakePanel";
 import { listDecryptKeys, type DecryptKeys } from "./lib/prfDecrypt";
 import { SessionBar } from "./components/SessionBar";
-import { BottomTabs, isReviewView, MoreSheet, PageHeader, Sidebar, useMediaQuery, WarningStrip, WIDE_QUERY, type View } from "./components/Shell";
+import {
+  BottomTabs,
+  isReviewView,
+  MoreSheet,
+  PageHeader,
+  pageOf,
+  PAGES,
+  ReviewTabs,
+  Sidebar,
+  useMediaQuery,
+  WarningStrip,
+  WIDE_QUERY,
+  type Page,
+  type View,
+} from "./components/Shell";
 import { Button, CARD, Dialog, Kbd } from "./components/ui";
 import { bulkFailureText, describeError, warningLines, type BulkFailure } from "./lib/reviewText";
 import { KeyRound, LogOut } from "lucide-react";
@@ -97,12 +108,12 @@ const SUBTITLE: Record<View, string> = {
   write: "Writes held before they reached memory. Nothing is stored until you approve it.",
   read: "Reads that the router blocked, and recalled memories that looked unsafe.",
   security: "Calls that the router refused. Audit records only: nothing was stored or returned.",
-  cleanup: "Storage of the quarantine, and deletion of held items.",
-  intake: "Documents that contributors uploaded for a source bank. Approve publishes one to the bank.",
-  keys: "Security keys sign in, confirm each action, and decrypt new items.",
+  cleanup: "Delete held items that you no longer need.",
+  intake: "Add books and notes to memory. Nothing is stored until you approve it.",
+  access: "Who and what can use this router.",
 };
 
-const PAGE_TITLE: Record<View, string> = { ...BUCKET_LABEL, cleanup: "Cleanup", intake: "Intake", keys: "Security keys" };
+const PAGE_TITLE: Record<Page, string> = { review: "Review", intake: "Documents", cleanup: "Clean up", access: "Access" };
 
 // Items that wait for a reconcile or a finalize step. The router filters one status at a time.
 const ACTION_STATUSES = ["review_side_effect_started", "review_side_effect_completed"] as const;
@@ -163,42 +174,32 @@ function SessionCard({ tokens, live, ended, onEnded, onSignedIn, onDisconnect }:
   );
 }
 
-function navTestId(view: View): string {
-  if (view === "keys") return "security-keys-toggle";
-  if (view === "cleanup" || view === "intake") return `nav-${view}`;
-  return `tab-${view}`;
-}
-
 interface EmbedNavProps {
   readonly view: View;
-  readonly counts: Partial<Record<CapacityBucket, number>>;
-  readonly showKeys: boolean;
-  readonly onView: (view: View) => void;
+  readonly onView: (page: Page) => void;
   readonly tokens: AdminSession;
   readonly onDisconnect: () => void;
 }
 
 // The navigation of an embedded console, in place of the sidebar and the tab bar.
-function EmbedNav({ view, counts, showKeys, onView, tokens, onDisconnect }: EmbedNavProps) {
-  const entries: View[] = [...BUCKETS, "cleanup", "intake", ...(showKeys ? ["keys" as const] : [])];
+function EmbedNav({ view, onView, tokens, onDisconnect }: EmbedNavProps) {
   return (
-    <nav aria-label="Review" data-testid="stats" className="flex flex-wrap gap-1">
-      <div role="tablist" aria-label="Review" className="flex flex-wrap gap-1">
-        {entries.map((entry) => (
+    <nav aria-label="Pages" className="flex flex-wrap gap-1">
+      {PAGES.map(({ page, label, testId }) => {
+        const active = pageOf(view) === page;
+        return (
           <button
-            key={entry}
+            key={page}
             type="button"
-            role="tab"
-            aria-selected={view === entry}
-            data-testid={navTestId(entry)}
-            onClick={() => onView(entry)}
-            className={`rounded-lg px-3 py-1.5 text-sm ${view === entry ? "bg-brand/12 font-medium text-brand-fg" : "text-muted hover:bg-raised"}`}
+            aria-current={active ? "page" : undefined}
+            data-testid={testId}
+            onClick={() => onView(page)}
+            className={`rounded-lg px-3 py-1.5 text-sm ${active ? "bg-brand/12 font-medium text-brand-fg" : "text-muted hover:bg-raised"}`}
           >
-            {PAGE_TITLE[entry]}
-            {isReviewView(entry) && <span className="ml-1.5 text-xs">{counts[entry] ?? "…"}</span>}
+            {label}
           </button>
-        ))}
-      </div>
+        );
+      })}
       {tokens !== "host" && (
         <Button tone="ghost" size="sm" icon={LogOut} onClick={onDisconnect} className="ml-auto">
           {isHardwareSession(tokens) ? "Sign out" : "Disconnect"}
@@ -275,7 +276,7 @@ function groupPosition(
 }
 
 function emptyListText(status: QueueStatus, bucket: CapacityBucket): string {
-  return status === "pending" ? `No ${PAGE_TITLE[bucket].toLowerCase()} to review.` : "No items in this status.";
+  return status === "pending" ? `No ${BUCKET_LABEL[bucket].toLowerCase()} to review.` : "No items in this status.";
 }
 
 interface ReviewLayoutProps {
@@ -704,6 +705,8 @@ export default function App() {
     if (isReviewView(next)) selectBucket(next);
   };
 
+  const showPage = (page: Page) => showView(page === "review" ? activeBucket.current : page);
+
   // Opens an item by ID, in the list that holds it.
   const openItem = async (quarantineId: string) => {
     if (!tokens) return;
@@ -784,13 +787,11 @@ export default function App() {
 
   const canReview = hasScope(tokens, "review");
   const bulkItems = items.filter((item) => bulkSelected.has(item.quarantine_id));
-  const firstBulk = bulkItems[0];
   const warnings = stats?.warnings;
   const warned = new Set(BUCKETS.filter((entry) => warnings !== undefined && warningLines(warnings, entry).length > 0));
   const expiryWindowDays = warnings?.expiry_warning_days ?? 7;
-  const showKeys = consoleMode !== null && tokens !== "host";
   const { reviewView, detailOnly, sheetOpen, pageChrome } = layoutOf(view, wide, selected !== null, moreOpen);
-  const nav = { view, onView: showView, counts, warned };
+  const nav = { view, onView: showPage, counts, warned };
 
   const sessionCard = (
     <SessionCard tokens={tokens} live={liveSession} ended={sessionEnded} onEnded={sessionLapsed} onSignedIn={signedIn} onDisconnect={disconnect} />
@@ -844,7 +845,7 @@ export default function App() {
     />
   );
 
-  const bulkBar = firstBulk && (
+  const bulkBar = bulkItems.length > 0 && (
     <BulkBar
       items={bulkItems}
       tokens={tokens}
@@ -853,35 +854,36 @@ export default function App() {
       onReevaluated={onReevaluated}
       onClear={() => setBulkSelected(new Set())}
       onUnauthorized={expireHostSession}
-      groupTotal={items.filter((item) => groupKey(item) === groupKey(firstBulk)).length}
     />
   );
 
   const renderPage = (): ReactNode => {
     if (sheetOpen) {
-      return <MoreSheet onView={showView} showKeys={showKeys} theme={theme} onTheme={changeTheme} session={sessionCard} onClose={() => setMoreOpen(false)} />;
+      return <MoreSheet onView={showPage} theme={theme} onTheme={changeTheme} session={sessionCard} onClose={() => setMoreOpen(false)} />;
     }
     if (view === "cleanup") {
       return <CleanupPanel tokens={tokens} stats={stats} onDone={onAction} onUnauthorized={expireHostSession} onAddToken={(value) => addToken("cleanup", value)} />;
     }
     if (view === "intake") return <IntakePanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />;
-    if (view === "keys" && consoleMode) {
+    if (view === "access") {
       return (
-        <div className="flex flex-col gap-4">
-          <SecurityKeysPanel
-            session={tokens}
-            hardwareKeyMode={consoleMode.hardwareKeyMode}
-            onUnauthorized={expireHostSession}
-            onChanged={() => {
-              syncSessionExpiry();
-              setDecryptKeysVersion((version) => version + 1);
-            }}
-            decryptKeys={decryptKeys}
-          />
-          <ExceptionsPanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />
-          <ConnectorsPanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />
-          <AgentsPanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />
-        </div>
+        <AccessPanel
+          session={tokens}
+          onUnauthorized={expireHostSession}
+          onChanged={syncSessionExpiry}
+          keys={
+            consoleMode !== null && tokens !== "host"
+              ? {
+                  hardwareKeyMode: consoleMode.hardwareKeyMode,
+                  decryptKeys,
+                  onKeysChanged: () => {
+                    syncSessionExpiry();
+                    setDecryptKeysVersion((version) => version + 1);
+                  },
+                }
+              : null
+          }
+        />
       );
     }
     if (detailOnly) return detailPanel;
@@ -890,8 +892,7 @@ export default function App() {
 
   const header = pageChrome && (
     <PageHeader
-      title={PAGE_TITLE[view]}
-      count={reviewView ? counts[bucket] : undefined}
+      title={PAGE_TITLE[pageOf(view)]}
       subtitle={SUBTITLE[view]}
       refresh={chrome.header || chrome.embed ? { updatedAt, loading, onRefresh: startRefresh } : null}
     />
@@ -899,7 +900,7 @@ export default function App() {
 
   const main = (
     <main className={`flex min-w-0 flex-1 flex-col gap-4 ${mainPadding(chrome.embed, wide)}`}>
-      {chrome.embed && <EmbedNav view={view} counts={counts} showKeys={showKeys} onView={showView} tokens={tokens} onDisconnect={disconnect} />}
+      {chrome.embed && <EmbedNav view={view} onView={showPage} tokens={tokens} onDisconnect={disconnect} />}
       {isHardwareSession(tokens) && sessionEnded && (
         <SessionBar session={liveSession ?? tokens} ended onEnded={sessionLapsed} onSignedIn={signedIn} />
       )}
@@ -910,6 +911,7 @@ export default function App() {
         <SessionBar session={liveSession ?? tokens} ended={false} onEnded={sessionLapsed} onSignedIn={signedIn} />
       )}
       {header}
+      {reviewView && pageChrome && <ReviewTabs view={view} onView={showView} counts={counts} warned={warned} />}
       {reviewView && pageChrome && warnings && <WarningStrip lines={warningLines(warnings, bucket)} />}
       {error && <Banner kind="error" text={error} onDismiss={() => setError(null)} />}
       {notice && <Banner kind="ok" text={notice} onDismiss={() => setNotice(null)} />}
@@ -941,7 +943,6 @@ export default function App() {
       {wide && (
         <Sidebar
           {...nav}
-          showKeys={showKeys}
           productName={chrome.header && chrome.branding ? host.config.productName : null}
           theme={theme}
           onTheme={changeTheme}
