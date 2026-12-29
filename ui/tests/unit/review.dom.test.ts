@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -28,7 +28,7 @@ const agent = await import("../../src/lib/reviewAgent");
 const { HardwareKeyError } = await import("../../src/lib/hardwareKey");
 const { BulkBar } = await import("../../src/components/BulkBar");
 const { QueueView } = await import("../../src/components/QueueView");
-const { Sidebar, WarningStrip } = await import("../../src/components/Shell");
+const { ReviewTabs, Sidebar, WarningStrip } = await import("../../src/components/Shell");
 const { CleanupPanel } = await import("../../src/components/CleanupPanel");
 const { TokenPrompt } = await import("../../src/components/TokenPrompt");
 const { bucketOf, shortId, timeAgo, writerLabel } = await import("../../src/lib/format");
@@ -115,30 +115,42 @@ describe("format helpers", () => {
   });
 });
 
-describe("Sidebar", () => {
-  const nav = { view: "write" as const, counts: { write: 3 }, warned: new Set<"write" | "read" | "security">(["write"]), showKeys: false };
+describe("Navigation", () => {
+  const nav = { view: "write" as const, counts: { write: 3 }, warned: new Set<"write" | "read" | "security">(["write"]) };
   const shell = { productName: "Memory Router", theme: "dark" as const, onTheme: vi.fn(), session: null };
 
-  it("switches lists and shows the open count and a warning dot", () => {
+  it("has four pages, with the open items of all lists on Review", () => {
     const onView = vi.fn();
-    render(createElement(Sidebar, { ...nav, ...shell, onView }));
+    const { rerender } = render(createElement(Sidebar, { ...nav, ...shell, onView }));
     expect(screen.getByRole("heading", { name: "Memory Router" })).toBeTruthy();
+    const pages = () => within(screen.getByRole("navigation", { name: "Pages" })).getAllByRole("button").map((button) => button.textContent);
+    // The sum waits until each list has its count.
+    expect(pages()).toEqual(["Review…", "Documents", "Clean up", "Access"]);
+    expect(screen.getByTestId("nav-review").getAttribute("aria-current")).toBe("page");
+    expect(screen.getByTestId("nav-review").querySelector('[data-testid="warn-dot"]')).toBeTruthy();
+    rerender(createElement(Sidebar, { ...nav, ...shell, onView, counts: { write: 3, read: 2, security: 0 } }));
+    expect(pages()[0]).toBe("Review5");
+    fireEvent.click(screen.getByTestId("nav-cleanup"));
+    expect(onView).toHaveBeenLastCalledWith("cleanup");
+    fireEvent.click(screen.getByTestId("nav-review"));
+    expect(onView).toHaveBeenLastCalledWith("review");
+  });
+
+  it("leaves the brand out when the host hides it", () => {
+    render(createElement(Sidebar, { ...nav, ...shell, productName: null, onView: vi.fn() }));
+    expect(screen.queryByRole("heading")).toBeNull();
+  });
+
+  it("switches the review lists and shows the open count and a warning dot", () => {
+    const onView = vi.fn();
+    render(createElement(ReviewTabs, { ...nav, onView }));
     expect(screen.getByTestId("tab-write").getAttribute("aria-selected")).toBe("true");
     expect(screen.getByTestId("tab-write").textContent).toBe("Writes3");
     expect(screen.getByTestId("tab-read").textContent).toBe("Reads…");
     expect(screen.getByTestId("tab-write").querySelector('[data-testid="warn-dot"]')).toBeTruthy();
     expect(screen.getByTestId("tab-read").querySelector('[data-testid="warn-dot"]')).toBeNull();
-    expect(screen.queryByTestId("security-keys-toggle")).toBeNull();
     fireEvent.click(screen.getByTestId("tab-security"));
     expect(onView).toHaveBeenCalledWith("security");
-    fireEvent.click(screen.getByTestId("nav-cleanup"));
-    expect(onView).toHaveBeenCalledWith("cleanup");
-  });
-
-  it("leaves the brand out when the host hides it, and offers the keys page", () => {
-    render(createElement(Sidebar, { ...nav, ...shell, productName: null, showKeys: true, onView: vi.fn() }));
-    expect(screen.queryByRole("heading")).toBeNull();
-    expect(screen.getByTestId("security-keys-toggle")).toBeTruthy();
   });
 });
 
@@ -159,19 +171,21 @@ describe("WarningStrip", () => {
   });
 });
 
-describe("Cleanup statistics", () => {
-  it("names review outcomes differently from the blocked lists", () => {
+describe("Storage details", () => {
+  it("names review outcomes differently from the held items", () => {
     render(createElement(CleanupPanel, {
-      tokens: "host", stats: { ...STATS, postponed_items: 2, superseded_items: 3, reviewed_allowed_items: 4, reviewed_blocked_items: 7, encrypted_bytes: 4096, event_count: 9 },
+      tokens: { read: "r", review: "", cleanup: "" }, stats: { ...STATS, postponed_items: 2, superseded_items: 3, reviewed_allowed_items: 4, reviewed_blocked_items: 7, encrypted_bytes: 4096, event_count: 9 },
       onUnauthorized: vi.fn(), onDone: vi.fn(),
     }));
     const stats = screen.getByTestId("cleanup-stats");
-    expect([...stats.querySelectorAll("dt")].map((label) => label.textContent)).toEqual([
-      "Held", "Encrypted size", "Need reconcile", "Reviewed", "Audit events",
+    expect([...stats.querySelectorAll("dt")].map((label) => `${label.textContent}: ${label.nextElementSibling?.textContent}`)).toEqual([
+      "Waiting: 7 (2 postponed)",
+      "Replaced by a newer item: 3",
+      "Unfinished reviews: 0",
+      "Already reviewed: 4 kept, 7 dropped",
+      "Encrypted size: 4.0 KiB",
+      "Audit events: 9",
     ]);
-    expect(screen.getByTestId("reviewed").textContent).toBe("kept 4 / dropped 7");
-    expect(stats.firstElementChild?.textContent).toBe("Held72 postponed, 3 superseded");
-    expect(stats.textContent).toContain("4.0 KiB");
   });
 });
 
@@ -319,32 +333,43 @@ describe("QueueView", () => {
     dialog.remove();
   });
 
-  it("limits bulk selection to one group and says why on the page", () => {
+  it("selects several groups, all items, and single items of any group", () => {
     const onChange = vi.fn();
-    const { rerender } = render(
-      createElement(QueueView, { ...base, items, bulk: { selected: new Set<string>(), onChange } }),
-    );
-    expect(screen.queryByTestId("bulk-scope-note")).toBeNull();
+    const chosen = () => [...(onChange.mock.lastCall?.[0] as Set<string>)].sort((a, b) => a.localeCompare(b));
+    const view = (selected: string[]) => createElement(QueueView, { ...base, items, bulk: { selected: new Set(selected), onChange } });
+    const { rerender } = render(view([]));
     fireEvent.click(screen.getAllByTestId("select-group")[0] as HTMLElement);
-    expect([...(onChange.mock.lastCall?.[0] as Set<string>)]).toEqual(["q_b"]);
-    rerender(createElement(QueueView, { ...base, items, bulk: { selected: new Set(["q_b"]), onChange } }));
-    expect(screen.getByLabelText<HTMLInputElement>("select q_a for bulk review").disabled).toBe(true);
-    expect(screen.getAllByTestId<HTMLInputElement>("select-group")[1]?.disabled).toBe(true);
-    expect(screen.getByTestId("bulk-scope-note").textContent).toContain("one kind, reason, and writer");
+    expect(chosen()).toEqual(["q_b"]);
+    // Another group adds to the selection.
+    rerender(view(["q_b"]));
+    expect(screen.getByLabelText<HTMLInputElement>("select q_a for bulk review").disabled).toBe(false);
+    expect(screen.getByTestId<HTMLInputElement>("select-all").indeterminate).toBe(true);
+    fireEvent.click(screen.getAllByTestId("select-group")[1] as HTMLElement);
+    expect(chosen()).toEqual(["q_b", "q_c"]);
+    fireEvent.click(screen.getByTestId("select-all"));
+    expect(chosen()).toEqual(["q_a", "q_b", "q_c"]);
+    rerender(view(["q_a", "q_b", "q_c"]));
+    expect(screen.getByTestId<HTMLInputElement>("select-all").checked).toBe(true);
     fireEvent.click(screen.getByLabelText("select q_b for bulk review"));
-    expect([...(onChange.mock.lastCall?.[0] as Set<string>)]).toEqual([]);
+    expect(chosen()).toEqual(["q_a", "q_c"]);
+    fireEvent.click(screen.getByTestId("select-all"));
+    expect(chosen()).toEqual([]);
   });
 
-  it("selects the 50 oldest items of a larger group", () => {
+  it("selects only the items that the filter shows", () => {
     const onChange = vi.fn();
-    const many = Array.from({ length: 66 }, (_unused, index) =>
-      item(`q_m${String(index).padStart(2, "0")}`, { created_at: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString() }),
-    );
-    render(createElement(QueueView, { ...base, items: [...many].reverse(), total: 66, bulk: { selected: new Set<string>(), onChange } }));
-    fireEvent.click(screen.getByTestId("select-group"));
-    const selected = [...(onChange.mock.lastCall?.[0] as Set<string>)];
-    expect(selected).toHaveLength(50);
-    expect(selected).toEqual(many.slice(0, 50).map((entry) => entry.quarantine_id));
+    render(createElement(QueueView, { ...base, items, bulk: { selected: new Set<string>(), onChange } }));
+    fireEvent.click(screen.getByTestId("filter-open"));
+    fireEvent.change(screen.getByLabelText("filter by writer"), { target: { value: "bob" } });
+    fireEvent.click(screen.getByTestId("select-all"));
+    expect([...(onChange.mock.lastCall?.[0] as Set<string>)]).toEqual(["q_b"]);
+  });
+
+  it("selects an item of another group with the keyboard", () => {
+    const onChange = vi.fn();
+    render(createElement(QueueView, { ...base, items, selectedId: "q_a", bulk: { selected: new Set(["q_b"]), onChange } }));
+    fireEvent.keyDown(window, { key: "x" });
+    expect([...(onChange.mock.lastCall?.[0] as Set<string>)]).toEqual(["q_b", "q_a"]);
   });
 
   it("uses the list-specific empty text", () => {
@@ -522,7 +547,7 @@ describe("BulkBar", () => {
     expect(api.bulkReview).not.toHaveBeenCalled();
   });
 
-  it("needs an imported key for approval and respects the router limit", () => {
+  it("needs an imported key for approval", () => {
     const view = render(createElement(BulkBar, { items: writes, tokens: TOKENS, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
     expect(screen.getByTestId<HTMLButtonElement>("bulk-approve").disabled).toBe(true);
     expect(screen.getByTestId<HTMLButtonElement>("bulk-scan").disabled).toBe(true);
@@ -530,12 +555,63 @@ describe("BulkBar", () => {
     view.rerender(createElement(BulkBar, { items: writes, tokens: SESSION, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
     expect(screen.getByTestId("bulk-hint").textContent).toContain("To approve or scan a set, give the review agent credential.");
     expect(screen.getByTestId("bulk-hint").textContent).not.toContain("import the decryption key");
-    const many = Array.from({ length: 51 }, (_unused, index) => item(`q_m${index}`));
-    view.rerender(createElement(BulkBar, { items: many, tokens: TOKENS, localKey: KEY, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
-    expect(screen.getByTestId<HTMLButtonElement>("bulk-approve").disabled).toBe(true);
-    expect(screen.getByTestId<HTMLButtonElement>("bulk-reject").disabled).toBe(true);
-    expect(screen.getByTestId<HTMLButtonElement>("bulk-postpone").disabled).toBe(true);
-    expect(screen.getByTestId("bulk-hint").textContent).toContain("One request takes at most 50 items.");
+  });
+
+  describe("above the limit of one request", () => {
+    const many = Array.from({ length: 101 }, (_unused, index) => item(`q_m${index}`));
+    const answer = () =>
+      vi.mocked(api.bulkReview).mockImplementation((_tokens, action, sent) => Promise.resolve(response(action, sent.map((entry) => ok(entry.quarantine_id)))));
+
+    it("sends the set in parts, and each part waits for its own confirmation", async () => {
+      answer();
+      const onDone = vi.fn();
+      render(createElement(BulkBar, { items: many, tokens: SESSION, onDone, onClear: vi.fn(), onUnauthorized: vi.fn() }));
+      expect(screen.getByTestId("bulk-hint").textContent).toContain("Sent in 3 parts of up to 50 items. You confirm each part with one security key touch.");
+      fireEvent.click(screen.getByTestId("bulk-reject"));
+      for (const part of [1, 2, 3]) {
+        const confirm = await screen.findByText(`Confirm part ${part} of 3`);
+        expect(api.bulkReview).toHaveBeenCalledTimes(part - 1);
+        fireEvent.click(confirm);
+      }
+      await waitFor(() => expect(onDone).toHaveBeenCalledExactlyOnceWith("reject: 101 of 101 items", []));
+      expect(vi.mocked(api.bulkReview).mock.calls.map((call) => call[2].length)).toEqual([50, 50, 1]);
+      expect(vi.mocked(api.bulkReview).mock.calls.flatMap((call) => call[2])).toEqual(snapshots(many));
+    });
+
+    it("reports a refused part, and the parts that were not sent", async () => {
+      vi.mocked(api.bulkReview).mockRejectedValueOnce(new HardwareKeyError("hardware_key_cancelled", "cancelled"));
+      const onDone = vi.fn();
+      render(createElement(BulkBar, { items: many, tokens: SESSION, onDone, onClear: vi.fn(), onUnauthorized: vi.fn() }));
+      fireEvent.click(screen.getByTestId("bulk-reject"));
+      fireEvent.click(screen.getByTestId("bulk-confirm"));
+      expect((await screen.findByTestId("bulk-part")).textContent).toBe("Part 1 of 3 is done, 50 items not changed. Confirm part 2.");
+      fireEvent.click(screen.getByText("Stop here"));
+      expect(api.bulkReview).toHaveBeenCalledOnce();
+      expect(onDone.mock.calls[0]?.[0]).toBe("reject: 0 of 101 items");
+      const failed = onDone.mock.calls[0]?.[1] as Array<{ id: string; reason: string }>;
+      expect(failed.map((entry) => entry.id)).toEqual(many.map((entry) => entry.quarantine_id));
+      expect(failed[0]?.reason).toBe("The security key prompt was cancelled or timed out.");
+      expect(failed[100]?.reason).toBe("Not sent. You stopped before this part.");
+    });
+  });
+
+  it("says what the action does to each kind of a mixed selection", () => {
+    const mixed = [item("q_r1", { kind: "recalled_memory" }), item("q_r2", { kind: "recalled_memory" }), item("q_r3", { kind: "blocked_content" })];
+    render(createElement(BulkBar, { items: mixed, tokens: TOKENS, localKey: KEY, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    expect(screen.getByTestId("bulk-reject").textContent).toBe("Reject");
+    expect(screen.getByTestId("bulk-approve").textContent).toBe("Approve");
+    fireEvent.click(screen.getByTestId("bulk-reject"));
+    expect([...screen.getByTestId("bulk-effects").querySelectorAll("li")].map((line) => line.textContent)).toEqual([
+      "Invalidate memory: 2 items",
+      "Confirm block: 1 item",
+    ]);
+  });
+
+  it("offers no approval when one selected kind cannot be approved", () => {
+    render(createElement(BulkBar, { items: [...writes, ...events], tokens: TOKENS, localKey: KEY, onDone: vi.fn(), onClear: vi.fn(), onUnauthorized: vi.fn() }));
+    expect(screen.queryByTestId("bulk-approve")).toBeNull();
+    expect(screen.queryByTestId("bulk-scan")).toBeNull();
+    expect(screen.getByTestId("bulk-reject")).toBeTruthy();
   });
 
   it("postpones the set with one request, cancels, and clears", async () => {

@@ -1,14 +1,15 @@
-import { useState } from "react";
-import { Eye, KeyRound, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { KeyRound, Trash2 } from "lucide-react";
 import { ApiError, hasScope, runCleanup, sessionExpired, type AdminSession } from "../lib/api";
 import { isHardwareSession } from "../lib/hardwareKey";
-import { REASONS } from "../lib/types";
-import type { CleanupResponse, QuarantineStats, ReviewReason } from "../lib/types";
-import { formatBytes, REASON_LABEL, sentence } from "../lib/format";
+import type { CleanupRequest, CleanupResponse, QuarantineStats, ReviewReason } from "../lib/types";
+import { formatBytes, plural, REASON_LABEL, sentence } from "../lib/format";
 import { describeError, type ErrorText } from "../lib/reviewText";
 import { Banner } from "./Banner";
 import { TokenPrompt } from "./TokenPrompt";
-import { Button, CARD, Section } from "./ui";
+import { Button, Dialog, Section, Select } from "./ui";
+
+// The Clean up page: one question, a count that updates by itself, and one delete button.
 
 interface Props {
   readonly tokens: AdminSession;
@@ -18,211 +19,268 @@ interface Props {
   readonly onAddToken?: (token: string) => void;
 }
 
-// Plain reason names. An earlier code has the name of its current code, so one choice selects both.
-const REASON_NAMES: ReadonlyArray<{ readonly label: string; readonly codes: readonly ReviewReason[] }> = [
-  ...REASONS.reduce((names, reason) => {
-    const label = REASON_LABEL[reason];
-    names.set(label, [...(names.get(label) ?? []), reason]);
-    return names;
-  }, new Map<string, ReviewReason[]>()),
-].map(([label, codes]) => ({ label, codes }));
+type Choice = "old" | "type" | "all";
+type Filter = Omit<CleanupRequest, "dry_run" | "expected_count">;
 
-function byReasonText(entries: NonNullable<CleanupResponse["by_reason"]>): string {
-  const merged = new Map<string, number>();
-  for (const entry of entries) merged.set(REASON_LABEL[entry.reason], (merged.get(REASON_LABEL[entry.reason]) ?? 0) + entry.count);
-  return [...merged].map(([label, count]) => `${label} ${count}`).join(", ");
+const DAY_MS = 86_400_000;
+const AGES = [7, 30, 90] as const;
+
+// The kinds of held items by their plain name. An earlier reason code has the name
+// of its current code, so one name can select more than one code.
+interface ItemType {
+  readonly label: string;
+  readonly codes: readonly ReviewReason[];
+  readonly count: number;
 }
 
-function StorageStats({ stats }: Readonly<{ stats: QuarantineStats }>) {
-  const tiles: Array<{ label: string; value: string; testId?: string; detail?: string }> = [
-    { label: "Held", value: String(stats.pending_items + stats.postponed_items), detail: `${stats.postponed_items} postponed, ${stats.superseded_items} superseded` },
-    { label: "Encrypted size", value: formatBytes(stats.encrypted_bytes) },
-    {
-      label: "Need reconcile",
-      value: String(stats.review_side_effect_started_items + stats.review_side_effect_completed_items),
-    },
-    {
-      label: "Reviewed",
-      value: `kept ${stats.reviewed_allowed_items} / dropped ${stats.reviewed_blocked_items}`,
-      testId: "reviewed",
-    },
-    { label: "Audit events", value: String(stats.event_count) },
+function itemTypes(entries: CleanupResponse["by_reason"]): ItemType[] {
+  const types = new Map<string, ItemType>();
+  for (const { reason, count } of entries ?? []) {
+    const label = REASON_LABEL[reason];
+    const known = types.get(label);
+    types.set(label, { label, codes: [...(known?.codes ?? []), reason], count: (known?.count ?? 0) + count });
+  }
+  return [...types.values()].sort((a, b) => b.count - a.count);
+}
+
+// What a delete would remove, with the exact filter that gave the count.
+interface Preview {
+  readonly filter: Filter;
+  readonly result: CleanupResponse;
+}
+
+function StorageDetails({ stats }: Readonly<{ stats: QuarantineStats }>) {
+  const facts: Array<[string, string]> = [
+    ["Waiting", `${stats.pending_items + stats.postponed_items} (${stats.postponed_items} postponed)`],
+    ["Replaced by a newer item", String(stats.superseded_items)],
+    ["Unfinished reviews", String(stats.review_side_effect_started_items + stats.review_side_effect_completed_items)],
+    ["Already reviewed", `${stats.reviewed_allowed_items} kept, ${stats.reviewed_blocked_items} dropped`],
+    ["Encrypted size", formatBytes(stats.encrypted_bytes)],
+    ["Audit events", String(stats.event_count)],
   ];
   return (
-    <dl data-testid="cleanup-stats" className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
-      {tiles.map((tile) => (
-        <div key={tile.label} className={`${CARD} px-4 py-3`}>
-          <dt className="text-xs text-muted">{tile.label}</dt>
-          <dd data-testid={tile.testId} className="mt-1 text-lg font-semibold">
-            {tile.value}
-          </dd>
-          {tile.detail && <dd className="text-xs text-muted">{tile.detail}</dd>}
-        </div>
-      ))}
-    </dl>
+    <details data-testid="cleanup-stats" className="text-sm">
+      <summary className="cursor-pointer text-muted hover:text-fg">Storage details</summary>
+      <dl className="mt-3 grid max-w-md grid-cols-[1fr_auto] gap-x-6 gap-y-1.5">
+        {facts.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="text-muted">{label}</dt>
+            <dd className="text-right">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
   );
 }
 
-const FIELD_CLASS = "rounded-lg border border-line bg-page px-2.5 py-1.5 text-sm outline-none focus:border-brand";
+interface OptionProps {
+  readonly value: Choice;
+  readonly chosen: Choice;
+  readonly label: string;
+  readonly onChoose: (value: Choice) => void;
+  readonly children?: ReactNode;
+}
+
+function Option({ value, chosen, label, onChoose, children }: OptionProps) {
+  const on = value === chosen;
+  return (
+    <div className={`flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-4 py-3 transition ${on ? "border-brand bg-brand/12" : "border-line hover:bg-raised"}`}>
+      <label className="flex min-w-40 flex-1 cursor-pointer items-center gap-3 font-medium">
+        <input type="radio" name="cleanup-choice" value={value} checked={on} data-testid={`cleanup-${value}`} onChange={() => onChoose(value)} className="size-4" />
+        {label}
+      </label>
+      {children}
+    </div>
+  );
+}
 
 export function CleanupPanel({ tokens, stats = null, onDone, onUnauthorized, onAddToken }: Props) {
-  const [scope, setScope] = useState<"pending" | "all">("pending");
-  const [reasons, setReasons] = useState<ReviewReason[]>([]);
-  const [olderThan, setOlderThan] = useState("");
-  const [preview, setPreview] = useState<CleanupResponse | null>(null);
+  const [choice, setChoice] = useState<Choice>("old");
+  const [days, setDays] = useState<number>(30);
+  const [typeLabel, setTypeLabel] = useState("");
+  // Everything that waits, by type; it fills the list of types.
+  const [types, setTypes] = useState<readonly ItemType[]>([]);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<ErrorText | null>(null);
   const [busy, setBusy] = useState(false);
+  // A new value counts again with the same choice.
+  const [version, setVersion] = useState(0);
+  const request = useRef(0);
   const canClean = hasScope(tokens, "cleanup");
-  // Only a token session can lack the cleanup scope.
-  const previewTitle = canClean ? "" : "cleanup token required";
-  // The input holds local time; the request carries the same instant in UTC.
-  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  const olderThanUtc = olderThan ? new Date(olderThan).toISOString() : null;
+  const type = types.find((entry) => entry.label === typeLabel) ?? types[0];
+  // Only the type choice depends on the list of types, so the other counts do not run again.
+  const codes = choice === "type" ? (type?.codes.join(",") ?? "") : "";
 
-  const listed = (entries: CleanupResponse["by_writer"]) => (entries ?? []).reduce((sum, entry) => sum + entry.count, 0);
+  const fail = useCallback(
+    (err: unknown, fallback: string) => {
+      if (sessionExpired(tokens, err)) onUnauthorized();
+      setError(describeError(err, fallback));
+    },
+    [tokens, onUnauthorized],
+  );
 
-  const toggleReason = (codes: readonly ReviewReason[]) => {
-    setReasons((current) =>
-      codes.every((code) => current.includes(code)) ? current.filter((code) => !codes.includes(code)) : [...current, ...codes.filter((code) => !current.includes(code))],
+  useEffect(() => {
+    if (!canClean) return;
+    let current = true;
+    runCleanup(tokens, { scope: "pending", dry_run: true }).then(
+      (result) => {
+        if (current) setTypes(itemTypes(result.by_reason));
+      },
+      (err: unknown) => {
+        if (current) fail(err, "could not count the items");
+      },
     );
+    return () => {
+      current = false;
+    };
+  }, [tokens, canClean, version, fail]);
+
+  // Counts what the choice selects. Only the latest answer applies.
+  useEffect(() => {
+    const id = ++request.current;
     setPreview(null);
+    if (!canClean || (choice === "type" && codes === "")) return;
+    const filter: Filter = {
+      scope: "pending",
+      ...(choice === "old" ? { older_than: new Date(Date.now() - days * DAY_MS).toISOString() } : {}),
+      ...(choice === "type" ? { reasons: codes.split(",") as ReviewReason[] } : {}),
+    };
+    runCleanup(tokens, { ...filter, dry_run: true }).then(
+      (result) => {
+        if (id === request.current) setPreview({ filter, result });
+      },
+      (err: unknown) => {
+        if (id === request.current) fail(err, "could not count the items");
+      },
+    );
+  }, [tokens, canClean, choice, days, codes, version, fail]);
+
+  const choose = (next: Choice) => {
+    setChoice(next);
+    setError(null);
   };
 
-  const body = () => ({
-    scope,
-    ...(reasons.length > 0 ? { reasons } : {}),
-    ...(olderThanUtc ? { older_than: olderThanUtc } : {}),
-  });
-
-  const run = async (dryRun: boolean) => {
+  const remove = async ({ filter, result }: Preview) => {
     setBusy(true);
     setError(null);
     try {
-      if (dryRun) {
-        setPreview(await runCleanup(tokens, { ...body(), dry_run: true }));
-      } else {
-        if (!preview) throw new Error("run a preview first");
-        const result = await runCleanup(tokens, {
-          ...body(),
-          dry_run: false,
-          expected_count: preview.count,
-        });
-        setPreview(null);
-        onDone(`cleanup removed ${result.count} items (${formatBytes(result.encrypted_bytes)})`);
-      }
+      const done = await runCleanup(tokens, { ...filter, dry_run: false, expected_count: result.count });
+      onDone(`${plural(done.count, "item")} deleted (${formatBytes(done.encrypted_bytes)})`);
     } catch (err) {
-      if (sessionExpired(tokens, err)) onUnauthorized();
-      if (!dryRun && err instanceof ApiError && err.status === 409) setPreview(null);
-      setError(describeError(err, "cleanup failed"));
+      if (err instanceof ApiError && err.status === 409) {
+        setError({ text: "The list changed, so nothing was deleted. Check the new count.", code: err.code });
+      } else {
+        fail(err, "the delete failed");
+      }
     } finally {
       setBusy(false);
+      setConfirming(false);
+      setVersion((value) => value + 1);
     }
   };
 
+  const count = preview?.result.count ?? 0;
+  const nothing = choice === "type" && types.length === 0 ? "Nothing is waiting." : "Nothing matches, so there is nothing to delete.";
+  const summary = preview === null && !(choice === "type" && codes === "") ? "Counting..." : nothing;
+
   return (
-    <div data-testid="cleanup" className="flex flex-col gap-4">
-      {stats && <StorageStats stats={stats} />}
-
-      <Section title="Delete held items" icon={Trash2}>
-        <div className="flex flex-wrap items-end gap-4">
-          <label className="flex flex-col gap-1 text-xs text-muted">
-            <span>Items</span>
-            <select
-              disabled={busy}
-              value={scope}
-              onChange={(e) => {
-                setScope(e.target.value as "pending" | "all");
-                setPreview(null);
+    <div data-testid="cleanup" className="flex max-w-3xl flex-col gap-4">
+      {error && <Banner kind="error" text={error.text} title={error.code} onDismiss={() => setError(null)} />}
+      {!canClean && onAddToken && <TokenPrompt scope="cleanup" onSubmit={onAddToken} />}
+      <Section title="What should be deleted?" icon={Trash2}>
+        <fieldset disabled={busy || !canClean} className="flex flex-col gap-2 py-1">
+          <legend className="sr-only">What should be deleted?</legend>
+          <Option value="old" chosen={choice} label="Old items" onChoose={choose}>
+            <Select
+              value={days}
+              aria-label="Age"
+              data-testid="cleanup-days"
+              onChange={(event) => {
+                setDays(Number(event.target.value));
+                choose("old");
               }}
-              aria-label="Scope"
-              className={FIELD_CLASS}
             >
-              <option value="pending">Pending and postponed</option>
-              <option value="all">All that cleanup can delete</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-xs text-muted">
-            <span>Held before</span>
-            <input
-              disabled={busy}
-              type="datetime-local"
-              value={olderThan}
-              onChange={(e) => {
-                setOlderThan(e.target.value);
-                setPreview(null);
-              }}
-              aria-label="Older than"
-              className={FIELD_CLASS}
-            />
-          </label>
-          <span data-testid="cleanup-time-zone" className="pb-2 text-xs text-muted">
-            Local time ({timeZone}){olderThanUtc && ` = ${olderThanUtc} UTC`}
-          </span>
-        </div>
-
-        <fieldset className="flex flex-col gap-2">
-          <legend className="mb-2 text-xs text-muted">Reasons (none selected: all reasons)</legend>
-          <div className="flex flex-wrap gap-2">
-            {REASON_NAMES.map(({ label, codes }) => {
-              const on = codes.every((code) => reasons.includes(code));
-              return (
-                <label
-                  key={label}
-                  className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-medium transition ${
-                    on ? "border-brand/50 bg-brand/12 text-brand-fg" : "border-line text-muted hover:text-fg"
-                  }`}
-                >
-                  <input disabled={busy} type="checkbox" className="sr-only" checked={on} onChange={() => toggleReason(codes)} />
-                  <span title={codes.join(", ")}>{sentence(label)}</span>
-                </label>
-              );
-            })}
-          </div>
-        </fieldset>
-
-        {error && <Banner kind="error" text={error.text} title={error.code} onDismiss={() => setError(null)} />}
-
-        {!canClean && onAddToken && <TokenPrompt scope="cleanup" onSubmit={onAddToken} />}
-
-        {preview && (
-          <div data-testid="cleanup-preview" className="flex flex-col gap-1 rounded-lg border border-warn/40 bg-warn/10 px-3 py-2">
-            <p className="font-medium">
-              Preview: {preview.count} items, {formatBytes(preview.encrypted_bytes)} would be removed.
-            </p>
-            {preview.count > 0 && (preview.by_reason?.length ?? 0) > 0 && (
-              <p data-testid="cleanup-by-reason" className="text-xs text-muted">
-                By reason: {byReasonText(preview.by_reason ?? [])}
-              </p>
+              {AGES.map((age) => (
+                <option key={age} value={age}>
+                  older than {age} days
+                </option>
+              ))}
+            </Select>
+          </Option>
+          <Option value="type" chosen={choice} label="One type of item" onChoose={choose}>
+            {type && (
+              <Select
+                value={type.label}
+                aria-label="Type"
+                data-testid="cleanup-reason"
+                onChange={(event) => {
+                  setTypeLabel(event.target.value);
+                  choose("type");
+                }}
+              >
+                {types.map((entry) => (
+                  <option key={entry.label} value={entry.label}>
+                    {sentence(entry.label)} ({entry.count})
+                  </option>
+                ))}
+              </Select>
             )}
-            {preview.count > 0 && (preview.by_writer?.length ?? 0) > 0 && (
-              <p data-testid="cleanup-by-writer" className="text-xs text-muted">
-                By writer: {preview.by_writer?.map((entry) => `${entry.writer_id ?? "no writer"} ${entry.count}`).join(", ")}
-                {listed(preview.by_writer) < preview.count && `, other writers ${preview.count - listed(preview.by_writer)}`}
-              </p>
+          </Option>
+          <Option value="all" chosen={choice} label="Everything that is waiting" onChoose={choose} />
+        </fieldset>
+        {canClean && (
+          <div className="flex min-h-10 flex-wrap items-center gap-3">
+            <p data-testid="cleanup-preview" aria-live="polite" className="min-w-0 flex-1">
+              {count > 0 ? `${plural(count, "item")} will be deleted.` : summary}
+            </p>
+            {count > 0 && (
+              <Button tone="solidDanger" icon={Trash2} disabled={busy} data-testid="cleanup-execute" onClick={() => setConfirming(true)}>
+                Delete {plural(count, "item")}
+              </Button>
             )}
           </div>
         )}
-
-        <div className="flex flex-wrap gap-2">
-          <Button tone="secondary" icon={Eye} onClick={() => void run(true)} disabled={busy || !canClean} data-testid="cleanup-preview-run" title={previewTitle}>
-            Preview
-          </Button>
-          <Button
-            tone="solidDanger"
-            icon={isHardwareSession(tokens) ? KeyRound : Trash2}
-            onClick={() => void run(false)}
-            disabled={busy || !preview || preview.count === 0}
-            data-testid="cleanup-execute"
-          >
-            {busy ? "Working..." : "Delete"}
-          </Button>
-        </div>
-        <p className="text-xs text-muted">
-          {isHardwareSession(tokens) && "Delete asks for a security key touch. "}
-          Delete sends the preview count; the router refuses (409) if the selection changed. Reviewed items are decision
-          state and stay.
-        </p>
+        <p className="text-xs text-muted">Only held items are deleted. Approved memories stay.</p>
       </Section>
+      {stats && <StorageDetails stats={stats} />}
+      {confirming && preview && count > 0 && (
+        <Dialog
+          title={`Delete ${plural(count, "item")}?`}
+          testId="cleanup-confirm-dialog"
+          onClose={() => {
+            if (!busy) setConfirming(false);
+          }}
+          footer={
+            <>
+              <Button disabled={busy} onClick={() => setConfirming(false)}>
+                Cancel
+              </Button>
+              <Button
+                tone="solidDanger"
+                icon={isHardwareSession(tokens) ? KeyRound : Trash2}
+                disabled={busy}
+                data-testid="cleanup-confirm"
+                onClick={() => {
+                  remove(preview).catch(() => undefined);
+                }}
+              >
+                {busy ? "Working..." : "Delete"}
+              </Button>
+            </>
+          }
+        >
+          <p>This cannot be undone.</p>
+          <ul data-testid="cleanup-by-reason" className="flex flex-col gap-0.5 text-muted">
+            {itemTypes(preview.result.by_reason).map((entry) => (
+              <li key={entry.label}>
+                {sentence(entry.label)}: {entry.count}
+              </li>
+            ))}
+          </ul>
+          {isHardwareSession(tokens) && <p className="text-muted">Delete asks for a security key touch.</p>}
+        </Dialog>
+      )}
     </div>
   );
 }

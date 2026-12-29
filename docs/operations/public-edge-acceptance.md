@@ -60,7 +60,7 @@ The access token is valid for 15 minutes.
 
 ## 6. Revocation
 
-1. In the console, on the **Security keys** page, revoke the ChatGPT connection.
+1. In the console, on **Access > Connected apps**, revoke the ChatGPT connection.
 2. In ChatGPT, recall `<marker>-a`.
 3. In claude.ai, recall `<marker>-a`.
 

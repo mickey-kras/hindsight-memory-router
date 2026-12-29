@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hindsight-memory-router"
-version = "0.1.46"
+version = "0.1.47"
 license-files = ["LICENSE", "licenses/*.txt"]
 requires-python = ">=3.12"
 dependencies = [
@@ -14,7 +14,7 @@ dependencies = [
   "croniter==8.0.1",
   "cryptography==51.0.1",
   "dulwich==1.2.22",
-  "fastapi==0.168.4",
+  "fastapi==0.168.5",
   "httpx==0.28.1",
   "joserfc==1.8.0",
   "mcp==2.4.1",
@@ -44,7 +44,7 @@ dev = [
   "pytest==9.2.0",
   "pytest-asyncio==1.5.0",
   "pytest-cov==7.1.0",
-  "pytest-httpx==0.36.2",
+  "pytest-httpx==1.0.0",
   "pytest-xdist==3.9.0",
   "ruff==0.17.8",
   "types-croniter==8.0.1.20261223",

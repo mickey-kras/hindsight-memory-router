@@ -84,7 +84,7 @@ export function ExceptionsPanel({
 
   const now = Date.now();
   return (
-    <Section title="Finding exceptions" icon={ShieldOff} testId="exceptions">
+    <Section title="Allowed exceptions" icon={ShieldOff} testId="exceptions">
       {error && (
         <Banner kind="error" text={error} onDismiss={() => setError(null)} />
       )}

@@ -21,14 +21,12 @@ async function connect(page: Page) {
   await expect(page.getByTestId("stats")).toBeVisible();
 }
 
-// Intake is in the sidebar, or under More on a phone.
-async function openIntake(page: Page, phone: boolean) {
-  if (phone) await page.getByTestId("tab-more").click();
+async function openIntake(page: Page) {
   await page.getByTestId("nav-intake").click();
 }
 
 async function openDocument(page: Page, id: string) {
-  await page.getByTestId(`intake-row-${id}`).getByRole("button").click();
+  await page.getByTestId(`intake-row-${id}`).getByRole("button").first().click();
   await expect(page.getByTestId("intake-detail")).toBeVisible();
 }
 
@@ -40,17 +38,17 @@ test.beforeEach(async ({ page }) => {
   expect((await page.request.post(`${MOCK_ORIGIN}/__reset`)).ok()).toBe(true);
 });
 
-test("lists intake documents by status and shows a failed conversion", async ({ page }, testInfo) => {
+test("lists intake documents by status and shows a failed conversion", async ({ page }) => {
   await connect(page);
-  await openIntake(page, testInfo.project.name === "phone");
+  await openIntake(page);
   await expect(page.getByTestId("intake-status-filter")).toHaveValue("pending_review");
   const pending = page.getByTestId(`intake-row-${PENDING}`);
   await expect(pending).toContainText("Field guide <b>to herbs</b>");
-  await expect(pending).toContainText("books · md");
+  await expect(pending).toContainText("Books · md");
   await expect(page.getByTestId(`intake-blocking-${PENDING}`)).toBeVisible();
   await expect(page.getByTestId(`intake-row-${FAILED}`)).toHaveCount(0);
   // A pulled page: the librarian is its contributor.
-  await expect(page.getByTestId(`intake-row-${PULLED}`)).toContainText("docs-site · html · contributor librarian");
+  await expect(page.getByTestId(`intake-row-${PULLED}`)).toContainText("Docs site · html · contributor librarian");
 
   await page.getByTestId("intake-status-filter").selectOption("all");
   await expect(page.getByTestId("intake-list").getByRole("listitem")).toHaveCount(4);
@@ -67,9 +65,9 @@ test("lists intake documents by status and shows a failed conversion", async ({ 
   await expect(page.getByTestId("intake-remove")).toBeVisible();
 });
 
-test("shows the preview and the excerpts as plain text", async ({ page }, testInfo) => {
+test("shows the preview and the excerpts as plain text", async ({ page }) => {
   await connect(page);
-  await openIntake(page, testInfo.project.name === "phone");
+  await openIntake(page);
   await openDocument(page, PENDING);
   const detail = page.getByTestId("intake-detail");
   await expect(page.getByTestId("intake-title")).toHaveText("Field guide <b>to herbs</b>");
@@ -86,9 +84,9 @@ test("shows the preview and the excerpts as plain text", async ({ page }, testIn
   await expect(detail).toContainText(PENDING);
 });
 
-test("approves a document with the review token and the file digest", async ({ page }, testInfo) => {
+test("approves a document with the review token and the file digest", async ({ page }) => {
   await connect(page);
-  await openIntake(page, testInfo.project.name === "phone");
+  await openIntake(page);
   await openDocument(page, PENDING);
   const request = page.waitForRequest((entry) => entry.url().endsWith(`${encodeURIComponent(PENDING)}/approve`));
   await page.getByTestId("intake-approve").click();
@@ -108,9 +106,9 @@ test("approves a document with the review token and the file digest", async ({ p
   });
 });
 
-test("asks before it removes a published document", async ({ page }, testInfo) => {
+test("asks before it removes a published document", async ({ page }) => {
   await connect(page);
-  await openIntake(page, testInfo.project.name === "phone");
+  await openIntake(page);
   await page.getByTestId("intake-status-filter").selectOption("published");
   await openDocument(page, PUBLISHED);
   await page.getByTestId("intake-remove").click();
@@ -121,20 +119,20 @@ test("asks before it removes a published document", async ({ page }, testInfo) =
   await page.getByTestId("intake-confirm-action").click();
   await expect(page.getByTestId("intake-detail")).toContainText("The router keeps no text of a removed document.");
   await expect(page.getByTestId("intake-remove")).toHaveCount(0);
-  await expect(page.getByTestId("intake-list")).toContainText("No document in this status.");
+  await expect(page.getByTestId("intake-list")).toContainText("Nothing here.");
 });
 
-test("shows a neutral state when the router has no knowledge intake", async ({ page }, testInfo) => {
+test("shows a neutral state when the router has no knowledge intake", async ({ page }) => {
   expect((await page.request.post(`${MOCK_ORIGIN}/__intake`, { data: { configured: false } })).ok()).toBe(true);
   await connect(page);
-  await openIntake(page, testInfo.project.name === "phone");
+  await openIntake(page);
   await expect(page.getByTestId("intake-not-configured")).toHaveText("Knowledge intake is not configured on this router.");
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
-test("shows the pull sources and syncs one now", async ({ page }, testInfo) => {
+test("shows the pull sources and syncs one now", async ({ page }) => {
   await connect(page);
-  await openIntake(page, testInfo.project.name === "phone");
+  await openIntake(page);
   const sources = page.getByTestId("intake-sources");
   await expect(sources.getByRole("listitem")).toHaveCount(2);
   const web = page.getByTestId("intake-source-docs-site");
@@ -167,11 +165,11 @@ test("shows the pull sources and syncs one now", async ({ page }, testInfo) => {
   expect(await mockActions(page)).toEqual([{ action: "intake_sync", source_id: "docs-site", body: {} }]);
 });
 
-test("shows no pull source section when the router has no pull source", async ({ page }, testInfo) => {
+test("shows no pull source section when the router has no pull source", async ({ page }) => {
   expect((await page.request.post(`${MOCK_ORIGIN}/__intake`, { data: { sources: false } })).ok()).toBe(true);
   await connect(page);
   const listed = page.waitForResponse((entry) => entry.url().endsWith("/admin/intake/sources"));
-  await openIntake(page, testInfo.project.name === "phone");
+  await openIntake(page);
   expect(await (await listed).json()).toEqual({ items: [] });
   await expect(page.getByTestId(`intake-row-${PENDING}`)).toBeVisible();
   await expect(page.getByTestId("intake-sources")).toHaveCount(0);

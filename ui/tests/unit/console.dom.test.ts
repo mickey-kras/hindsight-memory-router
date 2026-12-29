@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AdminSession } from "../../src/lib/api";
 import { signInWithKey } from "../../src/lib/hardwareKey";
 import type {
   BulkReviewResponse,
@@ -211,120 +212,115 @@ describe("ConnectScreen", () => {
 });
 
 describe("CleanupPanel", () => {
-  const preview: CleanupResponse = { dry_run: true, count: 2, encrypted_bytes: 1024 };
+  const DAY = 86_400_000;
+  const held: CleanupResponse = {
+    dry_run: true, count: 9, encrypted_bytes: 4096,
+    by_reason: [
+      { reason: "auth_failed", count: 1 },
+      // An earlier code has the name of its current code: one choice selects both.
+      { reason: "unknown_api_writer", count: 3 },
+      { reason: "openclaw_unknown_writer", count: 5 },
+    ],
+  };
+  const mount = (tokens: AdminSession = TOKENS) => {
+    const props = { onDone: vi.fn(), onUnauthorized: vi.fn(), onAddToken: vi.fn() };
+    render(createElement(CleanupPanel, { tokens, ...props }));
+    return props;
+  };
+  const executions = () => vi.mocked(api.runCleanup).mock.calls.filter((call) => call[1].dry_run === false);
 
-  it("shows the cleanup preview for each reason and writer", async () => {
-    vi.mocked(api.runCleanup).mockResolvedValueOnce({
-      dry_run: true,
-      count: 5,
-      encrypted_bytes: 10,
-      by_reason: [
-        { reason: "auth_failed", count: 3 },
-        { reason: "unknown_writer", count: 2 },
-      ],
-      by_writer: [
-        { writer_id: "main", count: 3 },
-        { writer_id: null, count: 1 },
-      ],
+  beforeEach(() => {
+    vi.mocked(api.runCleanup).mockImplementation((_tokens, body) => {
+      if (body.dry_run === false) return Promise.resolve({ dry_run: false, count: body.expected_count ?? 0, encrypted_bytes: 1024 });
+      if (body.older_than !== undefined) return Promise.resolve({ dry_run: true, count: 2, encrypted_bytes: 1024 });
+      return Promise.resolve(body.reasons ? { ...held, count: 8 } : held);
     });
-    render(createElement(CleanupPanel, { tokens: TOKENS, onDone: vi.fn(), onUnauthorized: vi.fn() }));
-    fireEvent.click(screen.getByTestId("cleanup-preview-run"));
-    expect((await screen.findByTestId("cleanup-by-reason")).textContent).toBe("By reason: authentication failed 3, unknown writer 2");
-    expect(screen.getByTestId("cleanup-by-writer").textContent).toBe("By writer: main 3, no writer 1, other writers 1");
   });
 
-  it("previews the selected filters, then executes with the previewed count", async () => {
-    vi.mocked(api.runCleanup)
-      .mockResolvedValueOnce(preview)
-      .mockResolvedValueOnce({ dry_run: false, count: 2, encrypted_bytes: 1024 });
-    const onDone = vi.fn();
-    render(createElement(CleanupPanel, { tokens: TOKENS, onDone, onUnauthorized: vi.fn() }));
-    fireEvent.change(screen.getByLabelText("Scope"), { target: { value: "all" } });
-    fireEvent.change(screen.getByLabelText("Older than"), { target: { value: "2026-01-01T00:00" } });
-    // Reasons show in plain language; the code stays in the tooltip and in the request.
-    // An earlier code has the name of its current code: one choice selects both.
-    expect(screen.getByText("Suspicious provider response").getAttribute("title")).toBe(
-      "suspicious_provider_response, openclaw_suspicious_provider_response",
-    );
-    expect(screen.getByTestId("cleanup").textContent).not.toContain("unknown_writer");
-    fireEvent.click(screen.getByLabelText("Unknown writer"));
-    fireEvent.click(screen.getByLabelText("Denied endpoint"));
-    fireEvent.click(screen.getByLabelText("Denied endpoint"));
-    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    expect(screen.getByTestId("cleanup-time-zone").textContent).toBe(
-      `Local time (${zone}) = ${new Date("2026-01-01T00:00").toISOString()} UTC`,
-    );
-    fireEvent.click(screen.getByTestId("cleanup-preview-run"));
-    expect((await screen.findByTestId("cleanup-preview")).textContent).toContain("2 items");
-    expect(api.runCleanup).toHaveBeenLastCalledWith(TOKENS, {
-      scope: "all",
-      reasons: ["unknown_writer"],
-      older_than: new Date("2026-01-01T00:00").toISOString(),
-      dry_run: true,
+  it("counts old items first and deletes exactly what it counted, after a confirmation", async () => {
+    const { onDone } = mount();
+    const button = await screen.findByTestId("cleanup-execute");
+    expect(button.textContent).toBe("Delete 2 items");
+    const counted = vi.mocked(api.runCleanup).mock.calls.find((call) => call[1].older_than !== undefined)?.[1];
+    expect(counted?.scope).toBe("pending");
+    expect(Math.abs(Date.now() - 30 * DAY - Date.parse(counted?.older_than ?? ""))).toBeLessThan(60_000);
+    fireEvent.click(button);
+    expect(screen.getByTestId("cleanup-confirm-dialog").textContent).toContain("This cannot be undone.");
+    expect(executions()).toEqual([]);
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(screen.queryByTestId("cleanup-confirm-dialog")).toBeNull();
+    fireEvent.click(button);
+    fireEvent.click(screen.getByTestId("cleanup-confirm"));
+    await waitFor(() => expect(onDone).toHaveBeenCalledWith("2 items deleted (1.0 KiB)"));
+    expect(executions()).toEqual([[TOKENS, { ...counted, dry_run: false, expected_count: 2 }]]);
+  });
+
+  it("deletes one type of item, or everything", async () => {
+    mount();
+    fireEvent.click(screen.getByTestId("cleanup-type"));
+    const types = await screen.findByTestId<HTMLSelectElement>("cleanup-reason");
+    expect([...types.options].map((option) => option.text)).toEqual(["Unknown API writer (8)", "Authentication failed (1)"]);
+    await waitFor(() => expect(screen.getByTestId("cleanup-preview").textContent).toBe("8 items will be deleted."));
+    expect(vi.mocked(api.runCleanup)).toHaveBeenLastCalledWith(TOKENS, {
+      scope: "pending", reasons: ["unknown_api_writer", "openclaw_unknown_writer"], dry_run: true,
     });
+    fireEvent.click(screen.getByTestId("cleanup-all"));
+    await waitFor(() => expect(screen.getByTestId("cleanup-preview").textContent).toBe("9 items will be deleted."));
     fireEvent.click(screen.getByTestId("cleanup-execute"));
-    await waitFor(() => expect(onDone).toHaveBeenCalledWith("cleanup removed 2 items (1.0 KiB)"));
-    expect(api.runCleanup).toHaveBeenLastCalledWith(TOKENS, expect.objectContaining({
-      dry_run: false, expected_count: 2,
-    }));
-    expect(screen.queryByTestId("cleanup-preview")).toBeNull();
+    expect(screen.getByTestId("cleanup-by-reason").textContent).toBe("Unknown API writer: 8Authentication failed: 1");
   });
 
-  it("requires a cleanup token", () => {
-    render(createElement(CleanupPanel, {
-      tokens: { ...TOKENS, cleanup: "" }, onDone: vi.fn(), onUnauthorized: vi.fn(),
-    }));
-    const button = screen.getByTestId<HTMLButtonElement>("cleanup-preview-run");
-    expect(button.disabled).toBe(true);
-    expect(button.title).toBe("cleanup token required");
-    expect(screen.getByTestId("cleanup-time-zone").textContent).toMatch(/^Local time \([^)]+\)$/);
+  it("selects old items when the age changes, and offers no delete when nothing matches", async () => {
+    vi.mocked(api.runCleanup).mockResolvedValue({ dry_run: true, count: 0, encrypted_bytes: 0, by_reason: [] });
+    mount();
+    fireEvent.click(screen.getByTestId("cleanup-type"));
+    expect(await screen.findByText("Nothing is waiting.")).toBeTruthy();
+    fireEvent.change(screen.getByTestId("cleanup-days"), { target: { value: "7" } });
+    expect(screen.getByTestId<HTMLInputElement>("cleanup-old").checked).toBe(true);
+    expect(await screen.findByText("Nothing matches, so there is nothing to delete.")).toBeTruthy();
+    expect(screen.queryByTestId("cleanup-execute")).toBeNull();
   });
 
-  it("does not ask a hardware-key session for a cleanup token", () => {
-    const session = { kind: "hardware", token: "t", expiresAt: "2099-01-01T00:00:00Z", credential: "c", postponeStepUp: false } as const;
-    render(createElement(CleanupPanel, { tokens: session, onDone: vi.fn(), onUnauthorized: vi.fn(), onAddToken: vi.fn() }));
-    const button = screen.getByTestId<HTMLButtonElement>("cleanup-preview-run");
-    expect(button.disabled).toBe(false);
-    expect(button.title).toBe("");
-    expect(screen.getByTestId("cleanup").textContent).not.toContain("cleanup token");
-    expect(screen.getByTestId("cleanup").textContent).toContain("Delete asks for a security key touch.");
+  it("asks a token session without the cleanup token for it, and counts nothing", () => {
+    mount({ ...TOKENS, cleanup: "" });
+    expect(screen.getByTestId("token-prompt-cleanup")).toBeTruthy();
+    expect(screen.queryByTestId("cleanup-execute")).toBeNull();
+    expect(api.runCleanup).not.toHaveBeenCalled();
   });
 
-  it("explains a changed selection in plain language", async () => {
-    vi.mocked(api.runCleanup)
-      .mockResolvedValueOnce(preview)
-      .mockRejectedValueOnce(new api.ApiError(409, "quarantine_cleanup_changed", "selection changed after preview"));
-    render(createElement(CleanupPanel, { tokens: TOKENS, onDone: vi.fn(), onUnauthorized: vi.fn() }));
-    fireEvent.click(screen.getByTestId("cleanup-preview-run"));
+  it("tells a hardware-key session about the touch and asks for no token", async () => {
+    mount({ kind: "hardware", token: "t", expiresAt: "2099-01-01T00:00:00Z", credential: "c", postponeStepUp: false });
+    expect(screen.queryByTestId("token-prompt-cleanup")).toBeNull();
     fireEvent.click(await screen.findByTestId("cleanup-execute"));
-    const message = await screen.findByText("The selection changed after the preview. Run the preview again.");
-    expect(message.getAttribute("title")).toBe("quarantine_cleanup_changed");
+    expect(screen.getByTestId("cleanup-confirm-dialog").textContent).toContain("Delete asks for a security key touch.");
   });
 
-  it("drops a stale preview on 409 and signs out a host session on 401", async () => {
-    vi.mocked(api.runCleanup)
-      .mockResolvedValueOnce(preview)
-      .mockRejectedValueOnce(new api.ApiError(409, "conflict", "selection changed"))
-      .mockRejectedValueOnce(UNAUTHORIZED);
-    const onUnauthorized = vi.fn();
-    render(createElement(CleanupPanel, { tokens: "host", onDone: vi.fn(), onUnauthorized }));
-    fireEvent.click(screen.getByTestId("cleanup-preview-run"));
-    await screen.findByTestId("cleanup-preview");
-    fireEvent.click(screen.getByTestId("cleanup-execute"));
-    expect(await screen.findByText("conflict: selection changed")).toBeTruthy();
-    expect(screen.queryByTestId("cleanup-preview")).toBeNull();
-    fireEvent.click(screen.getByTestId("cleanup-preview-run"));
+  it("deletes nothing when the list changed, and counts again", async () => {
+    const { onDone } = mount();
+    fireEvent.click(await screen.findByTestId("cleanup-execute"));
+    const before = vi.mocked(api.runCleanup).mock.calls.length;
+    vi.mocked(api.runCleanup).mockRejectedValueOnce(new api.ApiError(409, "quarantine_cleanup_changed", "selection changed after preview"));
+    fireEvent.click(screen.getByTestId("cleanup-confirm"));
+    const message = await screen.findByText("The list changed, so nothing was deleted. Check the new count.");
+    expect(message.getAttribute("title")).toBe("quarantine_cleanup_changed");
+    expect(screen.queryByTestId("cleanup-confirm-dialog")).toBeNull();
+    await waitFor(() => expect(api.runCleanup).toHaveBeenCalledTimes(before + 3));
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  it("signs out a host session on 401", async () => {
+    vi.mocked(api.runCleanup).mockRejectedValue(UNAUTHORIZED);
+    const { onUnauthorized } = mount("host");
     expect(await screen.findByText("unauthorized: expired")).toBeTruthy();
-    expect(onUnauthorized).toHaveBeenCalledOnce();
+    expect(onUnauthorized).toHaveBeenCalled();
   });
 
   it("reports unexpected failures generically", async () => {
     vi.mocked(api.runCleanup).mockRejectedValue(new Error("network"));
-    render(createElement(CleanupPanel, { tokens: TOKENS, onDone: vi.fn(), onUnauthorized: vi.fn() }));
-    fireEvent.click(screen.getByTestId("cleanup-preview-run"));
-    expect(await screen.findByText("cleanup failed")).toBeTruthy();
+    mount();
+    expect(await screen.findByText("could not count the items")).toBeTruthy();
     fireEvent.click(screen.getByLabelText("dismiss"));
-    expect(screen.queryByText("cleanup failed")).toBeNull();
+    expect(screen.queryByText("could not count the items")).toBeNull();
   });
 });
 
@@ -443,11 +439,12 @@ describe("App", () => {
       () => Promise.reject(new Error("network")),
       () => Promise.reject(new api.ApiError(503, "unavailable", "busy")),
     );
+    vi.mocked(api.runCleanup).mockResolvedValue({ dry_run: true, count: 0, encrypted_bytes: 0, by_reason: [] });
     render(createElement(App));
     expect(await screen.findByRole("heading", { name: "Memory Router" })).toBeTruthy();
     fireEvent.click(screen.getByTestId("nav-cleanup"));
     expect(screen.getByTestId("cleanup")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("tab-write"));
+    fireEvent.click(screen.getByTestId("nav-review"));
     expect(screen.queryByTestId("cleanup")).toBeNull();
 
     await openRowWhenListed("q_1");
@@ -554,7 +551,6 @@ describe("App", () => {
       expect(screen.getByLabelText<HTMLInputElement>(`select ${id} for bulk review`).checked).toBe(true);
     }
     expect(screen.getByLabelText<HTMLInputElement>("select q_other for bulk review").checked).toBe(false);
-    expect(screen.getByLabelText<HTMLInputElement>("select q_other for bulk review").disabled).toBe(true);
     fireEvent.click(screen.getByTestId("bulk-postpone"));
     expect(screen.getByTestId("bulk-list").querySelectorAll("li")).toHaveLength(3);
     fireEvent.click(screen.getByTestId("bulk-confirm"));
@@ -871,17 +867,16 @@ describe("App", () => {
   it("shows a notice after cleanup and refreshes the queue", async () => {
     sessionStorage.setItem("mr-admin-tokens", JSON.stringify(TOKENS));
     vi.mocked(api.runCleanup)
-      .mockResolvedValueOnce({ dry_run: true, count: 1, encrypted_bytes: 10 })
-      .mockResolvedValueOnce({ dry_run: false, count: 1, encrypted_bytes: 10 });
+      .mockImplementation((_tokens, body) => Promise.resolve({ dry_run: body.dry_run !== false, count: 1, encrypted_bytes: 10 }));
     render(createElement(App));
     await screen.findByTestId("row-q_1");
     fireEvent.click(screen.getByTestId("nav-cleanup"));
-    fireEvent.click(screen.getByTestId("cleanup-preview-run"));
     fireEvent.click(await screen.findByTestId("cleanup-execute"));
-    expect(await screen.findByText("cleanup removed 1 items (10 B)")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("cleanup-confirm"));
+    expect(await screen.findByText("1 item deleted (10 B)")).toBeTruthy();
     // The page of the list, not the count requests.
     expect(vi.mocked(api.listQueue).mock.calls.filter((call) => call[3] === "write" && (call[1] ?? 0) > 1)).toHaveLength(2);
     fireEvent.click(screen.getByLabelText("dismiss"));
-    expect(screen.queryByText("cleanup removed 1 items (10 B)")).toBeNull();
+    expect(screen.queryByText("1 item deleted (10 B)")).toBeNull();
   });
 });

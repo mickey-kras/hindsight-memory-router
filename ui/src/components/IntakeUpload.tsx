@@ -1,13 +1,13 @@
-import { useRef, useState } from "react";
-import { Upload } from "lucide-react";
+import { useRef, useState, type DragEvent } from "react";
+import { File as FileIcon, FolderOpen, Plus, Upload, X } from "lucide-react";
 import { hasScope, sessionExpired, uploadIntakeFile, type AdminSession } from "../lib/api";
 import { ApiError } from "../lib/http";
-import { INTAKE_UPLOAD_ACCEPT } from "../lib/intake";
-import { plural } from "../lib/format";
+import { destination, INTAKE_UPLOAD_ACCEPT, uploadable } from "../lib/intake";
+import { formatBytes, plural } from "../lib/format";
 import type { IntakeUploadFields } from "../lib/types";
 import { Button, Section } from "./ui";
 
-// The Upload action of the Intake page (#1177): the operator sends files to an upload source.
+// The upload form of the Documents page (#1177): the operator sends files to an upload source.
 // The router seals each file and then handles it as a contributor upload.
 // A file name and a title are untrusted: React renders them as plain text only.
 
@@ -42,31 +42,153 @@ function refusal(err: unknown): string {
   return REFUSALS[err.code] ?? err.message;
 }
 
+function fileKey(file: File): string {
+  return `${file.name}\u0000${file.size}\u0000${file.lastModified}`;
+}
+
+// Adds the files that the list does not have yet.
+function mergeFiles(current: readonly File[], added: readonly File[]): File[] {
+  const byKey = new Map([...current, ...added].map((file) => [fileKey(file), file]));
+  return [...byKey.values()];
+}
+
+interface DestinationsProps {
+  readonly sources: readonly string[];
+  readonly value: string;
+  readonly disabled: boolean;
+  readonly onChange: (source: string) => void;
+}
+
+function Destinations({ sources, value, disabled, onChange }: DestinationsProps) {
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="mb-2 font-medium">Where should it go?</legend>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {sources.map((id) => {
+          const { name, hint } = destination(id);
+          return (
+            <label
+              key={id}
+              title={id}
+              className={`flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-brand ${
+                value === id ? "border-brand bg-brand/12" : "border-line hover:bg-raised"
+              }`}
+            >
+              <input
+                type="radio"
+                name="intake-upload-source"
+                value={id}
+                checked={value === id}
+                disabled={disabled}
+                data-testid={`intake-upload-source-${id}`}
+                onChange={() => onChange(id)}
+                className="mt-0.5 size-4 shrink-0"
+              />
+              <span className="flex min-w-0 flex-col">
+                <span className="break-words font-medium">{name}</span>
+                {hint !== null && <span className="text-xs text-muted">{hint}</span>}
+              </span>
+            </label>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
+
+interface FileListProps {
+  readonly files: readonly File[];
+  readonly disabled: boolean;
+  readonly onRemove: (file: File) => void;
+}
+
+function FileList({ files, disabled, onRemove }: FileListProps) {
+  return (
+    <ul aria-label="Selected files" data-testid="intake-upload-list" className="flex flex-col divide-y divide-line rounded-lg border border-line">
+      {files.map((file) => (
+        <li key={fileKey(file)} className="flex items-center gap-3 px-3 py-2">
+          <FileIcon aria-hidden="true" className="size-4 shrink-0 text-muted" />
+          <span className="min-w-0 flex-1 break-all">{file.name}</span>
+          <span className="whitespace-nowrap text-xs text-muted">{formatBytes(file.size)}</span>
+          <Button tone="ghost" size="sm" icon={X} aria-label={`Remove ${file.name}`} disabled={disabled} onClick={() => onRemove(file)} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+const EMPTY_DETAILS = { title: "", author: "", isbn: "" };
+type Details = typeof EMPTY_DETAILS;
+
+// A title and metadata describe one document, so the form shows them for one file only.
+function DetailFields({ value, disabled, onChange }: Readonly<{ value: Details; disabled: boolean; onChange: (next: Details) => void }>) {
+  const field = (key: keyof Details, label: string, placeholder?: string) => (
+    <label className="flex flex-col gap-1">
+      <span>{label}</span>
+      <input
+        value={value[key]}
+        maxLength={500}
+        disabled={disabled}
+        placeholder={placeholder}
+        data-testid={`intake-upload-${key}`}
+        className={FIELD}
+        onChange={(event) => onChange({ ...value, [key]: event.target.value })}
+      />
+    </label>
+  );
+  return (
+    <details data-testid="intake-upload-details">
+      <summary className="cursor-pointer text-muted hover:text-fg">Add a title or author (optional)</summary>
+      <div className="mt-2 grid gap-3 sm:grid-cols-3">
+        {field("title", "Title", "The file name")}
+        {field("author", "Author")}
+        {field("isbn", "ISBN")}
+      </div>
+    </details>
+  );
+}
+
+function uploadFields(files: readonly File[], details: Details): IntakeUploadFields {
+  if (files.length !== 1) return {};
+  const metadata: Record<string, string> = {};
+  if (details.author.trim()) metadata.author = details.author.trim();
+  if (details.isbn.trim()) metadata.isbn = details.isbn.trim();
+  return { ...(details.title.trim() ? { title: details.title.trim() } : {}), metadata };
+}
+
 export function UploadSection({ session, sources, onStart, onError, onUploaded, onChanged }: Props) {
-  const [open, setOpen] = useState(false);
   const [source, setSource] = useState("");
   const [files, setFiles] = useState<readonly File[]>([]);
-  const [title, setTitle] = useState("");
-  const [author, setAuthor] = useState("");
-  const [isbn, setIsbn] = useState("");
+  const [details, setDetails] = useState<Details>(EMPTY_DETAILS);
   const [busy, setBusy] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
   const [outcomes, setOutcomes] = useState<readonly Outcome[]>([]);
   const picker = useRef<HTMLInputElement>(null);
 
   if (sources.length === 0) return null;
-  const canReview = hasScope(session, "review");
+  if (!hasScope(session, "review")) {
+    return (
+      <Section title="Add documents" icon={Upload} testId="intake-upload">
+        <p className="text-muted">An upload needs the review token.</p>
+      </Section>
+    );
+  }
   // With one source there is nothing to choose.
   const target = sources.length === 1 ? (sources[0] ?? "") : source;
-  // A title and metadata describe one document, so they apply to one file.
-  const single = files.length === 1;
-  const ready = target !== "" && files.length > 0 && !busy;
 
-  const fields = (): IntakeUploadFields => {
-    if (!single) return {};
-    const metadata: Record<string, string> = {};
-    if (author.trim()) metadata.author = author.trim();
-    if (isbn.trim()) metadata.isbn = isbn.trim();
-    return { ...(title.trim() ? { title: title.trim() } : {}), metadata };
+  const addFiles = (added: readonly File[]) => {
+    const accepted = added.filter(uploadable);
+    setProblem(accepted.length < added.length ? "Only EPUB, PDF, TXT and MD files can be uploaded." : null);
+    if (accepted.length === 0) return;
+    setOutcomes([]);
+    setFiles(mergeFiles(files, accepted));
+  };
+
+  const clear = () => {
+    setFiles([]);
+    setDetails(EMPTY_DETAILS);
+    setProblem(null);
   };
 
   const send = async () => {
@@ -75,144 +197,123 @@ export function UploadSection({ session, sources, onStart, onError, onUploaded, 
     onStart();
     const done: Outcome[] = [];
     let accepted = 0;
+    // The files that the router did not get stay in the list for another try.
+    let left: readonly File[] = [];
     // One file at a time: a hardware-key session confirms each file with the key.
-    for (const file of files) {
+    for (const [index, file] of files.entries()) {
       try {
-        await uploadIntakeFile(session, target, file, fields());
+        await uploadIntakeFile(session, target, file, uploadFields(files, details));
         accepted += 1;
-        done.push({ name: file.name, ok: true, text: "accepted" });
+        done.push({ name: file.name, ok: true, text: "uploaded" });
       } catch (err) {
         done.push({ name: file.name, ok: false, text: refusal(err) });
         // An ended session or a cancelled security key stops the other files also.
         if (sessionExpired(session, err) || !(err instanceof ApiError)) {
           onError(err, "could not upload the file");
-          setOutcomes([...done]);
+          left = files.slice(index);
           break;
         }
       }
       setOutcomes([...done]);
     }
+    setOutcomes(done);
     setBusy(false);
-    setFiles([]);
-    setTitle("");
-    setAuthor("");
-    setIsbn("");
-    if (picker.current) picker.current.value = "";
+    setFiles(left);
+    if (left.length === 0) setDetails(EMPTY_DETAILS);
     if (accepted > 0) {
       onUploaded();
       onChanged?.();
     }
   };
 
+  const drop = (event: DragEvent) => {
+    event.preventDefault();
+    setDragging(false);
+    if (!busy) addFiles(Array.from(event.dataTransfer.files));
+  };
+
   return (
-    <Section title="Upload" icon={Upload} testId="intake-upload">
-      {!open && (
-        <Button
-          size="sm"
-          icon={Upload}
-          disabled={!canReview}
-          title={canReview ? "" : "review token required"}
-          data-testid="intake-upload-open"
-          onClick={() => setOpen(true)}
-        >
-          Upload documents
-        </Button>
-      )}
-      {open && (
-        <form
-          className="flex flex-col gap-3 text-sm"
-          data-testid="intake-upload-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (ready) void send();
+    <Section title="Add documents" icon={Upload} testId="intake-upload">
+      <form
+        className="flex flex-col gap-4 py-1"
+        data-testid="intake-upload-form"
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragging(true);
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={drop}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (busy || files.length === 0) return;
+          if (target === "") {
+            setProblem("Choose where the files should go first.");
+            return;
+          }
+          setProblem(null);
+          void send();
+        }}
+      >
+        {sources.length > 1 && (
+          <Destinations
+            sources={sources}
+            value={source}
+            disabled={busy}
+            onChange={(next) => {
+              setSource(next);
+              setProblem(null);
+            }}
+          />
+        )}
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          accept={INTAKE_UPLOAD_ACCEPT}
+          aria-label="Files"
+          data-testid="intake-upload-files"
+          onChange={(event) => {
+            addFiles(Array.from(event.target.files ?? []));
+            // The same file can be selected again after it was removed.
+            event.target.value = "";
           }}
-        >
-          {sources.length > 1 && (
-            <label className="flex flex-col gap-1">
-              <span>Source</span>
-              <select
-                value={source}
-                disabled={busy}
-                data-testid="intake-upload-source"
-                className={FIELD}
-                onChange={(event) => setSource(event.target.value)}
-              >
-                <option value="">Select a source</option>
-                {sources.map((id) => (
-                  <option key={id} value={id}>
-                    {id}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <label className="flex flex-col gap-1">
-            <span>Files</span>
-            <input
-              ref={picker}
-              type="file"
-              multiple
-              accept={INTAKE_UPLOAD_ACCEPT}
-              disabled={busy}
-              data-testid="intake-upload-files"
-              onChange={(event) => setFiles(Array.from(event.target.files ?? []))}
-            />
-          </label>
-          {single && (
-            <div className="grid gap-3 sm:grid-cols-3">
-              <label className="flex flex-col gap-1">
-                <span>Title (optional)</span>
-                <input
-                  value={title}
-                  maxLength={500}
-                  disabled={busy}
-                  placeholder="The file name"
-                  data-testid="intake-upload-title"
-                  className={FIELD}
-                  onChange={(event) => setTitle(event.target.value)}
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span>Author (optional)</span>
-                <input
-                  value={author}
-                  disabled={busy}
-                  data-testid="intake-upload-author"
-                  className={FIELD}
-                  onChange={(event) => setAuthor(event.target.value)}
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span>ISBN (optional)</span>
-                <input
-                  value={isbn}
-                  disabled={busy}
-                  data-testid="intake-upload-isbn"
-                  className={FIELD}
-                  onChange={(event) => setIsbn(event.target.value)}
-                />
-              </label>
-            </div>
-          )}
-          {files.length > 1 && (
-            <p className="text-xs text-muted">
-              {plural(files.length, "file")}: each file gets its file name as the title.
-            </p>
-          )}
-          <div className="flex gap-2">
-            <Button type="submit" size="sm" tone="primary" disabled={!ready} data-testid="intake-upload-send">
-              {busy ? "Uploading…" : "Upload"}
+        />
+        {files.length === 0 ? (
+          <div
+            data-testid="intake-upload-drop"
+            className={`flex flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-7 text-center ${dragging ? "border-brand bg-brand/12" : "border-muted/50"}`}
+          >
+            <Button tone="primary" icon={FolderOpen} data-testid="intake-upload-select" onClick={() => picker.current?.click()}>
+              Select files
             </Button>
-            <Button size="sm" disabled={busy} data-testid="intake-upload-close" onClick={() => setOpen(false)}>
-              Close
-            </Button>
+            <p className="text-xs text-muted">or drop them here. EPUB, PDF, TXT or MD.</p>
           </div>
-        </form>
-      )}
+        ) : (
+          <>
+            <FileList files={files} disabled={busy} onRemove={(file) => setFiles(files.filter((entry) => entry !== file))} />
+            {files.length === 1 && <DetailFields value={details} disabled={busy} onChange={setDetails} />}
+            <div className="flex flex-wrap items-center gap-2">
+              <Button icon={Plus} disabled={busy} data-testid="intake-upload-add" onClick={() => picker.current?.click()}>
+                Add more files
+              </Button>
+              <Button tone="ghost" disabled={busy} data-testid="intake-upload-clear" onClick={clear}>
+                Clear
+              </Button>
+              <Button type="submit" tone="primary" icon={Upload} disabled={busy} data-testid="intake-upload-send" className="ml-auto">
+                {busy ? "Uploading…" : `Upload ${plural(files.length, "file")}`}
+              </Button>
+            </div>
+          </>
+        )}
+        <p role="alert" data-testid="intake-upload-problem" className="text-danger-fg empty:hidden">
+          {problem}
+        </p>
+      </form>
       {outcomes.length > 0 && (
-        <ul aria-label="Upload results" className="flex flex-col gap-1 pt-3 text-sm" data-testid="intake-upload-results">
+        <ul aria-label="Upload results" className="flex flex-col gap-1 text-sm" data-testid="intake-upload-results">
           {outcomes.map((outcome, index) => (
-            <li key={`${index}-${outcome.name}`} className={outcome.ok ? "" : "text-danger"}>
+            <li key={`${index}-${outcome.name}`} className={outcome.ok ? "text-ok-fg" : "text-danger-fg"}>
               <span className="break-all font-medium">{outcome.name}</span>: {outcome.text}
             </li>
           ))}

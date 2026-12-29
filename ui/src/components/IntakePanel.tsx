@@ -3,6 +3,7 @@ import { Check, FileText, Inbox, KeyRound, RefreshCw, Replace, ShieldAlert, Tras
 import {
   fetchIntakeDocument,
   hasScope,
+  listIntakeContributors,
   listIntakeDocuments,
   reviewIntakeDocument,
   sessionExpired,
@@ -11,6 +12,7 @@ import {
 import {
   allowedIntakeActions,
   canReplaceMatch,
+  destination,
   filterLabel,
   INTAKE_ACTION_LABEL,
   INTAKE_FILTERS,
@@ -25,17 +27,16 @@ import {
   retainTone,
   type IntakeFilter,
 } from "../lib/intake";
-import { formatBytes, formatTime, plural } from "../lib/format";
+import { formatBytes, formatTime, plural, sentence } from "../lib/format";
 import { isHardwareSession } from "../lib/hardwareKey";
 import { describeError, type ErrorText } from "../lib/reviewText";
 import type { IntakeActionName, IntakeDocument, IntakeDocumentDetail, IntakeFinding, IntakeMatch } from "../lib/types";
 import { Banner } from "./Banner";
-import { ContributorsSection } from "./IntakeContributors";
 import { PullSourcesSection } from "./IntakeSources";
 import { UploadSection } from "./IntakeUpload";
-import { Button, Chip, Section } from "./ui";
+import { Button, Chip, Dialog, Section, Select } from "./ui";
 
-// The Intake page: documents that contributors uploaded for a source bank.
+// The Documents page: the upload form, and the documents of each source with their review.
 // All document text and titles are untrusted: React renders them as plain text only.
 
 interface Props {
@@ -45,7 +46,6 @@ interface Props {
   readonly onChanged?: () => void;
 }
 
-const FIELD_CLASS = "rounded-lg border border-line bg-page px-2.5 py-1.5 text-sm outline-none focus:border-brand";
 const TEXT_BLOCK = "max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-page px-3 py-2 font-mono text-xs";
 
 function StatusChip({ document }: Readonly<{ document: IntakeDocument }>) {
@@ -76,21 +76,33 @@ interface ListProps {
   readonly documents: readonly IntakeDocument[];
   readonly selectedId: string | null;
   readonly onSelect: (documentId: string) => void;
+  // Null without the review authority.
+  readonly review: {
+    readonly busy: boolean;
+    readonly onApprove: (document: IntakeDocument) => void;
+    readonly onReject: (document: IntakeDocument) => void;
+  } | null;
 }
 
-function DocumentList({ documents, selectedId, onSelect }: ListProps) {
+// The list decides on a document only when the scan found nothing in it. A finding
+// needs the detail, where the operator reads it.
+function quickReview(document: IntakeDocument): boolean {
+  return document.status === "pending_review" && !document.blocking && document.findings.length === 0;
+}
+
+function DocumentList({ documents, selectedId, onSelect, review }: ListProps) {
   return (
     <ul data-testid="intake-list" aria-label="Intake documents" className="-mx-4 -my-3 flex flex-col divide-y divide-line">
       {documents.map((document) => {
         const selected = document.document_id === selectedId;
         return (
-          <li key={document.document_id} data-testid={`intake-row-${document.document_id}`}>
+          <li key={document.document_id} data-testid={`intake-row-${document.document_id}`} className={selected ? "bg-brand/12" : ""}>
             <button
               type="button"
               aria-current={selected ? "true" : undefined}
               aria-label={`Open ${document.title}`}
               onClick={() => onSelect(document.document_id)}
-              className={`flex w-full flex-col gap-1 px-4 py-3 text-left transition ${selected ? "bg-brand/12" : "hover:bg-raised"}`}
+              className="flex w-full flex-col gap-1 px-4 py-3 text-left transition hover:bg-raised"
             >
               <span className="flex flex-wrap items-center gap-2">
                 <span className="min-w-0 flex-1 truncate font-medium">{document.title}</span>
@@ -98,14 +110,27 @@ function DocumentList({ documents, selectedId, onSelect }: ListProps) {
                 <BlockingChip document={document} />
               </span>
               <span className="text-xs text-muted">
-                {document.source_id} · {document.format} · contributor{" "}
+                <span title={document.source_id}>{destination(document.source_id).name}</span> · {document.format} · contributor{" "}
                 <span className="font-mono">{document.contributor.slice(0, 12)}</span> · received {formatTime(document.received_at)}
               </span>
             </button>
+            {review && quickReview(document) && (
+              <span className="flex flex-wrap gap-2 px-4 pb-3">
+                <Button tone="approve" size="sm" icon={Check} disabled={review.busy} data-testid={`intake-quick-approve-${document.document_id}`} onClick={() => review.onApprove(document)}>
+                  Approve
+                </Button>
+                <Button tone="danger" size="sm" icon={X} disabled={review.busy} data-testid={`intake-quick-reject-${document.document_id}`} onClick={() => review.onReject(document)}>
+                  Reject
+                </Button>
+                <Button size="sm" onClick={() => onSelect(document.document_id)}>
+                  Read first
+                </Button>
+              </span>
+            )}
           </li>
         );
       })}
-      {documents.length === 0 && <li className="px-4 py-3 text-muted">No document in this status.</li>}
+      {documents.length === 0 && <li className="px-4 py-3 text-muted">Nothing here.</li>}
     </ul>
   );
 }
@@ -122,20 +147,19 @@ function DocumentsSection({ filter, onFilter, documents, onReload, ...list }: Do
   const controls = (
     <>
       <label className="flex items-center gap-2 text-xs text-muted">
-        <span>Status</span>
-        <select
+        <span className="sr-only">Status</span>
+        <Select
           value={filter}
           onChange={(event) => onFilter(event.target.value as IntakeFilter)}
           aria-label="Status"
           data-testid="intake-status-filter"
-          className={FIELD_CLASS}
         >
           {INTAKE_FILTERS.map((entry) => (
             <option key={entry} value={entry}>
-              {filterLabel(entry)}
+              {sentence(filterLabel(entry))}
             </option>
           ))}
-        </select>
+        </Select>
       </label>
       <Button
         tone="secondary"
@@ -149,7 +173,7 @@ function DocumentsSection({ filter, onFilter, documents, onReload, ...list }: Do
     </>
   );
   return (
-    <Section title="Documents" icon={Inbox} aside={controls}>
+    <Section title={filter === "pending_review" ? "Waiting for your approval" : "Documents"} icon={Inbox} aside={controls}>
       {documents === null ? (
         <p className="text-muted">Loading...</p>
       ) : (
@@ -415,6 +439,10 @@ function DocumentDetail({ detail, onClose, ...actions }: DetailProps) {
   );
 }
 
+// After an upload the list reloads for about one minute.
+const UPLOAD_RELOAD_MS = 5000;
+const UPLOAD_RELOADS = 12;
+
 // Lists intake documents by status, shows one with its findings and text, and
 // approves, rejects, or removes it. With the mode on, a touch confirms each action.
 export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
@@ -459,6 +487,35 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
 
   const reloadList = () => setListVersion((version) => version + 1);
   const [uploadSources, setUploadSources] = useState<readonly string[]>([]);
+  // The document that waits for the confirmation of a reject in the list.
+  const [rejecting, setRejecting] = useState<IntakeDocument | null>(null);
+  // How often the list still reloads after an upload, until the conversion ends.
+  const [reloadsLeft, setReloadsLeft] = useState(0);
+
+  useEffect(() => {
+    let current = true;
+    listIntakeContributors(session).then(
+      (result) => {
+        if (current) setUploadSources(result.upload_sources ?? []);
+      },
+      (err: unknown) => {
+        if (current && !intakeNotConfigured(err)) fail(err, "could not list the upload sources");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [session, fail]);
+
+  // The router converts an upload before the review, so the list follows it for a short time.
+  useEffect(() => {
+    if (reloadsLeft === 0) return;
+    const timer = setTimeout(() => {
+      setReloadsLeft((left) => left - 1);
+      setListVersion((version) => version + 1);
+    }, UPLOAD_RELOAD_MS);
+    return () => clearTimeout(timer);
+  }, [reloadsLeft]);
 
   // The same filter loads nothing again, so it keeps the list.
   const changeFilter = (next: IntakeFilter) => {
@@ -518,7 +575,7 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
     }
     // After a success or a refusal (409), show the state that the router has now.
     reloadList();
-    await loadDetail(document.document_id);
+    if (document.document_id === selectedId) await loadDetail(document.document_id);
   };
 
   if (missing) {
@@ -529,34 +586,34 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
     );
   }
 
+  const pullSources = (
+    <PullSourcesSection
+      session={session}
+      onStart={clearMessages}
+      onError={fail}
+      onNotice={setNotice}
+      onShowHeld={() => changeFilter("pending_review")}
+    />
+  );
+
   return (
     <div data-testid="intake" className="flex flex-col gap-4">
       {error && <Banner kind="error" text={error.text} title={error.code} onDismiss={() => setError(null)} />}
       {notice && <Banner kind="ok" text={notice} onDismiss={() => setNotice(null)} />}
-      <PullSourcesSection
-        session={session}
-        onStart={clearMessages}
-        onError={fail}
-        onNotice={setNotice}
-        onShowHeld={() => changeFilter("pending_review")}
-      />
-      <ContributorsSection
-        session={session}
-        onStart={clearMessages}
-        onError={fail}
-        onNotice={setNotice}
-        onChanged={onChanged}
-        onSources={setUploadSources}
-      />
       <UploadSection
         session={session}
         sources={uploadSources}
         onStart={clearMessages}
         onError={fail}
-        onUploaded={reloadList}
+        onUploaded={() => {
+          setNotice("Uploaded. Each file appears below after the router has checked it.");
+          changeFilter("pending_review");
+          reloadList();
+          setReloadsLeft(UPLOAD_RELOADS);
+        }}
         onChanged={onChanged}
       />
-      <div className="flex flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-start">
+      <div className={`flex flex-col gap-4 ${selectedId === null ? "" : "lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-start"}`}>
         <DocumentsSection
           filter={filter}
           onFilter={changeFilter}
@@ -564,6 +621,17 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
           selectedId={selectedId}
           onSelect={select}
           onReload={reloadList}
+          review={
+            hasScope(session, "review")
+              ? {
+                  busy,
+                  onApprove: (document) => {
+                    act(document, "approve").catch(() => undefined);
+                  },
+                  onReject: setRejecting,
+                }
+              : null
+          }
         />
         {selectedId !== null && detail === null && <p className="text-sm text-muted">Opening the document...</p>}
         {detail && (
@@ -579,6 +647,33 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
           />
         )}
       </div>
+      {pullSources}
+      {rejecting && (
+        <Dialog
+          title="Reject this document?"
+          testId="intake-reject-dialog"
+          onClose={() => setRejecting(null)}
+          footer={
+            <>
+              <Button onClick={() => setRejecting(null)}>Cancel</Button>
+              <Button
+                tone="solidDanger"
+                icon={isHardwareSession(session) ? KeyRound : X}
+                data-testid="intake-reject-confirm"
+                onClick={() => {
+                  setRejecting(null);
+                  act(rejecting, "reject").catch(() => undefined);
+                }}
+              >
+                Reject
+              </Button>
+            </>
+          }
+        >
+          <p className="break-words font-medium">{rejecting.title}</p>
+          <p className="text-muted">The router deletes the stored file. To add it later, upload it again.</p>
+        </Dialog>
+      )}
     </div>
   );
 }

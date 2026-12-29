@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, CircleCheck, Clock, Database, Filter, Lock, LockOpen, Repeat, X } from "lucide-react";
 import type { QuarantineItemSummary, QuarantineKind, ReviewReason } from "../lib/types";
-import { MAX_BULK_ITEMS } from "../lib/api";
 import { formatBytes, formatTime, KIND_LABEL, REASON_LABEL, REASON_TONE, sentence, shortId, STATUS_LABEL, timeAgo, writerLabel } from "../lib/format";
 import { expiresInDays, lastSeen, repeatText, rowText } from "../lib/itemSummary";
 import { pairedEventIds } from "../lib/responseView";
-import { Button, CARD, Chip, Segmented } from "./ui";
+import { Button, CARD, Chip, Segmented, Select } from "./ui";
 
 // The list of one review list: a status toggle, filters as chips, groups by
 // reason and writer, and rows with the facts that tell items apart.
@@ -45,18 +44,46 @@ type SortOrder = "oldest" | "newest";
 // Rows shown per group before "Show N more".
 const GROUP_ROWS = 10;
 
-// Bulk actions apply to one kind, reason and writer at a time.
+// A group holds the items with one kind, reason and writer.
 export function groupKey(item: QuarantineItemSummary): string {
   return `${item.kind}\u0000${item.reason}\u0000${item.writer_id ?? ""}`;
 }
 
-// The items a "Select group" takes: the oldest ones, up to the bulk limit.
-export function groupSelection(items: readonly QuarantineItemSummary[], key: string): string[] {
-  return items
-    .filter((item) => groupKey(item) === key)
-    .sort((a, b) => a.created_at.localeCompare(b.created_at))
-    .slice(0, MAX_BULK_ITEMS)
-    .map((item) => item.quarantine_id);
+// Selects each of the items, or clears them when all of them are selected. Other items keep their state.
+export function toggleItems(selected: ReadonlySet<string>, items: readonly QuarantineItemSummary[]): Set<string> {
+  const next = new Set(selected);
+  const all = items.every((item) => next.has(item.quarantine_id));
+  for (const item of items) {
+    if (all) next.delete(item.quarantine_id);
+    else next.add(item.quarantine_id);
+  }
+  return next;
+}
+
+interface SelectBoxProps {
+  readonly items: readonly QuarantineItemSummary[];
+  readonly selected: ReadonlySet<string>;
+  readonly label: string;
+  readonly testId: string;
+  readonly onChange: (next: ReadonlySet<string>) => void;
+}
+
+// One checkbox for a set of items; it is indeterminate while only some are selected.
+function SelectBox({ items, selected, label, testId, onChange }: SelectBoxProps) {
+  const count = items.filter((item) => selected.has(item.quarantine_id)).length;
+  return (
+    <input
+      type="checkbox"
+      aria-label={label}
+      data-testid={testId}
+      checked={count > 0 && count === items.length}
+      ref={(element) => {
+        if (element) element.indeterminate = count > 0 && count < items.length;
+      }}
+      onChange={() => onChange(toggleItems(selected, items))}
+      className="size-4"
+    />
+  );
 }
 
 // Shows the short ID, or the whole ID with full, and copies the whole ID.
@@ -111,8 +138,6 @@ interface Filters {
 
 const NO_FILTERS: Filters = { kind: "", reason: "", writer: "" };
 
-const SELECT_CLASS = "rounded-md border border-line bg-card px-2 py-1 text-sm text-fg";
-
 function MenuSelect({ label, value, onChange, options }: Readonly<{
   label: string;
   value: string;
@@ -120,20 +145,19 @@ function MenuSelect({ label, value, onChange, options }: Readonly<{
   options: Array<[string, string]>;
 }>) {
   return (
-    <label className="flex items-center gap-1.5 rounded-lg border border-line bg-card py-0.5 pl-2.5 pr-1 text-sm text-muted">
+    <label className="flex items-center gap-1.5 text-sm text-muted">
       {label}
-      <select
+      <Select
         value={value}
         onChange={(event) => onChange(event.target.value)}
         aria-label={`${label.toLowerCase()} by`}
-        className="rounded-md bg-transparent py-1 font-medium text-fg outline-none"
       >
         {options.map(([optionValue, optionLabel]) => (
           <option key={optionValue} value={optionValue}>
             {optionLabel}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
 }
@@ -168,11 +192,10 @@ function FilterMenu({ items, filters, onFilters, wouldPass, onWouldPass }: Filte
   const select = (label: string, key: keyof Filters, options: Array<[string, string]>) => (
     <label className="flex flex-col gap-1 text-xs text-muted">
       {label}
-      <select
+      <Select
         value={filters[key]}
         onChange={(event) => onFilters({ ...filters, [key]: event.target.value })}
         aria-label={`filter by ${label.toLowerCase()}`}
-        className={SELECT_CLASS}
       >
         <option value="">All</option>
         {options.map(([value, text]) => (
@@ -180,7 +203,7 @@ function FilterMenu({ items, filters, onFilters, wouldPass, onWouldPass }: Filte
             {text}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
   const reasons = unique(items.map((item) => item.reason)) as ReviewReason[];
@@ -254,7 +277,7 @@ interface RowProps {
   readonly grouped: boolean;
   readonly title: string | undefined;
   readonly expiryWindowDays: number;
-  readonly bulk: { readonly checked: boolean; readonly enabled: boolean; readonly onToggle: () => void } | null;
+  readonly bulk: { readonly checked: boolean; readonly onToggle: () => void } | null;
   readonly onSelect: () => void;
 }
 
@@ -280,8 +303,6 @@ function Row({ item, selected, compact, grouped, title, expiryWindowDays, bulk, 
           type="checkbox"
           aria-label={`select ${item.quarantine_id} for bulk review`}
           checked={bulk.checked}
-          disabled={!bulk.enabled}
-          title={bulk.enabled ? "" : "Bulk review takes one group at a time"}
           onChange={bulk.onToggle}
           className="mt-3.5 size-4 shrink-0"
         />
@@ -390,20 +411,14 @@ export function QueueView({
     [groups, grouped, collapsed, expanded],
   );
 
-  const firstSelected = bulk ? items.find((item) => bulk.selected.has(item.quarantine_id)) : undefined;
-  const bulkGroup = firstSelected ? groupKey(firstSelected) : null;
-
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (shortcutsOff(event)) return;
       if (event.key === "x" && bulk && selectedId !== null) {
         const item = items.find((entry) => entry.quarantine_id === selectedId);
-        if (!item || (bulkGroup !== null && groupKey(item) !== bulkGroup)) return;
+        if (!item) return;
         event.preventDefault();
-        const next = new Set(bulk.selected);
-        if (next.has(selectedId)) next.delete(selectedId);
-        else next.add(selectedId);
-        bulk.onChange(next);
+        bulk.onChange(toggleItems(bulk.selected, [item]));
         return;
       }
       const step = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[event.key];
@@ -419,20 +434,8 @@ export function QueueView({
     };
     globalThis.addEventListener("keydown", onKey);
     return () => globalThis.removeEventListener("keydown", onKey);
-  }, [shown, selectedId, onNavigate, bulk, bulkGroup, items]);
+  }, [shown, selectedId, onNavigate, bulk, items]);
 
-  const toggle = (item: QuarantineItemSummary) => {
-    if (!bulk) return;
-    const next = new Set(bulk.selected);
-    if (next.has(item.quarantine_id)) next.delete(item.quarantine_id);
-    else next.add(item.quarantine_id);
-    bulk.onChange(next);
-  };
-  const toggleGroup = (group: Group) => {
-    if (!bulk) return;
-    const all = group.items.every((item) => bulk.selected.has(item.quarantine_id)) || group.items.filter((item) => bulk.selected.has(item.quarantine_id)).length >= MAX_BULK_ITEMS;
-    bulk.onChange(all ? new Set() : new Set(groupSelection(group.items, group.key)));
-  };
   const flip = (set: ReadonlySet<string>, key: string): Set<string> => {
     const next = new Set(set);
     if (next.has(key)) next.delete(key);
@@ -491,22 +494,21 @@ export function QueueView({
           </button>
         </p>
       )}
-      {bulkGroup !== null && groups.length > 1 && (
-        <p data-testid="bulk-scope-note" className="text-xs text-muted">
-          Bulk review takes one group at a time: one kind, reason, and writer. Clear the selection to pick another group.
-        </p>
-      )}
       <p className="sr-only" aria-live="polite">
         {filtered.length === items.length ? `${items.length}` : `${filtered.length} of ${items.length}`} shown / {total} in this list
       </p>
+      {bulk && filtered.length > 0 && (
+        <label className="flex cursor-pointer items-center gap-2 self-start px-3 text-sm text-muted">
+          <SelectBox items={filtered} selected={bulk.selected} label="select all" testId="select-all" onChange={bulk.onChange} />
+          Select all {filtered.length}
+        </label>
+      )}
       <div className={`${CARD} overflow-hidden`}>
         {groups.map((group) => {
           const first = group.items[0];
           if (!first) return null;
           const isCollapsed = grouped && collapsed.has(group.key);
           const rows = grouped && !expanded.has(group.key) ? group.items.slice(0, GROUP_ROWS) : group.items;
-          const selectedCount = bulk ? group.items.filter((item) => bulk.selected.has(item.quarantine_id)).length : 0;
-          const groupEnabled = bulkGroup === null || bulkGroup === group.key;
           const bank = bankText(group.items);
           return (
             <section key={group.key} className="border-t border-line first:border-t-0">
@@ -521,21 +523,7 @@ export function QueueView({
                   >
                     {isCollapsed ? <ChevronRight aria-hidden="true" className="size-4" /> : <ChevronDown aria-hidden="true" className="size-4" />}
                   </button>
-                  {bulk && (
-                    <input
-                      type="checkbox"
-                      aria-label="select group"
-                      data-testid="select-group"
-                      checked={selectedCount > 0 && (selectedCount === group.items.length || selectedCount >= MAX_BULK_ITEMS)}
-                      ref={(element) => {
-                        if (element) element.indeterminate = selectedCount > 0 && selectedCount < Math.min(group.items.length, MAX_BULK_ITEMS);
-                      }}
-                      disabled={!groupEnabled}
-                      title={groupEnabled ? `Select the ${Math.min(group.items.length, MAX_BULK_ITEMS)} oldest items of this group` : "Bulk review takes one group at a time"}
-                      onChange={() => toggleGroup(group)}
-                      className="size-4"
-                    />
-                  )}
+                  {bulk && <SelectBox items={group.items} selected={bulk.selected} label="select group" testId="select-group" onChange={bulk.onChange} />}
                   <Chip tone={REASON_TONE[first.reason]} title={first.reason}>{sentence(REASON_LABEL[first.reason])}</Chip>
                   <span className="font-semibold">{writerLabel(first)}</span>
                   {bank && (
@@ -565,8 +553,7 @@ export function QueueView({
                         bulk
                           ? {
                               checked: bulk.selected.has(item.quarantine_id),
-                              enabled: bulkGroup === null || groupKey(item) === bulkGroup,
-                              onToggle: () => toggle(item),
+                              onToggle: () => bulk.onChange(toggleItems(bulk.selected, [item])),
                             }
                           : null
                       }
