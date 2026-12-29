@@ -14,7 +14,7 @@ dependencies = [
   "croniter==8.0.1",
   "cryptography==51.0.1",
   "dulwich==1.2.22",
-  "fastapi==0.168.4",
+  "fastapi==0.168.5",
   "httpx==0.28.1",
   "joserfc==1.8.0",
   "mcp==2.4.1",
