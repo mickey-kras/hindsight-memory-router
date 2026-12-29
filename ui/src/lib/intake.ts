@@ -1,4 +1,4 @@
-// Pure rules of the Intake page: which action each document status allows,
+// Pure rules of the Documents page: which action each document status allows,
 // the labels and tones of the statuses, the path of one document, and the
 // sync status of the pull sources.
 
@@ -154,8 +154,28 @@ export function intakeUploadPath(sourceId: string): string {
   return `/admin/intake/sources/${encodeURIComponent(sourceId)}/uploads`;
 }
 
+// The names of the usual upload sources. The router knows a source only by its ID,
+// so another source gets its ID as a readable name.
+const DESTINATIONS: Record<string, { readonly name: string; readonly hint: string }> = {
+  library: { name: "Library", hint: "Books and manuals" },
+  documents: { name: "Private documents", hint: "Your notes and papers" },
+};
+
+export function destination(sourceId: string): { readonly name: string; readonly hint: string | null } {
+  const known = Object.hasOwn(DESTINATIONS, sourceId) ? DESTINATIONS[sourceId] : undefined;
+  if (known) return known;
+  const words = sourceId.replaceAll(/[-_]+/g, " ").trim();
+  return { name: words === "" ? sourceId : words.charAt(0).toUpperCase() + words.slice(1), hint: null };
+}
+
 // The file types that the router can convert. A source can accept fewer.
 export const INTAKE_UPLOAD_ACCEPT = ".txt,.md,.epub,.pdf";
+
+// A dropped file does not go through the file picker, so its type needs its own check.
+export function uploadable(file: File): boolean {
+  const name = file.name.toLowerCase();
+  return INTAKE_UPLOAD_ACCEPT.split(",").some((extension) => name.endsWith(extension));
+}
 
 // The fields of the upload header as base64url JSON: a title can have characters outside ASCII.
 export function encodeUploadHeader(fields: Record<string, unknown>): string {

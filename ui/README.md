@@ -131,7 +131,7 @@ In `auth: "token"` mode, the console asks `GET /auth/console/mode` at startup.
 When the router reports the [hardware-key console mode](../docs/security/hardware-key-console.md), the console shows a security key sign-in in place of the token form.
 The console keeps the short session token in sessionStorage only.
 Each review action asks for a PIN and a touch on the key.
-A bulk approve or a bulk reject asks one time for the full selection.
+A bulk approve or a bulk reject asks one time for each 50 items.
 A scan with the current rules does not ask.
 
 **Security keys** can [enable decryption](../docs/security/hardware-key-console.md#decrypt-with-a-security-key-in-the-browser) for a key.
@@ -143,7 +143,7 @@ Host mode does not support hardware-key mode, because the router refuses injecte
 The proxy must forward `/auth/console/` to the router.
 
 `chrome.embed: true` removes the sidebar, the phone tab bar and the product name.
-It shows one navigation row with the review lists, Cleanup and Security keys.
+It shows one navigation row with Review, Documents, Clean up and Access.
 It keeps Refresh and review actions.
 Token mode also keeps Disconnect.
 This setting works independently of `auth` and overrides `chrome.header: false` for the action toolbar.

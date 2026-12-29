@@ -94,6 +94,28 @@ function renderPanel(session: AdminTokens = TOKENS) {
 }
 
 describe("IntakePanel", () => {
+  it("approves and rejects a clean document in the list, and asks before a reject", async () => {
+    const clean = { ...PENDING, blocking: false, findings: [] };
+    vi.mocked(api.listIntakeDocuments).mockResolvedValue({ items: [clean], total: 1 });
+    vi.mocked(api.reviewIntakeDocument).mockResolvedValue({ document_id: clean.document_id, status: "approved" } as never);
+    renderPanel();
+    fireEvent.click(await screen.findByTestId(`intake-quick-reject-${clean.document_id}`));
+    expect(screen.getByTestId("intake-reject-dialog").textContent).toContain("The router deletes the stored file.");
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(api.reviewIntakeDocument).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId(`intake-quick-approve-${clean.document_id}`));
+    await waitFor(() => expect(api.reviewIntakeDocument).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(api.reviewIntakeDocument).mock.calls[0]).toContain("approve");
+    // The decision in the list does not open the document.
+    expect(api.fetchIntakeDocument).not.toHaveBeenCalled();
+  });
+
+  it("offers no decision in the list for a document with findings", async () => {
+    renderPanel();
+    await screen.findByTestId(`intake-row-${PENDING.document_id}`);
+    expect(screen.queryByTestId(`intake-quick-approve-${PENDING.document_id}`)).toBeNull();
+  });
+
   it("lists pending documents first and filters by status", async () => {
     renderPanel();
     const row = await screen.findByTestId(`intake-row-${PENDING.document_id}`);

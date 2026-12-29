@@ -20,7 +20,7 @@ import type { PersonSession } from "../lib/personLogin";
 import type { Theme } from "../lib/theme";
 import type { EnrolmentCode, QuarantineItemSummary } from "../lib/types";
 import { Banner } from "./Banner";
-import { Button, Section, ThemeSwitch } from "./ui";
+import { Button, Section, Select, ThemeSwitch } from "./ui";
 
 const FIELD = "rounded-lg border border-line bg-page px-3 py-2 text-sm outline-none focus:border-brand";
 const ROW = "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line px-3 py-2 text-sm";
@@ -280,13 +280,13 @@ export function PersonConsole({ session, productName, theme, onTheme, onSignedOu
                     className={`${FIELD} min-w-0 flex-1`}
                     placeholder="claude-laptop"
                   />
-                  <select aria-label="Bank of the new agent" value={chosenBank.bank} onChange={(e) => setAgentBank(e.target.value)} className={FIELD}>
+                  <Select aria-label="Bank of the new agent" value={chosenBank.bank} onChange={(e) => setAgentBank(e.target.value)} className={FIELD}>
                     {banks.map((bank) => (
                       <option key={bank.bank} value={bank.bank}>
                         {bank.bank}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                   <Button type="submit" disabled={busy} data-testid="person-agent-add">
                     Add an agent
                   </Button>

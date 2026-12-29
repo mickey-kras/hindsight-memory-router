@@ -62,10 +62,11 @@ test("host proxy injects scoped credentials for read, review and cleanup without
   await page.getByTestId("postpone").click();
   await expect(page.getByText(`postponed ${ITEM}`)).toBeVisible();
   await page.getByTestId("nav-cleanup").click();
-  await page.getByTestId("cleanup-preview-run").click();
+  await page.getByTestId("cleanup-all").check();
   await expect(page.getByTestId("cleanup-preview")).toContainText("3 items");
   await page.getByTestId("cleanup-execute").click();
-  await expect(page.getByText(/cleanup removed 3 items/)).toBeVisible();
+  await page.getByTestId("cleanup-confirm").click();
+  await expect(page.getByText(/^3 items deleted/)).toBeVisible();
   expect(auth.length).toBeGreaterThan(4);
   expect(auth.every((value) => value === undefined)).toBe(true);
   expect(errors).toEqual([]);
@@ -89,7 +90,6 @@ test("read-only host operator cannot review or clean up", async ({ page }) => {
   await page.getByTestId("postpone").click();
   await expect(page.getByRole("alert")).toContainText("host_permission_denied");
   await page.getByTestId("nav-cleanup").click();
-  await page.getByTestId("cleanup-preview-run").click();
   await expect(page.getByTestId("cleanup").getByRole("alert")).toContainText("host_permission_denied");
   expect(await (await page.request.get(`${MOCK}/__actions`)).json()).toEqual([]);
 });
@@ -103,11 +103,12 @@ for (const operation of ["refresh", "review", "cleanup"]) {
     if (operation === "refresh" && info.project.name === "phone") await page.getByLabel("close detail").click();
     if (operation === "cleanup") {
       await page.getByTestId("nav-cleanup").click();
-      await page.getByTestId("cleanup-preview-run").click();
-      await expect(page.getByTestId("cleanup-preview")).toBeVisible();
+      await page.getByTestId("cleanup-all").check();
+      await expect(page.getByTestId("cleanup-preview")).toContainText("3 items");
+      await page.getByTestId("cleanup-execute").click();
     }
     await page.context().clearCookies();
-    await page.getByTestId(operation === "review" ? "postpone" : operation === "cleanup" ? "cleanup-execute" : "refresh").click();
+    await page.getByTestId(operation === "review" ? "postpone" : operation === "cleanup" ? "cleanup-confirm" : "refresh").click();
     await expect(page.getByRole("alert")).toContainText("sign in through the host");
     await expect(page.getByTestId("item-detail")).toHaveCount(0);
     await expect(page.getByTestId("cleanup")).toHaveCount(0);

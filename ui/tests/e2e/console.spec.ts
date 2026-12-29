@@ -53,10 +53,14 @@ async function openRow(page: Page, id: string) {
   await page.getByTestId(`row-${id}`).getByRole("button").click();
 }
 
-// Cleanup is in the sidebar, or under More on a phone.
-async function openCleanup(page: Page, phone: boolean) {
-  if (phone) await page.getByTestId("tab-more").click();
+async function openCleanup(page: Page) {
   await page.getByTestId("nav-cleanup").click();
+}
+
+// Selects each held item, whatever its age, and waits for the count.
+async function countAll(page: Page, count: number) {
+  await page.getByTestId("cleanup-all").check();
+  await expect(page.getByTestId("cleanup-preview")).toHaveText(`${count} items will be deleted.`);
 }
 
 async function openDetails(page: Page) {
@@ -293,25 +297,27 @@ test("garbage decryption key shows an import error", async ({ page }) => {
   await expect(page.getByRole("alert")).toContainText(/not a valid RSA decryption key|PKCS8/);
 });
 
-test("cleanup preview then execute", async ({ page }, testInfo) => {
+test("clean up counts, asks, and then deletes", async ({ page }) => {
   await connect(page);
-  await openCleanup(page, testInfo.project.name === "phone");
-  await expect(page.getByTestId("cleanup-stats")).toContainText("Held3");
-  await page.getByTestId("cleanup-preview-run").click();
-  await expect(page.getByTestId("cleanup-preview")).toContainText("3 items");
+  await openCleanup(page);
+  await countAll(page, 3);
   await page.getByTestId("cleanup-execute").click();
-  await expect(page.getByText(/cleanup removed 3 items/)).toBeVisible();
-  await expect(page.getByTestId("cleanup-execute")).toBeDisabled();
-  await expect(page.getByTestId("cleanup-stats")).toContainText("Held0");
-  await page.getByTestId("tab-write").click();
+  await expect(page.getByTestId("cleanup-confirm-dialog")).toContainText("This cannot be undone.");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByTestId("cleanup-preview")).toHaveText("3 items will be deleted.");
+  await page.getByTestId("cleanup-execute").click();
+  await page.getByTestId("cleanup-confirm").click();
+  await expect(page.getByText(/^3 items deleted/)).toBeVisible();
+  await expect(page.getByTestId("cleanup-execute")).toHaveCount(0);
+  await expect(page.getByTestId("cleanup-preview")).toHaveText("Nothing matches, so there is nothing to delete.");
+  await page.getByTestId("nav-review").click();
   await expect(page.getByText("No blocked writes to review.")).toBeVisible();
 });
 
-test("cleanup selection conflict clears the stale preview", async ({ page }, testInfo) => {
+test("clean up deletes nothing when the list changed after the count", async ({ page }) => {
   await connect(page);
-  await openCleanup(page, testInfo.project.name === "phone");
-  await page.getByTestId("cleanup-preview-run").click();
-  await expect(page.getByTestId("cleanup-preview")).toContainText("3 items");
+  await openCleanup(page);
+  await countAll(page, 3);
 
   const changed = await page.request.post(`${MOCK_ORIGIN}/admin/quarantine/cleanup`, {
     headers: { authorization: `Bearer ${CLEANUP}` },
@@ -320,9 +326,9 @@ test("cleanup selection conflict clears the stale preview", async ({ page }, tes
   expect(changed.ok()).toBe(true);
 
   await page.getByTestId("cleanup-execute").click();
-  await expect(page.getByRole("alert")).toContainText("The selection changed after the preview. Run the preview again.");
-  await expect(page.getByTestId("cleanup-preview")).toHaveCount(0);
-  await expect(page.getByTestId("cleanup-execute")).toBeDisabled();
+  await page.getByTestId("cleanup-confirm").click();
+  await expect(page.getByRole("alert")).toContainText("The list changed, so nothing was deleted. Check the new count.");
+  await expect(page.getByTestId("cleanup-execute")).toHaveCount(0);
 });
 
 test("mock cleanup honors older_than", async ({ page }, testInfo) => {
@@ -365,12 +371,6 @@ test("mock enforces postpone limit and review response contracts", async ({ page
     source_bank: "openclaw-main",
     source_memory_id: "mem_01J8ZK3W0Q",
   });
-});
-
-test("cleanup execute is blocked without a preview", async ({ page }, testInfo) => {
-  await connect(page);
-  await openCleanup(page, testInfo.project.name === "phone");
-  await expect(page.getByTestId("cleanup-execute")).toBeDisabled();
 });
 
 test("tokens persist across reload within the tab but never hit localStorage", async ({ page }) => {
@@ -541,7 +541,7 @@ for (const decision of ["exception", "classification-only", "rejection"] as cons
   });
 }
 
-test("the group header holds the shared facts and bulk takes one group", async ({ page }, testInfo) => {
+test("the group header holds the shared facts and bulk takes items of any group", async ({ page }, testInfo) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-conversation`);
   await connect(page);
   const row = page.getByTestId(`row-${CONVERSATION_ID}`);
@@ -553,13 +553,14 @@ test("the group header holds the shared facts and bulk takes one group", async (
   await expect(row).not.toContainText("c0ffee");
 
   await page.getByLabel(`select ${CONVERSATION_ID} for bulk review`).check();
-  await expect(page.getByTestId("bulk-scope-note")).toContainText("one kind, reason, and writer");
-  await expect(page.getByLabel(`select ${RETAIN_ID} for bulk review`)).toBeDisabled();
+  await page.getByLabel(`select ${RETAIN_ID} for bulk review`).check();
+  await expect(page.getByTestId("bulk-bar")).toContainText("2 selected");
   await page.getByRole("button", { name: "Clear selection" }).click();
 
-  // Review outcomes are on the Cleanup page, named apart from the lists.
-  await openCleanup(page, testInfo.project.name === "phone");
-  await expect(page.getByTestId("reviewed")).toHaveText(/^kept \d+ \/ dropped \d+$/);
+  // Review outcomes are in the storage details of the Clean up page.
+  await openCleanup(page);
+  await page.getByTestId("cleanup-stats").locator("summary").click();
+  await expect(page.getByTestId("cleanup-stats")).toContainText(/Already reviewed\s*\d+ kept, \d+ dropped/);
 });
 
 test("a write with several items numbers them and links each finding to its item", async ({ page }) => {
@@ -702,19 +703,21 @@ test("bulk reject sends the selected items as one request", async ({ page }) => 
   await expect(page.getByTestId("bulk-bar")).toHaveCount(0);
 });
 
-test("select group takes the 50 oldest items of a larger group and says so", async ({ page }) => {
+test("a set above the limit of one request goes in parts that each need a click", async ({ page }) => {
   await page.request.post(`${MOCK_ORIGIN}/__seed-more`);
   await connect(page);
   await page.getByTestId("select-group").first().check();
-  await expect(page.getByTestId("bulk-bar")).toContainText("50 selected");
-  await expect(page.getByTestId("bulk-group-note")).toHaveText(/^Selected the 50 oldest of \d+ in this group\. The other \d+ stay in the list\.$/);
-  await expect(page.getByTestId("bulk-reject")).toBeEnabled();
-  await expect(page.getByTestId("bulk-postpone")).toBeEnabled();
+  const label = await page.getByTestId("bulk-bar").getByText(/\d+ selected/).textContent();
+  const total = Number(/\d+/.exec(label ?? "")?.[0]);
+  expect(total).toBeGreaterThan(50);
+  const parts = Math.ceil(total / 50);
+  await expect(page.getByTestId("bulk-hint")).toContainText(`Sent in ${parts} parts`);
   await page.getByTestId("bulk-postpone").click();
-  await expect(page.getByTestId("bulk-list").getByRole("listitem")).toHaveCount(50);
-  await page.getByTestId("bulk-confirm").click();
-  await expect(page.getByText("postpone: 50 of 50 items")).toBeVisible();
-  expect(await mockActions(page)).toHaveLength(50);
+  for (let part = 1; part <= parts; part += 1) {
+    await page.getByRole("button", { name: `Confirm part ${part} of ${parts}` }).click();
+  }
+  await expect(page.getByText(`postpone: ${total} of ${total} items`)).toBeVisible();
+  expect(await mockActions(page)).toHaveLength(total);
 });
 
 test("a bulk result lists each failed item and selects them again", async ({ page }) => {

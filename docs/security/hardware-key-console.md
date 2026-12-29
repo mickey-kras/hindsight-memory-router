@@ -122,7 +122,7 @@ An enrolled security key can also decrypt in the browser, without the review age
 This path uses the WebAuthn PRF extension and the `rsa-oaep` provider.
 The `https-sidecar` provider does not support it.
 
-1. Sign in and open **Security keys**.
+1. Sign in and open **Access > Security keys**.
 2. Select **Enable decryption** on the row of the key that is in the reader.
 3. Complete each prompt with that same key. The browser asks two or three times.
 
@@ -180,7 +180,7 @@ The router stores the public key and the encrypted seed. It cannot decrypt the s
 To enable the key wrap:
 
 1. Set `QUARANTINE_PQ_WRAP=hybrid` and start the router again.
-2. Sign in and open **Security keys**.
+2. Sign in and open **Access > Security keys**.
 3. Select **Enable decryption** for each key. Do this for at least 2 keys, so that the loss of one key does not lock the review.
 4. For `pq-only`, change the setting after step 3 and start the router again.
 
@@ -235,7 +235,7 @@ Keep one of them as a backup in a safe place.
 
 1. Set `WEBAUTHN_RP_ID` and `WEBAUTHN_ORIGINS`. Keep `QUARANTINE_HARDWARE_KEY_MODE=false`. Restart the router.
 2. Open the console on one of the configured origins. Connect with the read and review tokens.
-3. Select **Security keys**. Type a label and select **Enroll key**. Enter the PIN and touch the key.
+3. Open **Access > Security keys**. Type a label and select **Enroll key**. Enter the PIN and touch the key.
 4. Do step 3 again for the backup key.
 5. Set `QUARANTINE_HARDWARE_KEY_MODE=true` and restart the router.
 
