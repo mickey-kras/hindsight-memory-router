@@ -75,6 +75,7 @@ Check that dependency against the release tag and `image-digests.txt`.
 The provenance helper examines GitHub OIDC signatures and binds claims to the executing workflow.
 Cosign signs provenance and CycloneDX predicates for each registry digest.
 Before publication, the workflow examines the local bundle and the registry, uploads the GitHub attestation, and examines it with the GitHub CLI through repository discovery.
+If a new attestation is not listed yet, the workflow tries that lookup again for approximately 90 seconds. All other verification failures stop the release immediately.
 Workflow artifacts keep the examined Sigstore bundles.
 
 ## Versions and inputs

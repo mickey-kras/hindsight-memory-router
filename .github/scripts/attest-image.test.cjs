@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { mkdtempSync, writeFileSync, readFileSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
-const { attestImage, validateStatement, execute, SBOM_TYPE } = require("./attest-image.cjs");
+const { attestImage, validateStatement, execute, SBOM_TYPE, LOOKUP_ATTEMPTS } = require("./attest-image.cjs");
 const { PREDICATE_TYPE } = require("./provenance.cjs");
 
 const context = { repo: { owner: "example", repo: "router" }, ref: "refs/heads/main", sha: "a".repeat(40) };
@@ -29,6 +29,8 @@ async function fixture(fn, options = {}) {
   const predicateType = options.predicateType || PREDICATE_TYPE;
   const bundle = bundleFor(image, predicateType, predicate);
   const calls = [];
+  const sleeps = [];
+  const sleep = async ms => { sleeps.push(ms); };
   const run = (command, args) => {
     calls.push({ command, args });
     if (options.fail === calls.length) throw new Error("verification failed");
@@ -44,7 +46,7 @@ async function fixture(fn, options = {}) {
   } };
   try {
     await fn({ directory, predicatePath, predicate, image, predicateType, context, digest,
-      label: options.label || "ghcr-provenance", bundle, calls, run, github });
+      label: options.label || "ghcr-provenance", bundle, calls, sleeps, sleep, run, github });
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
@@ -78,6 +80,7 @@ test("signing, verification and API failures block all following publication ste
     await fixture(async state => {
       await assert.rejects(attestImage(state), /failed/);
       assert.equal(state.calls.length, fail);
+      assert.deepEqual(state.sleeps, [], "a real failure must not be retried");
     }, { fail });
   }
 });
@@ -113,8 +116,48 @@ test("discovery must return the freshly signed bundle, including on release retr
     return output;
   };
   await assert.rejects(attestImage(state), /differs from the uploaded bundle/);
-  assert.equal(state.calls.length, 3, "registry mismatch must prevent GitHub upload");
+  assert.equal(state.calls.length, 2 + LOOKUP_ATTEMPTS, "registry mismatch must prevent GitHub upload");
+  assert.ok(state.calls.every(call => call.route === undefined));
+  assert.equal(state.sleeps.length, LOOKUP_ATTEMPTS - 1);
 }));
+
+function notListed() {
+  const cause = Object.assign(new Error("Command failed: gh attestation verify"), {
+    stderr: Buffer.from("\nError: no attestations found with predicate type: https://slsa.dev/provenance/v1\n"),
+  });
+  return new Error("gh attestation failed", { cause });
+}
+
+for (const [name, isLookup] of [
+  ["registry", args => args.includes("--bundle-from-oci")],
+  ["GitHub", args => args[0] === "attestation" && !args.some(arg => arg.startsWith("--bundle"))],
+]) {
+  test(`a late ${name} listing is tried again and then verified`, () => fixture(async state => {
+    const run = state.run;
+    let missing = 2;
+    state.run = (command, args) => {
+      const output = run(command, args);
+      if (isLookup(args) && missing-- > 0) throw notListed();
+      return output;
+    };
+    await attestImage(state);
+    assert.equal(state.calls.length, 7);
+    assert.equal(state.sleeps.length, 2);
+    assert.equal(state.calls.filter(call => call.args?.[0] === "attest").length, 1, "sign only once");
+    assert.equal(state.calls.filter(call => call.route).length, 1, "upload only once");
+  }));
+
+  test(`a ${name} listing that never appears blocks publication`, () => fixture(async state => {
+    const run = state.run;
+    state.run = (command, args) => {
+      const output = run(command, args);
+      if (isLookup(args)) throw notListed();
+      return output;
+    };
+    await assert.rejects(attestImage(state), /gh attestation failed/);
+    assert.equal(state.sleeps.length, LOOKUP_ATTEMPTS - 1);
+  }));
+}
 
 test("invalid release inputs fail before signing", () => fixture(async state => {
   for (const invalid of [
