@@ -304,7 +304,7 @@ describe("CleanupPanel", () => {
     const message = await screen.findByText("The list changed, so nothing was deleted. Check the new count.");
     expect(message.getAttribute("title")).toBe("quarantine_cleanup_changed");
     expect(screen.queryByTestId("cleanup-confirm-dialog")).toBeNull();
-    await waitFor(() => expect(vi.mocked(api.runCleanup).mock.calls.length).toBe(before + 3));
+    await waitFor(() => expect(api.runCleanup).toHaveBeenCalledTimes(before + 3));
     expect(onDone).not.toHaveBeenCalled();
   });
 
