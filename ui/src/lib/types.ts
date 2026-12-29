@@ -307,6 +307,7 @@ export const INTAKE_STATUSES = [
   "failed",
   "rejected",
   "removed",
+  "stopping",
   "removing",
   "superseded",
 ] as const;
@@ -323,6 +324,8 @@ export interface IntakeFinding {
   blocking: boolean;
   // Null for the title or the whole file.
   chunk: number | null;
+  // The page of the chunk. Not on a finding of the title, the whole file or the translation.
+  page?: number;
   // Only on a duplicate_text finding: the document of the same bank with the same text.
   match?: IntakeMatch;
   // True for a finding on the translation. The chunk is then a chunk of that text.
@@ -359,6 +362,14 @@ export interface IntakeDocument {
   // A pull source can bring HTML pages.
   format: "txt" | "md" | "pdf" | "epub" | "html";
   title: string;
+  // From the file, or from an edit.
+  author?: string | null;
+  // The shelf of the document in its bank, or null for no shelf.
+  shelf?: string | null;
+  // Null before the conversion.
+  pages?: number | null;
+  // Null when the router no longer has the source.
+  bank?: string | null;
   size: number;
   edition_of: string | null;
   supersedes: string | null;
@@ -384,12 +395,19 @@ export interface IntakeDocument {
 
 export interface IntakeDocumentList {
   items: IntakeDocument[];
+  // Also counts the documents over the limit of the list.
   total: number;
+  // The removals that the router has not completed.
+  removing?: number;
+  // The shelves of each source.
+  shelves?: Record<string, string[]>;
 }
 
 // Rejected, removed, and superseded documents have no preview.
 export interface IntakeDocumentDetail extends IntakeDocument {
   preview?: string;
+  // The headings of the document.
+  contents?: { title: string; page: number }[];
   excerpts?: { chunk: number; text: string }[];
   // The translation that the bank gets, when the document has one.
   translation_preview?: string;
@@ -399,7 +417,35 @@ export interface IntakeDocumentDetail extends IntakeDocument {
 
 export interface IntakeActionResult {
   document_id: string;
-  status: "approved" | "rejected" | "removed";
+  status: "approved" | "rejected" | "removing";
+}
+
+export interface IntakePage {
+  page: number;
+  text: string;
+}
+
+// A field that is absent stays the same.
+export interface IntakeEdit {
+  title?: string;
+  author?: string | null;
+  shelf?: string | null;
+}
+
+export type IntakeBulkAction = "approve" | "remove";
+
+export interface IntakeBulkItem {
+  document_id: string;
+  // The file that the reviewer saw.
+  expected_sha256: string;
+}
+
+export interface IntakeBulkResult {
+  action: IntakeBulkAction;
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: { document_id: string; ok: boolean; status?: string; error?: string; message?: string }[];
 }
 
 // Pull sources (#1028): the librarian fetches web pages or a git tree on a schedule.

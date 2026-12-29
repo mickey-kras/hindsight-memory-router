@@ -18,6 +18,7 @@ from .intake_http import PREFIX, upload_response
 from .intake_invites import ENROLMENTS_PATH, IntakeInvites, enrolment_response
 from .intake_pipeline import IntakePipeline
 from .intake_scheduler import PullScheduler
+from .intake_shelf import configured_shelver
 from .intake_translate import configured_translator
 from .intake_uploads import IntakeUploads, configured_uploads, load_intake_key
 from .limits import HindsightLimitConfig
@@ -80,6 +81,11 @@ def configured_intake(
             settings.memory_router_intake_translate_model,
             settings.memory_router_intake_translate_key_file,
             settings.memory_router_intake_translate_language,
+        ),
+        shelver=configured_shelver(
+            settings.memory_router_intake_shelf_url,
+            settings.memory_router_intake_shelf_model,
+            settings.memory_router_intake_shelf_key_file,
         ),
     )
     pulls = [source for source in config.sources if isinstance(source, PullSource)]

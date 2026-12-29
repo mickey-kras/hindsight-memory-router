@@ -223,17 +223,32 @@ test("an intake approval needs a touch bound to the document and its file digest
   await signIn(page);
   await page.getByTestId("nav-intake").click();
   await page.getByTestId(`intake-row-${documentId}`).getByRole("button").click();
+  await page.getByTestId("intake-approve").click();
   const options = page.waitForRequest((request) => request.url().endsWith("/auth/console/step-up/options"));
   const action = page.waitForRequest((request) => request.url().endsWith(`${encodeURIComponent(documentId)}/approve`));
-  await page.getByTestId("intake-approve").click();
+  await page.getByTestId("intake-confirm-action").click();
   expect((await options).postDataJSON()).toEqual({ action: "intake_approve", document_id: documentId, expected_sha256: fileSha });
   const sent = (await action).postDataJSON() as { expected_sha256: string; step_up: { challenge_id: string } };
   expect(sent.expected_sha256).toBe(fileSha);
   expect(typeof sent.step_up.challenge_id).toBe("string");
-  await expect(page.getByTestId("intake-detail")).toContainText("approved");
+  await expect(page.getByTestId("intake")).toContainText("Approved Field guide");
   expect(await confirmations(page)).toMatchObject([
     { action: "intake_approve", quarantine_id: null, sha256: fileSha, detail: { document_id: documentId } },
   ]);
+});
+
+test("one touch removes a set of documents", async ({ page }) => {
+  await hardwareMode(page);
+  await signIn(page);
+  await page.getByTestId("nav-intake").click();
+  await page.getByTestId("intake-tab-all").click();
+  await page.getByTestId("intake-select-all").click();
+  await page.getByTestId("intake-bulk-remove").click();
+  await expect(page.getByTestId("intake-confirm")).toContainText("One security key touch confirms all 4.");
+  await page.getByTestId("intake-confirm-action").click();
+  await expect(page.getByTestId("intake")).toContainText("Removed 4 documents.");
+  await expect(page.getByTestId("intake-list")).toHaveText("Nothing here.");
+  expect(await confirmations(page)).toMatchObject([{ action: "intake_bulk_remove", quarantine_id: null, detail: { count: 4 } }]);
 });
 
 test("a restored session keeps key import hidden before the mode request completes", async ({ page }, testInfo) => {

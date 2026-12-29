@@ -20,7 +20,7 @@ from typing import Any
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
 
-from .db import Database
+from .db import Database, Tx
 from .errors import HttpError
 from .intake_config import IntakeConfig, UploadSource
 from .intake_contributors import ContributorDirectory
@@ -248,6 +248,7 @@ class IntakeUploads:
                 "file_sha256": header.file_sha256,
                 "format": header.format,
                 "title": header.title,
+                "author": (header.metadata.get("author") or "")[:200] or None,
                 "size": header.size,
                 "work_key": work,
                 "edition_key": edition,
@@ -264,7 +265,7 @@ class IntakeUploads:
                 "ON CONFLICT DO NOTHING RETURNING document_id",
                 tuple(row.values()),
             ):
-                raise HttpError(409, "intake_duplicate", "this content was already uploaded")
+                raise await _duplicate(tx, document_id)
             await tx.execute(
                 "INSERT INTO intake_envelopes(document_id, envelope) VALUES(?,?)",
                 (document_id, base64.b64encode(data).decode("ascii")),
@@ -306,3 +307,16 @@ def configured_uploads(
     if not any(source.kind == "upload" for source in config.sources):
         return None
     return IntakeUploads(config, db, limiter, key, contributors)
+
+
+async def _duplicate(tx: Tx, document_id: str) -> HttpError:
+    removal = await tx.fetchone(
+        "SELECT document_id FROM intake_removals WHERE document_id=?", (document_id,)
+    )
+    if removal:
+        return HttpError(
+            409,
+            "intake_removal_in_progress",
+            "the router still removes this content. Try again in 20 minutes.",
+        )
+    return HttpError(409, "intake_duplicate", "this content was already uploaded")

@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
+  bulkIntakeDocuments,
+  editIntakeDocument,
   fetchIntakeDocument,
+  fetchIntakePage,
   changePrincipal,
   createPrincipal,
   listConnectors,
@@ -18,18 +21,25 @@ import {
 } from "../../src/lib/api";
 import { bytesToBase64url, type HardwareSession } from "../../src/lib/hardwareKey";
 import {
-  allowedIntakeActions,
-  filterLabel,
-  INTAKE_FILTERS,
+  approvable,
+  bookState,
+  bookStatusText,
+  canRename,
+  coverIndex,
   intakeDocumentPath,
   intakeNotConfigured,
   intakeSourceSyncPath,
-  needsConfirm,
+  matchesSearch,
+  NO_SHELF,
+  savedPercent,
+  shelfChips,
+  shelfKeyName,
+  shelvesOf,
   syncCountsSummary,
   syncOutcomeLabel,
   syncOutcomeTone,
 } from "../../src/lib/intake";
-import { INTAKE_STATUSES } from "../../src/lib/types";
+import { INTAKE_STATUSES, type IntakeDocument } from "../../src/lib/types";
 
 const SHA = "e".repeat(64);
 const DOCUMENT_ID = `upload:books:${SHA}`;
@@ -86,35 +96,88 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+const BOOK: IntakeDocument = {
+  document_id: DOCUMENT_ID,
+  source_id: "books",
+  contributor: "c",
+  file_sha256: SHA,
+  format: "pdf",
+  title: "Game Design",
+  author: "Ann Writer",
+  shelf: "game-dev",
+  size: 1,
+  edition_of: null,
+  supersedes: null,
+  status: "pending_review",
+  received_at: "2026-12-01T10:00:00Z",
+  updated_at: "2026-12-01T10:00:00Z",
+  chunks: 1,
+  error: null,
+  findings: [],
+  blocking: false,
+};
+const FINDING = { rule: "r", category: "c", detector: null, blocking: false, chunk: 0 };
+const RETAIN = { total: 8, sent: 8, completed: 3, failed: 0, done: false, retained_at: null };
+
 describe("intake rules", () => {
-  it("allows each action only from the states the router accepts", () => {
-    const table = Object.fromEntries(INTAKE_STATUSES.map((status) => [status, allowedIntakeActions(status)]));
+  it("puts each status on a tab and says what it means", () => {
+    const table = Object.fromEntries(INTAKE_STATUSES.map((status) => [status, [bookState({ status }), bookStatusText({ ...BOOK, status })]]));
     expect(table).toEqual({
-      received: ["reject", "remove"],
-      converting: [],
-      pending_review: ["approve", "reject", "remove"],
-      approved: ["remove"],
-      publishing: [],
-      published: ["remove"],
-      failed: ["reject", "remove"],
-      rejected: ["remove"],
-      removed: [],
-      removing: ["remove"],
-      superseded: [],
+      received: ["working", "Reading the file"],
+      converting: ["working", "Reading the file"],
+      pending_review: ["review", "Waiting for your OK"],
+      approved: ["working", "Waiting to save"],
+      publishing: ["working", "Saving, 0%"],
+      published: ["ready", "Saved"],
+      failed: ["problem", "Needs a fix"],
+      rejected: ["other", "Rejected"],
+      removed: ["other", "Older version"],
+      stopping: ["other", "Older version"],
+      removing: ["other", "Older version"],
+      superseded: ["other", "Older version"],
     });
+    expect(bookStatusText({ ...BOOK, findings: [FINDING] })).toBe("Check 1 finding");
+    expect(bookStatusText({ ...BOOK, findings: [FINDING, FINDING] })).toBe("Check 2 findings");
   });
 
-  it("asks before the actions that delete the stored file", () => {
-    expect(needsConfirm("approve")).toBe(false);
-    expect(needsConfirm("reject")).toBe(true);
-    expect(needsConfirm("remove")).toBe(true);
+  it("counts a document as saved only after Hindsight finished each part", () => {
+    const published = { ...BOOK, status: "published" as const };
+    expect(bookState({ ...published, retain: RETAIN })).toBe("working");
+    expect(bookStatusText({ ...published, retain: RETAIN })).toBe("Saving, 37%");
+    expect(bookState({ ...published, retain: { ...RETAIN, completed: 8, done: true } })).toBe("ready");
+    const broken = { ...published, retain: { ...RETAIN, completed: 8, failed: 1, done: true } };
+    expect(bookState(broken)).toBe("problem");
+    expect(bookStatusText(broken)).toBe("Some parts were not saved");
+    expect(savedPercent({ status: "published", retain: { ...RETAIN, total: 0 } })).toBeNull();
+    expect(savedPercent({ status: "failed", retain: RETAIN })).toBeNull();
   });
 
-  it("starts the filter at pending review and offers every status and all", () => {
-    expect(INTAKE_FILTERS[0]).toBe("pending_review");
-    expect(new Set(INTAKE_FILTERS)).toEqual(new Set([...INTAKE_STATUSES, "all"]));
-    expect(filterLabel("all")).toBe("all statuses");
-    expect(filterLabel("pending_review")).toBe("pending review");
+  it("limits a bulk approval to documents without findings, and an edit to idle documents", () => {
+    expect(approvable(BOOK)).toBe(true);
+    expect(approvable({ ...BOOK, findings: [FINDING] })).toBe(false);
+    expect(approvable({ ...BOOK, status: "failed" })).toBe(false);
+    expect(canRename(BOOK)).toBe(true);
+    expect(canRename({ status: "publishing" })).toBe(false);
+  });
+
+  it("makes a chip for each shelf, each source without shelves, and documents without a shelf", () => {
+    const shelves = { books: ["technology", "game-dev"], documents: [] };
+    const paper = { ...BOOK, source_id: "documents", shelf: null };
+    expect(shelfChips([BOOK, paper], shelves)).toEqual(["shelf:technology", "shelf:game-dev", "source:documents"]);
+    expect(shelfChips([{ ...BOOK, shelf: null }], shelves)).toContain(NO_SHELF);
+    expect(["shelf:game-dev", "source:documents", NO_SHELF].map(shelfKeyName)).toEqual(["Game dev", "Private documents", "No shelf"]);
+    expect(shelvesOf(shelves, "constructor")).toEqual([]);
+  });
+
+  it("searches the title and the author for each word", () => {
+    expect(matchesSearch(BOOK, "")).toBe(true);
+    expect(matchesSearch(BOOK, "WRITER  game")).toBe(true);
+    expect(matchesSearch({ title: "Game", author: null }, "writer")).toBe(false);
+  });
+
+  it("keeps the cover colour of a document", () => {
+    expect(coverIndex(DOCUMENT_ID, 6)).toBe(coverIndex(DOCUMENT_ID, 6));
+    expect(coverIndex(DOCUMENT_ID, 6)).toBeLessThan(6);
   });
 
   it("keeps the colons of a document ID and encodes every other reserved character", () => {
@@ -196,6 +259,30 @@ describe("intake API", () => {
     });
     expect(action?.url).toBe(`/admin/intake/documents/${encodeURIComponent(DOCUMENT_ID)}/approve`);
     expect(action?.body).toMatchObject({ expected_sha256: SHA, step_up: { challenge_id: "challenge-1" } });
+  });
+
+  it("confirms a set of documents with one step-up", async () => {
+    const options = { challenge_id: "challenge-9", public_key: { challenge: "AQID", rpId: "localhost", allowCredentials: [] } };
+    const items = [{ document_id: DOCUMENT_ID, expected_sha256: SHA }];
+    fetchMock.mockResolvedValueOnce(json(options)).mockResolvedValueOnce(json({ results: [] })).mockResolvedValueOnce(json({ results: [] }));
+    await bulkIntakeDocuments(SESSION, "remove", items);
+    await bulkIntakeDocuments(TOKENS, "approve", items);
+    const [stepUp, removed, approved] = calls();
+    expect(stepUp?.body).toEqual({ action: "intake_bulk_remove", items });
+    expect(removed?.url).toBe("/admin/intake/bulk/remove");
+    expect(removed?.body).toMatchObject({ items, step_up: { challenge_id: "challenge-9" } });
+    expect(approved).toEqual({ url: "/admin/intake/bulk/approve", body: { items }, authorization: "Bearer rv" });
+  });
+
+  it("gets one page, and edits without a step-up", async () => {
+    fetchMock.mockResolvedValueOnce(json({ page: 2, text: "x" })).mockResolvedValueOnce(json({ shelf: null }));
+    await fetchIntakePage(TOKENS, DOCUMENT_ID, 2);
+    await editIntakeDocument(SESSION, DOCUMENT_ID, { shelf: null });
+    const path = `/admin/intake/documents/${encodeURIComponent(DOCUMENT_ID)}`;
+    expect(calls()).toEqual([
+      { url: `${path}/pages/2`, body: null, authorization: "Bearer r" },
+      { url: `${path}/edit`, body: { shelf: null }, authorization: `Bearer ${SESSION.token}` },
+    ]);
   });
 
   it("lists the pull sources with the read token", async () => {

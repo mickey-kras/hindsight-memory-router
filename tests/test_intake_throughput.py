@@ -198,13 +198,27 @@ async def test_a_document_of_a_removed_source_waits_and_does_not_stop_the_pass(
     assert bank.calls == []
     await _pipeline(database, bank, config).run_once()
     assert await _status(database, document) == "published"
-    # The router does not know the bank of the document, so it cannot remove it there.
     pipeline = _pipeline(database, bank, without)
     path = f"/admin/intake/documents/{document}/remove"
+    async with database.transaction() as tx:
+        progress = await tx.fetchone("SELECT * FROM intake_progress")
+        await tx.execute("DELETE FROM intake_progress")
+    assert progress is not None
+    # The router does not know the bank of the document, so it cannot remove it there.
     with pytest.raises(HttpError) as refused:
         await _admin(pipeline, "POST", path, {})
     assert (refused.value.status, refused.value.code) == (409, "intake_source_removed")
     assert await _status(database, document) == "published"
+    # The record of the publication names the bank, also without the source.
+    async with database.transaction() as tx:
+        await tx.execute(
+            "INSERT INTO intake_progress(document_id, bank, total) VALUES(?,?,?)",
+            (document, progress["bank"], progress["total"]),
+        )
+    await _admin(pipeline, "POST", path, {})
+    await pipeline.remove_once()
+    assert len(bank.deletes) == 1
+    assert await pipeline.document(document) is None
 
 
 async def test_a_failed_bank_setting_keeps_the_document_for_the_next_pass(
@@ -286,6 +300,7 @@ async def test_the_progress_of_a_published_document_comes_from_hindsight(
     }
     # A removal removes the progress with the document.
     await _admin(pipeline, "POST", f"/admin/intake/documents/{document}/remove", {})
+    await pipeline.remove_once()
     async with database.transaction() as tx:
         rows = await tx.fetchall("SELECT document_id FROM intake_progress")
         operations = await tx.fetchall(

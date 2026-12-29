@@ -1,496 +1,343 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, FileText, Inbox, KeyRound, RefreshCw, Replace, ShieldAlert, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Check, KeyRound, Plus, Search, Trash2 } from "lucide-react";
 import {
+  bulkIntakeDocuments,
+  editIntakeDocument,
   fetchIntakeDocument,
   hasScope,
   listIntakeContributors,
   listIntakeDocuments,
+  MAX_BULK_ITEMS,
   reviewIntakeDocument,
   sessionExpired,
   type AdminSession,
 } from "../lib/api";
 import {
-  allowedIntakeActions,
-  canReplaceMatch,
-  destination,
-  filterLabel,
-  INTAKE_ACTION_LABEL,
-  INTAKE_FILTERS,
-  INTAKE_STATUS_LABEL,
-  INTAKE_STATUS_TONE,
-  intakeMatches,
+  approvable,
+  bookState,
   intakeNotConfigured,
-  languageText,
-  matchText,
-  needsConfirm,
-  retainText,
-  retainTone,
-  type IntakeFilter,
+  LIBRARY_TABS,
+  matchesSearch,
+  shelfChips,
+  shelfKey,
+  shelfKeyName,
+  shelfName,
+  shelvesOf,
+  type LibraryTab,
+  type Shelves,
 } from "../lib/intake";
-import { formatBytes, formatTime, plural, sentence } from "../lib/format";
+import { plural } from "../lib/format";
 import { isHardwareSession } from "../lib/hardwareKey";
 import { describeError, type ErrorText } from "../lib/reviewText";
-import type { IntakeActionName, IntakeDocument, IntakeDocumentDetail, IntakeFinding, IntakeMatch } from "../lib/types";
+import type { IntakeBulkAction, IntakeDocument, IntakeDocumentDetail, IntakeDocumentList, IntakeEdit, IntakeMatch } from "../lib/types";
 import { Banner } from "./Banner";
+import { Book } from "./IntakeBook";
+import { DocumentPanel } from "./IntakeDetail";
 import { PullSourcesSection } from "./IntakeSources";
-import { UploadSection } from "./IntakeUpload";
-import { Button, Chip, Dialog, Section, Select } from "./ui";
+import { UploadDialog } from "./IntakeUpload";
+import { Button, Dialog, Select } from "./ui";
 
-// The Documents page: the upload form, and the documents of each source with their review.
-// All document text and titles are untrusted: React renders them as plain text only.
+// The Documents page: the books and notes as covers, one open document at the side, and
+// one action on a set. All document text and titles are untrusted: React renders them as
+// plain text only.
 
 interface Props {
   readonly session: AdminSession;
+  // Changes with each refresh of the console. The documents then load again also.
+  readonly refreshedAt?: number | null;
   readonly onUnauthorized: () => void;
   // An action was confirmed; the confirmation renewed a hardware-key session.
   readonly onChanged?: () => void;
 }
 
-const TEXT_BLOCK = "max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-line bg-page px-3 py-2 font-mono text-xs";
+// While the router works on a document, or removes one, the list loads again.
+const WORKING_RELOAD_MS = 5_000;
+const REMOVING_RELOAD_MS = 30_000;
+const ALL_SHELVES = "";
+const NO_SHELVES: Shelves = {};
 
-function StatusChip({ document }: Readonly<{ document: IntakeDocument }>) {
-  const progress = retainText(document.retain);
-  return (
-    <>
-      <Chip tone={INTAKE_STATUS_TONE[document.status]}>{INTAKE_STATUS_LABEL[document.status]}</Chip>
-      {/* Published: Hindsight accepted the batches. This chip shows when it finished them. */}
-      {document.retain && progress !== null && (
-        <Chip tone={retainTone(document.retain)} testId={`intake-retain-${document.document_id}`}>
-          {progress}
-        </Chip>
-      )}
-    </>
-  );
-}
-
-function BlockingChip({ document }: Readonly<{ document: IntakeDocument }>) {
-  if (!document.blocking) return null;
-  return (
-    <Chip tone="danger" icon={ShieldAlert} testId={`intake-blocking-${document.document_id}`} title="The scan found a blocking finding">
-      Blocking findings
-    </Chip>
-  );
-}
-
-interface ListProps {
+interface Request {
+  readonly action: IntakeBulkAction;
   readonly documents: readonly IntakeDocument[];
-  readonly selectedId: string | null;
-  readonly onSelect: (documentId: string) => void;
-  // Null without the review authority.
-  readonly review: {
-    readonly busy: boolean;
-    readonly onApprove: (document: IntakeDocument) => void;
-    readonly onReject: (document: IntakeDocument) => void;
-  } | null;
+  readonly replaces?: IntakeMatch;
 }
 
-// The list decides on a document only when the scan found nothing in it. A finding
-// needs the detail, where the operator reads it.
-function quickReview(document: IntakeDocument): boolean {
-  return document.status === "pending_review" && !document.blocking && document.findings.length === 0;
+const VERB = {
+  approve: { label: "Approve", done: "Approved" },
+  remove: { label: "Remove", done: "Removed" },
+} as const;
+
+function touches(count: number): string {
+  if (count === 1) return "One security key touch confirms this.";
+  const sets = Math.ceil(count / MAX_BULK_ITEMS);
+  return sets === 1 ? `One security key touch confirms all ${count}.` : `This needs ${sets} security key touches, one for each ${MAX_BULK_ITEMS} documents.`;
 }
 
-function DocumentList({ documents, selectedId, onSelect, review }: ListProps) {
-  return (
-    <ul data-testid="intake-list" aria-label="Intake documents" className="-mx-4 -my-3 flex flex-col divide-y divide-line">
-      {documents.map((document) => {
-        const selected = document.document_id === selectedId;
-        return (
-          <li key={document.document_id} data-testid={`intake-row-${document.document_id}`} className={selected ? "bg-brand/12" : ""}>
-            <button
-              type="button"
-              aria-current={selected ? "true" : undefined}
-              aria-label={`Open ${document.title}`}
-              onClick={() => onSelect(document.document_id)}
-              className="flex w-full flex-col gap-1 px-4 py-3 text-left transition hover:bg-raised"
-            >
-              <span className="flex flex-wrap items-center gap-2">
-                <span className="min-w-0 flex-1 truncate font-medium">{document.title}</span>
-                <StatusChip document={document} />
-                <BlockingChip document={document} />
-              </span>
-              <span className="text-xs text-muted">
-                <span title={document.source_id}>{destination(document.source_id).name}</span> · {document.format} · contributor{" "}
-                <span className="font-mono">{document.contributor.slice(0, 12)}</span> · received {formatTime(document.received_at)}
-              </span>
-            </button>
-            {review && quickReview(document) && (
-              <span className="flex flex-wrap gap-2 px-4 pb-3">
-                <Button tone="approve" size="sm" icon={Check} disabled={review.busy} data-testid={`intake-quick-approve-${document.document_id}`} onClick={() => review.onApprove(document)}>
-                  Approve
-                </Button>
-                <Button tone="danger" size="sm" icon={X} disabled={review.busy} data-testid={`intake-quick-reject-${document.document_id}`} onClick={() => review.onReject(document)}>
-                  Reject
-                </Button>
-                <Button size="sm" onClick={() => onSelect(document.document_id)}>
-                  Read first
-                </Button>
-              </span>
-            )}
-          </li>
-        );
-      })}
-      {documents.length === 0 && <li className="px-4 py-3 text-muted">Nothing here.</li>}
-    </ul>
-  );
-}
-
-interface DocumentsProps extends Omit<ListProps, "documents"> {
-  readonly filter: IntakeFilter;
-  readonly onFilter: (filter: IntakeFilter) => void;
-  // Null while the list loads.
-  readonly documents: readonly IntakeDocument[] | null;
-  readonly onReload: () => void;
-}
-
-function DocumentsSection({ filter, onFilter, documents, onReload, ...list }: DocumentsProps) {
-  const controls = (
-    <>
-      <label className="flex items-center gap-2 text-xs text-muted">
-        <span className="sr-only">Status</span>
-        <Select
-          value={filter}
-          onChange={(event) => onFilter(event.target.value as IntakeFilter)}
-          aria-label="Status"
-          data-testid="intake-status-filter"
-        >
-          {INTAKE_FILTERS.map((entry) => (
-            <option key={entry} value={entry}>
-              {sentence(filterLabel(entry))}
-            </option>
-          ))}
-        </Select>
-      </label>
-      <Button
-        tone="secondary"
-        size="sm"
-        icon={RefreshCw}
-        aria-label="Reload documents"
-        title="Reload documents"
-        data-testid="intake-reload"
-        onClick={onReload}
-      />
-    </>
-  );
-  return (
-    <Section title={filter === "pending_review" ? "Waiting for your approval" : "Documents"} icon={Inbox} aside={controls}>
-      {documents === null ? (
-        <p className="text-muted">Loading...</p>
-      ) : (
-        <>
-          <p data-testid="intake-count" className="text-xs text-muted">
-            {plural(documents.length, "document")}, {filterLabel(filter)}
-          </p>
-          <DocumentList documents={documents} {...list} />
-        </>
-      )}
-    </Section>
-  );
-}
-
-function Fact({ label, value, mono = false }: Readonly<{ label: string; value: string; mono?: boolean }>) {
-  return (
-    <div className="flex flex-col">
-      <dt className="text-xs text-muted">{label}</dt>
-      <dd className={`break-all ${mono ? "font-mono text-xs" : ""}`}>{value}</dd>
-    </div>
-  );
-}
-
-function DocumentFacts({ document }: Readonly<{ document: IntakeDocument }>) {
-  return (
-    <dl data-testid="intake-facts" className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
-      <Fact label="Source" value={document.source_id} />
-      <Fact label="Format" value={`${document.format}, ${formatBytes(document.size)}`} />
-      <Fact label="Received" value={formatTime(document.received_at)} />
-      <Fact label="Updated" value={formatTime(document.updated_at)} />
-      <Fact label="Chunks" value={document.chunks === null ? "not converted" : String(document.chunks)} />
-      {languageText(document) !== null && <Fact label="Language" value={languageText(document) ?? ""} />}
-      {(document.hidden_characters_removed ?? 0) > 0 && (
-        <Fact label="Hidden characters removed" value={String(document.hidden_characters_removed)} />
-      )}
-      <Fact label="Contributor key" value={document.contributor} mono />
-      <Fact label="Document ID" value={document.document_id} mono />
-      <Fact label="File SHA-256" value={document.file_sha256} mono />
-      {document.edition_of && <Fact label="Edition of" value={document.edition_of} mono />}
-      {document.supersedes && <Fact label="Supersedes" value={document.supersedes} mono />}
-    </dl>
-  );
-}
-
-function findingPlace(finding: IntakeFinding): string {
-  if (finding.translation) {
-    return finding.chunk === null ? "translation" : `translation, chunk ${finding.chunk}`;
-  }
-  return finding.chunk === null ? "title or whole file" : `chunk ${finding.chunk}`;
-}
-
-function FindingList({ findings }: Readonly<{ findings: readonly IntakeFinding[] }>) {
-  if (findings.length === 0) return <p data-testid="intake-findings" className="text-muted">The scan found nothing.</p>;
-  return (
-    <ul data-testid="intake-findings" aria-label="Scan findings" className="flex flex-col gap-1.5">
-      {findings.map((finding, index) => (
-        // Findings have no ID; the router returns them in a fixed order.
-        <li key={`${index}-${finding.rule}`} data-testid="intake-finding" className="flex flex-wrap items-center gap-2">
-          {finding.match && (
-            <span data-testid="intake-match" className="basis-full break-words">
-              {matchText(finding.match)} <span className="font-medium">{finding.match.title}</span>{" "}
-              <span className="text-xs text-muted">
-                ({INTAKE_STATUS_LABEL[finding.match.status]}, <code className="break-all">{finding.match.document_id}</code>)
-              </span>
-            </span>
-          )}
-          <span className="font-medium">{finding.rule}</span>
-          <span className="text-muted">({finding.category})</span>
-          {finding.detector && <span className="text-xs text-muted">detector {finding.detector}</span>}
-          <span className="text-xs text-muted">{findingPlace(finding)}</span>
-          {finding.blocking ? <Chip tone="danger">blocking</Chip> : <Chip>not blocking</Chip>}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function TextPreview({ detail }: Readonly<{ detail: IntakeDocumentDetail }>) {
-  if (detail.preview_error !== undefined) {
-    return <Banner kind="warn" text={`No preview: ${detail.preview_error}`} />;
-  }
-  if (detail.preview === undefined) {
-    return <p className="text-muted">The router keeps no text of a {INTAKE_STATUS_LABEL[detail.status]} document.</p>;
-  }
-  return (
-    <div className="flex flex-col gap-3">
-      <figure className="flex flex-col gap-1">
-        <figcaption className="text-xs text-muted">Start of the text</figcaption>
-        <pre data-testid="intake-preview" className={TEXT_BLOCK}>
-          {detail.preview}
-        </pre>
-      </figure>
-      {detail.excerpts?.map((excerpt) => (
-        <figure key={excerpt.chunk} data-testid={`intake-excerpt-${excerpt.chunk}`} className="flex flex-col gap-1">
-          <figcaption className="text-xs text-muted">Chunk {excerpt.chunk} (has a finding)</figcaption>
-          <pre className={TEXT_BLOCK}>{excerpt.text}</pre>
-        </figure>
-      ))}
-      {detail.translation_preview !== undefined && (
-        <figure className="flex flex-col gap-1">
-          <figcaption className="text-xs text-muted">Start of the translation (the bank gets this text)</figcaption>
-          <pre data-testid="intake-translation" className={TEXT_BLOCK}>
-            {detail.translation_preview}
-          </pre>
-        </figure>
-      )}
-      {detail.translation_excerpts?.map((excerpt) => (
-        <figure
-          key={excerpt.chunk}
-          data-testid={`intake-translation-excerpt-${excerpt.chunk}`}
-          className="flex flex-col gap-1"
-        >
-          <figcaption className="text-xs text-muted">Translation, chunk {excerpt.chunk} (has a finding)</figcaption>
-          <pre className={TEXT_BLOCK}>{excerpt.text}</pre>
-        </figure>
-      ))}
-    </div>
-  );
-}
-
-const ACTION_ICON = { approve: Check, reject: X, remove: Trash2 } as const;
-const ACTION_TONE = { approve: "approve", reject: "danger", remove: "danger" } as const;
-const CONFIRM_TEXT: Record<Exclude<IntakeActionName, "approve">, string> = {
-  reject: "Reject this document? The router deletes the stored file. The contributor must upload it again.",
-  remove: "Remove this document? The router deletes the stored file and, if it is published, its memories in the source bank.",
-};
-
-interface ActionsProps {
-  readonly document: IntakeDocument;
-  readonly busy: boolean;
-  readonly canReview: boolean;
+interface ConfirmProps {
+  readonly request: Request;
   readonly hardwareKeyMode: boolean;
-  // `replaces` goes with approve: the matched document that this one replaces.
-  readonly onAction: (action: IntakeActionName, replaces?: string) => void;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
 }
 
-function DocumentActions({ document, busy, canReview, hardwareKeyMode, onAction }: ActionsProps) {
-  const [confirming, setConfirming] = useState<IntakeActionName | null>(null);
-  // The matched document of a replacement that waits for its confirmation.
-  const [replacing, setReplacing] = useState<IntakeMatch | null>(null);
-  const actions = allowedIntakeActions(document.status);
-  const matches = canReplaceMatch(document) ? intakeMatches(document.findings) : [];
-  if (actions.length === 0) return <p className="text-xs text-muted">No action applies to a {INTAKE_STATUS_LABEL[document.status]} document.</p>;
-  const run = (action: IntakeActionName) => {
-    setConfirming(null);
-    onAction(action);
-  };
+function ConfirmDialog({ request, hardwareKeyMode, onCancel, onConfirm }: ConfirmProps) {
+  const { action, documents, replaces } = request;
+  const { label } = VERB[action];
+  const findings = action === "approve" ? documents.reduce((sum, document) => sum + document.findings.length, 0) : 0;
   return (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap gap-2">
-        {actions.map((action) => (
-          <Button
-            key={action}
-            tone={ACTION_TONE[action]}
-            icon={hardwareKeyMode ? KeyRound : ACTION_ICON[action]}
-            disabled={busy || !canReview || confirming !== null || replacing !== null}
-            title={canReview ? "" : "review token required"}
-            data-testid={`intake-${action}`}
-            onClick={() => (needsConfirm(action) ? setConfirming(action) : run(action))}
-          >
-            {busy ? "Working..." : INTAKE_ACTION_LABEL[action]}
+    <Dialog
+      title={documents.length === 1 ? `${label} this document?` : `${label} ${documents.length} documents?`}
+      testId="intake-confirm"
+      onClose={onCancel}
+      footer={
+        <>
+          <Button data-testid="intake-confirm-cancel" onClick={onCancel}>
+            Cancel
           </Button>
-        ))}
-      </div>
-      {confirming !== null && confirming !== "approve" && (
-        <fieldset data-testid="intake-confirm" className="flex flex-col gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2">
-          <legend className="sr-only">Confirm {confirming}</legend>
-          <p>{CONFIRM_TEXT[confirming]}</p>
-          <span className="flex gap-2">
-            <Button tone="solidDanger" size="sm" data-testid="intake-confirm-action" onClick={() => run(confirming)}>
-              {INTAKE_ACTION_LABEL[confirming]}
-            </Button>
-            <Button size="sm" data-testid="intake-confirm-cancel" onClick={() => setConfirming(null)}>
-              Cancel
-            </Button>
-          </span>
-        </fieldset>
-      )}
-      {matches.length > 0 && (
-        <div data-testid="intake-replace" className="flex flex-col gap-1.5 rounded-lg border border-line px-3 py-2">
-          <p className="text-xs text-muted">
-            The bank has this text. Reject this document as a duplicate, approve it as a separate document, or publish it
-            in place of the other document:
-          </p>
-          {matches.map((match) => (
-            <Button
-              key={match.document_id}
-              size="sm"
-              icon={hardwareKeyMode ? KeyRound : Replace}
-              className="self-start whitespace-normal text-left"
-              disabled={busy || !canReview || confirming !== null || replacing !== null}
-              data-testid={`intake-replace-${match.document_id}`}
-              onClick={() => setReplacing(match)}
-            >
-              Approve and replace: {match.title}
-            </Button>
-          ))}
-        </div>
-      )}
-      {replacing !== null && (
-        <fieldset data-testid="intake-replace-confirm" className="flex flex-col gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2">
-          <legend className="sr-only">Confirm replacement</legend>
-          <p>
-            Publish this document in place of <span className="font-medium">{replacing.title}</span>? After the publication, the
-            router removes the memories of the other document from the bank.
-          </p>
-          <span className="flex gap-2">
-            <Button
-              tone="solidDanger"
-              size="sm"
-              data-testid="intake-replace-action"
-              onClick={() => {
-                const target = replacing.document_id;
-                setReplacing(null);
-                onAction("approve", target);
-              }}
-            >
-              Approve and replace
-            </Button>
-            <Button size="sm" data-testid="intake-replace-cancel" onClick={() => setReplacing(null)}>
-              Cancel
-            </Button>
-          </span>
-        </fieldset>
-      )}
-      {hardwareKeyMode && <p className="text-xs text-muted">Each action asks for a security key touch.</p>}
-    </div>
-  );
-}
-
-interface DetailProps extends Omit<ActionsProps, "document"> {
-  readonly detail: IntakeDocumentDetail;
-  readonly onClose: () => void;
-}
-
-function DocumentDetail({ detail, onClose, ...actions }: DetailProps) {
-  return (
-    <Section
-      title="Document"
-      icon={FileText}
-      testId="intake-detail"
-      aside={<Button tone="ghost" size="sm" icon={X} aria-label="close document" onClick={onClose} />}
+          <Button
+            tone={action === "remove" ? "solidDanger" : "primary"}
+            icon={hardwareKeyMode ? KeyRound : { approve: Check, remove: Trash2 }[action]}
+            data-testid="intake-confirm-action"
+            onClick={onConfirm}
+          >
+            {label}
+          </Button>
+        </>
+      }
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <h4 data-testid="intake-title" className="min-w-0 flex-1 break-words text-base font-semibold">
-          {detail.title}
-        </h4>
-        <StatusChip document={detail} />
-        <BlockingChip document={detail} />
-      </div>
-      <DocumentFacts document={detail} />
-      {detail.error && (
-        <p data-testid="intake-error" className="rounded-lg border border-warn/40 bg-warn/10 px-3 py-2">
-          Conversion failed: {detail.error}
+      <ul className="flex max-h-48 flex-col gap-1 overflow-y-auto font-medium">
+        {documents.map((document) => (
+          <li key={document.document_id} className="wrap-anywhere">
+            {document.title}
+          </li>
+        ))}
+      </ul>
+      <p className="text-muted">
+        {action === "remove"
+          ? "This deletes the file and everything saved from it. You cannot undo it."
+          : "The text goes to memory, where the agents with access can use it."}
+      </p>
+      {findings > 0 && <p className="text-warn-fg">The safety check has {plural(findings, "finding")} in this document.</p>}
+      {replaces && (
+        <p>
+          It replaces <span className="font-medium wrap-anywhere">{replaces.title}</span>. The router removes the memories of that document.
         </p>
       )}
-      <h5 className="text-xs font-semibold uppercase tracking-wider text-muted">Findings</h5>
-      <FindingList findings={detail.findings} />
-      <h5 className="text-xs font-semibold uppercase tracking-wider text-muted">Text</h5>
-      <TextPreview detail={detail} />
-      <DocumentActions key={`${detail.document_id}-${detail.status}`} document={detail} {...actions} />
-    </Section>
+      {hardwareKeyMode && <p className="text-xs text-muted">{touches(documents.length)}</p>}
+    </Dialog>
   );
 }
 
-// After an upload the list reloads for about one minute.
-const UPLOAD_RELOAD_MS = 5000;
-const UPLOAD_RELOADS = 12;
+interface BulkProps {
+  readonly selected: readonly IntakeDocument[];
+  readonly shelves: Shelves;
+  readonly busy: boolean;
+  readonly onRequest: (request: Request) => void;
+  readonly onMove: (documents: readonly IntakeDocument[], shelf: string | null) => void;
+  readonly onClear: () => void;
+}
 
-// Lists intake documents by status, shows one with its findings and text, and
-// approves, rejects, or removes it. With the mode on, a touch confirms each action.
-export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
-  const [filter, setFilter] = useState<IntakeFilter>("pending_review");
-  const [documents, setDocuments] = useState<IntakeDocument[] | null>(null);
-  const [missing, setMissing] = useState(false);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<IntakeDocumentDetail | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<ErrorText | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  // A new value loads the list again with the same filter.
-  const [listVersion, setListVersion] = useState(0);
-  // Only the latest detail request may apply its result.
-  const detailRequest = useRef(0);
-
-  const fail = useCallback(
-    (err: unknown, fallback: string) => {
-      if (sessionExpired(session, err)) onUnauthorized();
-      setError(describeError(err, fallback));
-    },
-    [session, onUnauthorized],
+function SelectionBar({ selected, shelves, busy, onRequest, onMove, onClear }: BulkProps) {
+  const ready = selected.filter(approvable);
+  // A shelf belongs to a source, so only the shelves that each selected source has can apply.
+  const movable = selected.filter((document) => shelvesOf(shelves, document.source_id).length > 0);
+  const names = [...new Set(movable.flatMap((document) => shelvesOf(shelves, document.source_id)))].filter((name) =>
+    movable.every((document) => shelvesOf(shelves, document.source_id).includes(name)),
   );
+  return (
+    <section
+      aria-label="Selected documents"
+      data-testid="intake-bulk"
+      className="fixed bottom-20 left-1/2 z-20 flex w-max max-w-[calc(100vw-1.5rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-brand-fg bg-raised px-3.5 py-2.5 text-sm shadow-2xl lg:bottom-5"
+    >
+      <span className="font-semibold">{selected.length} selected</span>
+      {ready.length > 0 && (
+        <Button tone="primary" disabled={busy} data-testid="intake-bulk-approve" onClick={() => onRequest({ action: "approve", documents: ready })}>
+          Approve {ready.length}
+        </Button>
+      )}
+      {names.length > 0 && (
+        <Select
+          value=""
+          aria-label="Move to shelf"
+          disabled={busy}
+          data-testid="intake-bulk-move"
+          onChange={(event) => onMove(movable, event.target.value === "none:" ? null : event.target.value)}
+        >
+          <option value="" disabled>
+            Move to shelf
+          </option>
+          {names.map((name) => (
+            <option key={name} value={name}>
+              {shelfName(name)}
+            </option>
+          ))}
+          <option value="none:">No shelf</option>
+        </Select>
+      )}
+      <Button tone="danger" disabled={busy} data-testid="intake-bulk-remove" onClick={() => onRequest({ action: "remove", documents: selected })}>
+        Remove
+      </Button>
+      <Button tone="ghost" disabled={busy} data-testid="intake-bulk-clear" onClick={onClear}>
+        Clear
+      </Button>
+    </section>
+  );
+}
 
-  // Only the latest list request applies its result: a newer filter or reload ends the older one.
+interface FilterProps {
+  readonly documents: readonly IntakeDocument[];
+  readonly shelves: Shelves;
+  readonly tab: LibraryTab;
+  readonly shelf: string;
+  readonly onTab: (tab: LibraryTab) => void;
+  readonly onShelf: (shelf: string) => void;
+}
+
+function Filters({ documents, shelves, tab, shelf, onTab, onShelf }: FilterProps) {
+  const chips = shelfChips(documents, shelves);
+  return (
+    <>
+      <nav aria-label="Document status" className="flex flex-wrap gap-x-0.5 border-b border-line text-sm">
+        {LIBRARY_TABS.map(({ value, label }) => {
+          const count = value === "all" ? 0 : documents.filter((document) => bookState(document) === value).length;
+          return (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={tab === value}
+              data-testid={`intake-tab-${value}`}
+              onClick={() => onTab(value)}
+              className={`border-b-2 px-3 py-2 ${tab === value ? "border-brand text-fg" : "border-transparent text-muted hover:text-fg"}`}
+            >
+              {label}
+              {count > 0 && ` ${count}`}
+            </button>
+          );
+        })}
+      </nav>
+      {chips.length > 1 && (
+        <fieldset data-testid="intake-shelves" className="flex flex-wrap gap-2 text-[13px]">
+          <legend className="sr-only">Shelf</legend>
+          {[ALL_SHELVES, ...chips].map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={shelf === key}
+              onClick={() => onShelf(key)}
+              className={`rounded-full border px-3 py-1 ${shelf === key ? "border-brand-fg bg-tag text-fg" : "border-line bg-raised text-muted hover:text-fg"}`}
+            >
+              {key === ALL_SHELVES ? "All shelves" : shelfKeyName(key)}
+            </button>
+          ))}
+        </fieldset>
+      )}
+    </>
+  );
+}
+
+// The list of the router, which loads again while the router works.
+function useDocuments(session: AdminSession, refreshedAt: number | null, onError: (err: unknown, fallback: string) => void) {
+  const [list, setList] = useState<IntakeDocumentList | null>(null);
+  const [missing, setMissing] = useState(false);
+  // A new value loads the list again. Only the latest request applies its result.
+  const [version, setVersion] = useState(0);
+  const reload = useCallback(() => setVersion((before) => before + 1), []);
+
   useEffect(() => {
     let current = true;
-    listIntakeDocuments(session, filter === "all" ? undefined : filter).then(
+    listIntakeDocuments(session).then(
       (result) => {
-        if (current) setDocuments(result.items);
+        if (current) setList(result);
       },
       (err: unknown) => {
         if (!current) return;
         if (intakeNotConfigured(err)) setMissing(true);
-        else fail(err, "could not list intake documents");
+        else onError(err, "could not list the documents");
       },
     );
     return () => {
       current = false;
     };
-  }, [session, filter, listVersion, fail]);
+  }, [session, version, refreshedAt, onError]);
 
-  const reloadList = () => setListVersion((version) => version + 1);
+  useEffect(() => {
+    if (list === null) return;
+    const working = list.items.some((document) => bookState(document) === "working");
+    if (!working && !list.removing) return;
+    const timer = setTimeout(reload, working ? WORKING_RELOAD_MS : REMOVING_RELOAD_MS);
+    return () => clearTimeout(timer);
+  }, [list, reload]);
+
+  return { list, missing, reload };
+}
+
+// One open document. Its data loads again when the state in the list changes.
+function useDetail(session: AdminSession, listed: IntakeDocument | null, onError: (err: unknown, fallback: string) => void) {
+  const [detail, setDetail] = useState<IntakeDocumentDetail | null>(null);
+  const documentId = listed?.document_id ?? null;
+  const state = listed === null ? "" : [listed.status, listed.file_sha256, listed.title, listed.author, listed.shelf, listed.findings.length].join("\u0000");
+
+  useEffect(() => {
+    if (documentId === null) return;
+    let current = true;
+    fetchIntakeDocument(session, documentId).then(
+      (result) => {
+        if (current) setDetail(result);
+      },
+      (err: unknown) => {
+        if (current) onError(err, "could not open the document");
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [session, documentId, state, onError]);
+
+  // The list has the newer progress.
+  return listed !== null && detail?.document_id === documentId ? { ...detail, retain: listed.retain ?? null } : null;
+}
+
+function failureText(failed: ReadonlyArray<{ title: string; message: string }>): string {
+  return failed.map(({ title, message }) => `${title}: ${message}`).join(" ");
+}
+
+export function IntakePanel({ session, refreshedAt = null, onUnauthorized, onChanged }: Props) {
+  const [tab, setTab] = useState<LibraryTab>("review");
+  const [shelf, setShelf] = useState(ALL_SHELVES);
+  const [search, setSearch] = useState("");
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
+  const [request, setRequest] = useState<Request | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ErrorText | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [uploadSources, setUploadSources] = useState<readonly string[]>([]);
-  // The document that waits for the confirmation of a reject in the list.
-  const [rejecting, setRejecting] = useState<IntakeDocument | null>(null);
-  // How often the list still reloads after an upload, until the conversion ends.
-  const [reloadsLeft, setReloadsLeft] = useState(0);
+  const canReview = hasScope(session, "review");
+  const hardwareKeyMode = isHardwareSession(session);
+  const unauthorized = useRef(onUnauthorized);
+  useEffect(() => {
+    unauthorized.current = onUnauthorized;
+  });
+
+  const fail = useCallback(
+    (err: unknown, fallback: string) => {
+      if (sessionExpired(session, err)) unauthorized.current();
+      setError(describeError(err, fallback));
+    },
+    [session],
+  );
+  const clearMessages = useCallback(() => {
+    setError(null);
+    setNotice(null);
+  }, []);
+
+  const { list, missing, reload } = useDocuments(session, refreshedAt, fail);
+  const documents = useMemo(() => list?.items ?? [], [list]);
+  const shelves = list?.shelves ?? NO_SHELVES;
+  const listed = documents.find((document) => document.document_id === openId) ?? null;
+  const detail = useDetail(session, listed, fail);
 
   useEffect(() => {
     let current = true;
@@ -507,75 +354,84 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
     };
   }, [session, fail]);
 
-  // The router converts an upload before the review, so the list follows it for a short time.
-  useEffect(() => {
-    if (reloadsLeft === 0) return;
-    const timer = setTimeout(() => {
-      setReloadsLeft((left) => left - 1);
-      setListVersion((version) => version + 1);
-    }, UPLOAD_RELOAD_MS);
-    return () => clearTimeout(timer);
-  }, [reloadsLeft]);
-
-  // The same filter loads nothing again, so it keeps the list.
-  const changeFilter = (next: IntakeFilter) => {
-    if (next === filter) return;
-    setDocuments(null);
-    setFilter(next);
-  };
-
-  const clearMessages = useCallback(() => {
-    setError(null);
-    setNotice(null);
-  }, []);
-
-  const loadDetail = useCallback(
-    async (documentId: string) => {
-      const current = ++detailRequest.current;
-      try {
-        const result = await fetchIntakeDocument(session, documentId);
-        if (current === detailRequest.current) setDetail(result);
-      } catch (err) {
-        if (current !== detailRequest.current) return;
-        setSelectedId(null);
-        setDetail(null);
-        fail(err, "could not open the document");
-      }
-    },
-    [session, fail],
+  const shown = documents.filter(
+    (document) =>
+      (tab === "all" || bookState(document) === tab) &&
+      (shelf === ALL_SHELVES || shelfKey(document, shelves) === shelf) &&
+      matchesSearch(document, search),
   );
+  // Only documents on the screen are part of the selection, so an action has no hidden target.
+  const selected = shown.filter((document) => selection.has(document.document_id));
+  const allSelected = shown.length > 0 && selected.length === shown.length;
 
-  const select = (documentId: string) => {
-    setSelectedId(documentId);
-    setDetail(null);
-    setError(null);
-    loadDetail(documentId).catch(() => undefined);
+  const select = (documentId: string, on: boolean) => {
+    const next = new Set(selection);
+    if (on) next.add(documentId);
+    else next.delete(documentId);
+    setSelection(next);
+  };
+  const changeTab = (next: LibraryTab) => {
+    setTab(next);
+    setOpenId(null);
+    setSelection(new Set());
   };
 
-  const close = () => {
-    detailRequest.current += 1;
-    setSelectedId(null);
-    setDetail(null);
+  // Applies the request, and returns the documents that the router refused.
+  const apply = async ({ action, documents: targets, replaces }: Request) => {
+    const [only] = targets;
+    if (targets.length === 1 && only) {
+      await reviewIntakeDocument(session, only.document_id, action, only.file_sha256, replaces?.document_id);
+      return [];
+    }
+    const failed: { title: string; message: string }[] = [];
+    for (let start = 0; start < targets.length; start += MAX_BULK_ITEMS) {
+      const batch = targets.slice(start, start + MAX_BULK_ITEMS);
+      const items = batch.map((document) => ({ document_id: document.document_id, expected_sha256: document.file_sha256 }));
+      const { results } = await bulkIntakeDocuments(session, action, items);
+      for (const result of results) {
+        if (result.ok) continue;
+        const title = batch.find((document) => document.document_id === result.document_id)?.title ?? result.document_id;
+        failed.push({ title, message: result.message ?? "not done" });
+      }
+    }
+    return failed;
   };
 
-  const act = async (document: IntakeDocument, action: IntakeActionName, replaces?: string) => {
+  const run = async (work: () => Promise<void>, fallback: string) => {
     setBusy(true);
-    setError(null);
-    setNotice(null);
+    clearMessages();
     try {
-      const target = [session, document.document_id, action, document.file_sha256] as const;
-      const result = await (replaces === undefined ? reviewIntakeDocument(...target) : reviewIntakeDocument(...target, replaces));
-      setNotice(`${document.title}: ${INTAKE_STATUS_LABEL[result.status]}`);
-      onChanged?.();
+      await work();
     } catch (err) {
-      fail(err, `could not ${action} the document`);
-      if (sessionExpired(session, err)) return;
+      fail(err, fallback);
     } finally {
       setBusy(false);
+      // After a refusal also, show the state that the router has now.
+      reload();
     }
-    // After a success or a refusal (409), show the state that the router has now.
-    reloadList();
-    if (document.document_id === selectedId) await loadDetail(document.document_id);
+  };
+
+  const confirm = (confirmed: Request) => {
+    setRequest(null);
+    const { done, label } = VERB[confirmed.action];
+    void run(async () => {
+      const failed = await apply(confirmed);
+      const count = confirmed.documents.length - failed.length;
+      if (count > 0) setNotice(`${done} ${count === 1 ? (confirmed.documents[0]?.title ?? "") : plural(count, "document")}.`);
+      if (failed.length > 0) setError({ text: failureText(failed) });
+      setSelection(new Set());
+      if (confirmed.action === "remove") setOpenId(null);
+      onChanged?.();
+    }, `could not ${label.toLowerCase()} the documents`);
+  };
+
+  const edit = (targets: readonly IntakeDocument[], changes: IntakeEdit) => {
+    void run(async () => {
+      for (const document of targets) await editIntakeDocument(session, document.document_id, changes);
+      const place = changes.shelf === undefined ? "Saved" : `Moved to ${shelfName(changes.shelf)}`;
+      setNotice(targets.length === 1 ? `${place}.` : `${place}: ${plural(targets.length, "document")}.`);
+      setSelection(new Set());
+    }, "could not save the change");
   };
 
   if (missing) {
@@ -586,93 +442,115 @@ export function IntakePanel({ session, onUnauthorized, onChanged }: Props) {
     );
   }
 
-  const pullSources = (
-    <PullSourcesSection
-      session={session}
-      onStart={clearMessages}
-      onError={fail}
-      onNotice={setNotice}
-      onShowHeld={() => changeFilter("pending_review")}
-    />
-  );
-
+  const removing = list?.removing ?? 0;
   return (
-    <div data-testid="intake" className="flex flex-col gap-4">
+    <div data-testid="intake" className="flex flex-col gap-4 pb-24">
       {error && <Banner kind="error" text={error.text} title={error.code} onDismiss={() => setError(null)} />}
       {notice && <Banner kind="ok" text={notice} onDismiss={() => setNotice(null)} />}
-      <UploadSection
-        session={session}
-        sources={uploadSources}
-        onStart={clearMessages}
-        onError={fail}
-        onUploaded={() => {
-          setNotice("Uploaded. Each file appears below after the router has checked it.");
-          changeFilter("pending_review");
-          reloadList();
-          setReloadsLeft(UPLOAD_RELOADS);
-        }}
-        onChanged={onChanged}
-      />
-      <div className={`flex flex-col gap-4 ${selectedId === null ? "" : "lg:grid lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-start"}`}>
-        <DocumentsSection
-          filter={filter}
-          onFilter={changeFilter}
-          documents={documents}
-          selectedId={selectedId}
-          onSelect={select}
-          onReload={reloadList}
-          review={
-            hasScope(session, "review")
-              ? {
-                  busy,
-                  onApprove: (document) => {
-                    act(document, "approve").catch(() => undefined);
-                  },
-                  onReject: setRejecting,
-                }
-              : null
-          }
-        />
-        {selectedId !== null && detail === null && <p className="text-sm text-muted">Opening the document...</p>}
-        {detail && (
-          <DocumentDetail
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="relative min-w-0 flex-1 basis-52">
+          <span className="sr-only">Search title or author</span>
+          <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted" />
+          <input
+            type="search"
+            value={search}
+            placeholder="Search title or author"
+            data-testid="intake-search"
+            onChange={(event) => setSearch(event.target.value)}
+            className="w-full rounded-lg border border-line bg-page py-2 pl-9 pr-3 text-sm outline-none focus:border-brand"
+          />
+        </label>
+        {canReview && uploadSources.length > 0 && (
+          <Button tone="primary" icon={Plus} data-testid="intake-add" onClick={() => setAdding(true)}>
+            Add documents
+          </Button>
+        )}
+      </div>
+      <Filters documents={documents} shelves={shelves} tab={tab} shelf={shelf} onTab={changeTab} onShelf={setShelf} />
+      {removing > 0 && (
+        <p data-testid="intake-removing" className="text-xs text-muted">
+          Removing {plural(removing, "document")} from memory in the background.
+        </p>
+      )}
+      {list !== null && list.total > documents.length && (
+        <p className="text-xs text-warn-fg">
+          The list shows the newest {documents.length} of {list.total} documents.
+        </p>
+      )}
+      <div className={listed ? "lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(340px,440px)] lg:items-start lg:gap-5" : ""}>
+        {/* A phone shows either the covers or the open document. */}
+        <div className={`flex-col gap-3 ${listed ? "hidden lg:flex" : "flex"}`}>
+          {canReview && shown.length > 0 && (
+            <Button
+              tone="ghost"
+              size="sm"
+              className="self-start"
+              data-testid="intake-select-all"
+              onClick={() => setSelection(allSelected ? new Set() : new Set(shown.map((document) => document.document_id)))}
+            >
+              {allSelected ? "Clear selection" : `Select all ${shown.length}`}
+            </Button>
+          )}
+          {list === null ? (
+            <p className="text-sm text-muted">Loading...</p>
+          ) : (
+            <ul data-testid="intake-list" aria-label="Documents" className="grid grid-cols-2 gap-x-4 gap-y-5 text-sm sm:grid-cols-[repeat(auto-fill,minmax(148px,1fr))]">
+              {shown.map((document) => (
+                <Book
+                  key={document.document_id}
+                  document={document}
+                  open={document.document_id === openId}
+                  selected={selection.has(document.document_id)}
+                  onSelect={canReview ? (on) => select(document.document_id, on) : null}
+                  onOpen={() => setOpenId(document.document_id)}
+                />
+              ))}
+              {shown.length === 0 && <li className="col-span-full text-muted">Nothing here.</li>}
+            </ul>
+          )}
+        </div>
+        {listed && !detail && <p className="text-sm text-muted">Opening the document...</p>}
+        {listed && detail && (
+          <DocumentPanel
+            key={detail.document_id}
+            session={session}
             detail={detail}
             busy={busy}
-            canReview={hasScope(session, "review")}
-            hardwareKeyMode={isHardwareSession(session)}
-            onClose={close}
-            onAction={(action, replaces) => {
-              act(detail, action, replaces).catch(() => undefined);
-            }}
+            canReview={canReview}
+            shelves={shelvesOf(shelves, detail.source_id)}
+            onClose={() => setOpenId(null)}
+            onApprove={(replaces) => setRequest({ action: "approve", documents: [detail], ...(replaces ? { replaces } : {}) })}
+            onRemove={() => setRequest({ action: "remove", documents: [detail] })}
+            onEdit={(changes) => edit([detail], changes)}
           />
         )}
       </div>
-      {pullSources}
-      {rejecting && (
-        <Dialog
-          title="Reject this document?"
-          testId="intake-reject-dialog"
-          onClose={() => setRejecting(null)}
-          footer={
-            <>
-              <Button onClick={() => setRejecting(null)}>Cancel</Button>
-              <Button
-                tone="solidDanger"
-                icon={isHardwareSession(session) ? KeyRound : X}
-                data-testid="intake-reject-confirm"
-                onClick={() => {
-                  setRejecting(null);
-                  act(rejecting, "reject").catch(() => undefined);
-                }}
-              >
-                Reject
-              </Button>
-            </>
-          }
-        >
-          <p className="break-words font-medium">{rejecting.title}</p>
-          <p className="text-muted">The router deletes the stored file. To add it later, upload it again.</p>
-        </Dialog>
+      <PullSourcesSection session={session} onStart={clearMessages} onError={fail} onNotice={setNotice} onShowHeld={() => changeTab("review")} />
+      {selected.length > 0 && (
+        <SelectionBar
+          selected={selected}
+          shelves={shelves}
+          busy={busy}
+          onRequest={setRequest}
+          onMove={(targets, next) => edit(targets, { shelf: next })}
+          onClear={() => setSelection(new Set())}
+        />
+      )}
+      {request && <ConfirmDialog request={request} hardwareKeyMode={hardwareKeyMode} onCancel={() => setRequest(null)} onConfirm={() => confirm(request)} />}
+      {adding && (
+        <UploadDialog
+          session={session}
+          sources={uploadSources}
+          shelves={shelves}
+          onClose={() => setAdding(false)}
+          onStart={clearMessages}
+          onError={fail}
+          onUploaded={() => {
+            setTab("working");
+            reload();
+          }}
+          onChanged={onChanged}
+        />
       )}
     </div>
   );

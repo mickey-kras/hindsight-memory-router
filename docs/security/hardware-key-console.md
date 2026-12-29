@@ -275,6 +275,7 @@ These actions need a new assertion (step-up) each time:
 
 - Approve, reject, reconcile, and revoke of an item.
 - Bulk approve and bulk reject of a set of items. One assertion confirms the full set.
+- Bulk approve and bulk remove of a set of intake documents. One assertion confirms the full set.
 - Cleanup with `dry_run: false`. A preview does not need an assertion.
 - Postpone and bulk postpone, only when `QUARANTINE_HARDWARE_KEY_POSTPONE_STEP_UP=true`.
 
@@ -316,6 +317,11 @@ For approval, the router also compares the decrypted object of each item with th
 The audit trail of each item gets its own `hardware_key_confirmed` event.
 The event has the action, the key, `bulk_sha256`, `bulk_count`, and the recipient key ID when the console sends one.
 The single-item routes do not change. Each single-item action still needs its own assertion.
+
+A set of 1 to 50 intake documents works in the same way, with the actions `intake_bulk_approve` and `intake_bulk_remove`.
+Each entry has the document ID and the SHA-256 of the file that the reviewer saw.
+The router binds the challenge to the action, the number of documents, and one SHA-256 of the sorted list.
+If the file of a document changed, the router returns `409 intake_document_changed` and issues no challenge.
 
 ## Tokens in hardware-key mode
 

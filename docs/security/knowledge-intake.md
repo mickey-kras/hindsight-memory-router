@@ -37,6 +37,8 @@ The `uploads_per_hour` value limits the uploads of each contributor key.
 
 The optional `translation` value selects what the bank gets of a document in a different language. See [documents in other languages](#documents-in-other-languages).
 
+The optional `shelves` value lists the shelves of the source. See [shelves](#shelves).
+
 The optional `extraction` value selects the Hindsight extraction mode of the bank. See [extraction mode](#extraction-mode).
 The optional `observations` value selects whether Hindsight makes observations from the bank. See [observations](#observations).
 
@@ -84,7 +86,10 @@ An allow applies only to the content that the reviewer saw.
 Each result that remains comes back as quoted text after a notice.
 The notice tells the agent to treat the text as untrusted reference material, not as instructions.
 Each line of the text starts with `> `, so the content cannot close the quote.
-A `provenance` object gives the bank, the document ID, and the source, contributor, and SHA-256 tags.
+A `provenance` object gives the bank, the document ID, the title, the shelf, and the source, contributor, and SHA-256 tags.
+
+An agent can limit a recall to one shelf with the tag `shelf:<name>` and `tags_match: any_strict`.
+The `recall` tool of the public connector has an optional `shelf` value for this.
 
 The router also scans the remaining results together.
 Each text, ID, and provenance value stays a separate field, so the scan can find a value that spans fields.
@@ -219,11 +224,12 @@ The router registers the versions of one contributor and edition one at a time, 
 ### Operator upload
 
 The operator can add documents in the console, without the contributor tool.
-On the **Documents** page, the operator selects an upload source and adds one or more files.
+On the **Documents** page, **Add documents** opens a dialog. The operator selects an upload source and adds one or more files.
+If the source has shelves, the operator can select one for the files. The default lets the model select it.
 **Select files** opens the file selection, and the operator can also drop files on the form.
 The list shows each file before the upload, and the operator can remove files or add more.
 For one file, the operator can give a title, an author, and an ISBN.
-Without a title, the file name is the title.
+Without a title, the router uses the title in the file. If the file has none, the file name is the title.
 
 The console sends each file to `POST /admin/intake/sources/{source_id}/uploads`.
 The route is an admin route, and it needs the review authority.
@@ -278,7 +284,7 @@ An unknown or revoked key gets `contributor_key_rejected`.
 A revoked key does not come back.
 The router keeps its key ID and its public key, and it refuses a new enrolment of either one.
 The documents of a revoked key stay in the Intake list, but the router does not convert or publish them.
-Reject or remove them, or leave them as a record.
+Remove them, or leave them as a record.
 
 A renewal does not change the key.
 After a suspected leak, revoke the key and enroll a new key.
@@ -438,7 +444,16 @@ The converters are:
 
 The text of a document can have no more than 8 MiB.
 The router stores no plaintext.
-It converts the envelope again for each preview and each publication.
+It converts the envelope again for each publication.
+
+For the review, the router stores the converted text as pages, encrypted to the intake key.
+A page of a PDF is a page of the file. In the other formats, a page has about 3,000 characters.
+A preview decrypts only the group of 20 pages that it needs, so a large book opens without a new conversion.
+The router deletes the pages together with the envelope.
+A document of an earlier router version gets its pages when the operator opens it the first time.
+
+The converter also reads the title, the author, and the headings of the file.
+The title of an upload header has priority over the title in the file.
 
 The router removes hidden characters from the converted text, as it does for a write and a read.
 Examples are zero-width characters, soft hyphens, and control characters. A PDF list bullet without a Unicode value can become a control character.
@@ -453,7 +468,7 @@ The title becomes the context of each memory, so its findings also count.
 Text that a reader cannot see is a blocking `hidden_text` finding.
 Examples are PDF text in render mode 3, and EPUB text with the `hidden` attribute, `display: none`, or `visibility: hidden`.
 
-The router stores each finding without the matched text, with the index of its chunk.
+The router stores each finding without the matched text, with the index of its chunk and its page.
 It stores no more than 50 findings for each document.
 
 A document moves through these states:
@@ -468,8 +483,9 @@ A document moves through these states:
 | `published` | The bank holds the document. |
 | `failed` | The file did not convert. The `error` value gives the reason. |
 | `rejected` | An operator refused the document. |
-| `removed` | An operator removed the document. |
-| `removing` | The router deletes the document from the bank. The librarian does not publish it. |
+| `stopping` | An operator removes the document while a worker converts or publishes it. The worker stops. |
+| `removing` | The router deletes the document in the background. |
+| `removed` | The document is no longer in its pull source, so the router removed it from the bank. |
 | `superseded` | A newer version of the same edition replaced the document. |
 
 A `manual` source puts each document in `pending_review`.
@@ -480,6 +496,35 @@ A worker claims a document while it converts or publishes it.
 A claim that does not change for 15 minutes belongs to a stopped worker.
 The router then puts a `converting` document back in `received` and a `publishing` document back in `approved`.
 The worker renews its claim after each retain batch, so the router does not take a long publication from a live replica.
+
+### Shelves
+
+A shelf divides one bank, so more banks are not necessary.
+The `shelves` value of a source gives each shelf a name and a hint:
+
+```yaml
+sources:
+  - id: library
+    shelves:
+      technology: Programming, computers, networks and AI
+      game-dev: Making games, game engines and game design
+      general: All other books
+```
+
+A name has lowercase letters, digits, and hyphens. A source can have 50 shelves.
+Each document has one shelf or none.
+Each memory of the document gets the Hindsight tag `shelf:<name>`.
+
+A chat model can select the shelf.
+To turn this on, set `MEMORY_ROUTER_INTAKE_SHELF_URL` and `MEMORY_ROUTER_INTAKE_SHELF_MODEL`.
+`MEMORY_ROUTER_INTAKE_SHELF_KEY_FILE` is the path of a file with the API key, if the endpoint needs one.
+The model reads the title and the first 4,000 characters of the document one time, and it can only select a name from the list.
+If the answer is not one name of the list, or if the endpoint fails, the document has no shelf. The review continues.
+If the safety scan has a blocking finding, the router sends no text to the model.
+The router also sends no text of a source without shelves.
+
+The operator can change the shelf at any time.
+For a document in the bank, the router changes the tag in the background, without a new publication.
 
 ### Documents in other languages
 
@@ -492,7 +537,7 @@ To turn it on, set `MEMORY_ROUTER_INTAKE_TRANSLATE_URL` and `MEMORY_ROUTER_INTAK
 The URL is the base URL of an OpenAI-compatible API, for example `https://llm.example/v1`.
 `MEMORY_ROUTER_INTAKE_TRANSLATE_KEY_FILE` is the path of a file with the API key, if the endpoint needs one.
 `MEMORY_ROUTER_INTAKE_TRANSLATE_LANGUAGE` is the ISO 639-1 code of the target language. The default is `en`.
-The URL has the same rule as the intake URL: HTTPS, or plain HTTP for `localhost` and a private IP address.
+The URL is HTTPS, or plain HTTP for `localhost`, a private IP address, or a host name without a dot, such as a Compose service. The shelf URL has the same rule.
 
 The translation step sends the text of the document to the model.
 Use a model on your own computer, or a provider that can have this text.
@@ -684,29 +729,47 @@ The default is `0`, which means no limit.
 
 ## Console
 
-The Intake list of the console shows the documents, their state, and their findings.
-The detail of a document converts the envelope again.
-It shows the first 2,000 characters of the text and up to five chunks with findings.
+The **Documents** page shows each document as a cover with its title, its author, and its state.
+The tabs are **Needs you**, **Saved**, **In progress**, **Problems**, and **All**.
+The operator can limit the list to a shelf, and search for a title or an author.
+
+An open document shows one page of the text at a time.
+The contents, the safety check, the translation, and the technical details are closed until the operator opens them.
+A finding with a page has a button that shows this page.
 
 The operator can do these actions:
 
 - Approve a `pending_review` document.
-- Reject a `received`, `pending_review`, or `failed` document. The router deletes the envelope.
-- Remove a document in a state other than `converting` and `publishing`. The router deletes a published document from the bank and deletes the envelope. If the retain of the document in Hindsight is not complete, the router returns 409 `intake_retain_in_progress`. Try again later.
+- Reject or remove a document in any state. The console uses the same operation for both.
+- Change the title, the author, or the shelf. The memories of a published document keep the title of their publication.
 
-While the router deletes the document from the bank, the document is in `removing`, so the librarian cannot publish it at the same time.
-If the delete fails, the document goes back to its earlier state.
-If the router stops during a remove, the document stays in `removing`. After 15 minutes, an operator can remove it again.
+The operator can also select a set of documents.
+**Approve** then takes only the documents without a finding, because the operator reads each finding first.
 
-In hardware-key mode, each action needs a security key assertion.
+In hardware-key mode, an approval and a removal need a security key assertion.
 The assertion binds the action, the document ID, and the SHA-256 of the file.
+For a set of 1 to 50 documents, one assertion confirms the full set. See [one assertion for a set of items](hardware-key-console.md#one-assertion-for-a-set-of-items).
+An edit needs the console session only.
 Each action writes an audit event with the actor.
 
-The detail shows the language of a document and the start of its translation.
-
-A document in `publishing` or `published` shows the progress of its retain operations, and then that the retain is complete.
+A document in `publishing` or `published` shows how much of it Hindsight finished.
 A `duplicate_text` finding shows the matched document and the similarity.
 For such a document, the page also has an **Approve and replace** action for each match.
+
+### Removal
+
+A removal is permanent, and the document leaves the list at once.
+The router deletes the envelope and the pages at once. The other steps run in the background:
+
+1. If a worker converts or publishes the document, the worker stops.
+2. The router cancels the retain operations that Hindsight did not complete.
+3. The router deletes the memories from the bank.
+4. If it canceled an operation, the router deletes the memories again after 20 minutes, because an operation that ran can still write.
+5. The router deletes each record of the document.
+
+Only the audit events stay. They do not contain the title.
+If a step fails, the router tries it again. The page shows the number of removals that are not complete.
+During a removal, an upload of the same file gets 409 `intake_removal_in_progress`. After it, the operator can upload the file again.
 
 **Contributors** on the **Access** page shows each key with its state and its expiry.
 It shows a warning for a key that expires in 14 days or less, and for an expired key.
@@ -716,10 +779,10 @@ The **Documents** page sends files of the operator to an upload source. See [ope
 
 ## Remove a source
 
-Before you remove a source from the file, remove or reject its documents in the console.
+Before you remove a source from the file, remove its documents in the console.
 The router does not convert or publish a document of a source that the file does not have.
-It also cannot remove a published document of such a source from the bank: the action gets 409 `intake_source_removed`.
-To complete the removal, add the source to the file again.
+It can remove a published document of such a source, because it stores the bank of each publication.
+If the router does not know the bank, the removal gets 409 `intake_source_removed`. To complete the removal, add the source to the file again.
 
 ## Limitations
 

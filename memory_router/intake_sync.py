@@ -41,7 +41,7 @@ from .intake_web import WebFetcher, WebFetchError
 from .repository import insert_event
 
 # Pipeline claims: a run leaves these documents for the next run.
-_WORKER = ("converting", "publishing")
+_WORKER = ("converting", "publishing", "stopping")
 _BUSY = (*_WORKER, "removing")
 
 

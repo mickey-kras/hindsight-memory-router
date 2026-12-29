@@ -1,6 +1,5 @@
-// Pure rules of the Documents page: which action each document status allows,
-// the labels and tones of the statuses, the path of one document, and the
-// sync status of the pull sources.
+// Pure rules of the Documents page: the tab, the shelf and the status text of each
+// document, the path of one document, and the sync status of the pull sources.
 
 import type { Tone } from "./format";
 import { ApiError } from "./http";
@@ -9,7 +8,6 @@ import type {
   IntakeDocument,
   IntakeFinding,
   IntakeMatch,
-  IntakeRetain,
   IntakeContributor,
   IntakeContributorAction,
   IntakeContributorState,
@@ -18,50 +16,109 @@ import type {
   IntakeSyncOutcome,
 } from "./types";
 
-// The states each action may start from (memory_router/intake_admin.py _FROM).
-const ALLOWED_FROM: Record<IntakeActionName, readonly IntakeStatus[]> = {
-  approve: ["pending_review"],
-  reject: ["pending_review", "failed", "received"],
-  remove: [
-    "pending_review",
-    "failed",
-    "received",
-    "approved",
-    "published",
-    "rejected",
-    "removing",
-  ],
-};
+// The tabs of the page. "all" also shows the documents that no other tab shows.
+export type LibraryTab = "review" | "ready" | "working" | "problem" | "all";
 
-const ACTION_ORDER: readonly IntakeActionName[] = ["approve", "reject", "remove"];
-
-// The actions that the router accepts for a document in this status, in button order.
-export function allowedIntakeActions(status: IntakeStatus): IntakeActionName[] {
-  return ACTION_ORDER.filter((action) => ALLOWED_FROM[action].includes(status));
-}
-
-// Reject and remove delete the stored file, so the page asks before each one.
-export function needsConfirm(action: IntakeActionName): boolean {
-  return action !== "approve";
-}
-
-// The status filter of the list. "all" sends no status to the router.
-export type IntakeFilter = IntakeStatus | "all";
-
-export const INTAKE_FILTERS: readonly IntakeFilter[] = [
-  "pending_review",
-  "failed",
-  "received",
-  "converting",
-  "approved",
-  "publishing",
-  "published",
-  "rejected",
-  "removed",
-  "removing",
-  "superseded",
-  "all",
+export const LIBRARY_TABS: ReadonlyArray<{ readonly value: LibraryTab; readonly label: string }> = [
+  { value: "review", label: "Needs you" },
+  { value: "ready", label: "Saved" },
+  { value: "working", label: "In progress" },
+  { value: "problem", label: "Problems" },
+  { value: "all", label: "All" },
 ];
+
+type Progress = Pick<IntakeDocument, "status" | "retain">;
+
+// What a document means for the operator. "other" is a rejected document or an older version.
+export function bookState({ status, retain }: Progress): Exclude<LibraryTab, "all"> | "other" {
+  if (status === "pending_review") return "review";
+  if (status === "failed") return "problem";
+  if (status === "published") {
+    if (retain && !retain.done) return "working";
+    return retain && retain.failed > 0 ? "problem" : "ready";
+  }
+  return ["received", "converting", "approved", "publishing"].includes(status) ? "working" : "other";
+}
+
+// The part of the text that Hindsight has, in percent. Null before the publication starts.
+export function savedPercent({ status, retain }: Progress): number | null {
+  if (!retain || retain.total === 0 || (status !== "publishing" && status !== "published")) return null;
+  return Math.floor((100 * retain.completed) / retain.total);
+}
+
+export function bookStatusText(document: Pick<IntakeDocument, "status" | "retain" | "findings">): string {
+  const state = bookState(document);
+  if (state === "review") {
+    const count = document.findings.length;
+    return count === 0 ? "Waiting for your OK" : `Check ${count} ${count === 1 ? "finding" : "findings"}`;
+  }
+  if (state === "ready") return "Saved";
+  if (state === "problem") return document.status === "failed" ? "Needs a fix" : "Some parts were not saved";
+  if (document.status === "rejected") return "Rejected";
+  if (state === "other") return "Older version";
+  if (document.status === "approved") return "Waiting to save";
+  if (document.status === "publishing" || document.status === "published") return `Saving, ${savedPercent(document) ?? 0}%`;
+  return "Reading the file";
+}
+
+// A bulk approval takes only documents without a finding: the operator reads each finding first.
+export function approvable(document: Pick<IntakeDocument, "status" | "findings">): boolean {
+  return document.status === "pending_review" && document.findings.length === 0;
+}
+
+// The router changes a title only while no worker has the document.
+export function canRename(document: Pick<IntakeDocument, "status">): boolean {
+  return ["pending_review", "approved", "published", "failed"].includes(document.status);
+}
+
+// The key of the chip for documents without a shelf, in a source that has shelves.
+export const NO_SHELF = "none";
+export type Shelves = Readonly<Record<string, readonly string[]>>;
+
+export function shelvesOf(shelves: Shelves, sourceId: string): readonly string[] {
+  return Object.hasOwn(shelves, sourceId) ? (shelves[sourceId] ?? []) : [];
+}
+
+// A source without shelves has one chip of its own, so private documents stay apart.
+export function shelfKey(document: Pick<IntakeDocument, "shelf" | "source_id">, shelves: Shelves): string {
+  if (shelvesOf(shelves, document.source_id).length === 0) return `source:${document.source_id}`;
+  return document.shelf ? `shelf:${document.shelf}` : NO_SHELF;
+}
+
+export function shelfName(shelf: string | null | undefined): string {
+  if (!shelf) return "No shelf";
+  const words = shelf.replaceAll("-", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+export function shelfKeyName(key: string): string {
+  if (key.startsWith("source:")) return destination(key.slice("source:".length)).name;
+  return shelfName(key === NO_SHELF ? null : key.slice("shelf:".length));
+}
+
+// The chips: each shelf of the configuration, then each source without shelves that has a document.
+export function shelfChips(documents: readonly IntakeDocument[], shelves: Shelves): string[] {
+  const names = new Set(Object.values(shelves).flat());
+  const used = new Set(documents.map((document) => shelfKey(document, shelves)));
+  return [
+    ...[...names].map((name) => `shelf:${name}`),
+    ...[...used].filter((key) => key.startsWith("source:")).sort((a, b) => a.localeCompare(b)),
+    ...(used.has(NO_SHELF) ? [NO_SHELF] : []),
+  ];
+}
+
+export function matchesSearch(document: Pick<IntakeDocument, "title" | "author">, search: string): boolean {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const text = `${document.title} ${document.author ?? ""}`.toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
+// A steady number for the cover colour of a document.
+export function coverIndex(documentId: string, colours: number): number {
+  let sum = 0;
+  for (const char of documentId) sum = (sum * 31 + (char.codePointAt(0) ?? 0)) % 65_521;
+  return sum % colours;
+}
 
 export const INTAKE_STATUS_LABEL: Record<IntakeStatus, string> = {
   received: "received",
@@ -73,32 +130,9 @@ export const INTAKE_STATUS_LABEL: Record<IntakeStatus, string> = {
   failed: "failed",
   rejected: "rejected",
   removed: "removed",
+  stopping: "stopping",
   removing: "removing",
   superseded: "superseded",
-};
-
-export const INTAKE_STATUS_TONE: Record<IntakeStatus, Tone> = {
-  received: "neutral",
-  converting: "neutral",
-  pending_review: "brand",
-  approved: "ok",
-  publishing: "ok",
-  published: "ok",
-  failed: "warn",
-  rejected: "danger",
-  removed: "neutral",
-  removing: "neutral",
-  superseded: "neutral",
-};
-
-export function filterLabel(filter: IntakeFilter): string {
-  return filter === "all" ? "all statuses" : INTAKE_STATUS_LABEL[filter];
-}
-
-export const INTAKE_ACTION_LABEL: Record<IntakeActionName, string> = {
-  approve: "Approve",
-  reject: "Reject",
-  remove: "Remove",
 };
 
 // The router decodes the segment, so an ID can never add a path segment or a query.
@@ -121,19 +155,6 @@ export function languageText(document: Pick<IntakeDocument, "language" | "transl
   if (chunks === null || chunks === undefined) return document.language;
   const target = document.translation_language ?? "en";
   return `${document.language}, translated to ${target} (${chunks} ${chunks === 1 ? "chunk" : "chunks"})`;
-}
-
-// The retain progress of a document in words, or null when the router gives none.
-export function retainText(retain: IntakeRetain | null | undefined): string | null {
-  if (!retain) return null;
-  const failed = retain.failed > 0 ? `, ${retain.failed} failed` : "";
-  if (retain.done) return `retain complete${failed}`;
-  return `retain ${retain.completed} of ${retain.total}${failed}`;
-}
-
-export function retainTone(retain: IntakeRetain): Tone {
-  if (retain.failed > 0) return "warn";
-  return retain.done ? "ok" : "neutral";
 }
 
 // The documents with the same text that the review found, best match first.

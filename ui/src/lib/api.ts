@@ -32,6 +32,11 @@ import type {
   DecryptedQuarantineObject,
   IntakeActionName,
   IntakeActionResult,
+  IntakeBulkAction,
+  IntakeBulkItem,
+  IntakeBulkResult,
+  IntakeEdit,
+  IntakePage,
   IntakeContributorAction,
   IntakeContributorList,
   IntakeContributorResult,
@@ -287,6 +292,28 @@ export async function reviewIntakeDocument(
   return request(intakeDocumentPath(documentId, action), "review", tokens, {
     method: "POST",
     body: await withStepUp(tokens, confirm, { expected_sha256: expectedSha256, ...extra }),
+  });
+}
+
+// One page of the stored text, counted from 1.
+export function fetchIntakePage(tokens: AdminSession, documentId: string, page: number): Promise<IntakePage> {
+  return request(`${intakeDocumentPath(documentId)}/pages/${page}`, "read", tokens);
+}
+
+// Changes the title, the author or the shelf. It releases no text, so it needs no step-up.
+export function editIntakeDocument(tokens: AdminSession, documentId: string, changes: IntakeEdit): Promise<IntakeEdit> {
+  return request(`${intakeDocumentPath(documentId)}/edit`, "review", tokens, { method: "POST", body: JSON.stringify(changes) });
+}
+
+// Approves or removes a set of documents. A hardware-key session confirms the full set one time.
+export async function bulkIntakeDocuments(
+  tokens: AdminSession,
+  action: IntakeBulkAction,
+  items: readonly IntakeBulkItem[],
+): Promise<IntakeBulkResult> {
+  return request(`/admin/intake/bulk/${action}`, "review", tokens, {
+    method: "POST",
+    body: await withStepUp(tokens, { action: `intake_bulk_${action}`, items }, { items }),
   });
 }
 

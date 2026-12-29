@@ -34,6 +34,7 @@ from memory_router.intake_pipeline import (
     failure_fields,
     utc_now,
 )
+from memory_router.intake_removal import DRAIN
 from memory_router.intake_uploads import INTAKE_AUDIT_ID, IntakeUploads
 from memory_router.limits import HindsightLimitConfig, _string_value_bytes
 from memory_router.rate_limit import InMemoryRateLimiter
@@ -125,6 +126,8 @@ class FakeBank:
     def __init__(self) -> None:
         self.retains: list[tuple[str, dict[str, Any]]] = []
         self.deletes: list[str] = []
+        self.cancelled: list[str] = []
+        self.tagged: list[tuple[str, dict[str, Any]]] = []
         self.delete_status: int | None = None
         self.retain_error: Exception | None = None
         # The number of batches Hindsight accepts before retain_error.
@@ -161,6 +164,16 @@ class FakeBank:
                 "operation_id": operation_id,
                 "status": self.operations.get(operation_id, "completed"),
             }
+        if operation == "intake_tag_document":
+            assert method == "PATCH"
+            self.tagged.append((path.rsplit("/", 1)[1], options["body"]))
+            return {}
+        if operation == "intake_cancel_operation":
+            assert method == "DELETE"
+            operation_id = path.rsplit("/", 1)[1]
+            self.cancelled.append(operation_id)
+            self.operations[operation_id] = "cancelled"
+            return {}
         assert (operation, method, options) == (
             "intake_delete_document",
             "DELETE",
@@ -259,16 +272,20 @@ def test_chunks_pack_paragraphs_and_split_long_ones() -> None:
     ("format_", "file", "expected"),
     [
         ("txt", b"Plain words.", Converted("Plain words.", hidden_text=False)),
-        ("md", b"# Title\n\nBody", Converted("# Title\n\nBody", hidden_text=False)),
+        (
+            "md",
+            b"# Title\n\nBody",
+            Converted("# Title\n\nBody", hidden_text=False, contents=(("Title", 0),)),
+        ),
         (
             "pdf",
             _pdf(b"BT /F1 12 Tf 72 720 Td (Visible words) Tj ET"),
-            Converted("Visible words", hidden_text=False),
+            Converted("Visible words", hidden_text=False, pages=(13,)),
         ),
         (
             "pdf",
             _pdf(b"BT /F1 12 Tf 3 Tr 72 720 Td (Hidden words) Tj ET"),
-            Converted("Hidden words", hidden_text=True),
+            Converted("Hidden words", hidden_text=True, pages=(12,)),
         ),
     ],
 )
@@ -509,6 +526,8 @@ async def test_a_shorter_publish_of_the_same_document_deletes_the_extra_chunks(
     assert document is not None
     assert bank.deletes == []
     # A pulled page keeps its document ID when its content changes.
+    async with database.transaction() as tx:
+        await tx.execute("UPDATE intake_documents SET status='publishing'")
     await pipeline._retain("notes-bank", document, ["Short now."])
     assert [path.rsplit("%23", 1)[1] for path in bank.deletes] == ["00001", "00002"]
     async with database.transaction() as tx:
@@ -650,20 +669,25 @@ async def test_publishing_waits_for_the_retain_of_the_older_version(
     )
 
 
-async def test_removal_waits_for_a_queued_retain(database: SqliteDatabase, bank: FakeBank) -> None:
+async def test_removal_cancels_a_queued_retain_and_deletes_again_after_it_drains(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
     pipeline = _pipeline(database, bank)
     document_id = await _upload(database, "notes", b"Published.")
     await pipeline.run_once()
     bank.operations["op-1"] = "pending"
     path = f"/admin/intake/documents/{document_id}/remove"
-    with pytest.raises(HttpError) as busy:
-        await _admin(pipeline, "POST", path, {})
-    assert (busy.value.status, busy.value.code) == (409, "intake_retain_in_progress")
-    assert bank.deletes == []
-    assert await _status(database, document_id) == "published"
-    bank.operations["op-1"] = "completed"
-    assert _json(await _admin(pipeline, "POST", path, {}))["status"] == "removed"
-    assert bank.status_reads == ["op-1", "op-1"]
+    assert _json(await _admin(pipeline, "POST", path, {}))["status"] == "removing"
+    now = datetime.now(UTC)
+    await pipeline.remove_once(now)
+    assert bank.cancelled == ["op-1"]
+    assert len(bank.deletes) == 1
+    # Hindsight can still write the batch in progress, so the row waits for a second delete.
+    await pipeline.remove_once(now + timedelta(minutes=1))
+    assert await _status(database, document_id) == "removing"
+    await pipeline.remove_once(now + DRAIN + timedelta(seconds=1))
+    assert await pipeline.document(document_id) is None
+    assert len(bank.deletes) == 2
 
 
 async def test_removing_a_missing_document_from_the_bank_is_done(
@@ -770,11 +794,13 @@ async def test_the_console_previews_and_approves_a_document(
     assert await _status(database, document_id) == "published"
     assert bank.retains[0][0] == "knowledge"
     removed = await _admin(pipeline, "POST", f"{path}/remove", {})
-    assert _json(removed)["status"] == "removed"
+    assert _json(removed)["status"] == "removing"
+    assert "preview" not in _json(await _admin(pipeline, "GET", path))
+    await pipeline.remove_once()
     assert len(bank.deletes) == 1
-    gone = _json(await _admin(pipeline, "GET", path))
-    assert "preview" not in gone
-    assert "preview_error" not in gone
+    with pytest.raises(HttpError) as gone:
+        await _admin(pipeline, "GET", path)
+    assert gone.value.code == "intake_document_not_found"
     audit = [(event[0], event[1]) for event in await _events(database)]
     assert ("intake_approved", "review") in audit
     assert ("intake_removed", "review") in audit
@@ -888,7 +914,8 @@ async def test_removing_a_partly_published_document_deletes_its_batches(
     assert await _status(database, document_id) == "approved"
     assert len(bank.retains) == 1
     removed = await _admin(pipeline, "POST", f"/admin/intake/documents/{document_id}/remove", {})
-    assert _json(removed)["status"] == "removed"
+    assert _json(removed)["status"] == "removing"
+    await pipeline.remove_once()
     # Removal deletes each chunk document of the attempt, also the ones not sent yet.
     assert bank.status_reads == ["op-1"]
     assert len(bank.deletes) == 3
@@ -989,32 +1016,24 @@ async def test_the_worker_does_not_publish_a_document_while_it_is_removed(
         await pipeline.run_once()
 
     bank.on_status = race
-    removed = await _admin(pipeline, "POST", f"/admin/intake/documents/{document_id}/remove", {})
-    assert _json(removed)["status"] == "removed"
+    await _admin(pipeline, "POST", f"/admin/intake/documents/{document_id}/remove", {})
+    await pipeline.remove_once()
     assert "removing" in seen
     assert len(bank.retains) == 1
     assert len(bank.deletes) == 3
 
 
-async def test_a_stopped_removal_can_be_removed_again_after_the_lease(
+async def test_a_removal_that_hindsight_refuses_runs_again(
     database: SqliteDatabase, bank: FakeBank
 ) -> None:
     pipeline = _pipeline(database, bank)
     document_id = await _upload(database, "notes", b"Published.")
     await pipeline.run_once()
-    path = f"/admin/intake/documents/{document_id}/remove"
-    async with database.transaction() as tx:
-        await tx.execute(
-            "UPDATE intake_documents SET status='removing', updated_at=? WHERE document_id=?",
-            (utc_now(), document_id),
-        )
-    with pytest.raises(HttpError) as busy:
-        await _admin(pipeline, "POST", path, {})
-    assert (busy.value.status, busy.value.code) == (409, "intake_state_conflict")
-    async with database.transaction() as tx:
-        await tx.execute(
-            "UPDATE intake_documents SET updated_at=? WHERE document_id=?",
-            (iso_format(datetime.now(UTC) - CLAIM_LEASE - timedelta(minutes=1)), document_id),
-        )
-    assert _json(await _admin(pipeline, "POST", path, {}))["status"] == "removed"
+    await _admin(pipeline, "POST", f"/admin/intake/documents/{document_id}/remove", {})
+    bank.delete_status = 503
+    await pipeline.remove_once()
+    assert await _status(database, document_id) == "removing"
+    bank.delete_status = None
+    await pipeline.remove_once()
+    assert await pipeline.document(document_id) is None
     assert len(bank.deletes) == 1

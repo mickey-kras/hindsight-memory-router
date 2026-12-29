@@ -242,6 +242,7 @@ async def test_the_bank_gets_the_original_and_a_linked_translation(
         assert item["content"].startswith("English text of part")
     # A removal of the document removes the two texts from the bank and from the registry.
     await _admin(pipeline, "POST", f"/admin/intake/documents/{document}/remove", {})
+    await pipeline.remove_once()
     assert len(bank.deletes) == 3
     async with database.transaction() as tx:
         assert await tx.fetchall("SELECT document_id FROM intake_translations") == []
@@ -522,8 +523,11 @@ def test_the_translator_is_off_without_its_settings(tmp_path: Any) -> None:
         with pytest.raises(RuntimeError, match="TRANSLATE_URL and"):
             configured_translator(url, model, None)
     # Plain HTTP shows the document text to the network: only for a local address.
-    with pytest.raises(RuntimeError, match="not valid"):
-        configured_translator("http://llm.example/v1", "qwen", None)
+    for remote in ("http://llm.example/v1", "http://8.8.8.8/v1", "http://134744072/v1"):
+        with pytest.raises(RuntimeError, match="not valid"):
+            configured_translator(remote, "qwen", None)
+    # A Compose service name is a host of the local network.
+    assert configured_translator("http://llama:8080/v1", "qwen", None) is not None
     local = configured_translator("http://192.168.1.30:8000/v1", "qwen", None)
     assert local is not None
     assert local.url == "http://192.168.1.30:8000/v1/chat/completions"

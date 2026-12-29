@@ -7,7 +7,8 @@ A background task moves each uploaded document through these states:
 `manual` sources wait in `pending_review` for a hardware-key approval. `auto`
 sources go to `approved` unless a blocking finding holds them for review. The
 librarian publishes approved text to the source's bank only. The router keeps
-no plaintext: it converts the stored envelope again for each preview and publish.
+no plaintext: it stores the pages for the console encrypted, and it converts the
+stored envelope again for each publish.
 """
 
 from __future__ import annotations
@@ -18,8 +19,11 @@ import contextlib
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import quote
 
@@ -29,15 +33,27 @@ from .db import Database, Tx
 from .hindsight import HindsightGateway, HindsightGatewayError
 from .intake_config import LIBRARIAN, IntakeConfig, IntakeSource
 from .intake_contributors import ContributorDirectory
-from .intake_convert import ConversionError, convert
+from .intake_convert import ConversionError, Converted, convert
 from .intake_envelope import (
     EnvelopeError,
+    UploadHeader,
     open_envelope,
     open_stored,
     parse,
     verify,
 )
 from .intake_operator import OPERATOR_KEY_ID, operator_signing_key
+from .intake_pages import (
+    chunk_pages,
+    drop_pages,
+    heading_pages,
+    read_summary,
+    seal_pages,
+    split_pages,
+    store_pages,
+)
+from .intake_removal import RemovalStep
+from .intake_shelf import Shelver, shelf_tags
 from .intake_similarity import (
     MAX_MATCHES,
     REPORT_SIMILARITY,
@@ -60,7 +76,7 @@ from .intake_text import (
     finding_view,
     utc_now,
 )
-from .intake_translate import Translator
+from .intake_translate import TranslationError, Translator
 from .limits import HindsightLimitConfig, _string_value_bytes
 from .logging import log_event
 from .repository import insert_event
@@ -87,6 +103,17 @@ CLAIM_LEASE = timedelta(minutes=15)
 _DONE = frozenset({"completed", "failed", "not_found", "cancelled"})
 # Finished operations that did not store their batch.
 _FAILED = frozenset({"failed", "cancelled"})
+# The states whose documents have a stored file and pages.
+_PAGED = ("pending_review", "approved", "publishing", "published")
+PREVIEW_CHARS = 2_000
+EXCERPT_CHARS = 1_000
+MAX_EXCERPTS = 5
+# Titles that programs write: a file name, or no name.
+_PLACEHOLDER_TITLE = re.compile(
+    r"^(untitled|unknown|title|document\d*|microsoft word\b.*)$"
+    r"|\.(docx?|pdf|indd|qxd|tex|dvi|rtf|html?)$",
+    re.IGNORECASE,
+)
 # The pause between two looks at the operations that a paced publish waits for.
 PACE_SECONDS = 2.0
 # The shortest time between two progress checks of one document.
@@ -149,7 +176,7 @@ def failure_fields(error: Exception) -> dict[str, Any]:
     return fields
 
 
-class IntakePipeline(TranslationStep):
+class IntakePipeline(TranslationStep, RemovalStep):
     def __init__(
         self,
         config: IntakeConfig,
@@ -161,7 +188,10 @@ class IntakePipeline(TranslationStep):
         *,
         retain_concurrency: int = 0,
         translator: Translator | None = None,
+        shelver: Shelver | None = None,
     ) -> None:
+        # None: a document gets no shelf until the reviewer selects one.
+        self.shelver = shelver
         # None: the translation step is off (#1184).
         self.translator = translator
         self.contributors = contributors or ContributorDirectory(config, db, 90)
@@ -182,28 +212,48 @@ class IntakePipeline(TranslationStep):
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._tracker: asyncio.Task[None] | None = None
+        self._remove_wake = asyncio.Event()
+        self._remover: asyncio.Task[None] | None = None
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._loop())
         # Its own task: the progress does not wait for a long publication.
         self._tracker = asyncio.create_task(self._track_loop())
+        # Its own task: a removal can stop the publication that the first task runs.
+        self._remover = asyncio.create_task(self._remove_loop())
 
     def wake(self) -> None:
         self._wake.set()
+        self._remove_wake.set()
 
     async def aclose(self) -> None:
-        tasks = [task for task in (self._task, self._tracker) if task is not None]
+        tasks = [task for task in (self._task, self._tracker, self._remover) if task is not None]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
-        self._task = self._tracker = None
+        self._task = self._tracker = self._remover = None
         if self.translator is not None:
             await self.translator.aclose()
+        if self.shelver is not None:
+            await self.shelver.aclose()
+
+    async def _remove_loop(self) -> None:
+        while True:
+            try:
+                await self.remove_once()
+            except Exception as exc:  # noqa: BLE001 - the loop logs and retries on the next tick
+                log_event(
+                    _LOG, "warning", "intake_removal_failed", error=exc, **failure_fields(exc)
+                )
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._remove_wake.wait(), POLL_SECONDS)
+            self._remove_wake.clear()
 
     async def _track_loop(self) -> None:
         while True:
             try:
                 await self.track_once()
+                await self.tag_once()
             except Exception as exc:  # noqa: BLE001 - the loop logs and retries on the next tick
                 log_event(
                     _LOG, "warning", "intake_progress_failed", error=exc, **failure_fields(exc)
@@ -334,7 +384,7 @@ class IntakePipeline(TranslationStep):
         async with self.db.transaction() as tx:
             rows = await tx.fetchall(
                 "SELECT document_id, source_id, contributor, file_sha256, format, title, "  # nosec B608  # noqa: S608
-                "supersedes, status FROM intake_documents WHERE status=? "
+                "supersedes, status, shelf FROM intake_documents WHERE status=? "
                 f"AND source_id IN ({marks}) "
                 "ORDER BY received_at, document_id LIMIT 20",
                 (status, *sources),
@@ -345,7 +395,7 @@ class IntakePipeline(TranslationStep):
         async with self.db.transaction() as tx:
             row = await tx.fetchone(
                 "SELECT document_id, source_id, contributor, file_sha256, format, title, "
-                "supersedes, status FROM intake_documents WHERE document_id=?",
+                "supersedes, status, shelf FROM intake_documents WHERE document_id=?",
                 (document_id,),
             )
         return Document(**row) if row else None
@@ -377,11 +427,15 @@ class IntakePipeline(TranslationStep):
             )
         if row is None:
             raise ConversionError("the envelope is gone")
+        named = True
         if document.document_id.startswith(PULL_PREFIX):
             file = self._pulled(document, base64.b64decode(row["envelope"]))
             format_ = document.format
         else:
-            file, format_ = await self._uploaded(document, base64.b64decode(row["envelope"]))
+            file, header = await self._uploaded(document, base64.b64decode(row["envelope"]))
+            format_ = header.format
+            # Without a title from the contributor, the title is the name of the file.
+            named = document.title not in (header.filename, PurePosixPath(header.filename).stem)
         converted = await convert(format_, file)
         # The same rule as for a write and a read: the router removes hidden characters,
         # and the scan and the bank get the cleaned text.
@@ -389,7 +443,17 @@ class IntakePipeline(TranslationStep):
         parts = chunks(cleaned)
         if not parts:
             raise ConversionError("the file has no text")
-        return Text(parts, converted.hidden_text, len(converted.text) - len(cleaned), cleaned)
+        pages, contents = await asyncio.to_thread(_paged, converted)
+        return Text(
+            parts,
+            converted.hidden_text,
+            len(converted.text) - len(cleaned),
+            cleaned,
+            None if named else usable_title(converted.title),
+            converted.author,
+            pages,
+            contents,
+        )
 
     def _pulled(self, document: Document, data: bytes) -> bytes:
         try:
@@ -400,7 +464,7 @@ class IntakePipeline(TranslationStep):
             raise ConversionError("the stored file does not match the registry")
         return file
 
-    async def _uploaded(self, document: Document, data: bytes) -> tuple[bytes, str]:
+    async def _uploaded(self, document: Document, data: bytes) -> tuple[bytes, UploadHeader]:
         envelope = parse(data)
         # An expired key keeps its documents: they were signed while it was valid.
         if envelope.key_id == OPERATOR_KEY_ID:
@@ -417,13 +481,22 @@ class IntakePipeline(TranslationStep):
             raise ConversionError(str(exc)) from exc
         if header.file_sha256 != document.file_sha256:
             raise ConversionError("the envelope does not match the registry")
-        return file, header.format
+        return file, header
 
     async def _review(self, document: Document) -> None:
         if not await self._claim(document):
             return
         try:
+            await self._review_claimed(document)
+        finally:
+            await self.release(document.document_id)
+
+    async def _review_claimed(self, document: Document) -> None:
+        try:
             text = await self.text(document)
+            if text.title is not None:
+                # The scan reads this title, because it goes to the bank with each memory.
+                document = replace(document, title=text.title)
             findings = await self._scan(document.title, text)
         except ConversionError as exc:
             await self._settle(document, "failed", {"error": str(exc)})
@@ -439,7 +512,75 @@ class IntakePipeline(TranslationStep):
         except Exception:
             await self._settle(document, "received", None)
             raise
-        await self._settle(document, status, review)
+        held = any(finding["blocking"] for finding in review["findings"])
+        shelf = document.shelf or (None if held else await self._shelf(document, text))
+        starts = await asyncio.to_thread(chunk_pages, text.chunks, text.pages)
+        for finding in review["findings"]:
+            if finding.get("chunk") is not None and not finding.get("translation"):
+                finding["page"] = starts[finding["chunk"]]
+        await self._settle(document, status, review, text, shelf)
+
+    async def _shelf(self, document: Document, text: Text) -> str | None:
+        """The shelf that the model selects. A failure leaves the choice to the reviewer."""
+        shelves = await self.shelves(document.source_id)
+        if self.shelver is None or not shelves:
+            return None
+        try:
+            return await self.shelver.select(document.title, text.cleaned, shelves)
+        except TranslationError as exc:
+            log_event(
+                _LOG,
+                "warning",
+                "intake_shelf_failed",
+                error=exc,
+                document_id=document.document_id,
+            )
+            return None
+
+    async def shelves(self, source_id: str) -> dict[str, str]:
+        """The shelves of the config, then the other shelves that documents of the source use."""
+        source = self.config.source(source_id)
+        shelves = dict(source.shelves) if source is not None else {}
+        async with self.db.transaction() as tx:
+            rows = await tx.fetchall(
+                "SELECT DISTINCT shelf FROM intake_documents "
+                "WHERE source_id=? AND shelf IS NOT NULL ORDER BY shelf",
+                (source_id,),
+            )
+        for row in rows:
+            shelves.setdefault(str(row["shelf"]), "")
+        return shelves
+
+    async def ensure_pages(self, document: Document) -> dict[str, Any] | None:
+        """The stored preview. A document of an earlier router version gets its pages now."""
+        summary = await read_summary(self.db, document.document_id, self.private_key)
+        if summary is not None or document.status not in _PAGED:
+            return summary
+        text = await self.text(document)
+        async with self.db.transaction() as tx:
+            row = await tx.fetchone(
+                "SELECT review FROM intake_reviews WHERE document_id=?", (document.document_id,)
+            )
+        findings = json.loads(row["review"]).get("findings", []) if row else []
+        summary = _summary(text, findings)
+        sealed = await asyncio.to_thread(
+            seal_pages, document.document_id, text.pages, summary, self.private_key
+        )
+        async with self.db.transaction() as tx:
+            if await tx.fetchone(
+                # The same version of the document, and no removal in the meantime.
+                "UPDATE intake_documents SET pages=?, author=COALESCE(author, ?) "
+                "WHERE document_id=? AND status=? AND file_sha256=? RETURNING document_id",
+                (
+                    len(text.pages),
+                    text.author,
+                    document.document_id,
+                    document.status,
+                    document.file_sha256,
+                ),
+            ):
+                await store_pages(tx, document.document_id, sealed)
+        return summary
 
     async def _assess(
         self, document: Document, text: Text, findings: list[dict[str, Any]]
@@ -558,8 +699,16 @@ class IntakePipeline(TranslationStep):
         document: Document,
         status: str,
         review: dict[str, Any] | None,
+        text: Text | None = None,
+        shelf: str | None = None,
     ) -> None:
         at = utc_now()
+        sealed = None
+        if text is not None and review is not None:
+            summary = _summary(text, review["findings"])
+            sealed = await asyncio.to_thread(
+                seal_pages, document.document_id, text.pages, summary, self.private_key
+            )
         async with self.db.transaction() as tx:
             # Only the worker that still holds the claim settles the document.
             if not await tx.fetchone(
@@ -568,6 +717,13 @@ class IntakePipeline(TranslationStep):
                 (status, at, document.document_id, _CLAIMS[document.status]),
             ):
                 return
+            if text is not None and sealed is not None:
+                await tx.execute(
+                    "UPDATE intake_documents SET title=?, author=COALESCE(author, ?), pages=?, "
+                    "shelf=COALESCE(shelf, ?) WHERE document_id=?",
+                    (document.title, text.author, len(text.pages), shelf, document.document_id),
+                )
+                await store_pages(tx, document.document_id, sealed)
             if review is not None:
                 await tx.execute(
                     "INSERT INTO intake_reviews(document_id, review, updated_at) VALUES(?,?,?) "
@@ -581,13 +737,19 @@ class IntakePipeline(TranslationStep):
     async def _publish(self, document: Document) -> None:
         if not await self._claim(document):
             return
+        try:
+            await self._publish_claimed(document)
+        finally:
+            await self.release(document.document_id)
+
+    async def _publish_claimed(self, document: Document) -> None:
         source = next(s for s in self.config.sources if s.id == document.source_id)
         try:
             if await self._newer_version_published(document.document_id):
                 await self._drop_superseded(document)
                 return
             ancestors = await self._ancestors(document)
-            if any(status in ("publishing", "removing") for _, status in ancestors):
+            if any(status in ("publishing", "stopping", "removing") for _, status in ancestors):
                 # Another worker publishes or removes an older version: this one goes after it.
                 raise RetainInProgress(document.document_id)
             published = [ancestor for ancestor, status in ancestors if status == "published"]
@@ -599,6 +761,7 @@ class IntakePipeline(TranslationStep):
             parts, layout = await self._parts(document, source.translation)
             await self._configure_bank(source)
             operations = await self._retain(source.bank, document, parts, layout)
+            await self._renew(document)
             for ancestor in published:
                 await self.remove_from_bank(source.bank, ancestor)
         except ConversionError as exc:
@@ -608,16 +771,20 @@ class IntakePipeline(TranslationStep):
             # The next pass tries again.
             await self._settle(document, "approved", None)
             return
+        except ClaimLost:
+            # An operator stopped the publication, or another worker has the document.
+            return
         except Exception:
             await self._settle(document, "approved", None)
             raise
         at = utc_now()
         async with self.db.transaction() as tx:
-            await tx.execute(
-                "UPDATE intake_documents SET status='published', updated_at=? "
-                "WHERE document_id=? AND status='publishing'",
-                (at, document.document_id),
-            )
+            if not await tx.fetchone(
+                "UPDATE intake_documents SET status='published', updated_at=?, bank_shelf=? "
+                "WHERE document_id=? AND status='publishing' RETURNING document_id",
+                (at, document.shelf, document.document_id),
+            ):
+                return
             for ancestor, _ in ancestors:
                 await tx.execute(
                     # An older version still waiting is superseded too, so it never publishes.
@@ -628,6 +795,7 @@ class IntakePipeline(TranslationStep):
                 )
                 await tx.execute("DELETE FROM intake_envelopes WHERE document_id=?", (ancestor,))
                 await drop_translation(tx, ancestor)
+                await drop_pages(tx, ancestor)
                 await drop_progress(tx, ancestor)
             details = {
                 "document_id": document.document_id,
@@ -690,6 +858,7 @@ class IntakePipeline(TranslationStep):
                     "DELETE FROM intake_envelopes WHERE document_id=?", (document.document_id,)
                 )
                 await drop_translation(tx, document.document_id)
+                await drop_pages(tx, document.document_id)
 
     async def _operations(self, document_id: str) -> list[str]:
         """The retain operation IDs that Hindsight accepted for the document."""
@@ -778,11 +947,12 @@ class IntakePipeline(TranslationStep):
     async def _renew(self, document: Document) -> None:
         """Renew the claim, so recovery does not take a long publish from this worker."""
         async with self.db.transaction() as tx:
-            await tx.execute(
+            if not await tx.fetchone(
                 "UPDATE intake_documents SET updated_at=? "
-                "WHERE document_id=? AND status='publishing'",
+                "WHERE document_id=? AND status='publishing' RETURNING document_id",
                 (utc_now(), document.document_id),
-            )
+            ):
+                raise ClaimLost(document.document_id)
 
     async def _retain(
         self, bank: str, document: Document, parts: list[str], layout: Layout | None = None
@@ -797,11 +967,13 @@ class IntakePipeline(TranslationStep):
             f"sha256:{document.file_sha256}",
             f"format:{document.format}",
             "kind:pull" if document.document_id.startswith(PULL_PREFIX) else "kind:upload",
+            *shelf_tags(document.shelf),
         ]
         # Keep the IDs of an earlier attempt, so removal still waits for them.
         operations = await self._operations(document.document_id)
         # Size every batch before the first one goes, so a chunk over the limit sends nothing.
         batches = list(self._batches(bank, document, parts, tags, layout))
+        await self._renew(document)
         async with self.db.transaction() as tx:
             row = await tx.fetchone(
                 "SELECT parts FROM intake_parts WHERE document_id=?", (document.document_id,)
@@ -846,12 +1018,8 @@ class IntakePipeline(TranslationStep):
                     "ON CONFLICT(document_id) DO UPDATE SET operation_ids=excluded.operation_ids",
                     (document.document_id, json.dumps(operations)),
                 )
-                # Renew the claim, so recovery does not take a long publish from this worker.
-                await tx.execute(
-                    "UPDATE intake_documents SET updated_at=? "
-                    "WHERE document_id=? AND status='publishing'",
-                    (utc_now(), document.document_id),
-                )
+            # After the operation is on record, so a removal finds each accepted batch.
+            await self._renew(document)
         # A shorter version of the same document leaves no chunk of the longer one.
         await self._delete_parts(
             bank, document.document_id, len(parts), int(row["parts"]) if row else 0
@@ -974,6 +1142,44 @@ class IntakePipeline(TranslationStep):
                 # A document that is not in the bank is already removed.
                 if exc.upstream_status != 404:
                     raise
+
+
+def _paged(converted: Converted) -> tuple[list[str], list[dict[str, Any]]]:
+    """The pages and the contents list, without hidden characters."""
+    pages = split_pages(converted.text, converted.pages)
+    contents = [
+        {**heading, "title": remove_hidden_characters(heading["title"])}
+        for heading in heading_pages(converted.text, converted.contents, pages)
+    ]
+    return [remove_hidden_characters(page) for page in pages], contents
+
+
+def usable_title(title: str | None) -> str | None:
+    """The title of the file metadata, unless a program wrote a placeholder there."""
+    if title is None or len(title) < 3 or _PLACEHOLDER_TITLE.search(title):
+        return None
+    return title
+
+
+def _summary(text: Text, findings: list[dict[str, Any]]) -> dict[str, Any]:
+    """The start of the text, and the chunks with findings, for the reviewer."""
+    marked = sorted(
+        {
+            finding["chunk"]
+            for finding in findings
+            if finding.get("chunk") is not None and not finding.get("translation")
+        }
+    )
+    return {
+        "preview": text.chunks[0][:PREVIEW_CHARS],
+        "pages": len(text.pages),
+        "contents": text.contents,
+        "excerpts": [
+            {"chunk": index, "text": text.chunks[index][:EXCERPT_CHARS]}
+            for index in marked[:MAX_EXCERPTS]
+            if index < len(text.chunks)
+        ],
+    }
 
 
 def _distinct(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
