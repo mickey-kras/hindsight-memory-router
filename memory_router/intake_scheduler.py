@@ -24,7 +24,8 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
 from . import metrics
 from .db import Database
 from .intake_config import PullSource
-from .intake_pipeline import PULL_PREFIX, IntakePipeline
+from .intake_pipeline import IntakePipeline
+from .intake_retain import PULL_PREFIX
 from .intake_sync import SourceSync, SyncResult
 from .intake_web import TIMEOUT
 from .logging import log_event

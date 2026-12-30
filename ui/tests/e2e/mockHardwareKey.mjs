@@ -18,6 +18,7 @@ const ITEM_ACTION = /^\/admin\/quarantine\/items\/([^/]+)\/(approve|reject|postp
 // Recipient key ids that the mode route reports as attested.
 const RECIPIENTS = ["a".repeat(64), "b".repeat(64)];
 const BULK_ACTION = /^\/admin\/quarantine\/bulk\/(approve|reject|postpone)$/;
+const INTAKE_BULK = /^\/admin\/intake\/bulk\/(approve|remove)$/;
 const INTAKE_ACTION = /^\/admin\/intake\/documents\/([^/]+)\/(approve|reject|remove)$/;
 
 const sha256 = (value) => createHash("sha256").update(value).digest();
@@ -148,6 +149,19 @@ export function createHardwareKeyMock(intakeDigest = () => null) {
     return digest === null ? null : { action, quarantine_id: null, sha256: digest, detail: { document_id: documentId } };
   };
 
+  // Mirrors _intake_bulk_binding: one digest over each document and its file digest.
+  const intakeBulkBinding = (action, entries) => {
+    const versions = [...(entries ?? [])].sort((a, b) => a.document_id.localeCompare(b.document_id));
+    if (versions.some((entry) => intakeDigest(entry.document_id) === null)) return null;
+    if (versions.some((entry) => intakeDigest(entry.document_id) !== entry.expected_sha256)) return "intake_changed";
+    return {
+      action: `intake_bulk_${action}`,
+      quarantine_id: null,
+      sha256: sha256(JSON.stringify(versions.map((entry) => [entry.document_id, entry.expected_sha256]))).toString("hex"),
+      detail: { count: versions.length },
+    };
+  };
+
   const cleanupDetail = (body) => ({
     scope: body.scope ?? "pending",
     reasons: body.reasons ?? null,
@@ -189,6 +203,9 @@ export function createHardwareKeyMock(intakeDigest = () => null) {
       const binding = intakeBinding(body.action, body.document_id);
       if (binding && binding.sha256 !== body.expected_sha256) return "intake_changed";
       return binding;
+    }
+    if (["intake_bulk_approve", "intake_bulk_remove"].includes(body.action)) {
+      return intakeBulkBinding(body.action.slice("intake_bulk_".length), body.items);
     }
     if (["bulk_approve", "bulk_reject", "bulk_postpone"].includes(body.action)) {
       return bulkBinding(body.action.slice("bulk_".length), body.items, items);
@@ -324,6 +341,14 @@ export function createHardwareKeyMock(intakeDigest = () => null) {
       const binding = bulkBinding(bulk[1], body.items, items);
       if (binding === "changed") return fail(409, "quarantine_review_changed");
       if (!binding) return fail(404, "quarantine_not_found");
+      const result = confirm(session, body.step_up, binding);
+      return result.ref ? null : result;
+    }
+    const set = INTAKE_BULK.exec(pathname);
+    if (set) {
+      const binding = intakeBulkBinding(set[1], body.items);
+      if (binding === "intake_changed") return fail(409, "intake_document_changed");
+      if (!binding) return fail(404, "intake_document_not_found");
       const result = confirm(session, body.step_up, binding);
       return result.ref ? null : result;
     }

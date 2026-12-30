@@ -1,20 +1,21 @@
 import { useRef, useState, type DragEvent } from "react";
 import { File as FileIcon, FolderOpen, Plus, Upload, X } from "lucide-react";
-import { hasScope, sessionExpired, uploadIntakeFile, type AdminSession } from "../lib/api";
+import { editIntakeDocument, sessionExpired, uploadIntakeFile, type AdminSession } from "../lib/api";
 import { ApiError } from "../lib/http";
-import { destination, INTAKE_UPLOAD_ACCEPT, uploadable } from "../lib/intake";
+import { destination, INTAKE_UPLOAD_ACCEPT, shelfName, shelvesOf, uploadable, type Shelves } from "../lib/intake";
 import { formatBytes, plural } from "../lib/format";
 import type { IntakeUploadFields } from "../lib/types";
-import { Button, Section } from "./ui";
+import { Button, Dialog, Select } from "./ui";
 
-// The upload form of the Documents page (#1177): the operator sends files to an upload source.
+// The upload dialog of the Documents page (#1177): the operator sends files to an upload source.
 // The router seals each file and then handles it as a contributor upload.
 // A file name and a title are untrusted: React renders them as plain text only.
 
 interface Props {
   readonly session: AdminSession;
-  // The upload sources of the router. Without one, the section renders nothing.
   readonly sources: readonly string[];
+  readonly shelves: Shelves;
+  readonly onClose: () => void;
   readonly onStart: () => void;
   readonly onError: (err: unknown, fallback: string) => void;
   // One file or more was accepted: the page loads the documents again.
@@ -33,6 +34,7 @@ const FIELD = "rounded-lg border border-line bg-page px-3 py-2 text-sm outline-n
 // What the operator reads for each answer of the router, as in the contributor tool.
 const REFUSALS: Record<string, string> = {
   intake_duplicate: "duplicate: the source already has this file",
+  intake_removal_in_progress: "the router still removes this file. Try again in 20 minutes",
   intake_upload_too_large: "too large for this source",
   intake_format_rejected: "wrong format: the source does not accept this file type",
 };
@@ -156,8 +158,10 @@ function uploadFields(files: readonly File[], details: Details): IntakeUploadFie
   return { ...(details.title.trim() ? { title: details.title.trim() } : {}), metadata };
 }
 
-export function UploadSection({ session, sources, onStart, onError, onUploaded, onChanged }: Props) {
+export function UploadDialog({ session, sources, shelves, onClose, onStart, onError, onUploaded, onChanged }: Props) {
   const [source, setSource] = useState("");
+  // Empty: the model of the router selects the shelf.
+  const [shelf, setShelf] = useState("");
   const [files, setFiles] = useState<readonly File[]>([]);
   const [details, setDetails] = useState<Details>(EMPTY_DETAILS);
   const [busy, setBusy] = useState(false);
@@ -166,16 +170,9 @@ export function UploadSection({ session, sources, onStart, onError, onUploaded, 
   const [outcomes, setOutcomes] = useState<readonly Outcome[]>([]);
   const picker = useRef<HTMLInputElement>(null);
 
-  if (sources.length === 0) return null;
-  if (!hasScope(session, "review")) {
-    return (
-      <Section title="Add documents" icon={Upload} testId="intake-upload">
-        <p className="text-muted">An upload needs the review token.</p>
-      </Section>
-    );
-  }
   // With one source there is nothing to choose.
   const target = sources.length === 1 ? (sources[0] ?? "") : source;
+  const choices = shelvesOf(shelves, target);
 
   const addFiles = (added: readonly File[]) => {
     const accepted = added.filter(uploadable);
@@ -191,6 +188,17 @@ export function UploadSection({ session, sources, onStart, onError, onUploaded, 
     setProblem(null);
   };
 
+  // A failure here does not undo the upload: the operator can move the document on the page.
+  const place = async (documentId: string): Promise<string> => {
+    if (!choices.includes(shelf)) return "uploaded";
+    try {
+      await editIntakeDocument(session, documentId, { shelf });
+      return "uploaded";
+    } catch {
+      return "uploaded, but not put on the shelf";
+    }
+  };
+
   const send = async () => {
     setBusy(true);
     setOutcomes([]);
@@ -202,9 +210,9 @@ export function UploadSection({ session, sources, onStart, onError, onUploaded, 
     // One file at a time: a hardware-key session confirms each file with the key.
     for (const [index, file] of files.entries()) {
       try {
-        await uploadIntakeFile(session, target, file, uploadFields(files, details));
+        const { document_id } = await uploadIntakeFile(session, target, file, uploadFields(files, details));
         accepted += 1;
-        done.push({ name: file.name, ok: true, text: "uploaded" });
+        done.push({ name: file.name, ok: true, text: await place(document_id) });
       } catch (err) {
         done.push({ name: file.name, ok: false, text: refusal(err) });
         // An ended session or a cancelled security key stops the other files also.
@@ -233,7 +241,18 @@ export function UploadSection({ session, sources, onStart, onError, onUploaded, 
   };
 
   return (
-    <Section title="Add documents" icon={Upload} testId="intake-upload">
+    <Dialog
+      title="Add documents"
+      testId="intake-upload"
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      footer={
+        <Button disabled={busy} data-testid="intake-upload-close" onClick={onClose}>
+          Close
+        </Button>
+      }
+    >
       <form
         className="flex flex-col gap-4 py-1"
         data-testid="intake-upload-form"
@@ -265,6 +284,19 @@ export function UploadSection({ session, sources, onStart, onError, onUploaded, 
             }}
           />
         )}
+        {choices.length > 0 && (
+          <label className="flex flex-wrap items-center gap-3">
+            <span className="font-medium">Shelf</span>
+            <Select value={shelf} disabled={busy} data-testid="intake-upload-shelf" onChange={(event) => setShelf(event.target.value)}>
+              <option value="">Choose for me</option>
+              {choices.map((name) => (
+                <option key={name} value={name}>
+                  {shelfName(name)}
+                </option>
+              ))}
+            </Select>
+          </label>
+        )}
         <input
           ref={picker}
           type="file"
@@ -288,6 +320,7 @@ export function UploadSection({ session, sources, onStart, onError, onUploaded, 
               Select files
             </Button>
             <p className="text-xs text-muted">or drop them here. EPUB, PDF, TXT or MD.</p>
+            <p className="text-xs text-muted">The title and author come from the file. You can change them later.</p>
           </div>
         ) : (
           <>
@@ -319,6 +352,6 @@ export function UploadSection({ session, sources, onStart, onError, onUploaded, 
           ))}
         </ul>
       )}
-    </Section>
+    </Dialog>
   );
 }

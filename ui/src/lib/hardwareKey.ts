@@ -4,7 +4,7 @@
 
 import type { AdminSession } from "./api";
 import { ApiError, sendJson } from "./http";
-import type { BulkItemSnapshot } from "./types";
+import type { BulkItemSnapshot, IntakeBulkItem } from "./types";
 
 const CONSOLE = "/auth/console";
 const SESSION_TOKEN_RE = /^mrhk_[0-9a-f]{32}\.[A-Za-z0-9_-]{43}$/;
@@ -63,6 +63,8 @@ export type StepUpRequest =
       // The matched document that an approval replaces.
       readonly replaces?: string;
     }
+  // One confirmation for one action on a fixed set of documents.
+  | { readonly action: "intake_bulk_approve" | "intake_bulk_remove"; readonly items: readonly IntakeBulkItem[] }
   // A contributor action names the key ID of the contributor.
   | { readonly action: "intake_contributor_renew" | "intake_contributor_revoke"; readonly contributor: string }
   // An invite names the display name and the sources: the key does not exist yet.

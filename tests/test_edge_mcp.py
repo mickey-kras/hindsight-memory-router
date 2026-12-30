@@ -186,6 +186,22 @@ async def test_recall_goes_to_the_router_as_the_connector(tmp_path: Path) -> Non
         assert (session.principal_id, session.source) == ("claude-ai", "connector")
 
 
+async def test_recall_can_search_one_shelf(tmp_path: Path) -> None:
+    async with running(tmp_path) as edge:
+        token = await edge.token()
+        edge.router.reply = {"results": []}
+        query = {"bank": "cloud", "query": "what", "shelf": "game-dev"}
+        assert (await edge.call(token, "recall", query))["isError"] is False
+        assert edge.router.calls[0][2] == {
+            "query": "what",
+            "tags": ["shelf:game-dev"],
+            "tags_match": "any_strict",
+        }
+        refused = await edge.call(token, "recall", {**query, "shelf": "a:b"})
+        assert refused["isError"] is True
+        assert len(edge.router.calls) == 1
+
+
 async def test_retain_and_list_banks(tmp_path: Path) -> None:
     async with running(tmp_path) as edge:
         token = await edge.token()

@@ -139,7 +139,8 @@ async def test_an_uploaded_epub_is_received_as_a_sealed_envelope_of_the_operator
     pipeline = _pipeline(uploads)
     document = await pipeline.document(result["document_id"])
     assert document is not None
-    assert await pipeline._uploaded(document, envelope) == (book, "epub")
+    file, header = await pipeline._uploaded(document, envelope)
+    assert (file, header.format) == (book, "epub")
     # A changed envelope does not pass, and neither does one signed with another key.
     forged = _envelope(key_id=OPERATOR_KEY_ID, signer=Ed25519PrivateKey.generate())
     with pytest.raises(ConversionError, match="signature does not match"):

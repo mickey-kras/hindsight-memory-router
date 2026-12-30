@@ -56,6 +56,12 @@ from .hardware_key_store import (
 )
 from .intake_admin import ACTION_PATH as INTAKE_ACTION_PATH
 from .intake_admin import ACTIONS as INTAKE_ACTIONS
+from .intake_bulk import (
+    INTAKE_BULK_PATH,
+    INTAKE_BULK_STEP_UP_ACTIONS,
+    intake_bulk_digest,
+    parse_intake_entries,
+)
 from .intake_contributors import (
     CONTRIBUTOR_ACTION_PATH,
     CONTRIBUTOR_ACTIONS,
@@ -91,6 +97,7 @@ STEP_UP_ACTIONS = (
     | {"create_exception", "revoke_exception"}
     | set(_BULK_STEP_UP_ACTIONS)
     | INTAKE_STEP_UP_ACTIONS
+    | set(INTAKE_BULK_STEP_UP_ACTIONS)
     | CONNECTOR_STEP_UP_ACTIONS
     | CONTRIBUTOR_STEP_UP_ACTIONS
     | PRINCIPAL_STEP_UP_ACTIONS
@@ -658,6 +665,8 @@ async def requested_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBi
     if action == UPLOAD_ACTION:
         sha256 = _string(body.get("expected_sha256"), "expected_sha256")
         return _upload_binding(_string(body.get("source_id"), "source_id"), sha256)
+    if action in INTAKE_BULK_STEP_UP_ACTIONS:
+        return await _intake_bulk_binding(deps, action, body)
     if action in INTAKE_STEP_UP_ACTIONS:
         return await _requested_intake_binding(action, body, deps)
     return await _requested_item_binding(action, body, deps)
@@ -771,6 +780,20 @@ async def _intake_binding(
     return StepUpBinding(action, sha256=str(row["file_sha256"]), detail=detail)
 
 
+async def _intake_bulk_binding(
+    deps: ConsoleDeps, action: str, body: dict[str, Any]
+) -> StepUpBinding:
+    """One binding for one action on a set; every file must still be the file named."""
+    entries = parse_intake_entries(body)
+    for entry in entries:
+        single = await _intake_binding(deps, action, entry.document_id)
+        if single.sha256 != entry.expected_sha256:
+            raise HttpError(
+                409, "intake_document_changed", "a document changed before confirmation"
+            )
+    return StepUpBinding(action, sha256=intake_bulk_digest(entries), detail={"count": len(entries)})
+
+
 async def _revoke_exception_binding(body: dict[str, Any], deps: ConsoleDeps) -> StepUpBinding:
     exception_id = _string(body.get("exception_id"), "exception_id")
     if not _REVOKE_EXCEPTION_PATH.fullmatch(f"exceptions/{exception_id}/revoke"):
@@ -851,6 +874,8 @@ async def _admin_step_up(
         action = f"intake_contributor_{contributor.group(2)}"
         key_id = key_id_segment(contributor.group(1))
         return await _contributor_step_up(request, action, key_id, session, deps)
+    if (bulk := INTAKE_BULK_PATH.fullmatch(pathname)) is not None:
+        return await _intake_bulk_step_up(request, bulk.group(1), session, deps)
     if (intake := INTAKE_ACTION_PATH.fullmatch(pathname)) is not None:
         return await _intake_step_up(request, intake, session, deps)
     return await _item_step_up(request, pathname, session, deps)
@@ -900,6 +925,23 @@ async def _intake_step_up(
     binding = await _intake_binding(deps, f"intake_{intake.group(2)}", document_id, _replaces(body))
     reference = await _confirm(session, body, binding, document_id, deps)
     return AdminActor(credential_ref=reference, step_up=True, confirmed_sha256=binding.sha256)
+
+
+async def _intake_bulk_step_up(
+    request: Request, action: str, session: ConsoleSession, deps: ConsoleDeps
+) -> AdminActor:
+    """Verify one assertion for the whole set before the first document changes."""
+    body = await _object_body(request, deps)
+    binding = await _intake_bulk_binding(deps, f"intake_bulk_{action}", body)
+    entries = parse_intake_entries(body)
+    details = {"bulk_sha256": binding.sha256, "bulk_count": len(entries)}
+    reference = await deps.service.verify_bulk_step_up(
+        session,
+        parse_step_up(body.get("step_up")),
+        binding,
+        [(entry.document_id, details) for entry in entries],
+    )
+    return AdminActor(credential_ref=reference, step_up=True)
 
 
 async def _item_step_up(

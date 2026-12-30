@@ -197,7 +197,8 @@ async def test_a_revoked_key_stops_the_conversion_but_an_expired_key_does_not(
     # The key expires, but it signed the document while it was valid.
     async with database.transaction() as tx:
         await tx.execute("UPDATE intake_contributors SET expires_at='2020-01-01T00:00:00.000Z'")
-    assert await pipeline._uploaded(document, _carol()) == (b"A plain chapter.", "txt")
+    file, header = await pipeline._uploaded(document, _carol())
+    assert (file, header.format) == (b"A plain chapter.", "txt")
     await directory.revoke("carol-1", "review")
     carol_value = _carol()
     with pytest.raises(ConversionError, match="no longer enrolled"):

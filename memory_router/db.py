@@ -80,7 +80,8 @@ SCHEMA = [
  document_id TEXT PRIMARY KEY, source_id TEXT NOT NULL, contributor TEXT NOT NULL,
  file_sha256 TEXT NOT NULL, format TEXT NOT NULL, title TEXT NOT NULL, size INTEGER NOT NULL,
  work_key TEXT NOT NULL, edition_key TEXT NOT NULL, edition_of TEXT, supersedes TEXT,
- status TEXT NOT NULL, received_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+ status TEXT NOT NULL, received_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ author TEXT, shelf TEXT, bank_shelf TEXT, pages INTEGER, shelf_set INTEGER)""",
     # Uploads of the same content register once; pulled pages may share content (#1028).
     # No literal % here: the Postgres driver reads it as a placeholder.
     "DROP INDEX IF EXISTS idx_intake_documents_content",
@@ -102,6 +103,14 @@ SCHEMA = [
     # The English text of a document in another language, encrypted to the intake key (#1184).
     """CREATE TABLE IF NOT EXISTS intake_translations (
  document_id TEXT PRIMARY KEY, envelope TEXT NOT NULL)""",
+    # The pages of the converted text, encrypted to the intake key, in batches.
+    """CREATE TABLE IF NOT EXISTS intake_pages (
+ document_id TEXT NOT NULL, batch INTEGER NOT NULL, envelope TEXT NOT NULL,
+ PRIMARY KEY(document_id, batch))""",
+    # Documents that an operator removes. The row goes away with the document.
+    """CREATE TABLE IF NOT EXISTS intake_removals (
+ document_id TEXT PRIMARY KEY, actor TEXT NOT NULL, requested_at TEXT NOT NULL,
+ drain_until TEXT)""",
     # How far Hindsight is with the retain operations of the last publish (#1178).
     """CREATE TABLE IF NOT EXISTS intake_progress (
  document_id TEXT PRIMARY KEY, bank TEXT NOT NULL, total INTEGER NOT NULL,
@@ -503,6 +512,19 @@ async def _initialize_schema_transaction(db: Database, statements: list[str]) ->
                 await tx.execute(f"ALTER TABLE quarantine_items ADD COLUMN {definition}")
                 if name == "bank_id":
                     await tx.execute(_BANK_ID_BACKFILL)
+        if await tx.table_exists("intake_documents"):
+            # `bank_shelf`: the shelf tag that the memories in the bank have. During a change:
+            # "+" and each shelf whose tag they can have.
+            # `shelf_set`: 1 after an operator selected a shelf or no shelf.
+            for name, kind in (
+                ("author", "TEXT"),
+                ("shelf", "TEXT"),
+                ("bank_shelf", "TEXT"),
+                ("pages", "INTEGER"),
+                ("shelf_set", "INTEGER"),
+            ):
+                if not await tx.column_exists("intake_documents", name):
+                    await tx.execute(f"ALTER TABLE intake_documents ADD COLUMN {name} {kind}")
         for statement in statements[1:]:
             if tx.dialect == "postgres" and statement.startswith(
                 ("CREATE INDEX", "CREATE UNIQUE INDEX")

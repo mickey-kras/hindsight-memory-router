@@ -207,6 +207,15 @@ class RouterSettings(BaseSettings):
     memory_router_intake_translate_key_file: str | None = Field(
         None, validation_alias="MEMORY_ROUTER_INTAKE_TRANSLATE_KEY_FILE"
     )
+    memory_router_intake_shelf_url: str | None = Field(
+        None, validation_alias="MEMORY_ROUTER_INTAKE_SHELF_URL"
+    )
+    memory_router_intake_shelf_model: str | None = Field(
+        None, validation_alias="MEMORY_ROUTER_INTAKE_SHELF_MODEL"
+    )
+    memory_router_intake_shelf_key_file: str | None = Field(
+        None, validation_alias="MEMORY_ROUTER_INTAKE_SHELF_KEY_FILE"
+    )
     memory_router_intake_retain_concurrency: int = Field(
         0, ge=0, le=64, validation_alias="MEMORY_ROUTER_INTAKE_RETAIN_CONCURRENCY"
     )
