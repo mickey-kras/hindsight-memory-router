@@ -3,9 +3,15 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
+const { setTimeout: pause } = require("node:timers/promises");
 const { ISSUER, PREDICATE_TYPE } = require("./provenance.cjs");
 
 const SBOM_TYPE = "https://cyclonedx.org/bom";
+const LOOKUP_ATTEMPTS = 10;
+const LOOKUP_DELAY_MS = 10_000;
+
+// A registry or GitHub can list a new attestation some seconds after the upload.
+class AttestationNotListedError extends Error {}
 
 /** @typedef {{mediaType: string, dsseEnvelope: {payloadType: string, payload: string, [key: string]: unknown}, [key: string]: unknown}} AttestationBundle */
 /** @typedef {{repo: {owner: string, repo: string}, ref: string, sha: string}} AttestationContext */
@@ -76,17 +82,45 @@ function verifyDiscoveredBundle(output, bundle) {
     typeof result.attestation.bundle === "object" && result.attestation.bundle !== null &&
     "dsseEnvelope" in result.attestation.bundle &&
     isDeepStrictEqual(result.attestation.bundle.dsseEnvelope, bundle.dsseEnvelope))) {
-    throw new Error("Verified registry or GitHub attestation differs from the uploaded bundle");
+    throw new AttestationNotListedError("Verified registry or GitHub attestation differs from the uploaded bundle");
+  }
+}
+
+/** @param {unknown} error @returns {boolean} */
+function notListedYet(error) {
+  if (error instanceof AttestationNotListedError) return true;
+  if (!(error instanceof Error) || !(error.cause instanceof Error) || !("stderr" in error.cause)) return false;
+  return /no attestations found/i.test(String(error.cause.stderr));
+}
+
+/**
+ * Wait only while the new attestation is not listed. All other failures stop immediately.
+ * @param {() => string} lookup
+ * @param {AttestationBundle} bundle
+ * @param {(ms: number) => Promise<unknown>} sleep
+ * @returns {Promise<void>}
+ */
+async function discoverBundle(lookup, bundle, sleep) {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      verifyDiscoveredBundle(lookup(), bundle);
+      return;
+    } catch (error) {
+      if (attempt === LOOKUP_ATTEMPTS || !notListedYet(error)) throw error;
+      console.warn(`The new attestation is not listed yet; trying again (${attempt}/${LOOKUP_ATTEMPTS})`);
+    }
+    await sleep(LOOKUP_DELAY_MS);
   }
 }
 
 /**
  * @param {{github: AttestationClient, context: AttestationContext, image: string, digest: string, predicatePath: string,
- *   predicateType: string, label: string, run?: CommandRunner, directory?: string}} options
+ *   predicateType: string, label: string, run?: CommandRunner, directory?: string,
+ *   sleep?: (ms: number) => Promise<unknown>}} options
  * @returns {Promise<string>}
  */
 async function attestImage({ github, context, image, digest, predicatePath, predicateType, label,
-  run = execute, directory = join(/** @type {string} */ (process.env.RUNNER_TEMP), "attestations") }) {
+  run = execute, sleep = pause, directory = join(/** @type {string} */ (process.env.RUNNER_TEMP), "attestations") }) {
   const repository = `${context.repo.owner}/${context.repo.repo}`;
   if (!/^sha256:[a-f0-9]{64}$/.test(digest) ||
       !/^ghcr-(provenance|sbom)$|^dockerhub-(provenance|sbom)$/.test(label) ||
@@ -110,11 +144,11 @@ async function attestImage({ github, context, image, digest, predicatePath, pred
   /** @type {unknown} */
   const bundle = JSON.parse(readFileSync(bundlePath, "utf8"));
   validateStatement(bundle, image, digest, predicateType, predicate);
-  verifyDiscoveredBundle(run("gh", [...verify, "--bundle-from-oci"]), bundle);
+  await discoverBundle(() => run("gh", [...verify, "--bundle-from-oci"]), bundle, sleep);
   const response = await github.request("POST /repos/{owner}/{repo}/attestations", { ...context.repo, bundle });
   if (response.status !== 201) throw new Error("GitHub did not create the attestation");
-  verifyDiscoveredBundle(run("gh", verify), bundle);
+  await discoverBundle(() => run("gh", verify), bundle, sleep);
   return bundlePath;
 }
 
-module.exports = { attestImage, validateStatement, execute, SBOM_TYPE };
+module.exports = { attestImage, validateStatement, execute, SBOM_TYPE, LOOKUP_ATTEMPTS };
