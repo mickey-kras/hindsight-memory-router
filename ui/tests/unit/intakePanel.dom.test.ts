@@ -158,6 +158,23 @@ describe("IntakePanel", () => {
     expect(api.fetchIntakePage).toHaveBeenCalledTimes(3);
   });
 
+  it("gets the pages again when the file of the open document changes", async () => {
+    vi.mocked(api.fetchIntakePage).mockImplementation((_session, _id, page) => Promise.resolve({ page, text: `old ${page}` }));
+    const props = { session: TOKENS, onUnauthorized: vi.fn() };
+    const { rerender } = render(createElement(IntakePanel, { ...props, refreshedAt: 1 }));
+    await open();
+    fireEvent.click(screen.getByText("Next"));
+    await waitFor(() => expect(screen.getByTestId("intake-page").textContent).toBe("old 2"));
+    const changed = { ...PENDING, file_sha256: "b".repeat(64) };
+    serve([changed]);
+    vi.mocked(api.fetchIntakeDocument).mockResolvedValue({ ...DETAIL, ...changed });
+    vi.mocked(api.fetchIntakePage).mockImplementation((_session, _id, page) => Promise.resolve({ page, text: `new ${page}` }));
+    rerender(createElement(IntakePanel, { ...props, refreshedAt: 2 }));
+    await waitFor(() => expect(screen.getByTestId("intake-page").textContent).toBe("new 1"));
+    fireEvent.click(screen.getByText("Next"));
+    await waitFor(() => expect(screen.getByTestId("intake-page").textContent).toBe("new 2"));
+  });
+
   it("shows why a page did not load", async () => {
     vi.mocked(api.fetchIntakePage).mockRejectedValue(new api.ApiError(409, "intake_state_conflict", "x"));
     renderPanel();

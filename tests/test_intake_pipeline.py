@@ -27,14 +27,14 @@ from memory_router.intake_admin import intake_admin_response
 from memory_router.intake_config import IntakeConfig
 from memory_router.intake_convert import ConversionError, Converted, convert
 from memory_router.intake_pipeline import (
-    CHUNK_CHARS,
-    CLAIM_LEASE,
     IntakePipeline,
     chunks,
     failure_fields,
     utc_now,
 )
 from memory_router.intake_removal import DRAIN
+from memory_router.intake_retain import CLAIM_LEASE
+from memory_router.intake_text import CHUNK_CHARS
 from memory_router.intake_uploads import INTAKE_AUDIT_ID, IntakeUploads
 from memory_router.limits import HindsightLimitConfig, _string_value_bytes
 from memory_router.rate_limit import InMemoryRateLimiter

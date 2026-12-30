@@ -3123,7 +3123,7 @@
       "post": {
         "operationId": "removeIntakeDocument",
         "summary": "Remove an intake document",
-        "description": "The router deletes the stored file and text at once, and the document leaves the list. If a conversion or a publication runs, the router stops it. In the background, the router cancels the retains that Hindsight has not completed, deletes the memories from the bank, and then deletes each record of the document. Only audit events without the title stay. After a canceled retain, the last deletion runs 20 minutes later. During that time, an upload of the same file returns 409 intake_removal_in_progress. A second request changes nothing.\n\nIf the router does not know the bank of the document, the response is 409 intake_source_removed.\n\nIn hardware-key mode, the action needs a step-up bound to intake_remove, the document ID, and the file SHA-256.",
+        "description": "The router deletes the stored file and text at once, and the document leaves the list. If a conversion or a publication runs, the router stops it. In the background, the router cancels the retains that Hindsight did not complete. Then it deletes the memories from the bank and each record of the document.\n\nOnly audit events without the title stay. After a canceled retain, the last deletion runs 20 minutes later. During that time, an upload of the same file returns 409 intake_removal_in_progress. A second request changes nothing.\n\nIf the router does not know the bank of the document, the response is 409 intake_source_removed.\n\nIn hardware-key mode, the action needs a step-up bound to intake_remove, the document ID, and the file SHA-256.",
         "tags": [
           "Knowledge intake"
         ],

@@ -29,13 +29,8 @@ from .hindsight import HindsightGatewayError
 from .intake_config import LIBRARIAN, PullSource
 from .intake_envelope import seal_stored
 from .intake_git import GitFetchError, GitFile, git_files
-from .intake_pipeline import (
-    INTAKE_AUDIT_ID,
-    IntakePipeline,
-    RemovalConflict,
-    RetainInProgress,
-    drop_progress,
-)
+from .intake_pipeline import INTAKE_AUDIT_ID, IntakePipeline, drop_progress
+from .intake_retain import RemovalConflict, RetainInProgress
 from .intake_text import drop_translation, utc_now
 from .intake_web import WebFetcher, WebFetchError
 from .repository import insert_event

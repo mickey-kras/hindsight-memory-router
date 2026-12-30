@@ -226,8 +226,10 @@ The router registers the versions of one contributor and edition one at a time, 
 The operator can add documents in the console, without the contributor tool.
 On the **Documents** page, **Add documents** opens a dialog. The operator selects an upload source and adds one or more files.
 If the source has shelves, the operator can select one for the files. The default lets the model select it.
+
 **Select files** opens the file selection, and the operator can also drop files on the form.
 The list shows each file before the upload, and the operator can remove files or add more.
+
 For one file, the operator can give a title, an author, and an ISBN.
 Without a title, the router uses the title in the file. If the file has none, the file name is the title.
 
@@ -518,7 +520,9 @@ Each memory of the document gets the Hindsight tag `shelf:<name>`.
 A chat model can select the shelf.
 To turn this on, set `MEMORY_ROUTER_INTAKE_SHELF_URL` and `MEMORY_ROUTER_INTAKE_SHELF_MODEL`.
 `MEMORY_ROUTER_INTAKE_SHELF_KEY_FILE` is the path of a file with the API key, if the endpoint needs one.
-The model reads the title and the first 4,000 characters of the document one time, and it can only select a name from the list.
+
+The model reads the title and the first 4,000 characters of the document one time.
+It can only select a name from the list.
 If the answer is not one name of the list, or if the endpoint fails, the document has no shelf. The review continues.
 If the safety scan has a blocking finding, the router sends no text to the model.
 The router also sends no text of a source without shelves.
@@ -537,6 +541,7 @@ To turn it on, set `MEMORY_ROUTER_INTAKE_TRANSLATE_URL` and `MEMORY_ROUTER_INTAK
 The URL is the base URL of an OpenAI-compatible API, for example `https://llm.example/v1`.
 `MEMORY_ROUTER_INTAKE_TRANSLATE_KEY_FILE` is the path of a file with the API key, if the endpoint needs one.
 `MEMORY_ROUTER_INTAKE_TRANSLATE_LANGUAGE` is the ISO 639-1 code of the target language. The default is `en`.
+
 The URL is HTTPS, or plain HTTP for `localhost`, a private IP address, or a host name without a dot, such as a Compose service. The shelf URL has the same rule.
 
 The translation step sends the text of the document to the model.
@@ -734,7 +739,7 @@ The tabs are **Needs you**, **Saved**, **In progress**, **Problems**, and **All*
 The operator can limit the list to a shelf, and search for a title or an author.
 
 An open document shows one page of the text at a time.
-The contents, the safety check, the translation, and the technical details are closed until the operator opens them.
+The operator opens the contents, the safety check, the translation, and the technical details when necessary.
 A finding with a page has a button that shows this page.
 
 The operator can do these actions:
@@ -764,7 +769,7 @@ The router deletes the envelope and the pages at once. The other steps run in th
 1. If a worker converts or publishes the document, the worker stops.
 2. The router cancels the retain operations that Hindsight did not complete.
 3. The router deletes the memories from the bank.
-4. If it canceled an operation, the router deletes the memories again after 20 minutes, because an operation that ran can still write.
+4. If it canceled an operation, the router deletes the memories again after 20 minutes. An operation that ran can still write.
 5. The router deletes each record of the document.
 
 Only the audit events stay. They do not contain the title.

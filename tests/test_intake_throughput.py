@@ -8,13 +8,14 @@ from typing import Any, cast
 
 import pytest
 
-from memory_router import intake_pipeline
+from memory_router import intake_pipeline, intake_retain
 from memory_router.config import RouterSettings
 from memory_router.db import SqliteDatabase
 from memory_router.errors import HttpError
 from memory_router.hindsight import HindsightGateway
 from memory_router.intake_config import IntakeConfig
-from memory_router.intake_pipeline import CHUNK_CHARS, TRACK_INTERVAL, IntakePipeline
+from memory_router.intake_pipeline import TRACK_INTERVAL, IntakePipeline
+from memory_router.intake_text import CHUNK_CHARS
 from memory_router.intake_uploads import IntakeUploads
 from memory_router.limits import HindsightLimitConfig
 from memory_router.rate_limit import InMemoryRateLimiter
@@ -360,7 +361,7 @@ async def test_the_retain_limit_bounds_the_operations_that_hindsight_works_on(
     database: SqliteDatabase,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(intake_pipeline, "PACE_SECONDS", 0)
+    monkeypatch.setattr(intake_retain, "PACE_SECONDS", 0)
     bank = Bank()
     # Each operation is complete at its third status read.
     bank.finish_after = 2
@@ -385,7 +386,7 @@ async def test_the_limit_counts_the_operations_of_before_a_restart(
     database: SqliteDatabase,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(intake_pipeline, "PACE_SECONDS", 0)
+    monkeypatch.setattr(intake_retain, "PACE_SECONDS", 0)
     bank = Bank()
     # Hindsight still works on the two batches of the first document.
     bank.finish_after = 4

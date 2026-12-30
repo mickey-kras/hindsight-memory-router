@@ -214,18 +214,23 @@ class RemovalStep:
             if bank is None:
                 log_event(_LOG, "warning", "intake_removal_without_source", document_id=document_id)
                 return
-            cancelled = False
-            for operation in await self._operations(document_id):
-                if await self._operation_state(bank, operation) not in _FINISHED:
-                    await self._cancel(bank, operation)
-                    cancelled = True
-            await self._delete_parts(bank, document_id, 0, parts)
-            if cancelled:
+            running = [
+                operation
+                for operation in await self._operations(document_id)
+                if await self._operation_state(bank, operation) not in _FINISHED
+            ]
+            if running:
+                # On record before the cancel: if a later step fails, the next pass sees only
+                # finished operations, and it must still delete after the wait.
                 async with self.db.transaction() as tx:
                     await tx.execute(
                         "UPDATE intake_removals SET drain_until=? WHERE document_id=?",
                         (iso_format(at + DRAIN), document_id),
                     )
+            for operation in running:
+                await self._cancel(bank, operation)
+            await self._delete_parts(bank, document_id, 0, parts)
+            if running:
                 return
         async with self.db.transaction() as tx:
             await purge(tx, document_id)

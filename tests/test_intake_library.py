@@ -575,6 +575,27 @@ async def test_a_book_that_the_router_saves_can_stop(
     assert await _tables(database, document) == ["quarantine_events"]
 
 
+async def test_a_failed_delete_after_a_cancel_keeps_the_second_delete(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    document = await _upload(database, b"A calm chapter.")
+    pipeline = _pipeline(database, bank, review="auto")
+    await pipeline.run_once()
+    bank.operations["op-1"] = "processing"
+    await _post(pipeline, f"{DOCUMENTS}/{document}/remove")
+    now = datetime.now(UTC)
+    bank.delete_status = 503
+    await pipeline.remove_once(now)
+    assert bank.cancelled == ["op-1"]
+    bank.delete_status = None
+    # The canceled batch can still write, so the records stay until the wait ends.
+    await pipeline.remove_once(now + DRAIN - timedelta(seconds=1))
+    assert await _status(database, document) == "removing"
+    await pipeline.remove_once(now + DRAIN + timedelta(seconds=1))
+    assert len(bank.deletes) == 1
+    assert await _tables(database, document) == ["quarantine_events"]
+
+
 async def test_a_conversion_that_runs_can_stop(
     database: SqliteDatabase, bank: FakeBank, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import json
+from pathlib import Path
 from typing import Any, cast
 
 import httpx
@@ -12,8 +14,8 @@ from memory_router.config import RouterSettings
 from memory_router.db import SqliteDatabase
 from memory_router.hindsight import HindsightGateway
 from memory_router.intake_config import IntakeConfig
-from memory_router.intake_pipeline import CHUNK_CHARS, IntakePipeline
-from memory_router.intake_text import translation_id
+from memory_router.intake_pipeline import IntakePipeline
+from memory_router.intake_text import CHUNK_CHARS, translation_id
 from memory_router.intake_translate import (
     SAMPLE_CHARS,
     TranslationError,
@@ -420,9 +422,19 @@ async def test_a_worker_that_lost_its_claim_stores_no_translation(
     assert "translation_failed" in [f["rule"] for f in view["findings"]]
 
 
-def test_the_log_catalog_has_the_intake_failure_events() -> None:
+def test_the_log_catalog_has_each_intake_event() -> None:
     # An event that the catalog does not have becomes `logging_contract_violation`.
-    assert {"intake_translation_failed", "intake_progress_failed"} <= set(EVENTS)
+    events = {
+        node.args[2].value
+        for path in Path("memory_router").glob("intake*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "log_event"
+        and isinstance(node.args[2], ast.Constant)
+    }
+    assert "intake_removal_failed" in events
+    assert events <= set(EVENTS)
 
 
 def _client(handler: Any) -> httpx.AsyncClient:

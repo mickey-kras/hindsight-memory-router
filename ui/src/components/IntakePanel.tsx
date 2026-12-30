@@ -512,7 +512,8 @@ export function IntakePanel({ session, refreshedAt = null, onUnauthorized, onCha
         {listed && !detail && <p className="text-sm text-muted">Opening the document...</p>}
         {listed && detail && (
           <DocumentPanel
-            key={detail.document_id}
+            // A pull source can change the file of a document. Its pages then load again.
+            key={`${detail.document_id}:${detail.file_sha256}`}
             session={session}
             detail={detail}
             busy={busy}
