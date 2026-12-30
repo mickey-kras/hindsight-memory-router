@@ -633,8 +633,9 @@ async def test_an_edit_of_the_title_waits_for_the_worker(
     database: SqliteDatabase, bank: FakeBank
 ) -> None:
     document = await _upload(database, b"A calm chapter.")
+    pipeline = _pipeline(database, bank)
     with pytest.raises(HttpError) as refused:
-        await _post(_pipeline(database, bank), f"{DOCUMENTS}/{document}/edit", {"title": "New"})
+        await _post(pipeline, f"{DOCUMENTS}/{document}/edit", {"title": "New"})
     assert refused.value.code == "intake_state_conflict"
 
 

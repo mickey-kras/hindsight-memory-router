@@ -384,8 +384,9 @@ export function IntakePanel({ session, refreshedAt = null, onUnauthorized, onCha
       return [];
     }
     const failed: { title: string; message: string }[] = [];
-    for (let start = 0; start < targets.length; start += MAX_BULK_ITEMS) {
+    const applyFrom = async (start: number): Promise<void> => {
       const batch = targets.slice(start, start + MAX_BULK_ITEMS);
+      if (batch.length === 0) return;
       const items = batch.map((document) => ({ document_id: document.document_id, expected_sha256: document.file_sha256 }));
       const { results } = await bulkIntakeDocuments(session, action, items);
       for (const result of results) {
@@ -393,7 +394,9 @@ export function IntakePanel({ session, refreshedAt = null, onUnauthorized, onCha
         const title = batch.find((document) => document.document_id === result.document_id)?.title ?? result.document_id;
         failed.push({ title, message: result.message ?? "not done" });
       }
-    }
+      await applyFrom(start + MAX_BULK_ITEMS);
+    };
+    await applyFrom(0);
     return failed;
   };
 
@@ -427,7 +430,11 @@ export function IntakePanel({ session, refreshedAt = null, onUnauthorized, onCha
 
   const edit = (targets: readonly IntakeDocument[], changes: IntakeEdit) => {
     void run(async () => {
-      for (const document of targets) await editIntakeDocument(session, document.document_id, changes);
+      // One at a time: the first refusal stops the others.
+      await targets.reduce<Promise<unknown>>(
+        (before, document) => before.then(() => editIntakeDocument(session, document.document_id, changes)),
+        Promise.resolve(),
+      );
       const place = changes.shelf === undefined ? "Saved" : `Moved to ${shelfName(changes.shelf)}`;
       setNotice(targets.length === 1 ? `${place}.` : `${place}: ${plural(targets.length, "document")}.`);
       setSelection(new Set());

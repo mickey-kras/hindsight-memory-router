@@ -43,6 +43,7 @@ import type {
   IntakeInvite,
   IntakeUploadFields,
   IntakeUploadResult,
+  IntakeDocument,
   IntakeDocumentDetail,
   IntakeDocumentList,
   IntakePullSourceList,
@@ -271,16 +272,16 @@ export async function listIntakeDocuments(tokens: AdminSession, status?: IntakeS
     const text = query.toString();
     return request(text === "" ? "/admin/intake/documents" : `/admin/intake/documents?${text}`, "read", tokens);
   };
-  let part = await load(0);
-  let offset = part.items.length;
   // A document that arrives between two requests moves the others, so one can come again.
-  const items = new Map(part.items.map((item) => [item.document_id, item]));
-  while (part.items.length > 0 && offset < part.total) {
-    part = await load(offset);
-    offset += part.items.length;
+  const items = new Map<string, IntakeDocument>();
+  const loadFrom = async (offset: number): Promise<IntakeDocumentList> => {
+    const part = await load(offset);
     for (const item of part.items) items.set(item.document_id, item);
-  }
-  return { ...part, items: [...items.values()] };
+    const next = offset + part.items.length;
+    return part.items.length > 0 && next < part.total ? loadFrom(next) : part;
+  };
+  const last = await loadFrom(0);
+  return { ...last, items: [...items.values()] };
 }
 
 // The document with the start of its text and the chunks with findings.
