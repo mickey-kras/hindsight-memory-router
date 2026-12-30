@@ -1,7 +1,7 @@
 // Pure rules of the Documents page: the tab, the shelf and the status text of each
 // document, the path of one document, and the sync status of the pull sources.
 
-import type { Tone } from "./format";
+import { plural, type Tone } from "./format";
 import { ApiError } from "./http";
 import type {
   IntakeActionName,
@@ -50,7 +50,7 @@ export function bookStatusText(document: Pick<IntakeDocument, "status" | "retain
   const state = bookState(document);
   if (state === "review") {
     const count = document.findings.length;
-    return count === 0 ? "Waiting for your OK" : `Check ${count} ${count === 1 ? "finding" : "findings"}`;
+    return count === 0 ? "Waiting for your OK" : `Check ${plural(count, "finding")}`;
   }
   if (state === "ready") return "Saved";
   if (state === "problem") return document.status === "failed" ? "Needs a fix" : "Some parts were not saved";

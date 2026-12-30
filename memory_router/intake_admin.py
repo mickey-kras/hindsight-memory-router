@@ -50,7 +50,7 @@ ACTIONS = ("approve", "reject", "remove")
 ACTION_PATH = re.compile(r"/admin/intake/documents/([^/]+)/(approve|reject|remove)")
 _DOCUMENT_PATH = re.compile(r"/admin/intake/documents/([^/]+)")
 _EDIT_PATH = re.compile(r"/admin/intake/documents/([^/]+)/edit")
-_PAGE_PATH = re.compile(r"/admin/intake/documents/([^/]+)/pages/([1-9][0-9]{0,5})")
+_PAGE_PATH = re.compile(r"/admin/intake/documents/([^/]+)/pages/([1-9]\d{0,5})", re.ASCII)
 _SYNC_PATH = re.compile(r"/admin/intake/sources/([^/]+)/sync")
 _STATUSES = frozenset(
     {
@@ -83,7 +83,7 @@ _SHELVED = (*_TITLED, "received", "converting", "publishing")
 _MAX_TITLE_CHARS = 300
 _MAX_AUTHOR_CHARS = 200
 _LIST_LIMIT = 500
-_OFFSET = re.compile(r"[0-9]{1,7}")
+_OFFSET = re.compile(r"\d{1,7}", re.ASCII)
 _OPERATIONS = "(SELECT COUNT(*) FROM intake_progress_operations o WHERE o.document_id=d.document_id"
 _COLUMNS = (
     "d.document_id, d.source_id, d.contributor, d.file_sha256, d.format, d.title, d.size, "
@@ -267,14 +267,10 @@ def _short(body: dict[str, Any], name: str, limit: int) -> str | None:
     return text or None
 
 
-async def _edit(
-    pipeline: IntakePipeline, body: Any, document_id: str, actor: AdminActor
-) -> Response:
-    """Change the title, the author or the shelf. Fields that are absent stay the same."""
-    names = {"title", "author", "shelf"}
-    if not isinstance(body, dict) or not names & set(body):
-        raise HttpError(400, "invalid_request", "give a title, an author or a shelf")
-    row = await _row(pipeline, document_id)
+async def _edit_changes(
+    pipeline: IntakePipeline, body: dict[str, Any], source_id: str
+) -> dict[str, str | None]:
+    """The new values that the body gives, after the checks."""
     changes: dict[str, str | None] = {}
     if "title" in body:
         changes["title"] = _short(body, "title", _MAX_TITLE_CHARS)
@@ -289,9 +285,20 @@ async def _edit(
             raise HttpError(400, "intake_text_blocked", "the scan refused the title or the author")
     if "shelf" in body:
         shelf = body["shelf"]
-        if shelf is not None and shelf not in await pipeline.shelves(row["source_id"]):
+        if shelf is not None and shelf not in await pipeline.shelves(source_id):
             raise HttpError(400, "invalid_request", "this source has no shelf with this name")
         changes["shelf"] = shelf
+    return changes
+
+
+async def _edit(
+    pipeline: IntakePipeline, body: Any, document_id: str, actor: AdminActor
+) -> Response:
+    """Change the title, the author or the shelf. Fields that are absent stay the same."""
+    if not isinstance(body, dict) or not {"title", "author", "shelf"} & set(body):
+        raise HttpError(400, "invalid_request", "give a title, an author or a shelf")
+    row = await _row(pipeline, document_id)
+    changes = await _edit_changes(pipeline, body, row["source_id"])
     states = _SHELVED if set(changes) == {"shelf"} else _TITLED
     at = utc_now()
     columns = [f"{name}=?" for name in changes]
@@ -546,7 +553,23 @@ async def _contributor_response(
     return response
 
 
-async def _document_response(
+async def _read_response(
+    request: Request, pathname: str, pipeline: IntakePipeline, scheduler: PullScheduler | None
+) -> Response | None:
+    """The GET routes for the sources and the documents."""
+    if pathname == "/admin/intake/sources":
+        items = [] if scheduler is None else await scheduler.status()
+        return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
+    if pathname == "/admin/intake/documents":
+        return await _documents(pipeline, request)
+    if match := _PAGE_PATH.fullmatch(pathname):
+        return await _page(pipeline, _document_id(match.group(1)), int(match.group(2)))
+    if match := _DOCUMENT_PATH.fullmatch(pathname):
+        return await _detail(pipeline, _document_id(match.group(1)))
+    return None
+
+
+async def _change_response(
     request: Request,
     pathname: str,
     actor: AdminActor,
@@ -554,28 +577,18 @@ async def _document_response(
     scheduler: PullScheduler | None,
     json_body: JsonBody,
 ) -> Response | None:
-    """The routes for the sources and the documents."""
-    method = request.method
-    if method == "GET" and pathname == "/admin/intake/sources":
-        items = [] if scheduler is None else await scheduler.status()
-        return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
-    if method == "POST" and (match := _SYNC_PATH.fullmatch(pathname)):
+    """The POST routes for the sources and the documents."""
+    if match := _SYNC_PATH.fullmatch(pathname):
         return await _sync(scheduler, _document_id(match.group(1)), actor)
-    if method == "GET" and pathname == "/admin/intake/documents":
-        return await _documents(pipeline, request)
-    if method == "GET" and (match := _PAGE_PATH.fullmatch(pathname)):
-        return await _page(pipeline, _document_id(match.group(1)), int(match.group(2)))
-    if method == "GET" and (match := _DOCUMENT_PATH.fullmatch(pathname)):
-        return await _detail(pipeline, _document_id(match.group(1)))
-    if method == "POST" and (match := ACTION_PATH.fullmatch(pathname)):
+    if match := ACTION_PATH.fullmatch(pathname):
         body = await json_body(request)
         document_id = _document_id(match.group(1))
         status = await _apply(pipeline, body, document_id, match.group(2), actor)
         return JSONResponse({"document_id": document_id, "status": status})
-    if method == "POST" and (match := _EDIT_PATH.fullmatch(pathname)):
+    if match := _EDIT_PATH.fullmatch(pathname):
         body = await json_body(request)
         return await _edit(pipeline, body, _document_id(match.group(1)), actor)
-    if method == "POST" and (match := INTAKE_BULK_PATH.fullmatch(pathname)):
+    if match := INTAKE_BULK_PATH.fullmatch(pathname):
         return await _bulk(pipeline, await json_body(request), match.group(1), actor)
     return None
 
@@ -600,7 +613,11 @@ async def intake_admin_response(
     people = await _contributor_response(request, pathname, actor, pipeline, json_body)
     if people is not None:
         return people
-    found = await _document_response(request, pathname, actor, pipeline, scheduler, json_body)
+    found = None
+    if request.method == "GET":
+        found = await _read_response(request, pathname, pipeline, scheduler)
+    elif request.method == "POST":
+        found = await _change_response(request, pathname, actor, pipeline, scheduler, json_body)
     if found is not None:
         return found
     raise HttpError(404, "admin_endpoint_not_found", "admin endpoint not found")

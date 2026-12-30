@@ -27,6 +27,17 @@ BATCH_PAGES = 20
 _SUMMARY = -1
 
 
+def _page_end(text: str, start: int) -> int:
+    """Prefer the end of a paragraph, then of a line, then of a word."""
+    end = start + PAGE_CHARS
+    if end < len(text):
+        for mark in ("\n\n", "\n", " "):
+            found = text.rfind(mark, start + PAGE_CHARS // 2, end)
+            if found != -1:
+                return found + len(mark)
+    return end
+
+
 def split_pages(text: str, sizes: Sequence[int]) -> list[str]:
     """The pages of the file, or pages of about PAGE_CHARS characters."""
     if sizes and sum(sizes) + len(PAGE_BREAK) * (len(sizes) - 1) == len(text):
@@ -37,14 +48,7 @@ def split_pages(text: str, sizes: Sequence[int]) -> list[str]:
         return pages
     pages, start = [], 0
     while start < len(text):
-        end = start + PAGE_CHARS
-        if end < len(text):
-            # Prefer the end of a paragraph, then of a line, then of a word.
-            for mark in ("\n\n", "\n", " "):
-                found = text.rfind(mark, start + PAGE_CHARS // 2, end)
-                if found != -1:
-                    end = found + len(mark)
-                    break
+        end = _page_end(text, start)
         if page := text[start:end].strip():
             pages.append(page)
         start = end

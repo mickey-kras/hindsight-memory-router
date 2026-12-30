@@ -50,7 +50,7 @@ function Reader({ session, detail, page, onPage }: ReaderProps) {
   const [loaded, setLoaded] = useState<ReadonlyMap<number, string>>(new Map());
   const [error, setError] = useState<string | null>(null);
   const asked = useRef(new Set<number>());
-  const sheet = useRef<HTMLDivElement>(null);
+  const sheet = useRef<HTMLElement>(null);
   const { document_id: documentId } = detail;
 
   useEffect(() => {
@@ -90,9 +90,15 @@ function Reader({ session, detail, page, onPage }: ReaderProps) {
         <Banner kind="error" text={error} />
       ) : (
         // The page can scroll, so the keyboard must reach it.
-        <div ref={sheet} tabIndex={0} role="region" aria-label={`Page ${page}`} data-testid="intake-page" className="h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-[#f6f3ea] px-5 py-4 font-serif text-[15px] leading-relaxed text-[#23211c] wrap-anywhere">
+        <section // NOSONAR: a scroll area without a control needs tabIndex for the keyboard.
+          ref={sheet}
+          tabIndex={0}
+          aria-label={`Page ${page}`}
+          data-testid="intake-page"
+          className="h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-[#f6f3ea] px-5 py-4 font-serif text-[15px] leading-relaxed text-[#23211c] wrap-anywhere"
+        >
           {shown}
-        </div>
+        </section>
       )}
       <div className="flex items-center gap-2 text-xs">
         <Button size="sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>
