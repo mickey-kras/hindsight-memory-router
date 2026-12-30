@@ -2872,7 +2872,7 @@
       "get": {
         "operationId": "listIntakeDocuments",
         "summary": "List intake documents",
-        "description": "The response contains metadata and scan findings only, newest first, up to 500 documents. Without a status, the list leaves out the documents that an operator removed. Cache-Control: no-store.",
+        "description": "The response contains metadata and scan findings only, newest first, up to 500 documents. Use offset to get the documents after them. Without a status, the list leaves out the documents that an operator removed. Cache-Control: no-store.",
         "tags": [
           "Knowledge intake"
         ],
@@ -2905,6 +2905,17 @@
                 "removing",
                 "superseded"
               ]
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "The number of documents to skip.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9999999,
+              "default": 0
             }
           }
         ],

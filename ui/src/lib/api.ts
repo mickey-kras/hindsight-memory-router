@@ -262,9 +262,25 @@ export async function runCleanup(tokens: AdminSession, body: CleanupRequest): Pr
 }
 
 // Intake documents, newest first. No status lists every status.
-export function listIntakeDocuments(tokens: AdminSession, status?: IntakeStatus): Promise<IntakeDocumentList> {
-  const filter = status === undefined ? "" : `?status=${status}`;
-  return request(`/admin/intake/documents${filter}`, "read", tokens);
+// The router gives a limited number of documents in each response, so this loads each part.
+export async function listIntakeDocuments(tokens: AdminSession, status?: IntakeStatus): Promise<IntakeDocumentList> {
+  const load = (offset: number): Promise<IntakeDocumentList> => {
+    const query = new URLSearchParams();
+    if (status !== undefined) query.set("status", status);
+    if (offset > 0) query.set("offset", String(offset));
+    const text = query.toString();
+    return request(text === "" ? "/admin/intake/documents" : `/admin/intake/documents?${text}`, "read", tokens);
+  };
+  let part = await load(0);
+  let offset = part.items.length;
+  // A document that arrives between two requests moves the others, so one can come again.
+  const items = new Map(part.items.map((item) => [item.document_id, item]));
+  while (part.items.length > 0 && offset < part.total) {
+    part = await load(offset);
+    offset += part.items.length;
+    for (const item of part.items) items.set(item.document_id, item);
+  }
+  return { ...part, items: [...items.values()] };
 }
 
 // The document with the start of its text and the chunks with findings.

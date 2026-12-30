@@ -702,7 +702,9 @@ class IntakePipeline(TranslationStep, RetainStep, RemovalStep):
             if text is not None and sealed is not None:
                 await tx.execute(
                     "UPDATE intake_documents SET title=?, author=COALESCE(author, ?), pages=?, "
-                    "shelf=COALESCE(shelf, ?) WHERE document_id=?",
+                    # The choice of an operator stays, also the choice of no shelf.
+                    "shelf=CASE WHEN shelf_set=1 THEN shelf ELSE COALESCE(shelf, ?) END "
+                    "WHERE document_id=?",
                     (document.title, text.author, len(text.pages), shelf, document.document_id),
                 )
                 await store_pages(tx, document.document_id, sealed)

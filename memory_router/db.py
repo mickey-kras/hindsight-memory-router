@@ -81,7 +81,7 @@ SCHEMA = [
  file_sha256 TEXT NOT NULL, format TEXT NOT NULL, title TEXT NOT NULL, size INTEGER NOT NULL,
  work_key TEXT NOT NULL, edition_key TEXT NOT NULL, edition_of TEXT, supersedes TEXT,
  status TEXT NOT NULL, received_at TEXT NOT NULL, updated_at TEXT NOT NULL,
- author TEXT, shelf TEXT, bank_shelf TEXT, pages INTEGER)""",
+ author TEXT, shelf TEXT, bank_shelf TEXT, pages INTEGER, shelf_set INTEGER)""",
     # Uploads of the same content register once; pulled pages may share content (#1028).
     # No literal % here: the Postgres driver reads it as a placeholder.
     "DROP INDEX IF EXISTS idx_intake_documents_content",
@@ -515,11 +515,13 @@ async def _initialize_schema_transaction(db: Database, statements: list[str]) ->
         if await tx.table_exists("intake_documents"):
             # `bank_shelf`: the shelf tag that the memories in the bank have. During a change:
             # "+" and each shelf whose tag they can have.
+            # `shelf_set`: 1 after an operator selected a shelf or no shelf.
             for name, kind in (
                 ("author", "TEXT"),
                 ("shelf", "TEXT"),
                 ("bank_shelf", "TEXT"),
                 ("pages", "INTEGER"),
+                ("shelf_set", "INTEGER"),
             ):
                 if not await tx.column_exists("intake_documents", name):
                     await tx.execute(f"ALTER TABLE intake_documents ADD COLUMN {name} {kind}")

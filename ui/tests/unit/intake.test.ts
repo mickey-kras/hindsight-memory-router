@@ -229,6 +229,16 @@ describe("intake API", () => {
     ]);
   });
 
+  it("loads the documents after the limit of one response", async () => {
+    const part = (ids: string[], total: number) => json({ items: ids.map((document_id) => ({ document_id })), total });
+    // A new document moves "b" to the second response.
+    fetchMock.mockResolvedValueOnce(part(["a", "b"], 3)).mockResolvedValueOnce(part(["b", "c"], 4));
+    const { items, total } = await listIntakeDocuments(TOKENS);
+    expect(items.map((item) => item.document_id)).toEqual(["a", "b", "c"]);
+    expect(total).toBe(4);
+    expect(calls().map(({ url }) => url)).toEqual(["/admin/intake/documents", "/admin/intake/documents?offset=2"]);
+  });
+
   it("opens one document by its path", async () => {
     fetchMock.mockResolvedValueOnce(json({ document_id: DOCUMENT_ID }));
     await fetchIntakeDocument(TOKENS, DOCUMENT_ID);

@@ -83,6 +83,7 @@ _SHELVED = (*_TITLED, "received", "converting", "publishing")
 _MAX_TITLE_CHARS = 300
 _MAX_AUTHOR_CHARS = 200
 _LIST_LIMIT = 500
+_OFFSET = re.compile(r"[0-9]{1,7}")
 _OPERATIONS = "(SELECT COUNT(*) FROM intake_progress_operations o WHERE o.document_id=d.document_id"
 _COLUMNS = (
     "d.document_id, d.source_id, d.contributor, d.file_sha256, d.format, d.title, d.size, "
@@ -152,6 +153,9 @@ async def _documents(pipeline: IntakePipeline, request: Request) -> Response:
     status = request.query_params.get("status")
     if status is not None and status not in _STATUSES:
         raise HttpError(400, "invalid_request", "status is not an intake status")
+    offset = request.query_params.get("offset", "0")
+    if not _OFFSET.fullmatch(offset):
+        raise HttpError(400, "invalid_request", "offset must be a number from 0 to 9999999")
     params: tuple[str, ...]
     if status:
         where, params = "WHERE d.status=?", (status,)
@@ -161,8 +165,8 @@ async def _documents(pipeline: IntakePipeline, request: Request) -> Response:
         rows = await tx.fetchall(
             f"SELECT {_COLUMNS} FROM intake_documents d "  # nosec B608  # noqa: S608
             f"{_JOINS} {where} "
-            f"ORDER BY d.received_at DESC, d.document_id LIMIT {_LIST_LIMIT}",
-            params,
+            f"ORDER BY d.received_at DESC, d.document_id LIMIT {_LIST_LIMIT} OFFSET ?",
+            (*params, int(offset)),
         )
         total = await tx.fetchone(
             f"SELECT COUNT(*) AS count FROM intake_documents d {where}",  # nosec B608  # noqa: S608
@@ -290,10 +294,14 @@ async def _edit(
         changes["shelf"] = shelf
     states = _SHELVED if set(changes) == {"shelf"} else _TITLED
     at = utc_now()
+    columns = [f"{name}=?" for name in changes]
+    if "shelf" in changes:
+        # A conversion that runs keeps this choice.
+        columns.append("shelf_set=1")
     async with pipeline.db.transaction() as tx:
         # `updated_at` stays: it holds the claim time of a worker.
         if not await tx.fetchone(
-            f"UPDATE intake_documents SET {','.join(f'{name}=?' for name in changes)} "  # nosec B608  # noqa: S608
+            f"UPDATE intake_documents SET {','.join(columns)} "  # nosec B608  # noqa: S608
             f"WHERE document_id=? AND status IN ({','.join('?' * len(states))}) "
             "RETURNING document_id",
             (*changes.values(), document_id, *states),

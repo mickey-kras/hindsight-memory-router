@@ -14,7 +14,7 @@ import httpx
 import pytest
 from pypdf import PdfWriter
 
-from memory_router import intake_recall
+from memory_router import intake_admin, intake_recall
 from memory_router.db import SqliteDatabase, initialize_schema
 from memory_router.errors import HttpError
 from memory_router.hindsight import HindsightGateway, HindsightGatewayError
@@ -415,6 +415,42 @@ async def test_the_shelf_settings_go_together(tmp_path: Path) -> None:
 # --- Edits ----------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("before", ["dev", None])
+async def test_no_shelf_stays_when_the_operator_selects_it_during_a_conversion(
+    database: SqliteDatabase, bank: FakeBank, monkeypatch: pytest.MonkeyPatch, before: str | None
+) -> None:
+    document = await _upload(database, b"A calm chapter.")
+    pipeline = _pipeline(database, bank, FakeShelver())
+    if before:
+        await _post(pipeline, f"{DOCUMENTS}/{document}/edit", {"shelf": before})
+    real = pipeline.text
+
+    async def text(value: Any) -> Any:
+        found = await real(value)
+        await _post(pipeline, f"{DOCUMENTS}/{document}/edit", {"shelf": None})
+        return found
+
+    monkeypatch.setattr(pipeline, "text", text)
+    await pipeline.run_once()
+    [item] = (await _get(pipeline))["items"]
+    assert (item["status"], item["shelf"]) == ("pending_review", None)
+
+
+async def test_the_list_continues_after_its_limit(
+    database: SqliteDatabase, bank: FakeBank, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(intake_admin, "_LIST_LIMIT", 2)
+    documents = {await _upload(database, f"Chapter {n}.".encode()) for n in range(3)}
+    pipeline = _pipeline(database, bank)
+    first, second = await _get(pipeline), await _get(pipeline, "?offset=2")
+    assert (len(first["items"]), len(second["items"]), second["total"]) == (2, 1, 3)
+    assert {item["document_id"] for item in first["items"] + second["items"]} == documents
+    for offset in ("-1", "x", ""):
+        with pytest.raises(HttpError) as refused:
+            await _get(pipeline, f"?offset={offset}")
+        assert refused.value.status == 400
+
+
 async def test_an_edit_changes_the_title_the_author_and_the_shelf(
     database: SqliteDatabase, bank: FakeBank
 ) -> None:
@@ -812,11 +848,11 @@ async def test_the_new_columns_come_to_an_existing_database(tmp_path: Path) -> N
     try:
         await initialize_schema(db)
         async with db.transaction() as tx:
-            for name in ("author", "shelf", "bank_shelf", "pages"):
+            for name in ("author", "shelf", "bank_shelf", "pages", "shelf_set"):
                 await tx.execute(f"ALTER TABLE intake_documents DROP COLUMN {name}")
         await initialize_schema(db)
         async with db.transaction() as tx:
-            for name in ("author", "shelf", "bank_shelf", "pages"):
+            for name in ("author", "shelf", "bank_shelf", "pages", "shelf_set"):
                 assert await tx.column_exists("intake_documents", name)
     finally:
         await db.close()
