@@ -233,6 +233,12 @@ class RemovalStep:
             if running:
                 return
         async with self.db.transaction() as tx:
+            queued = await tx.fetchone(
+                "SELECT drain_until FROM intake_removals WHERE document_id=?", (document_id,)
+            )
+            # Another replica finished the removal, or it canceled an operation meanwhile.
+            if queued is None or (queued["drain_until"] or "") > iso_format(at):
+                return
             await purge(tx, document_id)
             details = {"document_id": document_id, "to": "removed"}
             await insert_event(

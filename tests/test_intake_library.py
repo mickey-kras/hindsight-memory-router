@@ -596,6 +596,31 @@ async def test_a_failed_delete_after_a_cancel_keeps_the_second_delete(
     assert await _tables(database, document) == ["quarantine_events"]
 
 
+async def test_a_second_replica_does_not_end_a_removal_that_waits(
+    database: SqliteDatabase, bank: FakeBank, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document = await _upload(database, b"A calm chapter.")
+    first = _pipeline(database, bank, review="auto")
+    second = _pipeline(database, bank, review="auto")
+    await first.run_once()
+    bank.operations["op-1"] = "processing"
+    await _post(first, f"{DOCUMENTS}/{document}/remove")
+    now = datetime.now(UTC)
+    real = second._part_count
+
+    async def part_count(document_id: str) -> int:
+        # Both replicas read the queue, then the first one cancels the operation.
+        await first.remove_once(now)
+        return await real(document_id)
+
+    monkeypatch.setattr(second, "_part_count", part_count)
+    await second.remove_once(now)
+    assert bank.cancelled == ["op-1"]
+    assert await _status(database, document) == "removing"
+    await first.remove_once(now + DRAIN + timedelta(seconds=1))
+    assert await _tables(database, document) == ["quarantine_events"]
+
+
 async def test_a_conversion_that_runs_can_stop(
     database: SqliteDatabase, bank: FakeBank, monkeypatch: pytest.MonkeyPatch
 ) -> None:

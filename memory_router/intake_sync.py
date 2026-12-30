@@ -29,6 +29,7 @@ from .hindsight import HindsightGatewayError
 from .intake_config import LIBRARIAN, PullSource
 from .intake_envelope import seal_stored
 from .intake_git import GitFetchError, GitFile, git_files
+from .intake_pages import drop_pages
 from .intake_pipeline import INTAKE_AUDIT_ID, IntakePipeline, drop_progress
 from .intake_retain import RemovalConflict, RetainInProgress
 from .intake_text import drop_translation, utc_now
@@ -246,14 +247,16 @@ class SourceSync:
             return True
         if current["status"] in _BUSY:
             return False
-        return bool(
-            await tx.fetchone(
-                "UPDATE intake_documents SET file_sha256=?, format=?, title=?, size=?, "
-                "updated_at=?, status='received' WHERE document_id=? AND status=? "
-                "RETURNING document_id",
-                (*values, document_id, current["status"]),
-            )
+        changed = await tx.fetchone(
+            "UPDATE intake_documents SET file_sha256=?, format=?, title=?, size=?, "
+            "updated_at=?, status='received', pages=NULL WHERE document_id=? AND status=? "
+            "RETURNING document_id",
+            (*values, document_id, current["status"]),
         )
+        if changed:
+            # The stored pages are the text of the earlier file.
+            await drop_pages(tx, document_id)
+        return bool(changed)
 
     async def _item(self, tx: Tx, change: Change, document_id: str, digest: str, at: str) -> None:
         await tx.execute(

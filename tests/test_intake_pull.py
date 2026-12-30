@@ -230,6 +230,23 @@ async def test_a_fetch_is_conditional_bounded_and_typed(site: Site) -> None:
 # --- incremental sync -----------------------------------------------------------------------
 
 
+async def test_a_changed_page_drops_the_stored_text_of_the_earlier_version(
+    database: SqliteDatabase, bank: FakeBank, site: Site
+) -> None:
+    source = _source(links=[f"{SITE}/a"], review="manual")
+    site.page(f"{SITE}/a", "Alpha", "Earlier text.")
+    async with site.client() as client:
+        sync = _sync(database, bank, source, client)
+        await sync.run(None)
+        await sync.pipeline.run_once()
+        assert await _rows(database, "intake_pages")
+        site.page(f"{SITE}/a", "Alpha", "Later text.")
+        assert (await sync.run(1)).counts.updated == 1
+    assert await _rows(database, "intake_pages") == []
+    [document] = await _rows(database, "intake_documents")
+    assert (document["status"], document["pages"]) == ("received", None)
+
+
 async def test_a_run_registers_changes_and_skips_unchanged_pages(
     database: SqliteDatabase, bank: FakeBank, site: Site
 ) -> None:
