@@ -512,6 +512,40 @@ async def test_a_partial_shelf_change_leaves_no_tag_behind(
     assert row["bank_shelf"] == then
 
 
+@pytest.mark.parametrize("status", [None, 503])
+async def test_a_tag_pass_that_another_replica_overtakes_leaves_no_tag_behind(
+    database: SqliteDatabase, bank: FakeBank, monkeypatch: pytest.MonkeyPatch, status: int | None
+) -> None:
+    document = await _upload(database, b"A calm chapter.")
+    pipeline = _pipeline(database, bank, FakeShelver("creative"), review="auto")
+    replica = _pipeline(database, bank, FakeShelver("creative"), review="auto")
+    await pipeline.run_once()
+    await pipeline.track_once(datetime.now(UTC))
+    await _post(pipeline, f"{DOCUMENTS}/{document}/edit", {"shelf": "game-dev"})
+    real = bank.openclaw_request
+
+    async def overtaken(*args: Any, **kwargs: Any) -> Any:
+        monkeypatch.setattr(bank, "openclaw_request", real)
+        await _post(pipeline, f"{DOCUMENTS}/{document}/edit", {"shelf": "dev"})
+        await replica.tag_once()
+        await real(*args, **kwargs)
+        if status:
+            raise HindsightGatewayError("http", upstream_status=status)
+
+    monkeypatch.setattr(bank, "openclaw_request", overtaken)
+    if status:
+        with pytest.raises(HindsightGatewayError):
+            await pipeline.tag_once()
+    else:
+        await pipeline.tag_once()
+    bank.tagged.clear()
+    await replica.tag_once()
+    await replica.tag_once()
+    assert [body for _, body in bank.tagged] == [
+        {"add_tags": ["shelf:dev"], "remove_tags": ["shelf:creative", "shelf:game-dev"]}
+    ]
+
+
 async def test_a_tag_change_skips_an_absent_chunk_and_reports_another_failure(
     database: SqliteDatabase, bank: FakeBank, monkeypatch: pytest.MonkeyPatch
 ) -> None:

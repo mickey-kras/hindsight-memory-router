@@ -296,13 +296,38 @@ class RemovalStep:
                 )
                 if tags
             }
-            for index in range(await self._part_count(document_id)):
-                await self._tag_part(bank, f"{document_id}#{index:05d}", body)
-            async with self.db.transaction() as tx:
-                await tx.execute(
-                    "UPDATE intake_documents SET bank_shelf=? WHERE document_id=? AND bank_shelf=?",
-                    (shelf, document_id, moving),
-                )
+            settled = False
+            try:
+                for index in range(await self._part_count(document_id)):
+                    await self._tag_part(bank, f"{document_id}#{index:05d}", body)
+                async with self.db.transaction() as tx:
+                    settled = bool(
+                        await tx.fetchone(
+                            "UPDATE intake_documents SET bank_shelf=? "
+                            "WHERE document_id=? AND bank_shelf=? RETURNING document_id",
+                            (shelf, document_id, moving),
+                        )
+                    )
+            finally:
+                if not settled:
+                    await self._reopen_move(document_id, moving)
+
+    async def _reopen_move(self, document_id: str, moving: str) -> None:
+        """Keep the shelves of an incomplete pass on record, so the next pass removes them.
+
+        Another replica can finish its own move while this pass still changes tags.
+        """
+        async with self.db.transaction() as tx:
+            row = await tx.fetchone(
+                "SELECT bank_shelf FROM intake_documents WHERE document_id=?", (document_id,)
+            )
+            if row is None:
+                return
+            names = {*moving.split(), *(row["bank_shelf"] or "").split()} - {_MOVING}
+            await tx.execute(
+                "UPDATE intake_documents SET bank_shelf=? WHERE document_id=?",
+                (" ".join([_MOVING, *sorted(names)]), document_id),
+            )
 
     async def _tag_part(self, bank: str, part: str, body: dict[str, list[str]]) -> None:
         path = f"/v1/default/banks/{quote(bank, safe='')}/documents/{quote(part, safe='')}"
