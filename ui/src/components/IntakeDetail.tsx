@@ -90,9 +90,9 @@ function Reader({ session, detail, page, onPage }: ReaderProps) {
         <Banner kind="error" text={error} />
       ) : (
         // The page can scroll, so the keyboard must reach it.
-        <section // NOSONAR: a scroll area without a control needs tabIndex for the keyboard.
+        <section
           ref={sheet}
-          tabIndex={0}
+          tabIndex={0} // NOSONAR: a scroll area without a control needs tabIndex for the keyboard.
           aria-label={`Page ${page}`}
           data-testid="intake-page"
           className="h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-[#f6f3ea] px-5 py-4 font-serif text-[15px] leading-relaxed text-[#23211c] wrap-anywhere"
