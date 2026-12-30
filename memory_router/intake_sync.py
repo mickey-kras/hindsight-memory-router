@@ -248,7 +248,8 @@ class SourceSync:
         if current["status"] in _BUSY:
             return False
         changed = await tx.fetchone(
-            "UPDATE intake_documents SET file_sha256=?, format=?, title=?, size=?, "
+            # The new version gives the title and the author, as the first version did.
+            "UPDATE intake_documents SET file_sha256=?, format=?, title=?, author=NULL, size=?, "
             "updated_at=?, status='received', pages=NULL WHERE document_id=? AND status=? "
             "RETURNING document_id",
             (*values, document_id, current["status"]),
