@@ -660,6 +660,24 @@ async def test_a_book_that_the_router_saves_can_stop(
     assert await _tables(database, document) == ["quarantine_events"]
 
 
+async def test_the_wait_after_a_cancel_starts_at_the_cancel(
+    database: SqliteDatabase, bank: FakeBank
+) -> None:
+    document = await _upload(database, b"A calm chapter.")
+    pipeline = _pipeline(database, bank, review="auto")
+    await pipeline.run_once()
+    bank.operations["op-1"] = "processing"
+    await _post(pipeline, f"{DOCUMENTS}/{document}/remove")
+    now = datetime.now(UTC)
+    # Earlier documents kept this pass busy for longer than the wait.
+    await pipeline.remove_once(now - 2 * DRAIN)
+    assert bank.cancelled == ["op-1"]
+    await pipeline.remove_once(now + DRAIN - timedelta(minutes=1))
+    assert await _status(database, document) == "removing"
+    await pipeline.remove_once(now + DRAIN + timedelta(minutes=1))
+    assert await _tables(database, document) == ["quarantine_events"]
+
+
 async def test_a_failed_delete_after_a_cancel_keeps_the_second_delete(
     database: SqliteDatabase, bank: FakeBank
 ) -> None:

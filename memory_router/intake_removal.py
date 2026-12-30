@@ -225,10 +225,12 @@ class RemovalStep:
             if running:
                 # On record before the cancel: if a later step fails, the next pass sees only
                 # finished operations, and it must still delete after the wait.
+                # The wait starts now: earlier documents can make the pass longer than the wait.
+                drain_until = max(at, datetime.now(UTC)) + DRAIN
                 async with self.db.transaction() as tx:
                     await tx.execute(
                         "UPDATE intake_removals SET drain_until=? WHERE document_id=?",
-                        (iso_format(at + DRAIN), document_id),
+                        (iso_format(drain_until), document_id),
                     )
             for operation in running:
                 await self._cancel(bank, operation)
