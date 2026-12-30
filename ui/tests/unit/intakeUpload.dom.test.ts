@@ -4,18 +4,19 @@ import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminTokens } from "../../src/lib/api";
 import { ApiError } from "../../src/lib/http";
-import { encodeUploadHeader, intakeUploadPath, sha256Hex } from "../../src/lib/intake";
+import { encodeUploadHeader, intakeUploadPath, sha256Hex, type Shelves } from "../../src/lib/intake";
 
 vi.mock("../../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/api")>()),
   uploadIntakeFile: vi.fn(),
+  editIntakeDocument: vi.fn(),
 }));
 
 const api = await import("../../src/lib/api");
-const { UploadSection } = await import("../../src/components/IntakeUpload");
+const { UploadDialog } = await import("../../src/components/IntakeUpload");
 
 const TOKENS: AdminTokens = { read: "r", review: "rv", cleanup: "" };
-const handlers = { onStart: vi.fn(), onError: vi.fn(), onUploaded: vi.fn(), onChanged: vi.fn() };
+const handlers = { onClose: vi.fn(), onStart: vi.fn(), onError: vi.fn(), onUploaded: vi.fn(), onChanged: vi.fn() };
 const BOOK = new File(["book"], "guide.epub");
 const NOTES = new File(["notes"], "<b>notes</b>.txt");
 
@@ -25,8 +26,8 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-function renderSection(sources: readonly string[] = ["books"], session: AdminTokens = TOKENS) {
-  return render(createElement(UploadSection, { session, sources, ...handlers }));
+function renderSection(sources: readonly string[] = ["books"], shelves: Shelves = {}) {
+  return render(createElement(UploadDialog, { session: TOKENS, sources, shelves, ...handlers }));
 }
 
 function choose(files: File[]) {
@@ -35,14 +36,27 @@ function choose(files: File[]) {
 
 const names = () => [...screen.getByTestId("intake-upload-list").querySelectorAll("li")].map((row) => row.textContent);
 
-describe("UploadSection", () => {
-  it("renders nothing without an upload source, and needs a review token", () => {
-    const { unmount } = renderSection([]);
-    expect(screen.queryByTestId("intake-upload")).toBeNull();
-    unmount();
-    renderSection(["books"], { read: "r", review: "", cleanup: "" });
-    expect(screen.getByTestId("intake-upload").textContent).toContain("An upload needs the review token.");
-    expect(screen.queryByTestId("intake-upload-form")).toBeNull();
+describe("UploadDialog", () => {
+  it("puts each uploaded file on the selected shelf, and tells when that fails", async () => {
+    renderSection(["library"], { library: ["technology", "game-dev"] });
+    fireEvent.change(screen.getByTestId("intake-upload-shelf"), { target: { value: "game-dev" } });
+    choose([BOOK, NOTES]);
+    vi.mocked(api.editIntakeDocument).mockResolvedValueOnce({ shelf: "game-dev" }).mockRejectedValueOnce(new TypeError("x"));
+    fireEvent.click(screen.getByTestId("intake-upload-send"));
+    await waitFor(() => expect(api.editIntakeDocument).toHaveBeenCalledTimes(2));
+    expect(api.editIntakeDocument).toHaveBeenCalledWith(TOKENS, "upload:books:aa", { shelf: "game-dev" });
+    const results = await screen.findByTestId("intake-upload-results");
+    await waitFor(() => expect(results.textContent).toContain("<b>notes</b>.txt: uploaded, but not put on the shelf"));
+  });
+
+  it("leaves the shelf to the router by default, and closes", async () => {
+    renderSection(["library"], { library: ["technology"] });
+    choose([BOOK]);
+    fireEvent.click(screen.getByTestId("intake-upload-send"));
+    await waitFor(() => expect(handlers.onUploaded).toHaveBeenCalled());
+    expect(api.editIntakeDocument).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("intake-upload-close"));
+    expect(handlers.onClose).toHaveBeenCalledOnce();
   });
 
   it("opens the file picker, and adds, removes and clears files", () => {
@@ -95,7 +109,7 @@ describe("UploadSection", () => {
       .mockRejectedValueOnce(new ApiError(409, "intake_duplicate", "this content was already uploaded"))
       .mockRejectedValueOnce(new ApiError(400, "invalid_request", "the file is empty"))
       .mockRejectedValueOnce(new TypeError("x"));
-    const { container } = renderSection(["library", "team-docs"]);
+    renderSection(["library", "team-docs"]);
     expect(screen.getByTestId("intake-upload").textContent).toContain("LibraryBooks and manuals");
     expect(screen.getByTestId("intake-upload").textContent).toContain("Team docs");
     const last = new File(["last"], "last.md");
@@ -114,7 +128,7 @@ describe("UploadSection", () => {
     expect(results.textContent).toContain("guide.epub: duplicate: the source already has this file");
     expect(results.textContent).toContain("<b>notes</b>.txt: the file is empty");
     expect(results.textContent).toContain("last.md: not sent");
-    expect(container.querySelector("[data-testid=intake-upload] b")).toBeNull();
+    expect(document.querySelector("[data-testid=intake-upload] b")).toBeNull();
     // A failure that is not an answer of the router goes to the page also.
     expect(handlers.onError).toHaveBeenCalledTimes(1);
     // Nothing was accepted, so the page does not load the documents again.
@@ -126,7 +140,7 @@ describe("UploadSection", () => {
   it("stops at an expired session and keeps the files", async () => {
     const expired = new ApiError(401, "authentication_required", "authentication required");
     vi.mocked(api.uploadIntakeFile).mockRejectedValue(expired);
-    render(createElement(UploadSection, { session: "host", sources: ["books"], ...handlers }));
+    render(createElement(UploadDialog, { session: "host", sources: ["books"], shelves: {}, ...handlers }));
     choose([BOOK, NOTES]);
     fireEvent.click(screen.getByTestId("intake-upload-send"));
     await waitFor(() => expect(handlers.onError).toHaveBeenCalledWith(expired, "could not upload the file"));

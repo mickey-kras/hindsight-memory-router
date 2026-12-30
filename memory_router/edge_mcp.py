@@ -27,6 +27,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .errors import HttpError
+from .intake_shelf import SHELF_PATTERN, shelf_tags
 from .oauth_server import OAuthServer
 from .principal_gate import CONNECTOR_SESSION_SCOPE
 from .principals import PrincipalResolver, PrincipalSession
@@ -178,9 +179,20 @@ class EdgeMcp:
         async def recall(
             bank: _BANK,
             query: Annotated[str, Field(description="What to look for", min_length=1)],
+            shelf: Annotated[
+                str | None,
+                Field(
+                    description="Search only this shelf of a library bank. "
+                    "The provenance of a result names its shelf.",
+                    pattern=SHELF_PATTERN,
+                ),
+            ] = None,
         ) -> str:
             path = f"/v1/default/banks/{quote(bank, safe='')}/memories/recall"
-            return await self._call(_READ, "POST", path, {"query": query})
+            body: dict[str, Any] = {"query": query}
+            if shelf:
+                body |= {"tags": shelf_tags(shelf), "tags_match": "any_strict"}
+            return await self._call(_READ, "POST", path, body)
 
         @self.server.tool(
             description="Save a memory to a bank. The router scans it before it is stored.",

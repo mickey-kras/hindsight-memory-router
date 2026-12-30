@@ -8,13 +8,14 @@ from typing import Any, cast
 
 import pytest
 
-from memory_router import intake_pipeline
+from memory_router import intake_pipeline, intake_retain
 from memory_router.config import RouterSettings
 from memory_router.db import SqliteDatabase
 from memory_router.errors import HttpError
 from memory_router.hindsight import HindsightGateway
 from memory_router.intake_config import IntakeConfig
-from memory_router.intake_pipeline import CHUNK_CHARS, TRACK_INTERVAL, IntakePipeline
+from memory_router.intake_pipeline import TRACK_INTERVAL, IntakePipeline
+from memory_router.intake_text import CHUNK_CHARS
 from memory_router.intake_uploads import IntakeUploads
 from memory_router.limits import HindsightLimitConfig
 from memory_router.rate_limit import InMemoryRateLimiter
@@ -198,13 +199,27 @@ async def test_a_document_of_a_removed_source_waits_and_does_not_stop_the_pass(
     assert bank.calls == []
     await _pipeline(database, bank, config).run_once()
     assert await _status(database, document) == "published"
-    # The router does not know the bank of the document, so it cannot remove it there.
     pipeline = _pipeline(database, bank, without)
     path = f"/admin/intake/documents/{document}/remove"
+    async with database.transaction() as tx:
+        progress = await tx.fetchone("SELECT * FROM intake_progress")
+        await tx.execute("DELETE FROM intake_progress")
+    assert progress is not None
+    # The router does not know the bank of the document, so it cannot remove it there.
     with pytest.raises(HttpError) as refused:
         await _admin(pipeline, "POST", path, {})
     assert (refused.value.status, refused.value.code) == (409, "intake_source_removed")
     assert await _status(database, document) == "published"
+    # The record of the publication names the bank, also without the source.
+    async with database.transaction() as tx:
+        await tx.execute(
+            "INSERT INTO intake_progress(document_id, bank, total) VALUES(?,?,?)",
+            (document, progress["bank"], progress["total"]),
+        )
+    await _admin(pipeline, "POST", path, {})
+    await pipeline.remove_once()
+    assert len(bank.deletes) == 1
+    assert await pipeline.document(document) is None
 
 
 async def test_a_failed_bank_setting_keeps_the_document_for_the_next_pass(
@@ -286,6 +301,7 @@ async def test_the_progress_of_a_published_document_comes_from_hindsight(
     }
     # A removal removes the progress with the document.
     await _admin(pipeline, "POST", f"/admin/intake/documents/{document}/remove", {})
+    await pipeline.remove_once()
     async with database.transaction() as tx:
         rows = await tx.fetchall("SELECT document_id FROM intake_progress")
         operations = await tx.fetchall(
@@ -345,7 +361,7 @@ async def test_the_retain_limit_bounds_the_operations_that_hindsight_works_on(
     database: SqliteDatabase,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(intake_pipeline, "PACE_SECONDS", 0)
+    monkeypatch.setattr(intake_retain, "PACE_SECONDS", 0)
     bank = Bank()
     # Each operation is complete at its third status read.
     bank.finish_after = 2
@@ -370,7 +386,7 @@ async def test_the_limit_counts_the_operations_of_before_a_restart(
     database: SqliteDatabase,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(intake_pipeline, "PACE_SECONDS", 0)
+    monkeypatch.setattr(intake_retain, "PACE_SECONDS", 0)
     bank = Bank()
     # Hindsight still works on the two batches of the first document.
     bank.finish_after = 4

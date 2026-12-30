@@ -83,6 +83,9 @@ class MigrationServer:
             async def column_exists(self, table: str, column: str) -> bool:
                 return True
 
+            async def table_exists(self, table: str) -> bool:
+                return True
+
             async def fetchone(self, sql: str, params: Any = ()) -> dict[str, Any]:
                 assert "pg_indexes" in sql
                 return {"present": 1}

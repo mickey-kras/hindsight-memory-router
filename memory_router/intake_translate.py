@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -53,7 +54,65 @@ def language_code(value: str) -> str:
     return code
 
 
-class Translator:
+# A name without a dot is a host of the local network, for example a Compose service.
+_LOCAL_NAME = re.compile(r"[a-z][a-z0-9_-]*")
+
+
+def check_model_url(url: str) -> None:
+    """HTTPS, or HTTP for a local address or a local host name."""
+    parts = urlsplit(url)
+    if parts.scheme == "http" and _LOCAL_NAME.fullmatch(parts.hostname or ""):
+        return
+    check_scheme(url)
+
+
+class ChatModel:
+    """One OpenAI-compatible chat endpoint. Each request has no tools and no memory."""
+
+    # The name of the step in an error.
+    step = "translation"
+
+    def __init__(
+        self,
+        url: str,
+        model: str,
+        key: str | None = None,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        # Plain HTTP shows the document text to the network: only for a local address.
+        check_model_url(url)
+        self.url = url.rstrip("/") + "/chat/completions"
+        self.model = model
+        self._headers = {"Authorization": f"Bearer {key}"} if key else {}
+        self._client = client or httpx.AsyncClient(timeout=httpx.Timeout(_TIMEOUT_SECONDS))
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def _ask(self, system: str, user: str) -> str:
+        body = {
+            "model": self.model,
+            "temperature": 0,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        }
+        try:
+            response = await self._client.post(self.url, json=body, headers=self._headers)
+        except httpx.HTTPError as exc:
+            raise TranslationError(
+                f"the {self.step} endpoint failed: {type(exc).__name__}"
+            ) from exc
+        if response.status_code != 200:
+            raise TranslationError(f"the {self.step} endpoint gave status {response.status_code}")
+        answer = _content(response).strip()
+        if not answer:
+            raise TranslationError("the answer of the endpoint is empty")
+        return answer
+
+
+class Translator(ChatModel):
     def __init__(
         self,
         url: str,
@@ -62,16 +121,8 @@ class Translator:
         client: httpx.AsyncClient | None = None,
         target: str = DEFAULT_TARGET,
     ) -> None:
-        # Plain HTTP shows the document text to the network: only for a local address.
-        check_scheme(url)
-        self.url = url.rstrip("/") + "/chat/completions"
-        self.model = model
+        super().__init__(url, model, key, client)
         self.target = language_code(target)
-        self._headers = {"Authorization": f"Bearer {key}"} if key else {}
-        self._client = client or httpx.AsyncClient(timeout=httpx.Timeout(_TIMEOUT_SECONDS))
-
-    async def aclose(self) -> None:
-        await self._client.aclose()
 
     async def language(self, text: str) -> str:
         """The code of the language of a document, from the start of its text."""
@@ -88,28 +139,6 @@ class Translator:
         if len(translated) > max(len(text) * _MAX_GROWTH, _MIN_ROOM):
             raise TranslationError("the translation is much longer than its source")
         return translated
-
-    async def _ask(self, system: str, user: str) -> str:
-        body = {
-            "model": self.model,
-            "temperature": 0,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-        }
-        try:
-            response = await self._client.post(self.url, json=body, headers=self._headers)
-        except httpx.HTTPError as exc:
-            raise TranslationError(
-                f"the translation endpoint failed: {type(exc).__name__}"
-            ) from exc
-        if response.status_code != 200:
-            raise TranslationError(f"the translation endpoint gave status {response.status_code}")
-        answer = _content(response).strip()
-        if not answer:
-            raise TranslationError("the answer of the endpoint is empty")
-        return answer
 
 
 def _content(response: httpx.Response) -> str:
@@ -128,6 +157,15 @@ def _content(response: httpx.Response) -> str:
     return content
 
 
+def read_key(key_file: str | None, step: str) -> str | None:
+    if not key_file:
+        return None
+    try:
+        return Path(key_file).read_text(encoding="utf-8").strip() or None
+    except OSError as exc:
+        raise RuntimeError(f"the {step} key file cannot be read") from exc
+
+
 def configured_translator(
     url: str | None, model: str | None, key_file: str | None, target: str = DEFAULT_TARGET
 ) -> Translator | None:
@@ -138,12 +176,7 @@ def configured_translator(
         raise RuntimeError(
             "set MEMORY_ROUTER_INTAKE_TRANSLATE_URL and MEMORY_ROUTER_INTAKE_TRANSLATE_MODEL"
         )
-    key = None
-    if key_file:
-        try:
-            key = Path(key_file).read_text(encoding="utf-8").strip() or None
-        except OSError as exc:
-            raise RuntimeError("the translation key file cannot be read") from exc
+    key = read_key(key_file, "translation")
     try:
         language_code(target)
     except ValueError as exc:

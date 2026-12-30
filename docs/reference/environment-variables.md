@@ -42,6 +42,9 @@ Only the default wrap provider, `rsa-oaep`, uses it.
 | `MEMORY_ROUTER_INTAKE_KEY_FILE`            |                          none | PEM file with the X25519 private key of the intake sources. See [knowledge intake](../security/knowledge-intake.md) |
 | `MEMORY_ROUTER_INTAKE_KEY_DAYS`            |                          `90` | Lifetime in days of a contributor key that the admin API enrolls. See [knowledge intake](../security/knowledge-intake.md) |
 | `MEMORY_ROUTER_INTAKE_RETAIN_CONCURRENCY`  |                           `0` | Most intake retain operations that Hindsight works on at one time, for each replica. `0` means no limit. See [knowledge intake](../security/knowledge-intake.md) |
+| `MEMORY_ROUTER_INTAKE_SHELF_URL`           |                          none | Base URL of an OpenAI-compatible API that selects the shelf of intake documents. Without it, the operator selects the shelf. See [knowledge intake](../security/knowledge-intake.md) |
+| `MEMORY_ROUTER_INTAKE_SHELF_MODEL`         |                          none | Model name for the shelf. Necessary with the URL |
+| `MEMORY_ROUTER_INTAKE_SHELF_KEY_FILE`      |                          none | Path of a file with the API key of the shelf endpoint. Optional |
 | `MEMORY_ROUTER_INTAKE_TRANSLATE_URL`       |                          none | Base URL of an OpenAI-compatible API that finds the language of intake documents and translates them. Without it, the router does not translate. See [knowledge intake](../security/knowledge-intake.md) |
 | `MEMORY_ROUTER_INTAKE_TRANSLATE_MODEL`     |                          none | Model name for the translation. Necessary with the URL |
 | `MEMORY_ROUTER_INTAKE_TRANSLATE_LANGUAGE`  |                          `en` | ISO 639-1 code of the language that the router translates to |
