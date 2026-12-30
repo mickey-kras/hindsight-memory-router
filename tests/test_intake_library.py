@@ -461,6 +461,57 @@ async def test_a_moved_book_changes_its_tag_in_the_bank(
     assert len(bank.tagged) == 4
 
 
+@pytest.mark.parametrize(
+    ("first", "then", "final"),
+    [
+        (
+            "dev",
+            "game-dev",
+            {"add_tags": ["shelf:game-dev"], "remove_tags": ["shelf:creative", "shelf:dev"]},
+        ),
+        ("dev", "dev", {"add_tags": ["shelf:dev"], "remove_tags": ["shelf:creative"]}),
+        ("dev", None, {"remove_tags": ["shelf:creative", "shelf:dev"]}),
+        (None, "creative", {"add_tags": ["shelf:creative"]}),
+        (None, None, {"remove_tags": ["shelf:creative"]}),
+    ],
+)
+async def test_a_partial_shelf_change_leaves_no_tag_behind(
+    database: SqliteDatabase,
+    bank: FakeBank,
+    monkeypatch: pytest.MonkeyPatch,
+    first: str | None,
+    then: str | None,
+    final: dict[str, list[str]],
+) -> None:
+    text = "\n\n".join(f"Paragraph {n} " + "x" * (CHUNK_CHARS - 20) for n in range(2))
+    document = await _upload(database, text.encode())
+    pipeline = _pipeline(database, bank, FakeShelver(first), review="auto")
+    await pipeline.run_once()
+    await pipeline.track_once(datetime.now(UTC))
+    await _post(pipeline, f"{DOCUMENTS}/{document}/edit", {"shelf": "creative"})
+    real = bank.openclaw_request
+
+    async def fail_second(*args: Any, **kwargs: Any) -> Any:
+        if args[2].endswith("00001"):
+            raise HindsightGatewayError("http", upstream_status=503)
+        return await real(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(bank, "openclaw_request", fail_second)
+        with pytest.raises(HindsightGatewayError):
+            await pipeline.tag_once()
+    bank.tagged.clear()
+    await _post(pipeline, f"{DOCUMENTS}/{document}/edit", {"shelf": then})
+    await pipeline.tag_once()
+    assert [body for _, body in bank.tagged] == [final, final]
+    await pipeline.tag_once()
+    assert len(bank.tagged) == 2
+    async with database.transaction() as tx:
+        row = await tx.fetchone("SELECT bank_shelf FROM intake_documents")
+    assert row is not None
+    assert row["bank_shelf"] == then
+
+
 async def test_a_tag_change_skips_an_absent_chunk_and_reports_another_failure(
     database: SqliteDatabase, bank: FakeBank, monkeypatch: pytest.MonkeyPatch
 ) -> None:

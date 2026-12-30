@@ -513,7 +513,8 @@ async def _initialize_schema_transaction(db: Database, statements: list[str]) ->
                 if name == "bank_id":
                     await tx.execute(_BANK_ID_BACKFILL)
         if await tx.table_exists("intake_documents"):
-            # `bank_shelf`: the shelf tag that the memories in the bank have.
+            # `bank_shelf`: the shelf tag that the memories in the bank have. During a change:
+            # "+" and each shelf whose tag they can have.
             for name, kind in (
                 ("author", "TEXT"),
                 ("shelf", "TEXT"),

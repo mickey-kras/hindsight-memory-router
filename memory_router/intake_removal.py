@@ -34,6 +34,9 @@ DRAIN = timedelta(minutes=20)
 _FINISHED = frozenset({"completed", "failed", "not_found", "cancelled"})
 # The documents whose shelf changes in one pass.
 _TAG_DOCUMENTS = 5
+# The first word of `bank_shelf` while a shelf change is not complete. The other words are
+# the shelves whose tags the memories can have. No shelf can have this name.
+_MOVING = "+"
 # Each table with rows of one document.
 _TABLES = (
     "intake_envelopes",
@@ -273,11 +276,23 @@ class RemovalStep:
             bank = await self.bank_of(document_id, str(row["source_id"]))
             if bank is None:
                 continue
+            shelf = row["shelf"]
+            earlier = {name for name in (row["bank_shelf"] or "").split() if name != _MOVING}
+            moving = " ".join([_MOVING, *sorted(earlier | ({shelf} if shelf else set()))])
+            # On record before the first change: if a part fails and the operator selects
+            # another shelf, the next pass also removes the tag of this one.
+            async with self.db.transaction() as tx:
+                if not await tx.fetchone(
+                    "UPDATE intake_documents SET bank_shelf=? WHERE document_id=? "
+                    "AND COALESCE(bank_shelf,'')=? RETURNING document_id",
+                    (moving, document_id, row["bank_shelf"] or ""),
+                ):
+                    continue
             body = {
                 key: tags
                 for key, tags in (
-                    ("add_tags", shelf_tags(row["shelf"])),
-                    ("remove_tags", shelf_tags(row["bank_shelf"])),
+                    ("add_tags", shelf_tags(shelf)),
+                    ("remove_tags", [t for n in sorted(earlier - {shelf}) for t in shelf_tags(n)]),
                 )
                 if tags
             }
@@ -285,8 +300,8 @@ class RemovalStep:
                 await self._tag_part(bank, f"{document_id}#{index:05d}", body)
             async with self.db.transaction() as tx:
                 await tx.execute(
-                    "UPDATE intake_documents SET bank_shelf=? WHERE document_id=?",
-                    (row["shelf"], document_id),
+                    "UPDATE intake_documents SET bank_shelf=? WHERE document_id=? AND bank_shelf=?",
+                    (shelf, document_id, moving),
                 )
 
     async def _tag_part(self, bank: str, part: str, body: dict[str, list[str]]) -> None:
