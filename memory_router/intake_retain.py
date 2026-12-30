@@ -291,6 +291,12 @@ class RetainStep:
                 raise RemovalConflict("the document changed meanwhile")
             if status == "removing" and before["updated_at"] >= expired:
                 raise RemovalConflict("another removal is in progress")
+            # The background task owns a queued removal. It deletes again after a wait, and it
+            # needs the part count for that.
+            if await tx.fetchone(
+                "SELECT document_id FROM intake_removals WHERE document_id=?", (document_id,)
+            ):
+                raise RemovalConflict("the operator removes the document")
             await tx.execute(
                 "UPDATE intake_documents SET status='removing', updated_at=? "
                 "WHERE document_id=? AND status=?",

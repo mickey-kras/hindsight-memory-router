@@ -23,6 +23,7 @@ from memory_router.intake_admin import intake_admin_response
 from memory_router.intake_config import IntakeConfig, PullSource
 from memory_router.intake_git import GitFetchError, GitFile, _files, _OriginGuard, git_files
 from memory_router.intake_pipeline import IntakePipeline
+from memory_router.intake_removal import DRAIN
 from memory_router.intake_scheduler import BACKOFF, PullScheduler, next_run
 from memory_router.intake_sync import SourceSync, SyncError, SyncResult, read_credential
 from memory_router.intake_web import WebFetcher, WebFetchError
@@ -709,6 +710,43 @@ async def test_a_queued_retain_delays_the_removal_and_the_republish(
     assert len(bank.deletes) == 1
     assert len(bank.retains) == 3
     assert await _status(database, f"pull:docs:{SITE}/a") == "published"
+
+
+async def test_a_sync_does_not_take_over_a_removal_that_waits(
+    database: SqliteDatabase, bank: FakeBank, site: Site
+) -> None:
+    source = _source(links=[f"{SITE}/a", f"{SITE}/b"], delete_after_runs=1)
+    pipeline = _pipeline(database, bank, source)
+    site.page(f"{SITE}/a", "A", "First A.")
+    site.page(f"{SITE}/b", "B", "First B.")
+    document_id = f"pull:docs:{SITE}/b"
+    shorter = _source(links=[f"{SITE}/a"], delete_after_runs=1)
+    async with site.client() as client:
+        await _sync(database, bank, source, client).run(None)
+        await pipeline.run_once()
+        await pipeline.run_once()
+        bank.operations.update({"op-1": "processing", "op-2": "processing"})
+        async with database.transaction() as tx:
+            row = await tx.fetchone(
+                "SELECT * FROM intake_documents WHERE document_id=?", (document_id,)
+            )
+        assert row is not None
+        assert await pipeline.request_removal(row, "review")
+        now = datetime.now(UTC)
+        await pipeline.remove_once(now)
+        assert len(bank.deletes) == 1
+        async with database.transaction() as tx:
+            await tx.execute(
+                "UPDATE intake_documents SET updated_at='2020-01-01T00:00:00Z' WHERE document_id=?",
+                (document_id,),
+            )
+        assert (await _sync(database, bank, shorter, client).run(2)).counts.removed == 0
+        assert len(bank.deletes) == 1
+        await pipeline.remove_once(now + DRAIN + timedelta(minutes=1))
+        assert len(bank.deletes) == 2
+        assert await pipeline.document(document_id) is None
+        # The next run clears the entry of the source.
+        assert (await _sync(database, bank, shorter, client).run(2)).counts.removed == 1
 
 
 async def test_a_sync_leaves_a_document_alone_while_it_is_removed(
