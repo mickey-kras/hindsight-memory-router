@@ -64,6 +64,8 @@ Ordinary file paths and URLs do not match. Most path segments are words that do 
 
 Hard Base64 evidence (`=`, `+`, or `/`) fails closed on invalid encoding or UTF-8. Mixed-case tokens with digits are weak hints. For this reason, the scanner ignores valid binary identifiers.
 
+The scanner decodes padded and unpadded standard Base64 through one nested layer. It does not decode Base64url.
+
 These values are binary by design and do not fail closed. The scan still reads them, and a wrong length or a wrong key type fails closed:
 
 - A hash with the label `sha1`, `sha256`, `sha384`, or `sha512` and a hyphen or a colon, if the length is correct.
@@ -74,7 +76,6 @@ A lowercase path before an equals sign, such as `/home/config/=`, does not count
 The scan has a limit of eight encoded texts for each request. File paths decode by chance to bytes that are mostly not text. The scan reads such a result, but the result does not count as an encoded text. All such results together have a limit of 64 KiB.
 
 The scan reports a possible card number. A compact timestamp and a Git or SHA-256 hash have a fixed structure, so they are not card numbers. In free text, a UUID or a fraction that holds a possible card number stays a finding.
-The scanner decodes padded and unpadded standard Base64 through one nested layer. It does not decode Base64url.
 
 ### Unicode and instruction rules
 

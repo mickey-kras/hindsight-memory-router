@@ -16,6 +16,7 @@ Invalid registries fail startup.
 
 The logger fingerprints other invalid writer IDs and logger names.
 `error_fingerprint` is an allowlisted exception class or opaque raise-site hash.
+
 Recall degradation events record the exception class name in `error_fingerprint`.
 When an exception causes an `unexpected` event, `exception_type` contains the bounded class name.
 Security audit failures use a fixed category in `reason` and can include an allowlisted `detector`.
