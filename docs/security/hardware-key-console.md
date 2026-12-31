@@ -255,6 +255,7 @@ For each session, `console_sessions` keeps only a SHA-256 digest of the token.
 The console calls `GET /auth/console/mode` without a token.
 When the mode is on, the console shows **Sign in with security key** in place of the token form.
 The console shows no token form before the router answers, or when the request fails.
+
 An assertion from any enrolled key opens a console session.
 `QUARANTINE_HARDWARE_KEY_SESSION_TTL_SECONDS` sets the lifetime of the session.
 

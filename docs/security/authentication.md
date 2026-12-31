@@ -56,7 +56,7 @@ Give `memory.delete` only to an operator principal, such as `control-plane`. Do 
 Human, connector and owned agent principals cannot have it.
 These requests use the `retain` limits of the principal.
 
-`memory.retain` continues to permit changes to one item: delete or clear a mental model, delete a directive, and clear the observations of one memory.
+With `memory.retain`, a client can still change one item: delete or clear a mental model, delete a directive, and clear the observations of one memory.
 Agent tools delete mental models in ordinary use.
 A retain with the `document_id` of an existing document also replaces that document. The router does not compare the writers.
 

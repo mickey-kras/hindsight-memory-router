@@ -132,6 +132,7 @@ When the router reports the [hardware-key console mode](../docs/security/hardwar
 The console shows no sign-in form before the router answers.
 If the request fails, the console keeps the session and shows **Try again**.
 Only a `404` response means that the router has no hardware-key mode.
+
 The console keeps the short session token in sessionStorage only.
 Each review action asks for a PIN and a touch on the key.
 A bulk approve or a bulk reject asks one time for each 50 items.

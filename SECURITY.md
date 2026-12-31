@@ -69,7 +69,7 @@ These values are binary by design and do not fail closed. The scan still reads t
 - A hash with the label `sha1`, `sha256`, `sha384`, or `sha512` and a hyphen or a colon, if the length is correct.
 - An OpenSSH public key after its key type, if the key contains the same type.
 
-A lowercase path before an equals sign, such as `/home/config/=`, is not padded Base64.
+A lowercase path before an equals sign, such as `/home/config/=`, does not count as padded Base64.
 
 The scan has a limit of eight encoded texts for each request. File paths decode by chance to bytes that are mostly not text. The scan reads such a result, but the result does not count as an encoded text. All such results together have a limit of 64 KiB.
 

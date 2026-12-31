@@ -1013,9 +1013,7 @@ class RouterPolicy:
             details = {**details, "status": error.status, "code": error.code}
         raw_error_kind = (
             details.get("error_kind") or details.get("code") or details.get("error_type")
-        )
-        if raw_error_kind is None and error is not None:
-            raw_error_kind = "unexpected"
+        ) or (None if error is None else "unexpected")
         fallback_kind = "capacity" if details.get("status") == 507 else raw_error_kind
         _, error_kind = QUARANTINE_ERRORS.get(str(raw_error_kind), (None, fallback_kind))
         log_event(
