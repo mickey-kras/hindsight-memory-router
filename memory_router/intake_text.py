@@ -11,7 +11,7 @@ import json
 import logging
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -46,6 +46,8 @@ class Document:
     title: str
     supersedes: str | None
     status: str
+    # The shelf of the document in its bank, or None.
+    shelf: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +69,12 @@ class Text:
     hidden_characters_removed: int = 0
     # The cleaned text before the division into chunks, for the fingerprint (#1182).
     cleaned: str = ""
+    # The title and the author from the file, when the upload gave no title of its own.
+    title: str | None = None
+    author: str | None = None
+    pages: list[str] = field(default_factory=list)
+    # The headings of the text, each with its page.
+    contents: list[dict[str, Any]] = field(default_factory=list)
 
 
 def chunks(text: str) -> list[str]:

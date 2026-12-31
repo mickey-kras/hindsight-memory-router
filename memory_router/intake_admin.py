@@ -1,8 +1,10 @@
 """The console's Intake list (#1026): review, approve, reject and remove documents.
 
 In hardware-key mode, approve, reject and remove each need a fresh assertion
-bound to the action, the document ID and the file digest. The pull sources
-(#1028) show their sync status, and "sync now" makes a source due at once.
+bound to the action, the document ID and the file digest. One assertion can also
+confirm a set of documents. A change of the title, the author or the shelf needs only
+the console session: it does not release or delete text. The pull sources (#1028) show
+their sync status, and "sync now" makes a source due at once.
 """
 
 from __future__ import annotations
@@ -16,25 +18,30 @@ from urllib.parse import unquote
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from . import reference_scan
 from .admin import AdminActor
 from .db import Tx
 from .errors import HttpError
+from .intake_bulk import INTAKE_BULK_PATH, parse_intake_entries
 from .intake_contributors import CONTRIBUTORS_PATH, contributors_response
 from .intake_convert import ConversionError
 from .intake_invites import INVITES_PATH, IntakeInvites
 from .intake_operator import OPERATOR_UPLOAD_PATH, upload_fields, upload_header
+from .intake_pages import drop_pages, read_page
 from .intake_pipeline import (
+    EXCERPT_CHARS,
     INTAKE_AUDIT_ID,
+    MAX_EXCERPTS,
+    PREVIEW_CHARS,
     IntakePipeline,
-    RemovalConflict,
-    RetainInProgress,
-    drop_progress,
 )
 from .intake_scheduler import PullScheduler
 from .intake_text import drop_translation, utc_now
 from .intake_uploads import IntakeUploads, too_large
 from .rate_limit import ADVISORY_LOCK_SQL
 from .repository import insert_event
+from .scan_executor import scan_reference_fields
+from .unicode_security import remove_hidden_characters
 
 # The router's bounded body reader, which also returns a body the step-up gate already read.
 JsonBody = Callable[[Request], Awaitable[Any]]
@@ -42,6 +49,8 @@ PREFIX = "/admin/intake/"
 ACTIONS = ("approve", "reject", "remove")
 ACTION_PATH = re.compile(r"/admin/intake/documents/([^/]+)/(approve|reject|remove)")
 _DOCUMENT_PATH = re.compile(r"/admin/intake/documents/([^/]+)")
+_EDIT_PATH = re.compile(r"/admin/intake/documents/([^/]+)/edit")
+_PAGE_PATH = re.compile(r"/admin/intake/documents/([^/]+)/pages/([1-9]\d{0,5})", re.ASCII)
 _SYNC_PATH = re.compile(r"/admin/intake/sources/([^/]+)/sync")
 _STATUSES = frozenset(
     {
@@ -51,6 +60,7 @@ _STATUSES = frozenset(
         "approved",
         "publishing",
         "published",
+        "stopping",
         "failed",
         "rejected",
         "removed",
@@ -62,26 +72,23 @@ _STATUSES = frozenset(
 _FROM = {
     "approve": ("pending_review",),
     "reject": ("pending_review", "failed", "received"),
-    "remove": (
-        "pending_review",
-        "failed",
-        "received",
-        "approved",
-        "published",
-        "rejected",
-        # Only a claim older than the lease: the removal that held it stopped.
-        "removing",
-    ),
+    # Each state: a removal stops a conversion or a publication that runs.
+    "remove": tuple(_STATUSES - {"removed"}),
 }
-_PREVIEW_CHARS = 2_000
-_EXCERPT_CHARS = 1_000
-_MAX_EXCERPTS = 5
-_LIST_LIMIT = 200
+# The states of a document that an operator already removed: the list leaves them out.
+_LEAVING = ("stopping", "removing", "removed")
+# The states in which the title and the author can change. A worker holds the others.
+_TITLED = ("pending_review", "approved", "published", "failed")
+_SHELVED = (*_TITLED, "received", "converting", "publishing")
+_MAX_TITLE_CHARS = 300
+_MAX_AUTHOR_CHARS = 200
+_LIST_LIMIT = 500
+_OFFSET = re.compile(r"\d{1,7}", re.ASCII)
 _OPERATIONS = "(SELECT COUNT(*) FROM intake_progress_operations o WHERE o.document_id=d.document_id"
 _COLUMNS = (
     "d.document_id, d.source_id, d.contributor, d.file_sha256, d.format, d.title, d.size, "
-    "d.edition_of, d.supersedes, d.status, d.received_at, d.updated_at, r.review, "
-    "p.total AS retain_total, p.retained_at, "
+    "d.edition_of, d.supersedes, d.status, d.received_at, d.updated_at, d.author, d.shelf, "
+    "d.pages, r.review, p.total AS retain_total, p.retained_at, "
     f"{_OPERATIONS}) AS retain_sent, "
     f"{_OPERATIONS} AND o.state<>'pending') AS retain_completed, "
     f"{_OPERATIONS} AND o.state='failed') AS retain_failed"
@@ -122,12 +129,14 @@ def _retain_view(row: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def _view(row: dict[str, Any]) -> dict[str, Any]:
+def _view(pipeline: IntakePipeline, row: dict[str, Any]) -> dict[str, Any]:
     review = json.loads(row.pop("review") or "{}")
     findings = review.get("findings", [])
     retain = _retain_view(row)
+    source = pipeline.config.source(row["source_id"])
     return {
         **row,
+        "bank": source.bank if source is not None else None,
         "retain": retain,
         "chunks": review.get("chunks"),
         "language": review.get("language"),
@@ -144,17 +153,37 @@ async def _documents(pipeline: IntakePipeline, request: Request) -> Response:
     status = request.query_params.get("status")
     if status is not None and status not in _STATUSES:
         raise HttpError(400, "invalid_request", "status is not an intake status")
-    where, params = ("WHERE d.status=?", (status,)) if status else ("", ())
+    offset = request.query_params.get("offset", "0")
+    if not _OFFSET.fullmatch(offset):
+        raise HttpError(400, "invalid_request", "offset must be a number from 0 to 9999999")
+    params: tuple[str, ...]
+    if status:
+        where, params = "WHERE d.status=?", (status,)
+    else:
+        where, params = "WHERE d.status NOT IN (?,?,?)", _LEAVING
     async with pipeline.db.transaction() as tx:
         rows = await tx.fetchall(
             f"SELECT {_COLUMNS} FROM intake_documents d "  # nosec B608  # noqa: S608
             f"{_JOINS} {where} "
-            f"ORDER BY d.received_at DESC, d.document_id LIMIT {_LIST_LIMIT}",
+            f"ORDER BY d.received_at DESC, d.document_id LIMIT {_LIST_LIMIT} OFFSET ?",
+            (*params, int(offset)),
+        )
+        total = await tx.fetchone(
+            f"SELECT COUNT(*) AS count FROM intake_documents d {where}",  # nosec B608  # noqa: S608
             params,
         )
-    items = [_view(row) for row in rows]
+        removing = await tx.fetchone("SELECT COUNT(*) AS count FROM intake_removals")
     return JSONResponse(
-        {"items": items, "total": len(items)}, headers={"Cache-Control": "no-store"}
+        {
+            "items": [_view(pipeline, row) for row in rows],
+            "total": int(total["count"]) if total else 0,
+            "removing": int(removing["count"]) if removing else 0,
+            "shelves": {
+                source.id: list(await pipeline.shelves(source.id))
+                for source in pipeline.config.sources
+            },
+        },
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -167,52 +196,174 @@ async def _row(pipeline: IntakePipeline, document_id: str) -> dict[str, Any]:
         )
     if row is None:
         raise HttpError(404, "intake_document_not_found", "intake document not found")
-    return _view(row)
+    return _view(pipeline, row)
 
 
 async def _detail(pipeline: IntakePipeline, document_id: str) -> Response:
-    """The document with a text preview, converted again from the stored envelope."""
+    """The document with the start of its text and its contents list."""
     view = await _row(pipeline, document_id)
     document = await pipeline.document(document_id)
     preview: dict[str, Any] = {}
-    if document is not None and view["status"] not in {"rejected", "removed", "superseded"}:
+    if document is not None:
         try:
-            text = await pipeline.text(document)
+            summary = await pipeline.ensure_pages(document)
+            if summary is not None:
+                preview = {
+                    "preview": summary["preview"],
+                    "excerpts": summary["excerpts"],
+                    "contents": summary["contents"],
+                    "pages": summary["pages"],
+                    **await _translated(pipeline, view),
+                }
         except ConversionError as exc:
             preview = {"preview_error": str(exc)}
-        else:
-            marked = sorted(
+    return JSONResponse({**view, **preview}, headers={"Cache-Control": "no-store"})
+
+
+async def _translated(pipeline: IntakePipeline, view: dict[str, Any]) -> dict[str, Any]:
+    """The English text that the bank gets, for the reviewer."""
+    english = await pipeline.translation(view["document_id"])
+    if english is None:
+        return {}
+    noted = sorted(
+        {
+            finding["chunk"]
+            for finding in view["findings"]
+            if finding.get("translation") and finding.get("chunk") is not None
+        }
+    )
+    return {
+        "translation_preview": english[0][:PREVIEW_CHARS],
+        "translation_excerpts": [
+            {"chunk": index, "text": english[index][:EXCERPT_CHARS]}
+            for index in noted[:MAX_EXCERPTS]
+            if index < len(english)
+        ],
+    }
+
+
+async def _page(pipeline: IntakePipeline, document_id: str, number: int) -> Response:
+    """The text of one page. Only its part of the stored text is decrypted."""
+    document = await pipeline.document(document_id)
+    try:
+        if document is None or await pipeline.ensure_pages(document) is None:
+            raise HttpError(404, "intake_page_not_found", "the document has no stored pages")
+        text = await read_page(pipeline.db, document_id, number, pipeline.private_key)
+    except ConversionError as exc:
+        raise HttpError(409, "intake_page_unreadable", str(exc)) from exc
+    if text is None:
+        raise HttpError(404, "intake_page_not_found", "the document has no page with this number")
+    return JSONResponse({"page": number, "text": text}, headers={"Cache-Control": "no-store"})
+
+
+def _short(body: dict[str, Any], name: str, limit: int) -> str | None:
+    """One line of text from the operator. Empty text is None."""
+    value = body[name]
+    if value is not None and not isinstance(value, str):
+        raise HttpError(400, "invalid_request", f"{name} must be a string or null")
+    text = " ".join(remove_hidden_characters(value or "").split())
+    if len(text) > limit:
+        raise HttpError(400, "invalid_request", f"{name} has more than {limit} characters")
+    return text or None
+
+
+async def _edit_changes(
+    pipeline: IntakePipeline, body: dict[str, Any], source_id: str
+) -> dict[str, str | None]:
+    """The new values that the body gives, after the checks."""
+    changes: dict[str, str | None] = {}
+    if "title" in body:
+        changes["title"] = _short(body, "title", _MAX_TITLE_CHARS)
+        if changes["title"] is None:
+            raise HttpError(400, "invalid_request", "the title must not be empty")
+    if "author" in body:
+        changes["author"] = _short(body, "author", _MAX_AUTHOR_CHARS)
+    if text := [value for value in changes.values() if value]:
+        # The title goes to agents with the text, so it gets the same scan.
+        held, _ = reference_scan.split(await scan_reference_fields(text))
+        if held:
+            raise HttpError(400, "intake_text_blocked", "the scan refused the title or the author")
+    if "shelf" in body:
+        shelf = body["shelf"]
+        if shelf is not None and shelf not in await pipeline.shelves(source_id):
+            raise HttpError(400, "invalid_request", "this source has no shelf with this name")
+        changes["shelf"] = shelf
+    return changes
+
+
+async def _edit(
+    pipeline: IntakePipeline, body: Any, document_id: str, actor: AdminActor
+) -> Response:
+    """Change the title, the author or the shelf. Fields that are absent stay the same."""
+    if not isinstance(body, dict) or not {"title", "author", "shelf"} & set(body):
+        raise HttpError(400, "invalid_request", "give a title, an author or a shelf")
+    row = await _row(pipeline, document_id)
+    changes = await _edit_changes(pipeline, body, row["source_id"])
+    states = _SHELVED if set(changes) == {"shelf"} else _TITLED
+    at = utc_now()
+    columns = [f"{name}=?" for name in changes]
+    if "shelf" in changes:
+        # A conversion that runs keeps this choice.
+        columns.append("shelf_set=1")
+    async with pipeline.db.transaction() as tx:
+        # `updated_at` stays: it holds the claim time of a worker.
+        if not await tx.fetchone(
+            f"UPDATE intake_documents SET {','.join(columns)} "  # nosec B608  # noqa: S608
+            f"WHERE document_id=? AND status IN ({','.join('?' * len(states))}) "
+            "RETURNING document_id",
+            (*changes.values(), document_id, *states),
+        ):
+            raise HttpError(
+                409, "intake_state_conflict", f"cannot change a {row['status']} document now"
+            )
+        details = {"document_id": document_id, "fields": sorted(changes)}
+        await insert_event(tx, INTAKE_AUDIT_ID, "intake_edited", at, details, actor=actor.label)
+    pipeline.wake()
+    return JSONResponse({"document_id": document_id, **changes})
+
+
+async def _bulk(pipeline: IntakePipeline, body: Any, action: str, actor: AdminActor) -> Response:
+    """Apply one action to each document of the set. Each document has its own result."""
+    entries = parse_intake_entries(body)
+    for entry in entries:
+        # Refuse the whole set before the first change when a file is not the file selected.
+        if (await _row(pipeline, entry.document_id))["file_sha256"] != entry.expected_sha256:
+            raise HttpError(409, "intake_document_changed", "a document changed meanwhile")
+    results: list[dict[str, Any]] = []
+    for entry in entries:
+        try:
+            if action == "approve" and (await _row(pipeline, entry.document_id))["findings"]:
+                raise HttpError(
+                    409, "intake_review_needed", "open this document and read its findings first"
+                )
+            status = await _apply(
+                pipeline,
+                {"expected_sha256": entry.expected_sha256},
+                entry.document_id,
+                action,
+                actor,
+            )
+        except HttpError as error:
+            results.append(
                 {
-                    f["chunk"]
-                    for f in view["findings"]
-                    if f.get("chunk") is not None and not f.get("translation")
+                    "document_id": entry.document_id,
+                    "ok": False,
+                    "error": error.code,
+                    "message": error.message,
                 }
             )
-            preview = {
-                "preview": text.chunks[0][:_PREVIEW_CHARS],
-                "excerpts": [
-                    {"chunk": index, "text": text.chunks[index][:_EXCERPT_CHARS]}
-                    for index in marked[:_MAX_EXCERPTS]
-                    if index < len(text.chunks)
-                ],
-            }
-            english = await pipeline.translation(document_id)
-            if english is not None:
-                # The reviewer sees the English text that the bank gets.
-                noted = sorted(
-                    {
-                        f["chunk"]
-                        for f in view["findings"]
-                        if f.get("translation") and f.get("chunk") is not None
-                    }
-                )
-                preview["translation_preview"] = english[0][:_PREVIEW_CHARS]
-                preview["translation_excerpts"] = [
-                    {"chunk": index, "text": english[index][:_EXCERPT_CHARS]}
-                    for index in noted[:_MAX_EXCERPTS]
-                    if index < len(english)
-                ]
-    return JSONResponse({**view, **preview}, headers={"Cache-Control": "no-store"})
+        else:
+            results.append({"document_id": entry.document_id, "ok": True, "status": status})
+    succeeded = sum(1 for result in results if result["ok"])
+    return JSONResponse(
+        {
+            "action": action,
+            "total": len(results),
+            "succeeded": succeeded,
+            "failed": len(results) - succeeded,
+            "results": results,
+        }
+    )
 
 
 def _replaced(body: dict[str, Any], row: dict[str, Any], action: str) -> str | None:
@@ -266,13 +417,13 @@ async def _check_replacement(tx: Tx, document_id: str, replaces: str) -> None:
             break
         status = status or str(row["status"])
         current = row["supersedes"]
-    if status is None or status in ("removed", "removing", "rejected"):
+    if status is None or status in (*_LEAVING, "rejected"):
         raise HttpError(409, "intake_match_not_found", "the matched document is not there")
     taken = await tx.fetchone(
         # Also a later version that waits for review: its approval does not look for a
         # document that replaced the match in the meantime.
         "SELECT document_id FROM intake_documents WHERE supersedes=? AND document_id<>? "
-        "AND status NOT IN ('removed','rejected','failed')",
+        "AND status NOT IN ('removed','removing','stopping','rejected','failed')",
         (replaces, document_id),
     )
     if status == "superseded" or taken is not None:
@@ -280,27 +431,24 @@ async def _check_replacement(tx: Tx, document_id: str, replaces: str) -> None:
         raise HttpError(409, "intake_state_conflict", "the match already has a later version")
 
 
-async def _remove_from_bank(pipeline: IntakePipeline, row: Any, document_id: str) -> None:
-    source = pipeline.config.source(row["source_id"])
-    if source is None:
+async def _remove(
+    pipeline: IntakePipeline, row: dict[str, Any], document_id: str, actor: AdminActor
+) -> str:
+    if await pipeline.bank_of(document_id, row["source_id"]) is None and await pipeline.retained(
+        document_id
+    ):
         raise HttpError(
-            409, "intake_source_removed", "the source of the document is not in the config"
+            409, "intake_source_removed", "the router does not know the bank of the document"
         )
-    try:
-        await pipeline.remove(source.bank, document_id, row["status"])
-    except RemovalConflict as exc:
-        raise HttpError(409, "intake_state_conflict", str(exc)) from exc
-    except RetainInProgress as exc:
-        raise HttpError(
-            409,
-            "intake_retain_in_progress",
-            "Hindsight has not finished the retain. Try again later.",
-        ) from exc
+    if not await pipeline.request_removal(row, actor.label):
+        raise HttpError(409, "intake_state_conflict", "the document changed meanwhile")
+    pipeline.wake()
+    return "removing"
 
 
-async def _act(
+async def _apply(
     pipeline: IntakePipeline, body: Any, document_id: str, action: str, actor: AdminActor
-) -> Response:
+) -> str:
     if not isinstance(body, dict):
         raise HttpError(400, "invalid_request", f"{action} body must be an object")
     expected = body.get("expected_sha256")
@@ -311,11 +459,9 @@ async def _act(
     if row["status"] not in _FROM[action]:
         raise HttpError(409, "intake_state_conflict", f"cannot {action} a {row['status']} document")
     replaces = _replaced(body, row, action)
-    claimed = row["status"]
     if action == "remove":
-        await _remove_from_bank(pipeline, row, document_id)
-        claimed = "removing"
-    status = {"approve": "approved", "reject": "rejected", "remove": "removed"}[action]
+        return await _remove(pipeline, row, document_id, actor)
+    status = {"approve": "approved", "reject": "rejected"}[action]
     at = utc_now()
     async with pipeline.db.transaction() as tx:
         if replaces is not None:
@@ -324,22 +470,19 @@ async def _act(
             # A replacement makes the matched document the earlier version of this one (#1182).
             "UPDATE intake_documents SET status=?, updated_at=?, supersedes=COALESCE(?, supersedes) "
             "WHERE document_id=? AND status=? RETURNING document_id",
-            (status, at, replaces, document_id, claimed),
+            (status, at, replaces, document_id, row["status"]),
         ):
             raise HttpError(409, "intake_state_conflict", "the document changed meanwhile")
-        if action != "approve":
+        if action == "reject":
             await tx.execute("DELETE FROM intake_envelopes WHERE document_id=?", (document_id,))
             await drop_translation(tx, document_id)
-        if action == "remove":
-            await tx.execute("DELETE FROM intake_operations WHERE document_id=?", (document_id,))
-            await tx.execute("DELETE FROM intake_parts WHERE document_id=?", (document_id,))
-            await drop_progress(tx, document_id)
+            await drop_pages(tx, document_id)
         details = {"document_id": document_id, "from": row["status"], "to": status}
         if replaces is not None:
             details["replaces"] = replaces
         await insert_event(tx, INTAKE_AUDIT_ID, f"intake_{status}", at, details, actor=actor.label)
     pipeline.wake()
-    return JSONResponse({"document_id": document_id, "status": status})
+    return status
 
 
 async def _sync(scheduler: PullScheduler | None, source_id: str, actor: AdminActor) -> Response:
@@ -410,7 +553,23 @@ async def _contributor_response(
     return response
 
 
-async def _document_response(
+async def _read_response(
+    request: Request, pathname: str, pipeline: IntakePipeline, scheduler: PullScheduler | None
+) -> Response | None:
+    """The GET routes for the sources and the documents."""
+    if pathname == "/admin/intake/sources":
+        items = [] if scheduler is None else await scheduler.status()
+        return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
+    if pathname == "/admin/intake/documents":
+        return await _documents(pipeline, request)
+    if match := _PAGE_PATH.fullmatch(pathname):
+        return await _page(pipeline, _document_id(match.group(1)), int(match.group(2)))
+    if match := _DOCUMENT_PATH.fullmatch(pathname):
+        return await _detail(pipeline, _document_id(match.group(1)))
+    return None
+
+
+async def _change_response(
     request: Request,
     pathname: str,
     actor: AdminActor,
@@ -418,21 +577,19 @@ async def _document_response(
     scheduler: PullScheduler | None,
     json_body: JsonBody,
 ) -> Response | None:
-    """The routes for the sources and the documents."""
-    method = request.method
-    if method == "GET" and pathname == "/admin/intake/sources":
-        items = [] if scheduler is None else await scheduler.status()
-        return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
-    if method == "POST" and (match := _SYNC_PATH.fullmatch(pathname)):
+    """The POST routes for the sources and the documents."""
+    if match := _SYNC_PATH.fullmatch(pathname):
         return await _sync(scheduler, _document_id(match.group(1)), actor)
-    if method == "GET" and pathname == "/admin/intake/documents":
-        return await _documents(pipeline, request)
-    if method == "GET" and (match := _DOCUMENT_PATH.fullmatch(pathname)):
-        return await _detail(pipeline, _document_id(match.group(1)))
-    if method == "POST" and (match := ACTION_PATH.fullmatch(pathname)):
+    if match := ACTION_PATH.fullmatch(pathname):
         body = await json_body(request)
         document_id = _document_id(match.group(1))
-        return await _act(pipeline, body, document_id, match.group(2), actor)
+        status = await _apply(pipeline, body, document_id, match.group(2), actor)
+        return JSONResponse({"document_id": document_id, "status": status})
+    if match := _EDIT_PATH.fullmatch(pathname):
+        body = await json_body(request)
+        return await _edit(pipeline, body, _document_id(match.group(1)), actor)
+    if match := INTAKE_BULK_PATH.fullmatch(pathname):
+        return await _bulk(pipeline, await json_body(request), match.group(1), actor)
     return None
 
 
@@ -456,7 +613,11 @@ async def intake_admin_response(
     people = await _contributor_response(request, pathname, actor, pipeline, json_body)
     if people is not None:
         return people
-    found = await _document_response(request, pathname, actor, pipeline, scheduler, json_body)
+    found = None
+    if request.method == "GET":
+        found = await _read_response(request, pathname, pipeline, scheduler)
+    elif request.method == "POST":
+        found = await _change_response(request, pathname, actor, pipeline, scheduler, json_body)
     if found is not None:
         return found
     raise HttpError(404, "admin_endpoint_not_found", "admin endpoint not found")

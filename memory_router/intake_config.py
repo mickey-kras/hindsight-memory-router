@@ -18,6 +18,7 @@ from croniter import croniter
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from .intake_shelf import SHELF_PATTERN
 from .models import WriterRegistry
 from .principals import (
     SCOPE_BANK_CONFIG_READ,
@@ -67,6 +68,10 @@ class UploadSource(BaseModel):
     observations: bool | None = None
     # What the bank gets of a document in another language, when the translator is on (#1184).
     translation: Translation = "both"
+    # The shelves of the bank, each with a hint for the model that selects one.
+    shelves: dict[Annotated[str, Field(pattern=SHELF_PATTERN)], str] = Field(
+        default_factory=dict, max_length=50
+    )
     uploads_per_hour: int = Field(20, ge=1, le=10_000)
     # The lifetime of a key that the admin API enrolls for this source (#1175).
     # Absent: MEMORY_ROUTER_INTAKE_KEY_DAYS.
@@ -101,6 +106,10 @@ class PullSource(BaseModel):
     observations: bool | None = None
     # What the bank gets of a document in another language, when the translator is on (#1184).
     translation: Translation = "both"
+    # The shelves of the bank, each with a hint for the model that selects one.
+    shelves: dict[Annotated[str, Field(pattern=SHELF_PATTERN)], str] = Field(
+        default_factory=dict, max_length=50
+    )
     # web: the pages; git: one repository URL.
     links: list[str] = Field(min_length=1, max_length=500)
     sitemaps: list[str] = Field(default_factory=list, max_length=20)

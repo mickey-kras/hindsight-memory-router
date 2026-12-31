@@ -864,7 +864,7 @@ export default function App() {
     if (view === "cleanup") {
       return <CleanupPanel tokens={tokens} stats={stats} onDone={onAction} onUnauthorized={expireHostSession} onAddToken={(value) => addToken("cleanup", value)} />;
     }
-    if (view === "intake") return <IntakePanel session={tokens} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />;
+    if (view === "intake") return <IntakePanel session={tokens} refreshedAt={updatedAt} onUnauthorized={expireHostSession} onChanged={syncSessionExpiry} />;
     if (view === "access") {
       return (
         <AccessPanel

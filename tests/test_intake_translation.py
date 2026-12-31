@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import json
+from pathlib import Path
 from typing import Any, cast
 
 import httpx
@@ -12,8 +14,8 @@ from memory_router.config import RouterSettings
 from memory_router.db import SqliteDatabase
 from memory_router.hindsight import HindsightGateway
 from memory_router.intake_config import IntakeConfig
-from memory_router.intake_pipeline import CHUNK_CHARS, IntakePipeline
-from memory_router.intake_text import translation_id
+from memory_router.intake_pipeline import IntakePipeline
+from memory_router.intake_text import CHUNK_CHARS, translation_id
 from memory_router.intake_translate import (
     SAMPLE_CHARS,
     TranslationError,
@@ -242,6 +244,7 @@ async def test_the_bank_gets_the_original_and_a_linked_translation(
         assert item["content"].startswith("English text of part")
     # A removal of the document removes the two texts from the bank and from the registry.
     await _admin(pipeline, "POST", f"/admin/intake/documents/{document}/remove", {})
+    await pipeline.remove_once()
     assert len(bank.deletes) == 3
     async with database.transaction() as tx:
         assert await tx.fetchall("SELECT document_id FROM intake_translations") == []
@@ -419,9 +422,19 @@ async def test_a_worker_that_lost_its_claim_stores_no_translation(
     assert "translation_failed" in [f["rule"] for f in view["findings"]]
 
 
-def test_the_log_catalog_has_the_intake_failure_events() -> None:
+def test_the_log_catalog_has_each_intake_event() -> None:
     # An event that the catalog does not have becomes `logging_contract_violation`.
-    assert {"intake_translation_failed", "intake_progress_failed"} <= set(EVENTS)
+    events = {
+        node.args[2].value
+        for path in Path("memory_router").glob("intake*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "log_event"
+        and isinstance(node.args[2], ast.Constant)
+    }
+    assert "intake_removal_failed" in events
+    assert events <= set(EVENTS)
 
 
 def _client(handler: Any) -> httpx.AsyncClient:
@@ -522,8 +535,11 @@ def test_the_translator_is_off_without_its_settings(tmp_path: Any) -> None:
         with pytest.raises(RuntimeError, match="TRANSLATE_URL and"):
             configured_translator(url, model, None)
     # Plain HTTP shows the document text to the network: only for a local address.
-    with pytest.raises(RuntimeError, match="not valid"):
-        configured_translator("http://llm.example/v1", "qwen", None)
+    for remote in ("http://llm.example/v1", "http://8.8.8.8/v1", "http://134744072/v1"):
+        with pytest.raises(RuntimeError, match="not valid"):
+            configured_translator(remote, "qwen", None)
+    # A Compose service name is a host of the local network.
+    assert configured_translator("http://llama:8080/v1", "qwen", None) is not None
     local = configured_translator("http://192.168.1.30:8000/v1", "qwen", None)
     assert local is not None
     assert local.url == "http://192.168.1.30:8000/v1/chat/completions"

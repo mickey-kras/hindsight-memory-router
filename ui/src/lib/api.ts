@@ -32,12 +32,18 @@ import type {
   DecryptedQuarantineObject,
   IntakeActionName,
   IntakeActionResult,
+  IntakeBulkAction,
+  IntakeBulkItem,
+  IntakeBulkResult,
+  IntakeEdit,
+  IntakePage,
   IntakeContributorAction,
   IntakeContributorList,
   IntakeContributorResult,
   IntakeInvite,
   IntakeUploadFields,
   IntakeUploadResult,
+  IntakeDocument,
   IntakeDocumentDetail,
   IntakeDocumentList,
   IntakePullSourceList,
@@ -257,9 +263,25 @@ export async function runCleanup(tokens: AdminSession, body: CleanupRequest): Pr
 }
 
 // Intake documents, newest first. No status lists every status.
-export function listIntakeDocuments(tokens: AdminSession, status?: IntakeStatus): Promise<IntakeDocumentList> {
-  const filter = status === undefined ? "" : `?status=${status}`;
-  return request(`/admin/intake/documents${filter}`, "read", tokens);
+// The router gives a limited number of documents in each response, so this loads each part.
+export async function listIntakeDocuments(tokens: AdminSession, status?: IntakeStatus): Promise<IntakeDocumentList> {
+  const load = (offset: number): Promise<IntakeDocumentList> => {
+    const query = new URLSearchParams();
+    if (status !== undefined) query.set("status", status);
+    if (offset > 0) query.set("offset", String(offset));
+    const text = query.toString();
+    return request(text === "" ? "/admin/intake/documents" : `/admin/intake/documents?${text}`, "read", tokens);
+  };
+  // A document that arrives between two requests moves the others, so one can come again.
+  const items = new Map<string, IntakeDocument>();
+  const loadFrom = async (offset: number): Promise<IntakeDocumentList> => {
+    const part = await load(offset);
+    for (const item of part.items) items.set(item.document_id, item);
+    const next = offset + part.items.length;
+    return part.items.length > 0 && next < part.total ? loadFrom(next) : part;
+  };
+  const last = await loadFrom(0);
+  return { ...last, items: [...items.values()] };
 }
 
 // The document with the start of its text and the chunks with findings.
@@ -287,6 +309,28 @@ export async function reviewIntakeDocument(
   return request(intakeDocumentPath(documentId, action), "review", tokens, {
     method: "POST",
     body: await withStepUp(tokens, confirm, { expected_sha256: expectedSha256, ...extra }),
+  });
+}
+
+// One page of the stored text, counted from 1.
+export function fetchIntakePage(tokens: AdminSession, documentId: string, page: number): Promise<IntakePage> {
+  return request(`${intakeDocumentPath(documentId)}/pages/${page}`, "read", tokens);
+}
+
+// Changes the title, the author or the shelf. It releases no text, so it needs no step-up.
+export function editIntakeDocument(tokens: AdminSession, documentId: string, changes: IntakeEdit): Promise<IntakeEdit> {
+  return request(`${intakeDocumentPath(documentId)}/edit`, "review", tokens, { method: "POST", body: JSON.stringify(changes) });
+}
+
+// Approves or removes a set of documents. A hardware-key session confirms the full set one time.
+export async function bulkIntakeDocuments(
+  tokens: AdminSession,
+  action: IntakeBulkAction,
+  items: readonly IntakeBulkItem[],
+): Promise<IntakeBulkResult> {
+  return request(`/admin/intake/bulk/${action}`, "review", tokens, {
+    method: "POST",
+    body: await withStepUp(tokens, { action: `intake_bulk_${action}`, items }, { items }),
   });
 }
 

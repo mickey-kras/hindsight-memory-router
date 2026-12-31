@@ -80,7 +80,8 @@ SCHEMA = [
  document_id TEXT PRIMARY KEY, source_id TEXT NOT NULL, contributor TEXT NOT NULL,
  file_sha256 TEXT NOT NULL, format TEXT NOT NULL, title TEXT NOT NULL, size INTEGER NOT NULL,
  work_key TEXT NOT NULL, edition_key TEXT NOT NULL, edition_of TEXT, supersedes TEXT,
- status TEXT NOT NULL, received_at TEXT NOT NULL, updated_at TEXT NOT NULL)""",
+ status TEXT NOT NULL, received_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ author TEXT, shelf TEXT, bank_shelf TEXT, pages INTEGER, shelf_set INTEGER)""",
     # Uploads of the same content register once; pulled pages may share content (#1028).
     # No literal % here: the Postgres driver reads it as a placeholder.
     "DROP INDEX IF EXISTS idx_intake_documents_content",
@@ -102,6 +103,14 @@ SCHEMA = [
     # The English text of a document in another language, encrypted to the intake key (#1184).
     """CREATE TABLE IF NOT EXISTS intake_translations (
  document_id TEXT PRIMARY KEY, envelope TEXT NOT NULL)""",
+    # The pages of the converted text, encrypted to the intake key, in batches.
+    """CREATE TABLE IF NOT EXISTS intake_pages (
+ document_id TEXT NOT NULL, batch INTEGER NOT NULL, envelope TEXT NOT NULL,
+ PRIMARY KEY(document_id, batch))""",
+    # Documents that an operator removes. The row goes away with the document.
+    """CREATE TABLE IF NOT EXISTS intake_removals (
+ document_id TEXT PRIMARY KEY, actor TEXT NOT NULL, requested_at TEXT NOT NULL,
+ drain_until TEXT)""",
     # How far Hindsight is with the retain operations of the last publish (#1178).
     """CREATE TABLE IF NOT EXISTS intake_progress (
  document_id TEXT PRIMARY KEY, bank TEXT NOT NULL, total INTEGER NOT NULL,
@@ -485,36 +494,64 @@ async def _initialize_postgres_schema(db: PostgresDatabase) -> None:
         await finish_before_cancelling(connection.close())
 
 
+_QUARANTINE_COLUMNS = (
+    ("dedupe_key", "TEXT"),
+    ("requarantine_count", "INTEGER NOT NULL DEFAULT 0"),
+    ("expires_at", "TEXT"),
+    ("bank_id", "TEXT"),
+    ("audit_summary", "TEXT"),
+    ("reevaluation", "TEXT"),
+    ("document_key", "TEXT"),
+    ("occurrences", "TEXT"),
+    ("last_seen_at", "TEXT"),
+)
+# `bank_shelf`: the shelf tag that the memories in the bank have. During a change:
+# "+" and each shelf whose tag they can have.
+# `shelf_set`: 1 after an operator selected a shelf or no shelf.
+_INTAKE_COLUMNS = (
+    ("author", "TEXT"),
+    ("shelf", "TEXT"),
+    ("bank_shelf", "TEXT"),
+    ("pages", "INTEGER"),
+    ("shelf_set", "INTEGER"),
+)
+
+
+async def _add_columns(tx: Tx, table: str, columns: tuple[tuple[str, str], ...]) -> set[str]:
+    """Add the columns that the table does not have, and return their names."""
+    added = set()
+    for name, kind in columns:
+        if not await tx.column_exists(table, name):
+            await tx.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
+            added.add(name)
+    return added
+
+
+async def _index_exists(tx: Tx, statement: str) -> bool:
+    """Even IF NOT EXISTS can request a table lock, so skip the legacy indexes that exist."""
+    if tx.dialect != "postgres" or not statement.startswith(
+        ("CREATE INDEX", "CREATE UNIQUE INDEX")
+    ):
+        return False
+    name = statement.split(" ON ", 1)[0].rsplit(" ", 1)[1]
+    return bool(
+        await tx.fetchone(
+            "SELECT 1 present FROM pg_indexes WHERE schemaname=current_schema() AND indexname=?",
+            (name,),
+        )
+    )
+
+
 async def _initialize_schema_transaction(db: Database, statements: list[str]) -> None:
     async with db.transaction(capacity_lock=True) as tx:
         await tx.execute(SCHEMA[0])
-        for name, definition in (
-            ("dedupe_key", "dedupe_key TEXT"),
-            ("requarantine_count", "requarantine_count INTEGER NOT NULL DEFAULT 0"),
-            ("expires_at", "expires_at TEXT"),
-            ("bank_id", "bank_id TEXT"),
-            ("audit_summary", "audit_summary TEXT"),
-            ("reevaluation", "reevaluation TEXT"),
-            ("document_key", "document_key TEXT"),
-            ("occurrences", "occurrences TEXT"),
-            ("last_seen_at", "last_seen_at TEXT"),
-        ):
-            if not await tx.column_exists("quarantine_items", name):
-                await tx.execute(f"ALTER TABLE quarantine_items ADD COLUMN {definition}")
-                if name == "bank_id":
-                    await tx.execute(_BANK_ID_BACKFILL)
+        if "bank_id" in await _add_columns(tx, "quarantine_items", _QUARANTINE_COLUMNS):
+            await tx.execute(_BANK_ID_BACKFILL)
+        if await tx.table_exists("intake_documents"):
+            await _add_columns(tx, "intake_documents", _INTAKE_COLUMNS)
         for statement in statements[1:]:
-            if tx.dialect == "postgres" and statement.startswith(
-                ("CREATE INDEX", "CREATE UNIQUE INDEX")
-            ):
-                name = statement.split(" ON ", 1)[0].rsplit(" ", 1)[1]
-                # Even IF NOT EXISTS can request a table lock; skip existing legacy indexes.
-                if await tx.fetchone(
-                    "SELECT 1 present FROM pg_indexes WHERE schemaname=current_schema() AND indexname=?",
-                    (name,),
-                ):
-                    continue
-            await tx.execute(statement)
+            if not await _index_exists(tx, statement):
+                await tx.execute(statement)
 
 
 async def validate_storage(db: Database, url: str) -> None:

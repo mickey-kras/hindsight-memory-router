@@ -51,13 +51,16 @@ for (const theme of THEMES) {
     await shot(page, `${prefix}-3-select-groups`);
 
     await page.getByTestId("nav-intake").click();
-    await page.getByTestId("intake-upload-source-library").check();
+    await expect(page.getByTestId("intake-list").getByRole("listitem")).toHaveCount(2);
     await shot(page, `${prefix}-4-documents`);
+    await page.getByTestId("intake-add").click();
+    await page.getByTestId("intake-upload-source-library").check();
     await page.getByTestId("intake-upload-files").setInputFiles([
       { name: "garden-guide.epub", mimeType: "application/epub+zip", buffer: Buffer.alloc(182_000) },
       { name: "pump-manual.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(2_400_000) },
     ]);
     await shot(page, `${prefix}-5-documents-files`);
+    await page.getByTestId("intake-upload-close").click();
 
     await page.getByTestId("nav-cleanup").click();
     await page.getByTestId("cleanup-all").check();
