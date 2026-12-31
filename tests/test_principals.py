@@ -15,7 +15,7 @@ from typing import Any
 from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Response
 
 from memory_router import app as app_module
 from memory_router import request_dispatch, scan_executor
@@ -33,6 +33,7 @@ from memory_router.intake_config import IntakeConfig
 from memory_router.logging_contract import sanitize_fields
 from memory_router.principal_gate import CONNECTOR_SESSION_SCOPE
 from memory_router.principals import (
+    HUMAN_SCOPES,
     SCOPE_VOCABULARY,
     BankAccessPolicy,
     BankConfiguration,
@@ -40,6 +41,7 @@ from memory_router.principals import (
     PrincipalResolver,
     facade_scope,
     load_principal_registry,
+    scope_limit_operation,
 )
 from memory_router.rate_limit import ConcurrencyLeaseLost, InMemoryConcurrencyLimiter
 from tests.fakes import NoExceptionsDatabase, assert_block_stored
@@ -152,6 +154,7 @@ def test_scope_vocabulary_matches_specification() -> None:
                 "bank.list",
                 "memory.recall",
                 "memory.retain",
+                "memory.delete",
                 "memory.reflect",
                 "bank.config.read",
                 "bank.config.write",
@@ -540,8 +543,41 @@ def test_facade_scope_covers_every_route_within_vocabulary() -> None:
     assert by_template[("POST", "operations/{operation_id}/retry")] == "bank.admin"
     assert by_template[("GET", "memories/list")] == "memory.recall"
     assert by_template[("PATCH", "documents/{document_id}")] == "memory.retain"
+    assert by_template[("DELETE", "memories")] == "memory.delete"
     assert by_template[("GET", "stats")] == "bank.config.read"
     assert by_template[("POST", "consolidate")] == "bank.admin"
+
+
+def test_retain_scope_covers_only_the_reviewed_writes() -> None:
+    # A new write route must be reviewed here: can one request remove many memories?
+    retain = {
+        (route.method, route.template)
+        for route in FACADE_ROUTES
+        if facade_scope(route) == "memory.retain"
+    }
+    assert retain == {
+        ("POST", "memories/dry-run-extract"),
+        ("PATCH", "memories/{memory_id}"),
+        ("DELETE", "memories/{memory_id}/observations"),
+        ("PATCH", "documents/{document_id}"),
+        ("POST", "documents/{document_id}/reprocess"),
+        ("POST", "mental-models"),
+        ("PATCH", "mental-models/{mental_model_id}"),
+        ("DELETE", "mental-models/{mental_model_id}"),
+        ("POST", "mental-models/{mental_model_id}/refresh"),
+        ("POST", "mental-models/{mental_model_id}/clear"),
+        ("POST", "directives"),
+        ("PATCH", "directives/{directive_id}"),
+        ("DELETE", "directives/{directive_id}"),
+        ("POST", "pages/folders"),
+        ("POST", "pages"),
+        ("PATCH", "pages/nodes/{node_id}"),
+    }
+
+
+def test_agent_owned_and_human_scopes_exclude_bulk_delete() -> None:
+    assert "memory.delete" not in HUMAN_SCOPES
+    assert scope_limit_operation("memory.delete") == "retain"
 
 
 def test_principal_mode_rejects_legacy_token_and_anonymous_at_startup() -> None:
@@ -1393,12 +1429,82 @@ def facade_upstream() -> AsyncMock:
     return upstream
 
 
-def _grant_facade_scope(scope: str) -> None:
+def _grant_facade_scope(*scopes: str) -> None:
     resolver = app_module.runtime.principal_resolver
     assert resolver is not None
     resolver.registry.principals["agent-reader"].grants = [
-        PrincipalGrant(bank="shared", scopes=[scope])
+        PrincipalGrant(bank="shared", scopes=list(scopes))
     ]
+
+
+BULK_DELETES = [
+    "memories",
+    "memories?type=world",
+    "observations",
+    "documents/doc-1",
+    "pages/nodes/node-1",
+]
+
+
+async def _delete_as_reader(resource: str, bank: str = "shared") -> Response:
+    async with AsyncClient(
+        transport=ASGITransport(app=app_module.app), base_url="http://router"
+    ) as client:
+        return await client.delete(
+            f"/v1/default/banks/{bank}/{resource}",
+            headers={"authorization": _bearer("reader-1", READER_SECRET)},
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resource", BULK_DELETES)
+@pytest.mark.parametrize(
+    "scopes",
+    [
+        ("memory.recall", "memory.retain", "memory.reflect"),
+        # Every other scope together is also not sufficient.
+        tuple(sorted(SCOPE_VOCABULARY - {"memory.delete"})),
+    ],
+)
+async def test_bulk_deletes_are_denied_without_the_delete_scope(
+    facade_upstream: AsyncMock, resource: str, scopes: tuple[str, ...]
+) -> None:
+    _grant_facade_scope(*scopes)
+    response = await _delete_as_reader(resource)
+    assert response.status_code == 403
+    assert response.json()["error"] == "authorization_denied"
+    facade_upstream.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resource", BULK_DELETES)
+async def test_the_delete_scope_permits_bulk_deletes_on_its_bank_only(
+    facade_upstream: AsyncMock, resource: str
+) -> None:
+    _grant_facade_scope("memory.delete")
+    facade_upstream.return_value = {"success": True}
+    assert (await _delete_as_reader(resource, "ungranted")).status_code == 403
+    facade_upstream.assert_not_awaited()
+    assert (await _delete_as_reader(resource)).status_code == 200
+    assert facade_upstream.await_args.args[2].startswith("/v1/default/banks/shared/")
+
+
+@pytest.mark.asyncio
+async def test_retain_keeps_the_single_item_delete_of_agent_tools(
+    facade_upstream: AsyncMock,
+) -> None:
+    _grant_facade_scope("memory.retain")
+    facade_upstream.return_value = {"success": True}
+    assert (await _delete_as_reader("mental-models/model-1")).status_code == 200
+    facade_upstream.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_the_delete_scope_does_not_permit_other_writes(facade_upstream: AsyncMock) -> None:
+    _grant_facade_scope("memory.delete")
+    assert (await _delete_as_reader("mental-models/model-1")).status_code == 403
+    assert (await _delete_as_reader("")).status_code in {403, 404}
+    facade_upstream.assert_not_awaited()
 
 
 @pytest.mark.asyncio

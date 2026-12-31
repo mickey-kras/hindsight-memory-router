@@ -1681,6 +1681,7 @@
       },
       "delete": {
         "summary": "Delete one document",
+        "description": "Principal mode must have memory.delete for the target bank. The memory.retain scope is not sufficient. Human sessions cannot have this scope.",
         "operationId": "hindsightDeleteDocumentsDocumentId",
         "security": [
           {
@@ -1688,9 +1689,6 @@
           },
           {
             "PrincipalToken": []
-          },
-          {
-            "HumanToken": []
           }
         ],
         "parameters": [
@@ -2660,6 +2658,7 @@
       },
       "delete": {
         "summary": "Delete one knowledge base node",
+        "description": "Principal mode must have memory.delete for the target bank. The memory.retain scope is not sufficient. Human sessions cannot have this scope.",
         "operationId": "hindsightDeleteKnowledgeBaseNodesNodeId",
         "security": [
           {
@@ -2667,9 +2666,6 @@
           },
           {
             "PrincipalToken": []
-          },
-          {
-            "HumanToken": []
           }
         ],
         "parameters": [
@@ -3579,6 +3575,7 @@
     "/v1/default/banks/{bank_id}/memories": {
       "delete": {
         "summary": "Delete memories in the resolved bank",
+        "description": "Principal mode must have memory.delete for the target bank. The memory.retain scope is not sufficient. Human sessions cannot have this scope.",
         "operationId": "hindsightDeleteMemories",
         "security": [
           {
@@ -3586,9 +3583,6 @@
           },
           {
             "PrincipalToken": []
-          },
-          {
-            "HumanToken": []
           }
         ],
         "parameters": [
@@ -5103,6 +5097,7 @@
     "/v1/default/banks/{bank_id}/observations": {
       "delete": {
         "summary": "Delete observations in the resolved bank",
+        "description": "Principal mode must have memory.delete for the target bank. The memory.retain scope is not sufficient. Human sessions cannot have this scope.",
         "operationId": "hindsightDeleteObservations",
         "security": [
           {
@@ -5110,9 +5105,6 @@
           },
           {
             "PrincipalToken": []
-          },
-          {
-            "HumanToken": []
           }
         ],
         "parameters": [

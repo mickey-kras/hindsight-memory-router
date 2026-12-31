@@ -22,6 +22,7 @@ Scopes:
 - `bank.list`
 - `memory.recall`
 - `memory.retain`
+- `memory.delete`: the [bulk deletes](#bulk-deletes)
 - `memory.reflect`
 - `bank.config.read`
 - `bank.config.write`
@@ -35,6 +36,39 @@ Facade reads of memory graphs, stats summaries, audit-log entries, LLM request t
 Operation status without payloads and aggregate audit and LLM statistics must have `bank.config.read`.
 For operation detail, each true `include_payload` value must have `memory.recall`. This includes repeated query parameters.
 Invalid boolean values return `400` in principal mode.
+
+### Bulk deletes
+
+One request on these routes can remove many memories. These routes must have `memory.delete`:
+
+| Route | Data that the request removes |
+| --- | --- |
+| `DELETE /memories` | All memories of the bank, or all memories of one `type` |
+| `DELETE /observations` | All observations of the bank |
+| `DELETE /documents/{document_id}` | The document and each memory from it |
+| `DELETE /pages/nodes/{node_id}` | The page, or the folder with all its pages |
+
+`memory.retain` does not include `memory.delete`. Without the scope, the router returns `403 authorization_denied` and sends nothing to Hindsight.
+`DELETE` of the bank must have `bank.admin`.
+
+Give `memory.delete` only to an operator principal, such as `control-plane`. Do not give it to agents.
+Human, connector and owned agent principals cannot have it.
+These requests use the `retain` limits of the principal.
+
+`memory.retain` continues to permit changes to one item: delete or clear a mental model, delete a directive, and clear the observations of one memory.
+Agent tools delete mental models in ordinary use.
+A retain with the `document_id` of an existing document also replaces that document. The router does not compare the writers.
+
+Legacy token mode and anonymous mode have no scopes. Each caller in these modes can use all these routes, and can also delete the bank. Use principal mode to prevent this.
+
+To upgrade from a version without `memory.delete`:
+
+1. Deploy the new router with the old registry. From this moment, no principal can do a bulk delete.
+2. Add `memory.delete` to the grants of the operator principals that must have it.
+3. Restart the router.
+
+Do not add the scope first. An older router does not know it, and stops at startup with `unknown grant scope: memory.delete`.
+Before you go back to an older router, remove the scope from the registry.
 
 Optional `x-memory-router-agent`: must equal the token principal.
 

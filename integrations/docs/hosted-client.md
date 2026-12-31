@@ -56,6 +56,9 @@ All paths below are relative to `/v1/default/banks/{bank}`. Request fields use t
 | `createKnowledgePage`, `getKnowledgePage` | POST `/knowledge-base/pages`, GET `/knowledge-base/pages/{page_id}` |
 | `updateKnowledgePage`, `deleteKnowledgePage` | PATCH and DELETE `/knowledge-base/nodes/{node_id}` |
 
+`deleteDocument` and `deleteKnowledgePage` need the `memory.delete` scope. `memory.retain` is not sufficient.
+Without the scope, the router answers 403 and the client disables the credential of that instance. Call these methods only with a principal that has the scope.
+
 Knowledge pages here mean knowledge-base pages. Listing returns the router's tree shape. Updates and deletes need the router's node ID. This differs from a page ID.
 
 The existing knowledge tools in the OpenClaw SDK use mental models. They remain a separate surface.
