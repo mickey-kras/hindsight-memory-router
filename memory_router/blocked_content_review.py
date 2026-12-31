@@ -106,10 +106,23 @@ async def capture_blocked_content(
     """
     writer_id, source, reason, bank_id = scope
     try:
-        if scan is not None and any(finding.reason == "span_limit" for finding in scan.findings):
+        limit = next(
+            (
+                finding
+                for finding in (scan.findings if scan else ())
+                if finding.reason == "span_limit"
+            ),
+            None,
+        )
+        if limit is not None:
             policy._log_degradation(
                 "blocked_content_capture_unavailable",
-                {"error_type": "scan_limit", "security_category": reason},
+                {
+                    "writer_id": writer_id,
+                    "security_category": reason,
+                    "error_kind": "scan-limit",
+                    "detector": limit.matched,
+                },
             )
             return False
         context = payload.get("context", {})
@@ -118,7 +131,11 @@ async def capture_blocked_content(
         ):
             policy._log_degradation(
                 "blocked_content_capture_unavailable",
-                {"error_type": "provider_credentials", "security_category": reason},
+                {
+                    "writer_id": writer_id,
+                    "security_category": reason,
+                    "error_kind": "provider-credentials",
+                },
             )
             return False
         exception_key = (
@@ -143,7 +160,7 @@ async def capture_blocked_content(
                     {
                         "writer_id": writer_id,
                         "security_category": reason,
-                        "error_type": "provider_credentials",
+                        "error_kind": "provider-credentials",
                     },
                 )
                 return False

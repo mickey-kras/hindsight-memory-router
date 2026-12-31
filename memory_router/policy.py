@@ -1041,4 +1041,5 @@ class RouterPolicy:
                 else details.get("writer_id")
             ),
             reason=details.get("security_category"),
+            detector=details.get("detector"),
         )
