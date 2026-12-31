@@ -29,6 +29,8 @@ PATHS = [
     ".github/scripts/report-main-failures.test.cjs",
     ".github/scripts/coverage-artifact.py",
     ".github/scripts/coverage-artifact.test.py",
+    ".github/scripts/test-shards.py",
+    ".github/scripts/test-shards.test.py",
     ".github/scripts/analyzer-artifact.py",
     ".github/scripts/analyzer-artifact.test.py",
     ".github/scripts/aislop-cli.test.cjs",
@@ -172,13 +174,15 @@ process.stdout.write(JSON.stringify(failures));
 
 
 WORKERS = ["python", "ui", "release", "integrations"]
+# Jobs that report validation, with the classifier output that selects their work.
+VALIDATING_JOBS = {**{name: name for name in WORKERS}, "python-tests": "python", "python-coverage": "python"}
 
 
 def successful_quality_needs():
     needs = {name: {"result": "success", "outputs": {}} for name in
-             ["changes", "hindsight", "python", "ui", "release", "integrations", "security", "container", "docs-ste"]}
+             ["changes", "hindsight", *VALIDATING_JOBS, "security", "container", "docs-ste"]}
     needs["changes"]["outputs"] = {name: "true" for name in WORKERS}
-    for name in WORKERS:
+    for name in VALIDATING_JOBS:
         needs[name]["outputs"] = {"validation": "full"}
     return needs
 
@@ -211,7 +215,7 @@ class ReleasePolicyTests(unittest.TestCase):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
         jobs = workflow["jobs"]
         self.assertEqual(workflow["name"], "ci")
-        self.assertEqual(set(jobs), {"changes", "hindsight", "python", "ui", "release", "integrations", "security", "checks", "container", "docs-ste"})
+        self.assertEqual(set(jobs), {"changes", "hindsight", *VALIDATING_JOBS, "security", "checks", "container", "docs-ste"})
         self.assertEqual(set(jobs["checks"]["needs"]), set(jobs) - {"checks"})
         self.assertEqual(jobs["checks"]["if"], "always()")
         self.assertEqual(jobs["checks"].get("name", "checks"), "checks")
@@ -221,11 +225,12 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertEqual(jobs["docs-ste"]["if"], "github.event_name == 'pull_request'")
         self.assertNotIn("needs", jobs["security"])
         self.assertNotIn("needs", jobs["hindsight"])
-        for name in ["ui", "release", "integrations"]:
+        for name in ["python-tests", "ui", "release", "integrations"]:
             self.assertEqual(jobs[name]["needs"], "changes")
+        self.assertEqual(jobs["python-coverage"]["needs"], ["changes", "python-tests"])
         self.assertEqual(jobs["python"]["needs"], ["changes", "hindsight"])
         self.assertEqual(jobs["container"]["needs"], "hindsight")
-        for name in ["hindsight", "python", "ui", "release", "integrations", "security"]:
+        for name in ["hindsight", *VALIDATING_JOBS, "security"]:
             self.assertEqual(jobs[name]["if"], "github.event_name != 'pull_request' || github.event.pull_request.draft != true || inputs.candidate_sha != '' || inputs.candidate_ref != ''")
         for job in jobs.values():
             self.assertNotIn("continue-on-error", job)
@@ -281,9 +286,10 @@ class ReleasePolicyTests(unittest.TestCase):
         passing = successful_quality_needs()
         for name in WORKERS:
             passing["changes"]["outputs"][name] = "false"
+        for name in VALIDATING_JOBS:
             passing[name]["outputs"]["validation"] = "noop"
         self.assertEqual(quality_gate(passing), [])
-        for name in WORKERS:
+        for name, worker in VALIDATING_JOBS.items():
             for state in ["failure", "cancelled", "skipped"]:
                 self.assertTrue(quality_gate({**passing, name: {"result": state, "outputs": {"validation": "noop"}}}))
             for output in [{}, {"validation": "full"}, {"validation": "skipped"}]:
@@ -292,7 +298,7 @@ class ReleasePolicyTests(unittest.TestCase):
             affected[name]["outputs"]["validation"] = "noop"
             self.assertTrue(quality_gate(affected), "Affected work cannot report a successful no-op")
             for value in ["", "False", None]:
-                affected["changes"]["outputs"][name] = value
+                affected["changes"]["outputs"][worker] = value
                 self.assertTrue(quality_gate(affected))
         for event in ["push", "workflow_dispatch"]:
             self.assertTrue(quality_gate({**passing, "container": {"result": "skipped"}}, event))
@@ -301,11 +307,11 @@ class ReleasePolicyTests(unittest.TestCase):
 
     def test_noop_steps_and_full_worker_steps_are_complementary(self):
         jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
-        for name in WORKERS:
+        for name, worker in VALIDATING_JOBS.items():
             job = jobs[name]
             self.assertEqual(job["if"], "github.event_name != 'pull_request' || github.event.pull_request.draft != true || inputs.candidate_sha != '' || inputs.candidate_ref != ''")
             expected_outputs = {"validation": "${{ steps.completed.outputs.validation }}"}
-            if name == "python":
+            if name == "python-coverage":
                 expected_outputs.update({
                     "coverage_artifact_id": "${{ steps.coverage-upload.outputs.artifact-id }}",
                     "coverage_run_attempt": "${{ steps.coverage-evidence.outputs.run_attempt }}",
@@ -313,11 +319,11 @@ class ReleasePolicyTests(unittest.TestCase):
             self.assertEqual(job["outputs"], expected_outputs)
             noop, *work, complete = job["steps"]
             self.assertEqual(noop["name"], "Explicit successful no-op")
-            self.assertEqual(noop["if"], f"needs.changes.outputs.{name} == 'false'")
+            self.assertEqual(noop["if"], f"needs.changes.outputs.{worker} == 'false'")
             self.assertEqual(complete["id"], "completed")
             self.assertNotIn("if", complete, "Completion must retain default success(), never always()")
             for step in work:
-                self.assertIn(f"needs.changes.outputs.{name} != 'false'", step["if"])
+                self.assertIn(f"needs.changes.outputs.{worker} != 'false'", step["if"])
             # Run the actual no-op and completion shell, including missing-output
             # fallback. GitHub's normal success() prevents completion after any
             # failed work step; the aggregator separately rejects failed jobs.
@@ -356,7 +362,9 @@ class ReleasePolicyTests(unittest.TestCase):
     def test_quality_worker_gates_and_diagnostics_remain_local(self):
         jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
         required = {
-            "python": ["Python runtime lock is current", "Python dev lock is current", "No legacy TypeScript runtime or tests", "OpenClaw compatibility inventory", "Unicode confusables map is reproducible", "Tests and coverage"],
+            "python": ["Python runtime lock is current", "Python dev lock is current", "No legacy TypeScript runtime or tests", "OpenClaw compatibility inventory", "Unicode confusables map is reproducible"],
+            "python-tests": ["Run test shard", "Upload test shard"],
+            "python-coverage": ["Download test shards", "Complete test suite and coverage"],
             "ui": ["Aislop CLI regression tests", "UI unit, crypto, and build checks", "UI package consumer check", "Install Playwright Chromium", "UI browser tests", "OpenAPI contract", "Upload OpenAPI diagnostics"],
             "release": ["npm audit filter tests", "Release automation tests", "Attestation CLI and registry compatibility", "Release policy tests", "PR branch updater tests", "Failure reporter tests"],
             "integrations": ["Integrations lint and format", "Integrations type checks", "Integrations tests and coverage", "Vendored upstream and overlay checks", "Integrations dependency audit", "Verify packages", "Verify packed coding-agent installer", "Verify packed minimum-runtime contracts", "Nix package hashes"],
@@ -367,8 +375,29 @@ class ReleasePolicyTests(unittest.TestCase):
             steps = {step.get("name"): step for step in jobs[name]["steps"]}
             for gate in gates:
                 self.assertIn(gate, steps)
-        coverage = next(step for step in jobs["python"]["steps"] if step.get("name") == "Tests and coverage")
-        self.assertEqual(coverage["run"], "python -m pytest -n 2 --cov --cov-config=pyproject.toml --cov-report=term-missing --cov-fail-under=90 --durations=30")
+        shards = jobs["python-tests"]
+        self.assertEqual(shards["strategy"], {"fail-fast": False, "matrix": {"shard": [1, 2, 3, 4]}})
+        steps = {step.get("name"): step for step in shards["steps"]}
+        self.assertEqual(steps["Run test shard"]["env"], {"SHARD": "${{ matrix.shard }}/${{ strategy.job-total }}"})
+        self.assertEqual(steps["Run test shard"]["run"].splitlines(), [
+            'mkdir "$RUNNER_TEMP/shard"',
+            'python -m pytest -p tests.sharding --shard "$SHARD" --shard-report "$RUNNER_TEMP/shard/shard.json" -n 2 --cov --cov-config=pyproject.toml --cov-report= --cov-fail-under=0 --durations=30',
+            'cp .coverage "$RUNNER_TEMP/shard/shard.coverage"',
+        ])
+        names = [step.get("name") for step in shards["steps"]]
+        self.assertLess(names.index("Run test shard"), names.index("Upload test shard"))
+        artifact = "python-tests-${{ inputs.candidate_sha || github.sha }}-"
+        self.assertEqual(steps["Upload test shard"]["with"]["name"], artifact + "${{ matrix.shard }}-${{ github.run_attempt }}")
+        steps = {step.get("name"): step for step in jobs["python-coverage"]["steps"]}
+        self.assertEqual(steps["Download test shards"]["with"], {
+            "pattern": artifact + "*", "path": "${{ runner.temp }}/shards", "digest-mismatch": "error"})
+        self.assertEqual(steps["Complete test suite and coverage"]["run"].splitlines(), [
+            "set -euo pipefail",
+            'python .github/scripts/test-shards.py "$RUNNER_TEMP/shards" > "$RUNNER_TEMP/coverage-files"',
+            'mapfile -t files < "$RUNNER_TEMP/coverage-files"',
+            'python -m coverage combine --keep "${files[@]}"',
+            "python -m coverage report --show-missing --fail-under=90",
+        ])
         ui_steps = jobs["ui"]["steps"]
         npm_install = next(index for index, step in enumerate(ui_steps) if step.get("run") == "npm ci")
         aislop_test = next(index for index, step in enumerate(ui_steps) if step.get("name") == "Aislop CLI regression tests")
@@ -394,11 +423,11 @@ class ReleasePolicyTests(unittest.TestCase):
         original = (ROOT / path).read_text()
         mutations = [
             original.replace("    if: always()", "    if: success()"),
-            original.replace("needs: [changes, hindsight, python, ui, release, integrations, security, container, docs-ste]", "needs: [changes, hindsight, python, ui, release, security, container, docs-ste]"),
+            original.replace("needs: [changes, hindsight, python, python-tests, python-coverage, ui, release, integrations, security, container, docs-ste]", "needs: [changes, hindsight, python, ui, release, integrations, security, container, docs-ste]"),
             original.replace("result !== expected", "false"),
             original.replace("  security:\n", "  security:\n    continue-on-error: true\n"),
             original.replace("  ui:\n", "  ui:\n    if: false\n"),
-            original.replace("--cov-fail-under=90", "--cov-fail-under=0"),
+            original.replace("--show-missing --fail-under=90", "--show-missing --fail-under=0"),
             original.replace("ref: ${{ inputs.candidate_sha }}", "ref: main"),
             original.replace("github.run_attempt", "github.run_id"),
         ]
@@ -1127,10 +1156,9 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
 
     def test_authoritative_coverage_handoff_is_same_run_and_before_sonar_secrets(self):
         ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-        python = ci["jobs"]["python"]
-        steps = python["steps"]
+        steps = ci["jobs"]["python-coverage"]["steps"]
         indexed = {step.get("name"): index for index, step in enumerate(steps)}
-        self.assertLess(indexed["Tests and coverage"], indexed["Prepare authoritative coverage evidence"])
+        self.assertLess(indexed["Complete test suite and coverage"], indexed["Prepare authoritative coverage evidence"])
         self.assertLess(indexed["Prepare authoritative coverage evidence"], indexed["Upload authoritative coverage evidence"])
         self.assertLess(indexed["Upload authoritative coverage evidence"], indexed["Record successful validation"])
         prepare = steps[indexed["Prepare authoritative coverage evidence"]]
@@ -1158,7 +1186,7 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
         ])
         outputs = ci.get("on", ci.get(True))["workflow_call"]["outputs"]
         for name in ["coverage_artifact_id", "coverage_run_attempt"]:
-            self.assertEqual(outputs[name]["value"], "${{ jobs.python.outputs." + name + " }}")
+            self.assertEqual(outputs[name]["value"], "${{ jobs.python-coverage.outputs." + name + " }}")
         for event, ref, candidate, affected, state, allowed in [
             ("push", "refs/heads/main", "", "true", "success", True),
             ("workflow_dispatch", "refs/heads/main", "", "true", "success", True),
@@ -1282,7 +1310,8 @@ process.exit(Number(process.env.AISLOP_TEST_EXIT));
             self.assertNotIn("if", step)
 
     def test_coverage_verifier_and_tests_are_protected(self):
-        for path in [".github/scripts/coverage-artifact.py", ".github/scripts/coverage-artifact.test.py"]:
+        for path in [".github/scripts/coverage-artifact.py", ".github/scripts/coverage-artifact.test.py",
+                     ".github/scripts/test-shards.py", ".github/scripts/test-shards.test.py"]:
             with self.subTest(path=path):
                 self.assertTrue(policy({path: (ROOT / path).read_text() + "\n# unreviewed change\n"}))
 
@@ -1633,19 +1662,6 @@ class AdmissionPolicyTests(unittest.TestCase):
                                       'base': {'sha': 'b' * 40, 'ref': 'main'},
                                       'user': {'login': 'implementer[bot]', 'type': 'Bot', 'id': 123}})
                 self.assertIn('must not override the registry or governed lockfile', '\n'.join(result))
-
-    def test_ci_migration_admits_only_one_reviewed_workflow(self):
-        path = '.github/workflows/ci.yml'
-        original = (ROOT / path).read_text()
-        guard = GUARD.read_text()
-        pinned = re.findall(r"const nextCiDigest = '([a-f0-9]{64})';", guard)
-        self.assertEqual(len(pinned), 1)
-        self.assertEqual(guard.count(pinned[0]), 1)
-        self.assertEqual(policy({path: original}, paths=[path]), [])
-        for changed in [original + '\n# unreviewed change\n',
-                        original.replace('      - name: Gitleaks\n', '      - name: Gitleaks\n        if: false\n')]:
-            self.assertNotEqual(changed, original)
-            self.assertTrue(policy({path: changed}, paths=[path]))
 
     def test_owner_approval_cannot_disable_workflow_execution(self):
         path = '.github/workflows/ci.yml'

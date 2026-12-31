@@ -165,6 +165,23 @@ test('reported Hindsight failures cover confirmed dependent skips regardless of 
   }
 });
 
+test('a reported test shard covers its aggregate failure and the skipped coverage job', () => {
+  const shard = { ...qualityWorker, id: 11, name: 'quality / python-tests (2)', steps: [{ ...step, name: 'Run test shard' }] };
+  const coverage = { ...qualityWorker, id: 12, name: 'quality / python-coverage', conclusion: 'skipped' };
+  const aggregate = [log('##[error]python-tests: expected success, got failure'),
+    log('##[error]python-coverage: expected success, got skipped')].join('\n');
+  const reports = qualityReportFixture([qualityGate, coverage, shard], { 11: workerFailure, 8: aggregate });
+  assert.equal(reports.length, 1);
+  assert.match(reports[0].body, /quality \/ python-tests \(2\)/);
+  for (const jobs of [[qualityGate, coverage], [qualityGate, coverage, { ...shard, name: `validate main / ${shard.name}` }]]) {
+    const separate = qualityReportFixture(jobs, { 11: workerFailure, 8: aggregate });
+    assert.ok(separate.some(report => report.body.includes('- Job / step: quality / checks')));
+  }
+  const failedCoverage = { ...coverage, conclusion: 'failure', steps: [{ ...step, name: 'Complete test suite and coverage' }] };
+  assert.equal(qualityReportFixture([qualityGate, failedCoverage], { 12: log('TestShardError: a shard is missing'),
+    8: log('##[error]python-coverage: expected success, got failure') }).length, 1);
+});
+
 test('dependent skips remain actionable without a reported same-scope Hindsight cause', () => {
   for (const cause of [[], [{ ...hindsightWorker, conclusion: 'success' }],
     [{ ...hindsightWorker, conclusion: 'cancelled' }],
