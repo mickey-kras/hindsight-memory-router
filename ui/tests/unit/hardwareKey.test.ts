@@ -144,17 +144,21 @@ describe("base64url helpers", () => {
 });
 
 describe("console mode probe and sign-in", () => {
-  it("reads the mode without a token and treats any failure as off", async () => {
+  it("reads the mode without a token and treats only a missing route as off", async () => {
     fetchMock.mockResolvedValueOnce(json({ hardware_key_mode: true, postpone_step_up: false }));
     expect(await probeConsoleMode()).toEqual({ hardwareKeyMode: true, postponeStepUp: false });
     const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
     expect(new Headers(init.headers).has("authorization")).toBe(false);
-    fetchMock.mockResolvedValueOnce(new Response("<html>", { status: 200 }));
-    expect(await probeConsoleMode()).toBeNull();
     fetchMock.mockResolvedValueOnce(json({ error: "not_found" }, 404));
     expect(await probeConsoleMode()).toBeNull();
+    fetchMock.mockResolvedValueOnce(new Response("<html>", { status: 200 }));
+    await expect(probeConsoleMode()).rejects.toThrow();
     fetchMock.mockResolvedValueOnce(json({ hardware_key_mode: "yes", postpone_step_up: false }));
-    expect(await probeConsoleMode()).toBeNull();
+    await expect(probeConsoleMode()).rejects.toThrow("the router gave no console mode");
+    fetchMock.mockResolvedValueOnce(json({ error: "bad_gateway" }, 502));
+    await expect(probeConsoleMode()).rejects.toMatchObject({ status: 502 });
+    fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+    await expect(probeConsoleMode()).rejects.toMatchObject({ code: "network_error" });
   });
 
   it("reads the end time of the session and rejects a malformed response", async () => {

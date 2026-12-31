@@ -40,6 +40,7 @@ import { CleanupPanel } from "./components/CleanupPanel";
 import { Banner } from "./components/Banner";
 import { BulkBar } from "./components/BulkBar";
 import { HardwareLogin } from "./components/HardwareLogin";
+import { ModeCheckScreen, type ModeCheck } from "./components/ModeCheckScreen";
 import { AccessPanel } from "./components/AccessPanel";
 import { IntakePanel } from "./components/IntakePanel";
 import { listDecryptKeys, type DecryptKeys } from "./lib/prfDecrypt";
@@ -402,6 +403,9 @@ export default function App() {
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [consoleMode, setConsoleMode] = useState<ConsoleMode | null>(null);
+  // The sign-in form depends on the mode, so no form shows before the router answers.
+  const [modeCheck, setModeCheck] = useState<ModeCheck>("checking");
+  const [modeAttempt, setModeAttempt] = useState(0);
   const { person, personError, personSignedOut } = usePersonSession(host.config?.auth === "token");
   // The router ended the hardware-key session; the console asks for the key again in place.
   const [sessionEnded, setSessionEnded] = useState(false);
@@ -434,16 +438,24 @@ export default function App() {
       .then((mode) => {
         if (!active) return;
         setConsoleMode(mode);
+        setModeCheck("known");
         if (!mode?.hardwareKeyMode) {
           clearHardwareSession();
           setTokens((current) => (isHardwareSession(current) ? loadTokens() : current));
         }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (active) setModeCheck("failed");
+      });
     return () => {
       active = false;
     };
-  }, [host.config]);
+  }, [host.config, modeAttempt]);
+
+  const retryModeCheck = () => {
+    setModeCheck("checking");
+    setModeAttempt((attempt) => attempt + 1);
+  };
 
   useEffect(() => {
     if (!host.config) return;
@@ -774,6 +786,12 @@ export default function App() {
       <HardwareLogin mode={consoleMode} embed={chrome.embed} productName={host.config.productName} theme={theme} onTheme={changeTheme} onSignedIn={signedIn}>
         {personSignIn}
       </HardwareLogin>
+    );
+  }
+
+  if (!tokens && modeCheck !== "known") {
+    return (
+      <ModeCheckScreen failed={modeCheck === "failed"} onRetry={retryModeCheck} embed={chrome.embed} productName={host.config.productName} theme={theme} onTheme={changeTheme} />
     );
   }
 

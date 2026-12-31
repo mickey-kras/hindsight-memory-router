@@ -302,16 +302,22 @@ async function assert(options: CeremonyOptions): Promise<StepUpProof> {
   return { challenge_id: options.challenge_id, credential: assertionJson(credential) };
 }
 
-// Asks the router whether the console runs in hardware-key mode. Any failure
-// (no console routes, an old router, a network error) means the mode is off.
+// Asks the router whether the console runs in hardware-key mode. Null means that the
+// router has no console routes, so the mode is off. Any other failure throws: an
+// unknown mode must not open the token form or end a security key session.
 export async function probeConsoleMode(): Promise<ConsoleMode | null> {
+  let answer: unknown;
   try {
-    const body = record(await sendJson<unknown>(`${CONSOLE}/mode`, null, { cache: "no-store" }));
-    if (typeof body.hardware_key_mode !== "boolean" || typeof body.postpone_step_up !== "boolean") return null;
-    return { hardwareKeyMode: body.hardware_key_mode, postponeStepUp: body.postpone_step_up };
-  } catch {
-    return null;
+    answer = await sendJson<unknown>(`${CONSOLE}/mode`, null, { cache: "no-store" });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
   }
+  const body = record(answer);
+  if (typeof body.hardware_key_mode !== "boolean" || typeof body.postpone_step_up !== "boolean") {
+    throw new TypeError("the router gave no console mode");
+  }
+  return { hardwareKeyMode: body.hardware_key_mode, postponeStepUp: body.postpone_step_up };
 }
 
 export async function signInWithKey(mode: ConsoleMode): Promise<HardwareSession> {
