@@ -40,6 +40,13 @@ MAX_GRAPH_EDGES = 200
 # fields and one edge costs 17: 200 nodes and 300 edges stay under the field budget.
 MAX_ENTITY_GRAPH_LIMIT = 200
 MAX_ENTITY_GRAPH_EDGES = 300
+# One listed memory costs about 40 to 70 scan fields, so 200 memories exceed the field
+# budget. This is also the default `limit` of Hindsight.
+MAX_MEMORY_LIST_LIMIT = 100
+# One listed LLM call has two text previews and costs about 5 KiB and 60 scan fields.
+MAX_LLM_REQUEST_LIMIT = 100
+# With `group`, `limit` counts operation runs, and Hindsight returns each run complete.
+MAX_LLM_REQUEST_RUN_LIMIT = 20
 # The router reads the upstream graph up to this size, then drops the excess edges.
 GRAPH_UPSTREAM_RESPONSE_BYTES = 4 * 1024 * 1024
 # Profiles whose edges the router bounds before the scan, with the edge bound.
@@ -53,7 +60,7 @@ _DEFAULT_BOUNDS: tuple[int, int | None] = (MAX_FACADE_RESPONSE_BYTES, None)
 _PROFILE_BOUNDS: dict[FacadeResponseProfile | None, tuple[int, int | None]] = {
     "entity_graph": (LIST_FACADE_RESPONSE_BYTES, MAX_ENTITY_GRAPH_LIMIT),
     "graph": (LIST_FACADE_RESPONSE_BYTES, MAX_GRAPH_LIMIT),
-    "memory_list": (LIST_FACADE_RESPONSE_BYTES, None),
+    "memory_list": (LIST_FACADE_RESPONSE_BYTES, MAX_MEMORY_LIST_LIMIT),
 }
 
 _MENTAL_MODEL_PATH = "mental-models/{mental_model_id}"
@@ -84,6 +91,10 @@ class FacadeRoute:
     # response_limit_bytes only where the router bounds the response before the scan.
     upstream_limit_bytes: int
     max_limit: int | None
+    # The number of items that Hindsight returns without `limit`. None: more than max_limit.
+    upstream_limit: int | None
+    # The cap that applies instead when the request sets the `group` flag.
+    max_grouped_limit: int | None
     pattern: re.Pattern[str]
 
 
@@ -102,6 +113,9 @@ def _route(
     response: ResponseMode = "object",
     response_profile: FacadeResponseProfile | None = None,
     response_limit: int | None = None,
+    query_limit: int | None = None,
+    upstream_limit: int | None = None,
+    grouped_query_limit: int | None = None,
     allow_empty_response: bool = False,
 ) -> FacadeRoute:
     if not set(required_query) <= set(query):
@@ -147,7 +161,9 @@ def _route(
             if response_profile in GRAPH_EDGE_BOUNDS
             else response_limit_bytes
         ),
-        max_limit=max_limit,
+        max_limit=query_limit if query_limit is not None else max_limit,
+        upstream_limit=upstream_limit,
+        max_grouped_limit=grouped_query_limit,
         pattern=pattern,
     )
 
@@ -237,6 +253,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         read=True,
         body="none",
         response_profile="memory_list",
+        upstream_limit=100,
         query=(
             "type",
             "q",
@@ -416,6 +433,10 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "llm-requests",
         read=True,
         body="none",
+        response_limit=LIST_FACADE_RESPONSE_BYTES,
+        query_limit=MAX_LLM_REQUEST_LIMIT,
+        upstream_limit=50,
+        grouped_query_limit=MAX_LLM_REQUEST_RUN_LIMIT,
         query=(
             "status",
             "operation",

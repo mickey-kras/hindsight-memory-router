@@ -3348,15 +3348,14 @@
             "style": "form"
           },
           {
-            "description": "Maximum number of items to return",
+            "description": "Maximum number of items to return. The router decreases a value above 100 to 100. With group, the maximum is 20 operation runs.",
             "explode": true,
             "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
               "default": 50,
-              "description": "Maximum number of items to return",
-              "maximum": 500,
+              "description": "Maximum number of items to return. The router decreases a value above 100 to 100. With group, the maximum is 20 operation runs.",
               "minimum": 1,
               "type": "integer"
             },
@@ -3883,7 +3882,8 @@
               "minimum": 0,
               "type": "integer"
             },
-            "style": "form"
+            "style": "form",
+            "description": "Maximum number of memories to return. The router decreases a value above 100 to 100."
           },
           {
             "explode": true,
