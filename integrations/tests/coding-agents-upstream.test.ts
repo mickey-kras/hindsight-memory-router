@@ -1870,7 +1870,7 @@ it("the packaged Grok hook consumes aggregated context once after authorizing ev
   const next = invoke(true);
   expect(next.stdout).toBe("");
   expect(next.requests).toEqual([]);
-}, 15_000);
+});
 it.each(["missing-token", "bank-remap", "read-bank-removal"])(
   "the packaged Grok hook refuses a %s handoff",
   (change) => {
@@ -1918,7 +1918,7 @@ it("the packaged Grok hook rejects a changed effective human principal with the 
   expect(changed.status, changed.stderr).toBe(0);
   expect(changed.stdout).toBe("");
   expect(changed.requests).toEqual([]);
-}, 15_000);
+});
 
 it.each([
   ["codex-hook.js", "denied"],

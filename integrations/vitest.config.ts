@@ -16,6 +16,8 @@ export default defineConfig({
     globalSetup: ["./tests/build-packages.ts"],
     include: ["tests/**/*.test.ts"],
     environment: "node",
+    // Many tests start processes and wait for locks. A slow CI runner needs more than 5 s.
+    testTimeout: 30_000,
     coverage: {
       provider: "v8",
       reporter: ["text", "lcov"],

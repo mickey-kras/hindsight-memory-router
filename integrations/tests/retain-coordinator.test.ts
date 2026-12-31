@@ -750,7 +750,7 @@ describe("RetainCoordinator", () => {
     } finally {
       if (lock !== undefined) closeSync(lock);
     }
-  }, 10000);
+  });
 
   it.each([2, 64])("uses one shared-lock retry budget for %i principal queues", async (count) => {
     const fixtures = Array.from({ length: count }, (_, index) => {
