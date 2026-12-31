@@ -119,7 +119,7 @@ jobs:
               ".github/scripts/release.test.cjs": "e2c1663ed5aac3a79ee2ccc36668f9f15c935a4467fd17c3fcb7abfdd75b892f",
               ".github/scripts/release-cleanup.cjs": "cbae0f2c04f154a8aaba7a19f72a272cc310618a33fe77c11fc575fec3bc6258",
               ".github/scripts/release-cleanup.test.cjs": "2546f04097deee27b36af8040e66c275d0475646e8e15ea40a4970d8ac103715",
-              ".github/scripts/release-policy.test.py": "3229d323bf23c988e0adfffc3e4c99eafbc751a952a0e849f26a891618035a33",
+              ".github/scripts/release-policy.test.py": "faa879e10554c27f751859f9345aa84b882d54c0c68e57d64da7bc0d1cb80f00",
               ".github/scripts/aislop-cli.test.cjs": "8a37cf4335ab7762b86a73bfb7961bf649d6745be3d0ff92b9287f7d1946d6b6",
               ".github/rulesets/protect-release-branches.json": "b3ccb6d485283c3f83c4e39939c38543808c63225f1f419295156b72700a06d7",
               ".github/scripts/publish-image.sh": "6fe248e7de7b69e037d41079841f8698cd1ae54151bfcefcabb154c25ba9b326",
@@ -532,7 +532,8 @@ jobs:
               validateLock(path, await readFileAtHead(path), await readFileAtHead(path, baseSha), await readFileAtHead(manifest));
             }
 
-            const previousCiDigest = '86cd0fdd2a0419b5abf30404894762f6dbf50892c28dd7736c6d5581278b3919';
+            // One reviewed migration of ci.yml. The PR that makes this change removes the constant.
+            const nextCiDigest = 'f0bff1012b06532b4f12af339caae3e88fa9306a4a4b9e5fe1b3f383e748d86d';
             const reviewersPath = '.github/trusted-reviewers.json';
             for (const [path, expected] of Object.entries(releaseProtected)) {
               if (!changed.has(path)) continue;
@@ -554,7 +555,7 @@ jobs:
                 try { baseRaw = await readFileAtHead(path, baseSha); } catch { baseRaw = null; }
                 reviewersAuthorizationChanged = baseRaw === null || raw !== baseRaw;
               }
-              if (reviewersAuthorizationChanged || (digest !== expected && !(path === ciPath && digest === previousCiDigest))) {
+              if (reviewersAuthorizationChanged || (digest !== expected && !(path === ciPath && digest === nextCiDigest))) {
                 if (path.startsWith(`${wfDir}/`) && path.endsWith('.yml')) {
                   const baseline = await readFileAtHead(path, baseSha);
                   if (!workflowContractPreserved(raw, baseline, path)) {
