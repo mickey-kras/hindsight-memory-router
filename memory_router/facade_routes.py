@@ -101,6 +101,7 @@ def _route(
     required_query: tuple[str, ...] = (),
     response: ResponseMode = "object",
     response_profile: FacadeResponseProfile | None = None,
+    response_limit: int | None = None,
     allow_empty_response: bool = False,
 ) -> FacadeRoute:
     if not set(required_query) <= set(query):
@@ -119,6 +120,8 @@ def _route(
     pattern = re.compile(rf"/v1/default/banks/(?P<bank>[^/]+){suffix}")
     label = body_label if body_label is not None else (resource.replace("/", " ") or "bank")
     response_limit_bytes, max_limit = _PROFILE_BOUNDS.get(response_profile, _DEFAULT_BOUNDS)
+    if response_limit is not None:
+        response_limit_bytes = response_limit
     return FacadeRoute(
         method=method,
         template=template,
@@ -282,7 +285,14 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
             "cursor",
         ),
     ),
-    _route("GET", _DOCUMENT_PATH, read=True, body="none"),
+    # One long text field. The scan reads 1 MiB of prose in a small part of its time budget.
+    _route(
+        "GET",
+        _DOCUMENT_PATH,
+        read=True,
+        body="none",
+        response_limit=LIST_FACADE_RESPONSE_BYTES,
+    ),
     _route("PATCH", _DOCUMENT_PATH, read=False, body="required"),
     _route("DELETE", _DOCUMENT_PATH, read=False, body="none"),
     _route(

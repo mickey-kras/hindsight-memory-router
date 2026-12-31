@@ -44,7 +44,7 @@ Set `HINDSIGHT_REQUIRE_SECURE_TRANSPORT=true` to make HTTPS mandatory for every 
   | Native recall result | 128 fields, 5 seconds |
   | Combined native recall response | 8,192 content fields, 30 seconds |
   | Query | 256 pairs, 10 seconds |
-  | Response | 256 KiB (1 MiB for `graph`, `entities/graph`, and `memories/list`), 8,192 fields, 30 seconds |
+  | Response | 256 KiB (1 MiB for `graph`, `entities/graph`, `memories/list`, and `documents/{document_id}`), 8,192 fields, 30 seconds |
 
   A worker stops one second after its budget ends. A caller waits a maximum of one more second.
 
