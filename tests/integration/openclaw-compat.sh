@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sourced by smoke.sh after the router and fake Hindsight are ready.
-# integration-behavior-sha256: 9c06a3ce53f4eef7eee6c1157874b009ddf247b917f88cbc765722b8dd6743c7
+# integration-behavior-sha256: 70e0f19539ae34fd27e21fe8b7730a612ee05cfb867043f1f5eedee9c4f80965
 
 openclaw_request() {
   local method="$1"
