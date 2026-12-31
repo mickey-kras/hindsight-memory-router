@@ -70,7 +70,12 @@ function reportsForJob(run, job, log, fallback = '', source = { ref: `refs/heads
     const lines = original.filter(line => {
       if (!qualityPrefix || step.name !== 'Require every quality gate' ||
           job.conclusion !== 'failure' || step.conclusion !== 'failure') return true;
-      const failed = line.match(/^##\[error\](hindsight|python|ui|release|security|container): expected success, got failure$/);
+      // Each test shard is a separate job: quality / python-tests (1).
+      const shardReported = [...reportedJobs].some(name => name.startsWith(`${qualityPrefix}python-tests (`));
+      if (shardReported && (line === '##[error]python-tests: expected success, got failure' ||
+          (line === '##[error]python-coverage: expected success, got skipped' &&
+            skippedJobs.has(`${qualityPrefix}python-coverage`)))) return false;
+      const failed = line.match(/^##\[error\](hindsight|python|python-coverage|ui|release|security|container): expected success, got failure$/);
       if (failed && reportedJobs.has(`${qualityPrefix}${failed[1]}`)) return false;
       // Only these two jobs depend on Hindsight; independent or missing gates stay actionable.
       const skipped = line.match(/^##\[error\](python|container): expected success, got skipped$/);
