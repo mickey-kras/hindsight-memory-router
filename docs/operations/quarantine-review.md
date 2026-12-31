@@ -32,9 +32,10 @@ Older API clients can omit the body or hash to act on the current item without a
 The list shows one summary line for each item: the writer, the bank, and the time of the hold.
 When you group the list, the group header shows the writer, the reason, the number of items, and the bank.
 The header also shows the kind when the item is not a held write.
+The rows do not repeat these values.
+
 The header shows a readable name for a known agent. For example, `claude-studio-windows` shows as **Claude** Studio · Windows.
 Point to the name to see the exact writer ID.
-The rows do not repeat these values.
 
 The detail panel shows the data in this sequence:
 
