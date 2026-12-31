@@ -845,10 +845,10 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "Maximum number of banks to return. The router decreases a value above 500 to 500. The limit in the response is the applied value.",
             "schema": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 500,
               "default": 100
             }
           },

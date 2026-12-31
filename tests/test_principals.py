@@ -28,6 +28,7 @@ from memory_router.config import (
 )
 from memory_router.errors import HttpError
 from memory_router.facade_routes import FACADE_ROUTES
+from memory_router.hindsight import HindsightGateway
 from memory_router.intake import Intake
 from memory_router.intake_config import IntakeConfig
 from memory_router.logging_contract import sanitize_fields
@@ -992,6 +993,70 @@ async def test_bank_listing_is_filtered_and_requires_list_scope(
             request_value_2,
         )
     assert denial.value.status == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("requested", "applied"), [("0", 0), ("500", 500), ("501", 500), ("1000", 500), ("9" * 30, 500)]
+)
+async def test_bank_list_decreases_a_limit_that_is_too_large(requested: str, applied: int) -> None:
+    response = await app_module.dispatch(
+        "x",
+        request(
+            "GET",
+            f"/v1/default/banks?limit={requested}",
+            headers={"authorization": _bearer("alpha-1", ALPHA_SECRET)},
+        ),
+    )
+    assert response.status_code == 200
+    call = app_module.runtime.hindsight.list_banks.await_args
+    assert call.kwargs == {"q": None, "limit": applied, "offset": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query", ["limit=-1", "limit=many", "limit=", "limit=1.5", "offset=-1", "limit=1&limit=2"]
+)
+async def test_bank_list_rejects_invalid_page_values(query: str) -> None:
+    call = request(
+        "GET",
+        f"/v1/default/banks?{query}",
+        headers={"authorization": _bearer("alpha-1", ALPHA_SECRET)},
+    )
+    with pytest.raises(HttpError) as rejected:
+        await app_module.dispatch("x", call)
+    assert (rejected.value.status, rejected.value.code) == (400, "invalid_query")
+    app_module.runtime.hindsight.list_banks.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_client_that_asks_for_1000_banks_can_read_all_pages() -> None:
+    banks = [f"bank-{index:04d}" for index in range(1201)]
+    gateway = HindsightGateway("http://hindsight:8888", None)
+    gateway._list_visible_banks = AsyncMock(  # type: ignore[method-assign]
+        return_value=[{"bank_id": bank} for bank in banks]
+    )
+    app_module.runtime.hindsight = gateway
+    received: list[str] = []
+    limits = []
+    total = 1
+    while len(received) < total:
+        page = _payload(
+            await app_module.dispatch(
+                "x",
+                request(
+                    "GET",
+                    f"/v1/default/banks?limit=1000&offset={len(received)}",
+                    headers={"authorization": _bearer("alpha-1", ALPHA_SECRET)},
+                ),
+            )
+        )
+        assert isinstance(page, dict)
+        total = page["total"]
+        limits.append(page["limit"])
+        received += [bank["bank_id"] for bank in page["banks"]]
+    assert received == banks
+    assert limits == [500, 500, 500]
 
 
 @pytest.mark.asyncio

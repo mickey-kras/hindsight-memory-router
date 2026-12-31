@@ -31,6 +31,7 @@ Scopes:
 - `quarantine.decide`: reserved. No endpoints use it
 
 Authorization is default-deny per principal, bank, and scope. `GET /v1/default/banks` keeps the upstream response shape and removes ungranted banks.
+The router decreases a `limit` above 500 to 500. The response gives the applied `limit` and the `total`. To get the next page, add the number of received banks to `offset`.
 
 Facade reads of memory graphs, stats summaries, audit-log entries, LLM request traces, and operation payloads must have `memory.recall`.
 Operation status without payloads and aggregate audit and LLM statistics must have `bank.config.read`.
