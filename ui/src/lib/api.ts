@@ -98,7 +98,7 @@ async function withStepUp(
 }
 
 export async function fetchLiveness(): Promise<LivenessResponse> {
-  const response = await fetch(apiUrl("/health/live"));
+  const response = await fetch(apiUrl("/health/live"), { cache: "no-store" });
   if (!response.ok) throw new Error("offline");
   const body: unknown = await response.json();
   if (typeof body !== "object" || body === null || !("status" in body) || body.status !== "alive") {
@@ -348,7 +348,7 @@ const FAMILY_ID_RE = /^[A-Za-z0-9_-]{22}$/;
 
 // The contributor keys of the upload sources, with the expiry of each key.
 export function listIntakeContributors(tokens: AdminSession): Promise<IntakeContributorList> {
-  return request("/admin/intake/contributors", "read", tokens, { cache: "no-store" });
+  return request("/admin/intake/contributors", "read", tokens);
 }
 
 // Renews or revokes one contributor key. A hardware-key session confirms the action and the key ID.
@@ -404,7 +404,7 @@ export async function uploadIntakeFile(
 
 // The live connections of the public edge. A router with the edge off answers 404.
 export function listConnectors(tokens: AdminSession): Promise<ConnectorList> {
-  return request("/admin/connectors", "read", tokens, { cache: "no-store" });
+  return request("/admin/connectors", "read", tokens);
 }
 
 // Revokes one token family. A hardware-key session confirms the action and the family.
@@ -421,7 +421,7 @@ export type PrincipalAction = "code" | "suspend" | "resume" | "revoke";
 
 // The agents of the router database. A router without principal mode answers 404.
 export function listPrincipals(tokens: AdminSession): Promise<EnrolledPrincipalList> {
-  return request("/admin/principals", "read", tokens, { cache: "no-store" });
+  return request("/admin/principals", "read", tokens);
 }
 
 // Makes an agent and gives its first enrolment code. The answer shows the code one time.
