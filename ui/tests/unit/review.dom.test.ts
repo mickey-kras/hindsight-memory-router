@@ -203,7 +203,7 @@ describe("QueueView", () => {
   const rows = () => screen.getAllByTestId(/^row-/).map((row) => row.dataset["testid"]);
   const summaries = () => screen.getAllByTestId("queue-summary").map((summary) => summary.textContent);
 
-  it("puts reason, writer, bank and count in the group header, and what differs in the row", () => {
+  it("puts writer, reason, count and bank in the group header, and what differs in the row", () => {
     const listed = [
       item("q_retain_0123456789abcdef", { bank_id: "cloud", requarantine_count: 2 }),
       item("q_security_0123456789abcdef", {
@@ -213,8 +213,8 @@ describe("QueueView", () => {
     const decryptedTitles = new Map([["q_retain_0123456789abcdef", "Session · 4 messages"]]);
     render(createElement(QueueView, { ...base, items: listed, decryptedTitles }));
     const headers = screen.getAllByTestId("queue-group").map((header) => header.textContent);
-    expect(headers[0]).toBe("Suspicious contentalicecloud1 item");
-    expect(headers[1]).toBe("Denied endpointNot signed in1 itemsecurity event");
+    expect(headers[0]).toBe("aliceSuspicious content1 itemcloud");
+    expect(headers[1]).toBe("Not signed inDenied endpointsecurity event1 item");
     expect(summaries()).toEqual(["Session · 4 messages", "Denied: POST /unmatched"]);
     expect(screen.getByTestId("row-q_retain_0123456789abcdef").textContent).toContain("Held again ×2");
     expect(screen.getByTestId("row-q_retain_0123456789abcdef").querySelector("button[title]")?.getAttribute("title")).toBe(
@@ -225,6 +225,39 @@ describe("QueueView", () => {
     expect(screen.queryAllByTestId("queue-group")).toHaveLength(0);
     expect(screen.getByTestId("row-q_retain_0123456789abcdef").textContent).toContain("Suspicious content");
     expect(screen.getByTestId("row-q_security_0123456789abcdef").textContent).toContain("Not signed in");
+  });
+
+  it.each([false, true])("orders the group header, and keeps the exact writer id (compact: %s)", (compact) => {
+    const listed = [
+      item("q_1", { writer_id: "claude-studio-windows", bank_id: "cloud" }),
+      item("q_2", { writer_id: "claude-studio-ubuntu", bank_id: "cloud" }),
+      item("q_3", { writer_id: "Claude Code", bank_id: "cloud" }),
+    ];
+    render(createElement(QueueView, { ...base, items: listed, compact, bulk: { selected: new Set<string>(), onChange: vi.fn() } }));
+    const [first, second, third] = screen.getAllByTestId("queue-group") as [HTMLElement, HTMLElement, HTMLElement];
+    const parts = [
+      first.querySelector("button"),
+      first.querySelector("input"),
+      first.querySelector("[data-agent]"),
+      first.querySelector('[data-testid="group-writer"]'),
+      first.querySelector('[title="suspicious_content"]'),
+      first.querySelector('[data-testid="group-count"]'),
+      first.querySelector('[data-testid="group-bank"]'),
+    ];
+    for (const [index, part] of parts.entries()) {
+      expect(part).toBeTruthy();
+      const next = parts[index + 1];
+      if (next) expect(part?.compareDocumentPosition(next)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    expect(parts[2]?.getAttribute("aria-hidden")).toBe("true");
+    expect(first.querySelector('[title="claude-studio-windows"] .sr-only')?.textContent).toBe("claude-studio-windows");
+    expect(first.textContent).toMatch(/^Claude.*Studio · Windows.*Suspicious content1 itemcloud$/);
+    expect(second.textContent).toMatch(/^Claude.*Studio · Ubuntu.*Suspicious content1 itemcloud$/);
+    expect(screen.getByRole("button", { name: "collapse group: suspicious content, claude-studio-windows" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "select group: suspicious content, claude-studio-windows" })).toBeTruthy();
+    // A raw id that reads like a product name keeps the neutral icon and the mono font.
+    expect(third.querySelector("[data-agent]")?.getAttribute("data-agent")).toBe("other");
+    expect(third.querySelector('[title="Claude Code"]')?.className).toContain("mono");
   });
 
   it("folds the reason record of an older blocked read under its blocked content", () => {
@@ -306,7 +339,7 @@ describe("QueueView", () => {
     expect(rows()).toHaveLength(10);
     fireEvent.click(screen.getByText(/Show 2 more/));
     expect(rows()).toHaveLength(12);
-    fireEvent.click(screen.getByLabelText("collapse group"));
+    fireEvent.click(screen.getByLabelText(/^collapse group/));
     expect(screen.queryAllByTestId(/^row-/)).toHaveLength(0);
   });
 

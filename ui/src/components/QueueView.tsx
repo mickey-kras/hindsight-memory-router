@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, CircleCheck, Clock, Database, Filter, Lock, LockOpen, Repeat, X } from "lucide-react";
 import type { QuarantineItemSummary, QuarantineKind, ReviewReason } from "../lib/types";
 import { formatBytes, formatTime, KIND_LABEL, REASON_LABEL, REASON_TONE, sentence, shortId, STATUS_LABEL, timeAgo, writerLabel } from "../lib/format";
+import { agentName } from "../lib/agentName";
 import { expiresInDays, lastSeen, repeatText, rowText } from "../lib/itemSummary";
 import { pairedEventIds } from "../lib/responseView";
+import { AgentIcon } from "./AgentIcon";
 import { Button, CARD, Chip, Segmented, Select } from "./ui";
 
 // The list of one review list: a status toggle, filters as chips, groups by
@@ -347,10 +349,88 @@ interface Group {
   readonly items: QuarantineItemSummary[];
 }
 
-function bankText(items: readonly QuarantineItemSummary[]): string | null {
-  const banks = unique(items.map((item) => item.bank_id ?? item.source_bank));
-  if (banks.length === 0) return null;
-  return banks.length === 1 ? (banks[0] ?? null) : `${banks.length} banks`;
+function bankNames(items: readonly QuarantineItemSummary[]): string[] {
+  return unique(items.map((item) => item.bank_id ?? item.source_bank));
+}
+
+// One grid for the whole list; each header is a subgrid of it, so the columns
+// line up across groups: controls and icon, name, reason, count, bank.
+const GROUP_COLUMNS = "gap-x-4 grid-cols-[auto_fit-content(22rem)_1fr_auto_fit-content(14rem)]";
+// Narrow lists put the rest of the name, then the reason, under the name.
+const GROUP_COLUMNS_COMPACT = "gap-x-2 grid-cols-[auto_minmax(0,1fr)_auto_fit-content(6.5rem)]";
+
+// The friendly name of the writer. The exact id is the tooltip and the text for screen readers.
+// Long names wrap: a cut name could hide which writer it is.
+function GroupWriter({ item, compact }: Readonly<{ item: QuarantineItemSummary; compact: boolean }>) {
+  if (!item.writer_id) return <span className="font-semibold">{writerLabel(item)}</span>;
+  const { family, name, detail } = agentName(item.writer_id);
+  // A raw id has the mono font, so an id such as "Claude Code" does not pass for the product name.
+  if (family === "other") return <span title={item.writer_id} className="mono text-[13px] font-semibold wrap-anywhere">{name}</span>;
+  return (
+    <span title={item.writer_id} className="wrap-anywhere">
+      <span aria-hidden="true">
+        <span className="whitespace-nowrap font-semibold">{name}</span>
+        {detail && !compact && <span className="text-muted"> {detail}</span>}
+      </span>
+      <span className="sr-only">{item.writer_id}</span>
+    </span>
+  );
+}
+
+interface GroupHeaderProps {
+  readonly items: readonly QuarantineItemSummary[];
+  readonly first: QuarantineItemSummary;
+  readonly collapsed: boolean;
+  readonly compact: boolean;
+  readonly onToggle: () => void;
+  readonly bulk: Props["bulk"];
+}
+
+function GroupHeader({ items, first, collapsed, compact, onToggle, bulk }: GroupHeaderProps) {
+  const banks = bankNames(items);
+  const subject = `${REASON_LABEL[first.reason]}, ${writerLabel(first)}`;
+  const agent = first.writer_id ? agentName(first.writer_id) : null;
+  const Chevron = collapsed ? ChevronRight : ChevronDown;
+  return (
+    <header data-testid="queue-group" className="col-span-full grid grid-cols-subgrid items-start gap-y-1 bg-raised px-3 py-2 text-sm">
+      <span className="col-start-1 flex h-6 items-center gap-3">
+        <button
+          type="button"
+          aria-label={`${collapsed ? "expand" : "collapse"} group: ${subject}`}
+          aria-expanded={!collapsed}
+          onClick={onToggle}
+          className="rounded p-0.5 text-muted hover:text-fg"
+        >
+          <Chevron aria-hidden="true" className="size-4" />
+        </button>
+        {bulk && <SelectBox items={items} selected={bulk.selected} label={`select group: ${subject}`} testId="select-group" onChange={bulk.onChange} />}
+        <AgentIcon family={agent?.family ?? "other"} />
+      </span>
+      <span data-testid="group-writer" className="col-start-2 min-w-0 py-0.5">
+        <GroupWriter item={first} compact={compact} />
+      </span>
+      <span className={`flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 ${compact ? "col-span-3 col-start-2 row-start-2" : "col-start-3"}`}>
+        {compact && agent?.detail && (
+          <span aria-hidden="true" title={first.writer_id} className="w-full text-muted wrap-anywhere">{agent.detail}</span>
+        )}
+        <Chip tone={REASON_TONE[first.reason]} title={first.reason}>{sentence(REASON_LABEL[first.reason])}</Chip>
+        {first.kind !== "retain_request" && <span className="text-xs text-muted">{KIND_LABEL[first.kind]}</span>}
+      </span>
+      <span data-testid="group-count" className={`whitespace-nowrap py-0.5 text-right tabular-nums text-muted ${compact ? "col-start-3" : "col-start-4"}`}>
+        {items.length} <span className="inline-block w-[2.6em] text-left">{items.length === 1 ? "item" : "items"}</span>
+      </span>
+      {banks.length > 0 && (
+        <span
+          data-testid="group-bank"
+          title={banks.join(", ")}
+          className={`flex min-w-0 items-start justify-end gap-1 py-0.5 text-right text-muted ${compact ? "col-start-4" : "col-start-5"}`}
+        >
+          <Database aria-hidden="true" className="mt-[3px] size-3.5 shrink-0" />
+          <span className="min-w-0 wrap-anywhere">{banks.length === 1 ? banks[0] : `${banks.length} banks`}</span>
+        </span>
+      )}
+    </header>
+  );
 }
 
 export function QueueView({
@@ -503,43 +583,26 @@ export function QueueView({
           Select all {filtered.length}
         </label>
       )}
-      <div className={`${CARD} overflow-hidden`}>
+      <div className={`${CARD} grid overflow-hidden ${compact ? GROUP_COLUMNS_COMPACT : GROUP_COLUMNS}`}>
         {groups.map((group) => {
           const first = group.items[0];
           if (!first) return null;
           const isCollapsed = grouped && collapsed.has(group.key);
           const rows = grouped && !expanded.has(group.key) ? group.items.slice(0, GROUP_ROWS) : group.items;
-          const bank = bankText(group.items);
           return (
-            <section key={group.key} className="border-t border-line first:border-t-0">
+            <section key={group.key} className="col-span-full grid grid-cols-subgrid border-t border-line first:border-t-0">
               {grouped && (
-                <header data-testid="queue-group" className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-raised px-3 py-2 text-sm">
-                  <button
-                    type="button"
-                    aria-label={isCollapsed ? "expand group" : "collapse group"}
-                    aria-expanded={!isCollapsed}
-                    onClick={() => setCollapsed(flip(collapsed, group.key))}
-                    className="rounded p-0.5 text-muted hover:text-fg"
-                  >
-                    {isCollapsed ? <ChevronRight aria-hidden="true" className="size-4" /> : <ChevronDown aria-hidden="true" className="size-4" />}
-                  </button>
-                  {bulk && <SelectBox items={group.items} selected={bulk.selected} label="select group" testId="select-group" onChange={bulk.onChange} />}
-                  <Chip tone={REASON_TONE[first.reason]} title={first.reason}>{sentence(REASON_LABEL[first.reason])}</Chip>
-                  <span className="font-semibold">{writerLabel(first)}</span>
-                  {bank && (
-                    <span className="inline-flex items-center gap-1 text-muted">
-                      <Database aria-hidden="true" className="size-3.5" />
-                      {bank}
-                    </span>
-                  )}
-                  <span className="text-muted">
-                    {group.items.length} {group.items.length === 1 ? "item" : "items"}
-                  </span>
-                  {first.kind !== "retain_request" && <span className="text-xs text-muted">{KIND_LABEL[first.kind]}</span>}
-                </header>
+                <GroupHeader
+                  items={group.items}
+                  first={first}
+                  collapsed={isCollapsed}
+                  compact={compact}
+                  onToggle={() => setCollapsed(flip(collapsed, group.key))}
+                  bulk={bulk}
+                />
               )}
               {!isCollapsed && (
-                <ul>
+                <ul className="col-span-full w-0 min-w-full">
                   {rows.map((item) => (
                     <Row
                       key={item.quarantine_id}
