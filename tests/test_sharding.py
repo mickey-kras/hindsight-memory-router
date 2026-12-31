@@ -7,8 +7,6 @@ import pytest
 
 from tests.sharding import SLOW_TESTS, assign
 
-pytest_plugins = ["pytester"]
-
 
 @pytest.fixture(autouse=True)
 def importable_plugin(monkeypatch: pytest.MonkeyPatch) -> None:

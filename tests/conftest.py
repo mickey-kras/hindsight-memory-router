@@ -11,6 +11,8 @@ import memory_router.scan_executor as scan_executor_module
 import memory_router.security_models as security_models_module
 from memory_router import probes
 
+pytest_plugins = ["pytester"]
+
 
 @pytest.fixture(scope="session", autouse=True)
 def stop_scanner_workers_before_coverage_report() -> Iterator[None]:
