@@ -12,7 +12,7 @@ interface Props {
   readonly record: QuarantineItemSummary;
   readonly decrypted: DecryptedQuarantineObject;
   // Recipient key id that decrypted the item; a hardware-key approval reports it.
-  readonly keyId?: string | undefined;
+  readonly keyId: string | undefined;
   readonly disabled: boolean;
   readonly compact?: boolean;
   readonly onAction: (message: string) => void;
