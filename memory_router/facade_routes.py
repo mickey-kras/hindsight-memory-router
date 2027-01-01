@@ -98,6 +98,30 @@ class FacadeRoute:
     pattern: re.Pattern[str]
 
 
+@dataclass(frozen=True, slots=True)
+class _Response:
+    """What a route accepts from Hindsight when it differs from the defaults."""
+
+    status: int = 200
+    # None: the bound of the response profile.
+    limit_bytes: int | None = None
+    allow_empty: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _ItemLimits:
+    """Bounds on the forwarded `limit` value, with the meaning of the FacadeRoute fields."""
+
+    # None: the bound of the response profile.
+    maximum: int | None = None
+    upstream: int | None = None
+    grouped: int | None = None
+
+
+_DEFAULT_RESPONSE = _Response()
+_DEFAULT_ITEM_LIMITS = _ItemLimits()
+
+
 def _route(
     method: str,
     template: str,
@@ -106,17 +130,13 @@ def _route(
     body: BodyMode,
     request_scan: RequestScanMode | None = None,
     strict: bool = False,
-    success_status: int = 200,
     body_label: str | None = None,
     query: tuple[str, ...] = (),
     required_query: tuple[str, ...] = (),
     response: ResponseMode = "object",
     response_profile: FacadeResponseProfile | None = None,
-    response_limit: int | None = None,
-    query_limit: int | None = None,
-    upstream_limit: int | None = None,
-    grouped_query_limit: int | None = None,
-    allow_empty_response: bool = False,
+    accepts: _Response = _DEFAULT_RESPONSE,
+    limits: _ItemLimits = _DEFAULT_ITEM_LIMITS,
 ) -> FacadeRoute:
     if not set(required_query) <= set(query):
         raise ValueError("required query parameters must be forwardable")
@@ -134,8 +154,8 @@ def _route(
     pattern = re.compile(rf"/v1/default/banks/(?P<bank>[^/]+){suffix}")
     label = body_label if body_label is not None else (resource.replace("/", " ") or "bank")
     response_limit_bytes, max_limit = _PROFILE_BOUNDS.get(response_profile, _DEFAULT_BOUNDS)
-    if response_limit is not None:
-        response_limit_bytes = response_limit
+    if accepts.limit_bytes is not None:
+        response_limit_bytes = accepts.limit_bytes
     return FacadeRoute(
         method=method,
         template=template,
@@ -143,7 +163,7 @@ def _route(
         request_scan=request_scan or ("recall" if read else "retain"),
         body=body,
         strict_contract=strict,
-        success_status=success_status,
+        success_status=accepts.status,
         body_label=label,
         resource=resource,
         operation=resource.replace("/", "_") or "bank",
@@ -152,7 +172,7 @@ def _route(
         required_query_params=required_query,
         response=response,
         response_profile=response_profile,
-        allow_empty_response=allow_empty_response
+        allow_empty_response=accepts.allow_empty
         or method == "DELETE"
         or (method == "POST" and body == "none"),
         response_limit_bytes=response_limit_bytes,
@@ -161,9 +181,9 @@ def _route(
             if response_profile in GRAPH_EDGE_BOUNDS
             else response_limit_bytes
         ),
-        max_limit=query_limit if query_limit is not None else max_limit,
-        upstream_limit=upstream_limit,
-        max_grouped_limit=grouped_query_limit,
+        max_limit=limits.maximum if limits.maximum is not None else max_limit,
+        upstream_limit=limits.upstream,
+        max_grouped_limit=limits.grouped,
         pattern=pattern,
     )
 
@@ -253,7 +273,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         read=True,
         body="none",
         response_profile="memory_list",
-        upstream_limit=100,
+        limits=_ItemLimits(upstream=100),
         query=(
             "type",
             "q",
@@ -308,7 +328,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         _DOCUMENT_PATH,
         read=True,
         body="none",
-        response_limit=LIST_FACADE_RESPONSE_BYTES,
+        accepts=_Response(limit_bytes=LIST_FACADE_RESPONSE_BYTES),
     ),
     _route("PATCH", _DOCUMENT_PATH, read=False, body="required"),
     _route("DELETE", _DOCUMENT_PATH, read=False, body="none"),
@@ -350,7 +370,7 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "mental-models/{mental_model_id}/refresh",
         read=False,
         body="optional",
-        allow_empty_response=True,
+        accepts=_Response(allow_empty=True),
     ),
     _route("POST", "mental-models/{mental_model_id}/clear", read=False, body="none"),
     _route("POST", "mental-models/{mental_model_id}/dry-run-refresh", read=True, body="none"),
@@ -413,8 +433,8 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         body="none",
         query=("detail", "tags", "tags_match", "tag_groups"),
     ),
-    _route("POST", "pages/folders", read=False, body="required", success_status=201),
-    _route("POST", "pages", read=False, body="required", success_status=201),
+    _route("POST", "pages/folders", read=False, body="required", accepts=_Response(status=201)),
+    _route("POST", "pages", read=False, body="required", accepts=_Response(status=201)),
     _route("GET", "pages/{page_id}", read=True, body="none"),
     _route("PATCH", "pages/nodes/{node_id}", read=False, body="required"),
     _route("DELETE", "pages/nodes/{node_id}", read=False, body="none"),
@@ -433,10 +453,10 @@ FACADE_ROUTES: tuple[FacadeRoute, ...] = (
         "llm-requests",
         read=True,
         body="none",
-        response_limit=LIST_FACADE_RESPONSE_BYTES,
-        query_limit=MAX_LLM_REQUEST_LIMIT,
-        upstream_limit=50,
-        grouped_query_limit=MAX_LLM_REQUEST_RUN_LIMIT,
+        accepts=_Response(limit_bytes=LIST_FACADE_RESPONSE_BYTES),
+        limits=_ItemLimits(
+            maximum=MAX_LLM_REQUEST_LIMIT, upstream=50, grouped=MAX_LLM_REQUEST_RUN_LIMIT
+        ),
         query=(
             "status",
             "operation",

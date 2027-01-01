@@ -1030,13 +1030,15 @@ async def test_bank_list_rejects_invalid_page_values(query: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_client_that_asks_for_1000_banks_can_read_all_pages() -> None:
+async def test_a_client_that_asks_for_1000_banks_can_read_all_pages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     banks = [f"bank-{index:04d}" for index in range(1201)]
     gateway = HindsightGateway("http://hindsight:8888", None)
     gateway._list_visible_banks = AsyncMock(  # type: ignore[method-assign]
         return_value=[{"bank_id": bank} for bank in banks]
     )
-    app_module.runtime.hindsight = gateway
+    monkeypatch.setattr(app_module.runtime, "hindsight", gateway)
     received: list[str] = []
     limits = []
     total = 1

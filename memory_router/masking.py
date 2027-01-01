@@ -66,9 +66,9 @@ PRIVATE_KEY = "private key"
 ENCODED = "encoded text"
 
 # The scan reads punctuation as a space, so "X_API_KEY" and "api.key" name a key too.
-_API_KEY_WORDS = re.compile(r"(?<![A-Za-z0-9])api[\W_]?key(?![A-Za-z0-9])", re.IGNORECASE)
-_PRIVATE_KEY_BEGIN = re.compile(r"-*[ \t]*BEGIN [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-*")
-_PRIVATE_KEY_END = re.compile(r"-*[ \t]*END [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-*")
+_API_KEY_WORDS = re.compile(r"(?<![a-z0-9])api[\W_]?key(?![a-z0-9])", re.IGNORECASE)
+# Without the dashes before the word: a pattern for them is slow on a long run of dashes.
+_PRIVATE_KEY_MARKER = re.compile(r"(BEGIN|END) [A-Z ]{0,20}PRIVATE KEY(?: BLOCK)?-*")
 # The rest of a token after the part that a pattern matched, so no tail stays.
 _TOKEN_TAIL = re.compile(r"(?:[A-Za-z0-9_+/=-]|\.(?=[A-Za-z0-9_-]))*")
 _ASSIGNED_NAME = re.compile(r"[A-Za-z_]\w*=(?=[^=])")
@@ -213,18 +213,39 @@ def _after_escape(text: str, start: int) -> int:
 
 def _private_keys(text: str) -> Iterator[_Span]:
     """Complete key blocks. A block without its end stays, so the item stays held."""
-    position = 0
-    while begin := _PRIVATE_KEY_BEGIN.search(text, position):
-        position = begin.end()
-        end = _PRIVATE_KEY_END.search(text, position, position + MAX_PRIVATE_KEY_CHARS)
-        if end is None:
-            continue
-        block = text[position : end.start()]
-        # A quote closes the string that holds the key, so the block is not one value.
-        if '"' in block or _PRIVATE_KEY_BEGIN.search(block):
-            continue
-        yield _Span(begin.start(), end.end(), PRIVATE_KEY)
-        position = end.end()
+    begin: tuple[int, int] | None = None
+    previous = 0
+    for marker in _PRIVATE_KEY_MARKER.finditer(text):
+        if marker.group(1) == "BEGIN":
+            head = text[previous : marker.start()].rstrip(" \t").rstrip("-")
+            begin = previous + len(head), marker.end()
+        elif begin is not None:
+            start, body = begin
+            # A quote closes the string that holds the key, so the block is not one value.
+            if (
+                marker.end() - body <= MAX_PRIVATE_KEY_CHARS
+                and '"' not in text[body : marker.start()]
+            ):
+                yield _Span(start, marker.end(), PRIVATE_KEY)
+            begin = None
+        previous = marker.end()
+
+
+class _TokenTails:
+    """The end of the token that continues at an offset.
+
+    Many matches can be in one long token, so the last answer is kept.
+    """
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._start = self._end = -1
+
+    def end(self, offset: int) -> int:
+        if not self._start <= offset <= self._end:
+            tail = _TOKEN_TAIL.match(self._text, offset)
+            self._start, self._end = offset, tail.end() if tail else offset
+        return self._end
 
 
 def _sensitive_patterns() -> dict[str, re.Pattern[str]]:
@@ -235,14 +256,14 @@ def _sensitive_patterns() -> dict[str, re.Pattern[str]]:
 
 
 def _tokens(text: str) -> Iterator[_Span]:
+    tails = _TokenTails(text)
     for name, pattern in _sensitive_patterns().items():
         if name == "ssn_us":
             for match in pattern.finditer(text):
                 yield _Span(*match.span(), ID_NUMBER)
         elif name not in _SPECIAL_PATTERNS:
             for match in pattern.finditer(text):
-                tail = _TOKEN_TAIL.match(text, match.end())
-                yield _Span(match.start(), tail.end() if tail else match.end(), KEY)
+                yield _Span(match.start(), tails.end(match.end()), KEY)
 
 
 def _cards(text: str) -> Iterator[_Span]:
@@ -270,8 +291,8 @@ def _cards(text: str) -> Iterator[_Span]:
             yield _Span(*runs[index], CARD)
 
 
-def _api_key_values(text: str) -> Iterator[_Span]:
-    """Values that keep the words "api key" held: assigned or random text near them."""
+def _api_key_windows(text: str) -> list[tuple[int, int]]:
+    """The text around the words "api key". Windows that touch are one window."""
     windows: list[tuple[int, int]] = []
     for match in _API_KEY_WORDS.finditer(text):
         start = max(0, match.start() - _SECRET_CONTEXT_CHARS)
@@ -280,27 +301,38 @@ def _api_key_values(text: str) -> Iterator[_Span]:
             windows[-1] = windows[-1][0], end
         else:
             windows.append((start, end))
-    for start, end in windows:
+    return windows
+
+
+def _values_of(part: str) -> Iterator[tuple[int, int]]:
+    """Assigned or random text, by the same test as the scan."""
+    for match in _ASSIGNED_VALUE.finditer(part):
+        if _value_shaped(match.group(1)):
+            yield match.span(1)
+    for match in _VALUE_TOKEN.finditer(part):
+        if _high_entropy(match.group()):
+            yield match.span()
+
+
+def _name_length(part: str, left: int, right: int) -> int:
+    """The length of an ordinary name with its "=", so the mask replaces the value only."""
+    name = _ASSIGNED_NAME.match(part, left, right)
+    return len(name.group()) if name and not _value_shaped(name.group()) else 0
+
+
+def _api_key_values(text: str) -> Iterator[_Span]:
+    """Values that keep the words "api key" held."""
+    tails = _TokenTails(text)
+    for start, end in _api_key_windows(text):
         # A value can start before the window or end after it.
         first = start
         while first > max(0, start - MAX_NEAR_VALUE_CHARS) and text[first - 1] in _VALUE_CHARS:
             first -= 1
         part = text[first : end + MAX_NEAR_VALUE_CHARS]
-        values = [
-            match.span(1)
-            for match in _ASSIGNED_VALUE.finditer(part)
-            if _value_shaped(match.group(1))
-        ]
-        values.extend(
-            match.span() for match in _VALUE_TOKEN.finditer(part) if _high_entropy(match.group())
-        )
-        for left, right in values:
+        for left, right in _values_of(part):
             if first + left < end and first + right > start:
-                name = _ASSIGNED_NAME.match(part, left, right)
-                # Keep an ordinary name before "=", and replace the value only.
-                skip = len(name.group()) if name and not _value_shaped(name.group()) else 0
-                tail = _TOKEN_TAIL.match(text, first + right)
-                yield _Span(first + left + skip, tail.end() if tail else first + right, KEY)
+                skip = _name_length(part, left, right)
+                yield _Span(first + left + skip, tails.end(first + right), KEY)
 
 
 def _encoded_runs(text: str, deadline: float) -> Iterator[_Span]:
