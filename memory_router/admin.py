@@ -425,8 +425,6 @@ class QuarantineAdminService:
             "target_bank": target_bank,
             "actor": actor,
         }
-        if masked_values is not None:
-            details["masked_values"] = masked_values
         if item["status"] == REVIEW_SIDE_EFFECT_COMPLETED:
             await finish_approve_retain(
                 self.repository,
@@ -437,7 +435,13 @@ class QuarantineAdminService:
             )
         else:
             await self._execute_retain_approval(
-                quarantine_id, item, writer_id, target_bank, approved_body, details
+                quarantine_id,
+                item,
+                writer_id,
+                target_bank,
+                approved_body,
+                details,
+                masked_values=masked_values,
             )
         return {"approved": True, "quarantine_id": quarantine_id, "target_bank": target_bank}
 
@@ -510,6 +514,8 @@ class QuarantineAdminService:
         bank: str,
         approved_body: dict[str, Any],
         details: dict[str, Any],
+        *,
+        masked_values: dict[str, int] | None = None,
     ) -> None:
         await self.limits.consume_retain(writer_id)
         at = iso_now()
@@ -523,6 +529,7 @@ class QuarantineAdminService:
             expected_sha256=str(item["sha256"]),
             expected_updated_at=_optional_str(item.get("updated_at")),
             target_bank=bank,
+            masked_values=masked_values,
         )
         try:
             await self.hindsight.retain(bank, approved_body)

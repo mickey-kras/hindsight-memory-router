@@ -5,14 +5,16 @@ from __future__ import annotations
 import base64
 import json
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from memory_router import admin as admin_module
 from memory_router import masking
 from memory_router.admin import AdminActor
 from memory_router.envelope import decrypt_envelope
 from memory_router.errors import HttpError
+from memory_router.hindsight import HindsightGatewayError
 from memory_router.masking import MAX_LISTED_REPLACEMENTS, mask_retain_body
 from memory_router.security import scan_retain_body
 from memory_router.unicode_security import UnicodeScanDeadlineExceeded
@@ -214,6 +216,52 @@ async def test_masked_approval_stores_the_previewed_text_only(configured: Config
     assert event is not None
     assert json.loads(str(event["details"]))["masked_values"] == {"key or token": 1}
     assert GITHUB not in str(event["details"])
+
+
+async def test_a_later_finalization_keeps_the_masked_counts(
+    configured: Configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router, admin, quarantine_id, decrypted = await _held(configured, f"deploy with {GITHUB}")
+    preview = await admin.mask_preview(quarantine_id, {"decrypted": decrypted}, ACTOR)
+    finish = admin_module.finish_approve_retain
+    monkeypatch.setattr(
+        admin_module, "finish_approve_retain", AsyncMock(side_effect=RuntimeError("stopped"))
+    )
+    body = {"decrypted": decrypted, "masked_sha256": preview["masked_sha256"]}
+    with pytest.raises(RuntimeError, match="stopped"):
+        await admin.approve_masked(quarantine_id, body, ACTOR)
+    monkeypatch.setattr(admin_module, "finish_approve_retain", finish)
+
+    await admin.approve(quarantine_id, {"decrypted": decrypted}, ACTOR)
+    assert len(router.hindsight.retain_calls) == 1
+    async with router.repository.db.transaction() as tx:
+        event = await tx.fetchone(
+            "SELECT details FROM quarantine_events WHERE event_type='approved'", ()
+        )
+    assert event is not None
+    assert json.loads(str(event["details"]))["masked_values"] == {"key or token": 1}
+
+
+async def test_an_unmasked_approval_after_a_failed_masked_one_has_no_counts(
+    configured: Configured, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    router, admin, quarantine_id, decrypted = await _held(configured, f"deploy with {GITHUB}")
+    preview = await admin.mask_preview(quarantine_id, {"decrypted": decrypted}, ACTOR)
+    retain = router.hindsight.retain
+    failure = HindsightGatewayError("http", upstream_status=422)
+    monkeypatch.setattr(admin.hindsight, "retain", AsyncMock(side_effect=failure))
+    body = {"decrypted": decrypted, "masked_sha256": preview["masked_sha256"]}
+    with pytest.raises(HindsightGatewayError):
+        await admin.approve_masked(quarantine_id, body, ACTOR)
+    monkeypatch.setattr(admin.hindsight, "retain", retain)
+
+    await admin.approve(quarantine_id, {"decrypted": decrypted}, ACTOR)
+    async with router.repository.db.transaction() as tx:
+        event = await tx.fetchone(
+            "SELECT details FROM quarantine_events WHERE event_type='approved'", ()
+        )
+    assert event is not None
+    assert "masked_values" not in json.loads(str(event["details"]))
 
 
 @pytest.mark.parametrize(
