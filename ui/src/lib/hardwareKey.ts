@@ -38,6 +38,13 @@ export type StepUpRequest =
       readonly quarantine_id: string;
       readonly expected_sha256: string;
     }
+  // A masked approval also names the masked text that the reviewer saw.
+  | {
+      readonly action: "approve_masked";
+      readonly quarantine_id: string;
+      readonly expected_sha256: string;
+      readonly masked_sha256: string;
+    }
   | {
       readonly action: "reconcile";
       readonly quarantine_id: string;

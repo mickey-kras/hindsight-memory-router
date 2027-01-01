@@ -196,6 +196,7 @@ async def claim_review(
     expected_sha256: str | None = None,
     expected_updated_at: str | None = None,
     target_bank: str | None = None,
+    masked_values: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     async def apply(tx: Tx, item: dict[str, object]) -> dict[str, object]:
         if item["kind"] != kind:
@@ -214,7 +215,8 @@ async def claim_review(
                 quarantine_id,
                 REVIEW_SIDE_EFFECT_STARTED,
                 at,
-                {"previous_status": item["status"]},
+                {"previous_status": item["status"]}
+                | ({} if masked_values is None else {"masked_values": masked_values}),
             )
         return item
 
@@ -287,8 +289,25 @@ async def finish_approve_retain(
         item = await require_side_effect_completed(
             tx, quarantine_id, at, expected_sha256=expected_sha256
         )
+        masked_values = await _masked_values(tx, quarantine_id)
+        if masked_values is not None:
+            details = {**details, "masked_values": masked_values}
         await tx.execute(_DELETE_ITEM, (item["quarantine_id"],))
         await insert_event(tx, quarantine_id, "approved", at, details)
+
+
+async def _masked_values(tx: Tx, quarantine_id: str) -> dict[str, int] | None:
+    """What the forwarded write masked. A later finalization has no other record of it."""
+    row = await tx.fetchone(
+        "SELECT details FROM quarantine_events WHERE quarantine_id=? AND event_type=? "
+        "ORDER BY occurred_at DESC LIMIT 1",
+        (quarantine_id, REVIEW_SIDE_EFFECT_STARTED),
+    )
+    if row is None:
+        return None
+    details = row["details"]
+    parsed = json.loads(details) if isinstance(details, str) else details
+    return parsed.get("masked_values") if isinstance(parsed, dict) else None
 
 
 async def finish_approve_memory(

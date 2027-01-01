@@ -439,7 +439,7 @@ export function startMockRouter(port = 8899) {
     }
 
     const match = url.pathname.match(
-      /^\/admin\/quarantine\/items\/([^/]+)(\/(approve|reject|postpone|reconcile|reevaluate))?$/,
+      /^\/admin\/quarantine\/items\/([^/]+)(\/(approve|approve_masked|mask_preview|reject|postpone|reconcile|reevaluate))?$/,
     );
     if (!match) return finish(404, { error: "not_found", message: "not found" });
     if (!/^q_[0-9A-Za-z]+_[0-9a-f]{16}$/.test(match[1])) {
@@ -632,6 +632,41 @@ export function startMockRouter(port = 8899) {
           reevaluation: item.record.reevaluation,
           scan_findings: hit ? [{ rule: "mock_rule", category: "secret_like", excerpts: [hit[0]] }] : [],
         });
+      });
+      return;
+    }
+
+    // The mock masks the fixture password as the router masks a key.
+    if (req.method === "POST" && (action === "mask_preview" || action === "approve_masked")) {
+      readBody(req).then((raw) => {
+        const parsed = parseBody(raw);
+        if (!deepEqual(parsed.decrypted, item.decrypted)) {
+          return finish(409, {
+            error: "quarantine_hash_mismatch",
+            message: "decrypted quarantine content differs from the original item",
+          });
+        }
+        const content = parsed.decrypted.payload.body.items[0].content;
+        const hit = /(.*wifi password is )([a-z-]+)(.*)/.exec(content);
+        const masked = hit ? `${hit[1]}[masked: key or token]${hit[3]}` : content;
+        const digest = createHash("sha256").update(masked).digest("hex");
+        if (action === "mask_preview") {
+          return finish(200, {
+            quarantine_id: item.record.quarantine_id,
+            would_pass: hit !== null,
+            masked_sha256: digest,
+            counts: hit ? { "key or token": 1 } : {},
+            replacements: hit
+              ? [{ path: "/items/0/content", label: "key or token", length: hit[2].length, before: hit[1].slice(-40), after: hit[3].slice(0, 40) }]
+              : [],
+            remaining_findings: hit ? [] : [{ rule: "mock_rule", category: "prompt_injection", excerpts: [] }],
+          });
+        }
+        if (parsed.masked_sha256 !== digest) return finish(409, { error: "mask_changed", message: "preview it again" });
+        item.record.status = "reviewed_allowed";
+        eventCount += 1;
+        actions.push({ action: "approve_masked", quarantine_id: item.record.quarantine_id, stored: masked });
+        return finish(200, { approved: true, quarantine_id: item.record.quarantine_id, target_bank: "openclaw-main" });
       });
       return;
     }

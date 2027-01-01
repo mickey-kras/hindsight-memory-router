@@ -207,6 +207,8 @@ Adding a recipient does not make older items readable with the new key.
 Admin review mutations (approve, reject, postpone, reconcile, cleanup) record the authenticated actor in event details.
 A scan of a held item with the current rules records a `reevaluated` event with the actor, the item digest, and the result.
 
+A masked approval records an `approved` event with the number of replacements of each type in `masked_values`. The event has no value.
+
 The actor is the matched admin token scope (`read`, `review`, `cleanup`, or `legacy`). Event details never contain the token.
 Each mutation also emits an `admin_action` log event. This event contains the same actor identity, the action, and the quarantine id.
 Log throttling never suppresses this audit event.
@@ -267,6 +269,9 @@ The PEM body of a key is such a token.
 The value detectors for PEM blocks, token prefixes, and entropy do not change.
 The scan always examines the `exfiltrate` and `reveal secret` rules, because they are instructions.
 A code fence without its closing fence does not make a mention.
+
+The `api key` rule also reads `api_key` and `API-KEY`.
+The scan examines each spelling at its own position.
 
 ### Scoped exceptions
 

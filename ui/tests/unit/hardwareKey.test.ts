@@ -2,9 +2,11 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   approveItem,
+  approveMaskedItem,
   bulkReview,
   hasScope,
   postponeItem,
+  previewMask,
   reconcileItem,
   reevaluateItem,
   rejectItem,
@@ -254,6 +256,32 @@ describe("step-up on review actions", () => {
     expect(bodies()[1]).toMatchObject({ decrypted, key_id: "e".repeat(64), step_up: { challenge_id: "challenge-1" } });
     await expect(approveItem(SESSION, QID, decrypted)).rejects.toMatchObject({
       code: "hardware_key_step_up_required",
+    });
+  });
+
+  it("confirms the masked text of the preview, and the preview needs no touch", async () => {
+    const decrypted = { quarantine_id: QID } as DecryptedQuarantineObject;
+    fetchMock.mockResolvedValueOnce(json({ would_pass: true }));
+    await previewMask(SESSION, QID, decrypted);
+    expect(bodies()[0]).toEqual({ decrypted });
+    expect(get).not.toHaveBeenCalled();
+    stepUpRound();
+    await approveMaskedItem(SESSION, QID, decrypted, {
+      expectedSha256: "d".repeat(64),
+      maskedSha256: "f".repeat(64),
+      keyId: "e".repeat(64),
+    });
+    expect(bodies()[1]).toEqual({
+      action: "approve_masked",
+      quarantine_id: QID,
+      expected_sha256: "d".repeat(64),
+      masked_sha256: "f".repeat(64),
+    });
+    expect(bodies()[2]).toMatchObject({
+      decrypted,
+      masked_sha256: "f".repeat(64),
+      key_id: "e".repeat(64),
+      step_up: { challenge_id: "challenge-1" },
     });
   });
 

@@ -276,6 +276,7 @@ Sign in again, then repeat the action that the router refused.
 These actions need a new assertion (step-up) each time:
 
 - Approve, reject, reconcile, and revoke of an item.
+- Approve of an item with its secret values masked.
 - Bulk approve and bulk reject of a set of items. One assertion confirms the full set.
 - Bulk approve and bulk remove of a set of intake documents. One assertion confirms the full set.
 - Cleanup with `dry_run: false`. A preview does not need an assertion.
@@ -283,11 +284,14 @@ These actions need a new assertion (step-up) each time:
 
 A scan of a held item with the current rules (`reevaluate`) needs a console session and no assertion.
 This scan releases nothing and does not change the review state.
+The same applies to the preview of a masked approval (`mask_preview`).
 
 For each action, the console first calls `POST /auth/console/step-up/options`.
 The router issues a challenge that works one time and expires after 2 minutes.
+
 The router binds the challenge to the action, the quarantine ID, and the SHA-256 of the item.
 For reconcile, the binding also has the reconcile action and the decision.
+For a masked approval, the binding also has the SHA-256 of the masked text.
 For cleanup, the binding has the scope, the reasons, `older_than`, and the expected count from the preview.
 The router deletes the challenge at its first use, also when the check fails.
 

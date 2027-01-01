@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, fetchItem, hasScope, reevaluateItem, sessionExpired, type AdminSession } from "../lib/api";
 import {
   DecryptError,
@@ -24,6 +24,7 @@ import { DecryptedView } from "./DecryptedView";
 import { blockedContentId } from "../lib/payloadView";
 import { Details, StatusChips, WhyHeld } from "./ItemFacts";
 import { ExceptionForm } from "./ExceptionsPanel";
+import { canMask, MaskApprove } from "./MaskApprove";
 import { shortcutsOff } from "./QueueView";
 import { Button, Dialog, Section, type ButtonTone } from "./ui";
 import {
@@ -449,6 +450,21 @@ export function ItemDetail({
       onOpenAction={(action) => setConfirmation({ action, record })}
       onCancel={() => setConfirmation(null)}
       onRunAction={handleRunAction}
+      masked={
+        decrypted && canMask(record) ? (
+          <MaskApprove
+            key={`${record.quarantine_id}:${record.sha256}`}
+            tokens={tokens}
+            record={record}
+            decrypted={decrypted}
+            {...(decryptKeyIdRef.current ? { keyId: decryptKeyIdRef.current } : {})}
+            disabled={busy || !authorized}
+            compact={narrow}
+            onAction={onAction}
+            onUnauthorized={onUnauthorized}
+          />
+        ) : null
+      }
     />
   );
 
@@ -633,6 +649,8 @@ export interface ActionButtonsProps {
   readonly busy: boolean;
   // Narrow screens: Postpone shows its icon only, and the buttons fill the bar.
   readonly compact?: boolean;
+  // The masked approval of a held write, left of Approve.
+  readonly masked?: ReactNode;
   readonly onOpenAction: (action: OpenAction) => void;
   readonly onRunAction: (action: RunnableAction) => void;
 }
@@ -650,6 +668,7 @@ export function ActionButtons({
   authorized,
   busy,
   compact = false,
+  masked = null,
   onOpenAction,
   onRunAction,
 }: ActionButtonsProps) {
@@ -684,6 +703,7 @@ export function ActionButtons({
           {rejectLabel(canFinalize, kind)}
         </Button>
       )}
+      {masked}
       {showApprove && (
         <Button
           tone="approve"

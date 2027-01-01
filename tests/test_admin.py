@@ -185,6 +185,7 @@ async def test_approve_retain_success_and_errors(monkeypatch: pytest.MonkeyPatch
         "expected_sha256": item["sha256"],
         "expected_updated_at": item["updated_at"],
         "target_bank": "main",
+        "masked_values": None,
     }
     complete.assert_awaited_once()
     finish.assert_awaited_once()
