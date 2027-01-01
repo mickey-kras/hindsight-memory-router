@@ -49,6 +49,16 @@ _ISO_DATE = re.compile(
 )
 
 
+# Values with a fixed structure that a card number does not have: a compact
+# timestamp, and a Git or SHA-256 hash with a letter. A UUID and a fraction can hold
+# a full card number, so only the structured recall scans release them.
+_STRUCTURED_NUMBER = re.compile(
+    r"(?<!\d)20\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])[ -]?"
+    r"(?:[01]\d|2[0-3])[0-5]\d[0-5]\d(?!\d)"
+    r"|(?<![0-9A-Za-z])(?=\d*[a-f])(?:[0-9a-f]{64}|[0-9a-f]{40})(?![0-9A-Za-z])"
+)
+
+
 _CARD_CONTEXT = re.compile(r"\b(?:card|credit|debit|visa|mastercard|amex|discover|pan)\b", re.I)
 _CARD_CONTEXT_RADIUS = 32
 
@@ -735,7 +745,7 @@ def _keep_sensitive_detection(value: str, hits: tuple[str, ...]) -> bool:
     non_card_hits = [hit for hit in hits if not _CARD_NUMBER.fullmatch(hit.strip())]
     if non_card_hits:
         return True
-    masked = _ISO_DATE.sub(_masked, value)
+    masked = _STRUCTURED_NUMBER.sub(_masked, _ISO_DATE.sub(_masked, value))
     for match in _CARD_NUMBER.finditer(masked):
         digits = re.sub(r"\D", "", match.group(0))
         context = value[

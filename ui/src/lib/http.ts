@@ -23,6 +23,8 @@ export async function sendJson<T>(
   let response: Response;
   try {
     response = await fetch(apiUrl(path), {
+      // A cached answer or redirect can hide the current state of the router.
+      cache: "no-store",
       ...init,
       ...(hostAuth ? { credentials: "same-origin" as const, mode: "same-origin" as const, redirect: "error" as const } : {}),
       headers: {

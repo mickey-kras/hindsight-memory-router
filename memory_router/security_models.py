@@ -67,6 +67,7 @@ class SafetyResult:
 class _EncodedState:
     spans: int = 0
     decoded_bytes: int = 0
+    chance_bytes: int = 0
     seen: set[str] = field(default_factory=set)
 
 

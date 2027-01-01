@@ -21,6 +21,7 @@ from .security_base64_shape import (
     _looks_encoded,
     _padded_base64,
     _single_script,
+    _ssh_public_key,
     _token_runs,
     _viable_base64_prefix,
     _weak_base64_signal,
@@ -35,6 +36,8 @@ from .unicode_security import (
 )
 
 MAX_BASE64_SPANS = 8
+# A long session has many file paths that decode by chance.
+MAX_CHANCE_DECODED_BYTES = 4 * MAX_BASE64_DECODED_BYTES
 MAX_SPLIT_BASE64_CANDIDATES = 64
 MAX_SPLIT_BASE64_FIELDS = 256
 MAX_SPLIT_BASE64_SKIPS = 2
@@ -802,10 +805,14 @@ def _scan_encoded(  # NOSONAR
     digests: set[str] = set()
     for match in _BASE64_RUN.finditer(text):
         # A value after "=" makes the run an assignment, not padded Base64.
-        # A labelled digest is binary by design. Neither fails closed on a
+        # A labelled digest or SSH public key is binary by design. None fails closed on a
         # decode that is not text, and both are scanned when they decode.
         digest = _labelled_digest(text, match)
-        padding_claim = _ASSIGNED_VALUE.match(text, match.end()) is None and not digest
+        padding_claim = (
+            _ASSIGNED_VALUE.match(text, match.end()) is None
+            and not digest
+            and not _ssh_public_key(text, match)
+        )
         if digest and match.group(0) not in candidates:
             digests.add(match.group(0))
         elif not digest:
@@ -869,15 +876,22 @@ def _scan_encoded(  # NOSONAR
         # A labelled digest has a fixed small size. It uses no budget, so a
         # lockfile is not held, and it is scanned below like other decodes.
         if candidate not in digests:
-            if state.decoded_bytes + len(decoded) > MAX_BASE64_DECODED_BYTES:
+            # A file path decodes to a few letters among bytes that are not
+            # text. Such a chance decode is scanned below too, but it has its
+            # own size budget, so paths do not use the budget of written text.
+            chance = lossy_decoded and not _lossy_scannable_ascii(decoded)
+            used = state.chance_bytes if chance else state.decoded_bytes
+            limit = MAX_CHANCE_DECODED_BYTES if chance else MAX_BASE64_DECODED_BYTES
+            if used + len(decoded) > limit:
                 if fail_closed_invalid:
                     result.add(SafetyFinding("decoded_size_limit", "encoded_payload"))
                 continue
-            state.decoded_bytes += len(decoded)
-            if _credible_decoded_text(sanitized_variants[0]):
-                # The span limit counts encoded written text. Chance decodes
-                # of prose are scanned below, and the decoded-size budget
-                # bounds them.
+            if chance:
+                state.chance_bytes += len(decoded)
+            else:
+                state.decoded_bytes += len(decoded)
+            if not chance and _credible_decoded_text(sanitized_variants[0]):
+                # The span limit counts encoded written text only.
                 state.spans += 1
                 if state.spans > MAX_BASE64_SPANS:
                     result.add(SafetyFinding("span_limit", "encoded_payload"))

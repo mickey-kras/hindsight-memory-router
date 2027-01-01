@@ -12,9 +12,13 @@ MIN_CREDIBLE_DECODED_LETTERS = 12
 MAX_BASE64_DECODED_BYTES = 16 * 1024
 MAX_SPLIT_BASE64_CANDIDATE_BYTES = ((MAX_BASE64_DECODED_BYTES + 2) // 3) * 4
 _BASE64_IN_ALPHABET_SEPARATOR = re.compile(r"[+/]+")
+_LOWERCASE_PATH = re.compile(r"(?:/[a-z]+)+/?|[a-z]+(?:/[a-z]+)+/?")
 _NON_SPACE_RUN = re.compile(r"\S+")
 _TOKEN_PARTS = re.compile(r"[A-Za-z0-9+/=]+")
-_DIGEST_LABEL = re.compile(r"(?<![A-Za-z0-9])sha(1|256|384|512)-$")
+_DIGEST_LABEL = re.compile(r"(?<![A-Za-z0-9])sha(1|256|384|512)[-:]$")
+_SSH_PUBLIC_KEY_LABEL = re.compile(
+    r"(?<![A-Za-z0-9@.-])((?:sk-)?(?:ssh|ecdsa)-[a-z0-9-]{3,24}(?:@openssh\.com)?) $"
+)
 _DIGEST_BYTES = {"1": 20, "256": 32, "384": 48, "512": 64}
 _CANONICAL_BASE64 = re.compile(r"^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$")
 
@@ -113,6 +117,26 @@ def _labelled_digest(value: str, match: re.Match[str]) -> bool:
         return False
 
 
+def _ssh_public_key(value: str, match: re.Match[str]) -> bool:
+    """Return whether the run is an OpenSSH public key after its key type.
+
+    The key starts with the length of the type name and the name itself, so the
+    label must agree with the bytes. A private key has another format.
+    """
+    label = _SSH_PUBLIC_KEY_LABEL.search(value, max(0, match.start() - 48), match.start())
+    if label is None:
+        return False
+    padded = _padded_base64(match.group(0))
+    if padded is None:
+        return False
+    name = label.group(1).encode()
+    try:
+        decoded = base64.b64decode(padded, validate=True)
+    except binascii.Error:
+        return False
+    return decoded.startswith(len(name).to_bytes(4, "big") + name)
+
+
 def _der_private_key(decoded: bytes) -> bool:
     """Return whether the bytes start a PKCS#8 or PKCS#1 private key.
 
@@ -130,6 +154,9 @@ def _der_private_key(decoded: bytes) -> bool:
 
 
 def _looks_encoded(head: str) -> bool:
+    if _LOWERCASE_PATH.fullmatch(head):
+        # "/home/config/=" is a path before an equals sign, not padded Base64.
+        return False
     return bool(re.search(r"[+/]", head)) or _weak_base64_signal(head)
 
 
