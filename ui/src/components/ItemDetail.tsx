@@ -457,7 +457,7 @@ export function ItemDetail({
             tokens={tokens}
             record={record}
             decrypted={decrypted}
-            {...(decryptKeyIdRef.current ? { keyId: decryptKeyIdRef.current } : {})}
+            keyId={decryptKeyIdRef.current}
             disabled={busy || !authorized}
             compact={narrow}
             onAction={onAction}

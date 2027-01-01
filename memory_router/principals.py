@@ -95,6 +95,12 @@ _BANK_LEVEL_READ_RESOURCES = frozenset(
         "llm-requests/stats",
     }
 )
+# Routes whose scope does not follow from the method: both read, but one reflects and the
+# other runs the extraction of a write.
+_TEMPLATE_SCOPES = {
+    "reflect": SCOPE_MEMORY_REFLECT,
+    "memories/dry-run-extract": SCOPE_MEMORY_RETAIN,
+}
 _BANK_MANAGE_RESOURCES = frozenset({"consolidate", "consolidation/recover"})
 # One request on these routes removes an unbounded number of memories: all memories or
 # observations of the bank, each memory of a document, or a folder with all its pages.
@@ -662,12 +668,11 @@ def _operation_read_scope(query: Sequence[tuple[str, str]]) -> str:
 
 def facade_scope(route: FacadeRoute, *, query: Sequence[tuple[str, str]] = ()) -> str:
     resource = route.resource
-    if route.template == "reflect":
-        return SCOPE_MEMORY_REFLECT
+    fixed_scope = _TEMPLATE_SCOPES.get(route.template)
+    if fixed_scope is not None:
+        return fixed_scope
     if (route.method, route.template) in _BULK_DELETE_ROUTES:
         return SCOPE_MEMORY_DELETE
-    if route.template == "memories/dry-run-extract":
-        return SCOPE_MEMORY_RETAIN
     if not resource or resource in _BANK_MANAGE_RESOURCES:
         return SCOPE_BANK_ADMIN
     if resource == "config":

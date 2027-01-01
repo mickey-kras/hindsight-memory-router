@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -96,7 +97,8 @@ def test_a_secret_value_is_replaced_and_the_text_then_passes(
 def test_phrases_and_ordinary_values_do_not_change(text: str) -> None:
     masked = mask_retain_body(_body(text))
     assert masked.body == _body(text)
-    assert masked.counts == {} and masked.replacements == []
+    assert masked.counts == {}
+    assert masked.replacements == []
 
 
 def test_no_part_of_a_long_value_stays() -> None:
@@ -146,7 +148,8 @@ def test_context_and_metadata_are_masked_and_routing_fields_are_not() -> None:
     assert item["context"] == "from [masked: key or token]"
     assert item["metadata"] == {"a/b~c": "x [masked: card number]", "plain": "y"}
     # A masked identifier would route the write to another document. The scan holds it.
-    assert item["document_id"] == GITHUB and item["tags"] == [GITHUB]
+    assert item["document_id"] == GITHUB
+    assert item["tags"] == [GITHUB]
     assert not scan_retain_body(masked.body).safe
     assert {entry["path"] for entry in masked.replacements} == {
         "/items/0/context",
@@ -171,12 +174,31 @@ def test_masking_is_deterministic_and_stops_at_its_deadline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     body = _body(f"{GITHUB} {UNREADABLE}")
-    assert mask_retain_body(body).sha256 == mask_retain_body(body).sha256
-    again = mask_retain_body(mask_retain_body(body).body)
+    first = mask_retain_body(body)
+    second = mask_retain_body(body)
+    assert second.sha256 == first.sha256
+    again = mask_retain_body(first.body)
     assert again.counts == {}
     monkeypatch.setattr(masking, "MAX_MASK_SECONDS", -1.0)
     with pytest.raises(UnicodeScanDeadlineExceeded):
         mask_retain_body(body)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "-" * 400_000,
+        (PEM_BEGIN + "\n") * 12_000,
+        "api key " + (AWS + "_") * 20_000,
+    ],
+    ids=["dashes", "open key blocks", "one long token"],
+)
+def test_repeated_text_does_not_slow_the_mask(text: str) -> None:
+    started = time.process_time()
+    list(masking._private_keys(text))
+    list(masking._tokens(text))
+    list(masking._api_key_values(text))
+    assert time.process_time() - started < 2
 
 
 async def _held(configured: Configured, content: str) -> tuple[Any, Any, str, dict[str, Any]]:
