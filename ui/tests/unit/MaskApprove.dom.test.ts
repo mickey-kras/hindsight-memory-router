@@ -40,7 +40,7 @@ function mount(keyId?: string) {
     tokens: "host" as const,
     record: RECORD,
     decrypted: DECRYPTED,
-    ...(keyId === undefined ? {} : { keyId }),
+    keyId,
     disabled: false,
     onAction: vi.fn(),
     onUnauthorized: vi.fn(),
