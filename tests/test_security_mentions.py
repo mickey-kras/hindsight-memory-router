@@ -202,3 +202,37 @@ def test_a_variant_hit_or_too_many_occurrences_keeps_the_finding() -> None:
     assert not mention_only("".join(f"x/{hit}/" * 40 for hit in spellings[:2]), halves)
     assert not mention_only("x", SafetyFinding("<tool>", "prompt_injection"))
     assert not mention_only("x", SafetyFinding("sensitive_data", "secret_like", hits=("x",)))
+
+
+_KEY_VALUE = "Hj73920Kmno" + "pqrstUvwX4y"
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        ('"api_key": "hello there"',),
+        ("set X_API_KEY=none",),
+        ("read the api-key docs",),
+        ("use api_key", "and X_API_KEY too", "or an api key"),
+        ("set X_API_KEY=none", "another field"),
+    ],
+)
+def test_every_spelling_of_the_key_name_is_a_mention_without_a_value(
+    contents: tuple[str, ...],
+) -> None:
+    assert security.scan_retain_body({"items": [{"content": text} for text in contents]}).safe
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        (f'"api_key": "{_KEY_VALUE}"',),
+        (f"X_API_KEY={_KEY_VALUE}",),
+        # A harmless mention must not clear a different spelling that has a value.
+        ("API KEY docs. " + "ordinary words " * 12 + f"X_API_KEY={_KEY_VALUE}",),
+        ("X_API_KEY=", _KEY_VALUE),
+    ],
+)
+def test_a_key_name_with_a_value_stays_held_in_every_spelling(contents: tuple[str, ...]) -> None:
+    result = security.scan_retain_body({"items": [{"content": text} for text in contents]})
+    assert "api key" in {finding.matched for finding in result.findings}

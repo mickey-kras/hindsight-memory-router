@@ -14,7 +14,7 @@ const REWRAPPED_ITEM = "q_retain_0123456789abcdef";
 const ORIGIN = `http://localhost:${process.env.UI_PORT ?? 4173}`;
 const RP_ID = "localhost";
 const SESSION_RE = /^Bearer (mrhk_[0-9a-f]{32}\.[A-Za-z0-9_-]{43})$/;
-const ITEM_ACTION = /^\/admin\/quarantine\/items\/([^/]+)\/(approve|reject|postpone|reconcile)$/;
+const ITEM_ACTION = /^\/admin\/quarantine\/items\/([^/]+)\/(approve|approve_masked|reject|postpone|reconcile)$/;
 // Recipient key ids that the mode route reports as attested.
 const RECIPIENTS = ["a".repeat(64), "b".repeat(64)];
 const BULK_ACTION = /^\/admin\/quarantine\/bulk\/(approve|reject|postpone)$/;
@@ -194,6 +194,12 @@ export function createHardwareKeyMock(intakeDigest = () => null) {
     return { status: 201, body: { enabled: true, ...key } };
   };
 
+  // What an item action binds besides the item and its SHA-256.
+  const itemDetail = (action, body, reconcileAction) => {
+    if (action === "reconcile") return { reconcile_action: reconcileAction, decision: body.decision ?? null };
+    return action === "approve_masked" ? { masked_sha256: body.masked_sha256 ?? null } : {};
+  };
+
   const requestedBinding = (body, items) => {
     if (body.action === "cleanup") return { action: "cleanup", quarantine_id: null, sha256: null, detail: cleanupDetail(body.cleanup ?? {}) };
     if (body.action === "enroll_key") return { action: "enroll_key", quarantine_id: null, sha256: null, detail: { credential_id: body.credential_id } };
@@ -213,8 +219,7 @@ export function createHardwareKeyMock(intakeDigest = () => null) {
     const item = items.get(body.quarantine_id);
     if (!item) return null;
     if (item.record.sha256 !== body.expected_sha256) return "changed";
-    const detail = body.action === "reconcile" ? { reconcile_action: body.reconcile_action, decision: body.decision ?? null } : {};
-    return itemBinding(body.action, body.quarantine_id, item, detail);
+    return itemBinding(body.action, body.quarantine_id, item, itemDetail(body.action, body, body.reconcile_action));
   };
 
   const credentialsList = () => ({
@@ -362,7 +367,7 @@ export function createHardwareKeyMock(intakeDigest = () => null) {
     const match = ITEM_ACTION.exec(pathname);
     if (!match || (match[2] === "postpone" && !state.postponeStepUp)) return null;
     const item = items.get(match[1]);
-    const detail = match[2] === "reconcile" ? { reconcile_action: body.action, decision: body.decision ?? null } : {};
+    const detail = itemDetail(match[2], body, body.action);
     const result = confirm(session, body.step_up, itemBinding(match[2], match[1], item, detail));
     return result.ref ? null : result;
   };

@@ -54,7 +54,7 @@ DIRECT_ROUTE_COVERAGE = {
 ADMIN_PREFIX = "pathname.startswith('/admin/')"
 ADMIN_ITEM_REGEX = (
     "regex:/admin/quarantine/items/([^/]+)"
-    "(?:/(approve|reject|postpone|reconcile|revoke|reevaluate))?"
+    "(?:/(approve|approve_masked|mask_preview|reject|postpone|reconcile|revoke|reevaluate))?"
 )
 BANK_MEMORY_REGEX = "regex:/v1/default/banks/([^/]+)/memories(?:/(recall))?"
 DISPATCH_BRANCH_COVERAGE = {
@@ -79,7 +79,7 @@ DISPATCH_BRANCH_COVERAGE = {
     frozenset(
         {
             "method=='POST'",
-            "action in {'approve','postpone','reconcile','reevaluate','reject','revoke'}",
+            "action in {'approve','approve_masked','mask_preview','postpone','reconcile','reevaluate','reject','revoke'}",
         }
     ): "ambiguous review side effects reconcile only from a verified snapshot",
     frozenset(

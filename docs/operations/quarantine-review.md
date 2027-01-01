@@ -111,6 +111,32 @@ The router holds the item until you approve it.
 In hardware-key console mode, the scan needs no touch.
 Refer to [Scan a held item again](#scan-a-held-item-again).
 
+### Mask and approve in the console
+
+Use **Mask and approve** when a held write is useful but contains a secret value.
+Decrypt the write, then select **Mask and approve**.
+The console shows each replacement, for example `[masked: card number]`, and the words around it.
+The router stores nothing at this step.
+
+The router replaces these values in the content, the context, and the metadata:
+
+- Card numbers and ID numbers.
+- Keys and tokens, and a value near the words "API key".
+- Complete private key blocks.
+- Encoded text that the scan holds.
+
+The router never replaces a phrase, such as `bash -c` or a prompt injection, because the rest of the text would stay.
+Identifiers, tags, and timestamps do not change.
+If a finding stays after the replacement, the console shows it, and the write stays held.
+
+Confirm to store the masked text.
+In hardware-key console mode, the touch confirms the exact text of the preview.
+The router then deletes the held original.
+
+A mask protects the memory only.
+If a real key or token was in the write, replace that key at its provider.
+If the client sends the original text again, the router holds it again.
+
 ### Allow an excerpt for a writer
 
 A decrypted retain shows an **Allow** button for each excerpt of a `prompt_injection` or `permission_rewrite` finding.

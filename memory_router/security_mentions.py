@@ -207,7 +207,11 @@ def _window_acts_on(
     fragments: list[str],
     rescan: tuple[str, Callable[[], list[SafetyFinding]]],
 ) -> bool:
-    if any(security_rules._crosses_field_boundary(hit, fragments) for hit in finding.hits):
+    spelled = [_spelling(finding, fragment) for fragment in fragments]
+    if any(
+        security_rules._crosses_field_boundary(_spelling(finding, hit), spelled)
+        for hit in finding.hits
+    ):
         return True
     if _joined_acts_on(finding, window, fragments):
         return True
@@ -317,16 +321,28 @@ def mention_only(value: str, finding: SafetyFinding) -> bool:
     if check is None or not finding.hits or len(finding.hits) > MAX_MENTION_OCCURRENCES:
         return False
     view = _Value(value)
+    text = _spelling(finding, value)
     # One budget for every hit bounds the work, so many spellings keep the finding.
     budget = MAX_MENTION_OCCURRENCES
     for hit in finding.hits:
-        occurrences = _occurrences(value, hit, budget)
+        occurrences = _occurrences(text, _spelling(finding, hit), budget)
         if not occurrences:
             return False
         budget -= len(occurrences)
         if not all(check(view, start, start + len(hit)) for start in occurrences):
             return False
     return True
+
+
+def _spelling(finding: SafetyFinding, text: str) -> str:
+    """The text as the "api key" rule reads it: punctuation is a space.
+
+    The hit of "api_key" is then "api key". The reading keeps every offset, so each
+    spelling is checked where it stands. Other rules read the text without a change.
+    """
+    if finding.reason == "secret_like" and finding.matched == security_rules._API_KEY:
+        return security_rules._RULE_PUNCTUATION.sub(" ", text)
+    return text
 
 
 def _check_for(finding: SafetyFinding) -> Callable[[_Value, int, int], bool] | None:

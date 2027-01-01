@@ -26,6 +26,7 @@ from .facade_routes import (
 )
 from .hindsight import _HindsightRecallResult
 from .logging import log_event
+from .masking import MAX_MASK_SECONDS, MaskedBody, mask_retain_payload
 from .observability import current_request_id
 from .recall_structure import response_scan_view, result_scan_view
 from .reference_scan import scan_reference_payload
@@ -71,7 +72,7 @@ class _ScannerShutdown(RuntimeError):
 _SCANNER_SHUT_DOWN = "safety scanner shut down"
 CORE_SCAN_TASK_SECONDS = MAX_CORE_SCAN_SECONDS + 1.0
 QUERY_SCAN_TASK_SECONDS = MAX_CORE_SCAN_SECONDS + MAX_QUERY_SCAN_SECONDS + 1.0
-ScanKind = Literal["request", "response", "recall", "retain_response", "reference"]
+ScanKind = Literal["request", "response", "recall", "retain_response", "reference", "mask"]
 
 
 def _new_scan_executor() -> ProcessPool:
@@ -360,12 +361,13 @@ async def _scan_admitted(  # NOSONAR
                 kind=kind,
             )
         executor = await _get_scan_executor_async(generation)
-        scanner = {
+        scanner: Callable[..., Any] = {
             "response": scan_facade_payload,
             "retain_response": scan_facade_payload,
             "request": _scan_request_payload,
             "recall": _scan_recalled_payload,
             "reference": scan_reference_payload,
+            "mask": mask_retain_payload,
         }[kind]
         if kind in {"response", "retain_response"} and (
             separate_page_ids
@@ -416,9 +418,10 @@ async def _scan_admitted(  # NOSONAR
     future.add_done_callback(release)
     try:
         # Shielded: only _abandon_scan decides whether the Pebble task is cancelled.
-        return await asyncio.wait_for(
+        result: SafetyResult = await asyncio.wait_for(
             asyncio.shield(asyncio.wrap_future(future)), timeout=wait_seconds
         )
+        return result
     except TimeoutError as exc:
         _abandon_scan(future)
         if _scan_stopped(generation):
@@ -504,6 +507,19 @@ async def scan_request(
         wait_seconds=task_seconds + 1.0,
         writer_id=writer_id,
     )
+
+
+async def mask_request(body: dict[str, Any], *, writer_id: str | None = None) -> MaskedBody:
+    """Mask a retain body in a scan worker: a long body must not block other requests."""
+    task_seconds = MAX_MASK_SECONDS + 1.0
+    result: object = await _scan_in_worker(
+        body,
+        kind="mask",
+        task_seconds=task_seconds,
+        wait_seconds=task_seconds + 1.0,
+        writer_id=writer_id,
+    )
+    return cast(MaskedBody, result)
 
 
 def _response_digest(encoded: bytes, options: object) -> bytes:

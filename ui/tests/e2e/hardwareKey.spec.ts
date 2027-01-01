@@ -159,6 +159,26 @@ test("signs in with a security key and confirms each review action", async ({ pa
   expect(stored).toEqual(["mr-console-session"]);
 });
 
+test("a masked approval shows the masked text and the touch confirms it", async ({ page }, testInfo) => {
+  await hardwareMode(page);
+  await signIn(page);
+  await openItem(page, RETAIN_ID);
+  await expect(page.getByTestId("mask-open")).toHaveCount(0);
+  await decryptWithAgent(page, RETAIN_ID);
+  await page.getByTestId("mask-open").click();
+  await expect(page.getByTestId("mask-counts")).toHaveText("1 × key or token");
+  await expect(page.getByTestId("mask-list")).toContainText("wifi password is [masked: key or token]");
+  await expect(page.getByTestId("mask-dialog")).not.toContainText("correct-horse");
+  // The preview needs no touch.
+  expect(await confirmations(page)).toHaveLength(0);
+  await page.screenshot({ path: testInfo.outputPath("mask-preview.png") });
+  await page.getByTestId("mask-confirm").click();
+  await expect(page.getByText(`approved ${RETAIN_ID} with 1 masked`)).toBeVisible();
+  const [confirmed] = await confirmations(page);
+  expect(confirmed).toMatchObject({ action: "approve_masked", quarantine_id: RETAIN_ID });
+  expect(confirmed.detail).toEqual({ masked_sha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
+});
+
 test("postpone asks for a touch only when the router requires it", async ({ page }, testInfo) => {
   await hardwareMode(page, { postpone: true });
   await signIn(page);

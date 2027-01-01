@@ -70,6 +70,7 @@ from .intake_contributors import (
 )
 from .intake_invites import INVITES_PATH
 from .intake_operator import OPERATOR_UPLOAD_PATH, UPLOAD_ACTION, upload_fields, upload_header
+from .mask_review import parse_masked_sha256
 from .paths import _decode_path_segment
 from .pq_wrap import decode_pq_public_key, pq_recipient_key_id
 from .repository import QuarantineRepository
@@ -77,7 +78,7 @@ from .request_outcomes import RejectionResponse
 from .timestamps import iso_format, iso_now
 
 CONSOLE_PREFIX = "/auth/console/"
-ITEM_ACTIONS = frozenset({"approve", "reject", "postpone", "reconcile", "revoke"})
+ITEM_ACTIONS = frozenset({"approve", "approve_masked", "reject", "postpone", "reconcile", "revoke"})
 _BULK_STEP_UP_ACTIONS = {f"bulk_{action}": action for action in BULK_ACTIONS}
 # Intake actions have their own names, so a quarantine proof never confirms an intake action.
 INTAKE_STEP_UP_ACTIONS = frozenset(f"intake_{action}" for action in INTAKE_ACTIONS)
@@ -108,7 +109,7 @@ _BASE64URL_RE = re.compile(r"[A-Za-z0-9_-]+")
 # AES-GCM of an RSA PKCS8 private key of at most 4096 bits, as base64url.
 _MAX_ENCRYPTED_PRIVATE_KEY_LENGTH = 8_192
 _ITEM_ACTION_PATH = re.compile(
-    r"/admin/quarantine/items/([^/]+)/(approve|reject|postpone|reconcile|revoke)"
+    r"/admin/quarantine/items/([^/]+)/(approve|approve_masked|reject|postpone|reconcile|revoke)"
 )
 _REMOVE_PATH = re.compile(r"credentials/([0-9a-f]{64})/remove")
 _REVOKE_EXCEPTION_PATH = re.compile(r"exceptions/([0-9a-f-]{36})/revoke")
@@ -621,8 +622,17 @@ async def _bulk_step_up(
     return AdminActor(credential_ref=reference, step_up=True)
 
 
-def _reconcile_detail(reconcile_action: Any, decision: Any) -> dict[str, Any]:
-    return {"reconcile_action": reconcile_action, "decision": decision}
+# Actions that submit the decrypted item, so the audit can name the key that opened it.
+_DECRYPTED_ACTIONS = frozenset({"approve", "approve_masked"})
+
+
+def _item_detail(action: str, body: dict[str, Any], reconcile_action: Any) -> dict[str, Any]:
+    if action == "reconcile":
+        return {"reconcile_action": reconcile_action, "decision": body.get("decision")}
+    if action == "approve_masked":
+        # The touch confirms the masked text of the preview, not only the item.
+        return {"masked_sha256": parse_masked_sha256(body)}
+    return {}
 
 
 def _cleanup_detail(body: dict[str, Any]) -> dict[str, Any]:
@@ -696,11 +706,7 @@ async def _requested_item_binding(
 ) -> StepUpBinding:
     quarantine_id = _string(body.get("quarantine_id"), "quarantine_id")
     expected = _string(body.get("expected_sha256"), "expected_sha256")
-    detail = (
-        _reconcile_detail(body.get("reconcile_action"), body.get("decision"))
-        if action == "reconcile"
-        else {}
-    )
+    detail = _item_detail(action, body, body.get("reconcile_action"))
     binding, _ = await _item_binding(deps, action, quarantine_id, detail)
     if binding.sha256 != expected:
         raise HttpError(
@@ -952,12 +958,10 @@ async def _item_step_up(
         return None
     action = match.group(2)
     body = await _object_body(request, deps)
-    detail = (
-        _reconcile_detail(body.get("action"), body.get("decision")) if action == "reconcile" else {}
-    )
+    detail = _item_detail(action, body, body.get("action"))
     quarantine_id = _decode_path_segment(match.group(1))
     binding, item = await _item_binding(deps, action, quarantine_id, detail)
-    key_id = _decrypt_key_id(body, item) if action == "approve" else None
+    key_id = _decrypt_key_id(body, item) if action in _DECRYPTED_ACTIONS else None
     audit_details = {"decrypt_key_id": key_id} if key_id else None
     reference = await _confirm(session, body, binding, quarantine_id, deps, audit_details)
     return AdminActor(

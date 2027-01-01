@@ -2293,6 +2293,163 @@
         }
       }
     },
+    "/admin/quarantine/items/{quarantine_id}/mask_preview": {
+      "post": {
+        "operationId": "previewMaskedQuarantineItem",
+        "summary": "Preview a held write with its secret values replaced",
+        "description": "The caller decrypts the object locally and submits the complete object without changes. The router examines the original SHA-256, as for approval. Then the router replaces secret values in the content, the context, and the metadata of each item. These values are card numbers, ID numbers, keys, tokens, private key blocks, and unsafe encoded text. A label such as `[masked: card number]` takes the place of the value.\n\nThe router scans the masked text again and returns the result. The router never replaces a phrase, and identifiers and tags do not change. A finding that stays in the masked text is in `remaining_findings`.\n\nThe router does not send data to Hindsight and does not store the submitted content. The review state of the item does not change. This operation applies only to a write that the router holds for its content. Other items return invalid_review_action.\n\nIn hardware-key mode, this operation needs a console session. It does not need a security key confirmation, because it releases nothing.",
+        "tags": [
+          "Quarantine administration"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/QuarantineId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReevaluateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The replacements, the digest of the masked text, and the result of the second scan.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MaskPreviewResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/RequestScanUnavailable"
+          }
+        }
+      }
+    },
+    "/admin/quarantine/items/{quarantine_id}/approve_masked": {
+      "post": {
+        "operationId": "approveMaskedQuarantineItem",
+        "summary": "Approve a held write with its secret values replaced",
+        "description": "The caller submits the exact original object and the `masked_sha256` of the preview. The router masks the object again and compares the digest. A different digest returns mask_changed.\n\nThe router scans the masked text again before it stores the text. If a finding stays, the router returns mask_incomplete and the item stays held. If the item has no value to replace, the router returns mask_not_applicable. All other checks of a retain approval apply.\n\nHindsight receives the masked text only. After the write, the router deletes the held original. The audit event has the number of replacements of each type, and no value.\n\nIn hardware-key mode, the action needs a step-up bound to approve_masked, the item, its SHA-256, and the masked_sha256.",
+        "tags": [
+          "Quarantine administration"
+        ],
+        "security": [
+          {
+            "AdminToken": []
+          },
+          {
+            "ConsoleSession": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/QuarantineId"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveMaskedRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The router stored the masked write.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "approved",
+                    "quarantine_id",
+                    "target_bank"
+                  ],
+                  "properties": {
+                    "approved": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "quarantine_id": {
+                      "$ref": "#/components/schemas/QuarantineId"
+                    },
+                    "target_bank": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/AdminUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/AdminRateLimited"
+          },
+          "403": {
+            "description": "The original principal no longer has memory.retain for the quarantined bank (authorization_denied).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/RequestScanUnavailable"
+          }
+        }
+      }
+    },
     "/admin/quarantine/bulk/approve": {
       "post": {
         "operationId": "bulkApproveQuarantineItems",
@@ -7649,6 +7806,7 @@
             "type": "string",
             "enum": [
               "approve",
+              "approve_masked",
               "reject",
               "postpone",
               "reconcile",
@@ -7687,6 +7845,11 @@
           "expected_sha256": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$"
+          },
+          "masked_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The masked_sha256 of the preview (approve_masked)."
           },
           "reconcile_action": {
             "type": "string",
@@ -7906,6 +8069,135 @@
             "items": {
               "$ref": "#/components/schemas/QuarantineScanFinding"
             }
+          }
+        }
+      },
+      "MaskPreviewResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "quarantine_id",
+          "would_pass",
+          "masked_sha256",
+          "counts",
+          "replacements",
+          "remaining_findings"
+        ],
+        "properties": {
+          "quarantine_id": {
+            "$ref": "#/components/schemas/QuarantineId"
+          },
+          "would_pass": {
+            "type": "boolean",
+            "description": "True when the scan of the masked text has no finding."
+          },
+          "masked_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the canonical masked retain body. A masked approval must give this value."
+          },
+          "counts": {
+            "type": "object",
+            "description": "The number of replacements of each type.",
+            "propertyNames": {
+              "type": "string",
+              "enum": [
+                "card number",
+                "ID number",
+                "key or token",
+                "private key",
+                "encoded text"
+              ]
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "replacements": {
+            "type": "array",
+            "maxItems": 100,
+            "description": "The first replacements, without the values.",
+            "items": {
+              "$ref": "#/components/schemas/MaskReplacement"
+            }
+          },
+          "remaining_findings": {
+            "type": "array",
+            "maxItems": 32,
+            "description": "Findings that stay in the masked text. The router returns them to the reviewer and does not store them.",
+            "items": {
+              "$ref": "#/components/schemas/QuarantineScanFinding"
+            }
+          }
+        }
+      },
+      "MaskReplacement": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "label",
+          "length",
+          "before",
+          "after"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "JSON pointer of the text field in the retain body."
+          },
+          "label": {
+            "type": "string",
+            "enum": [
+              "card number",
+              "ID number",
+              "key or token",
+              "private key",
+              "encoded text"
+            ]
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The number of characters of the replaced value."
+          },
+          "before": {
+            "type": "string",
+            "maxLength": 40,
+            "description": "Masked text before the value."
+          },
+          "after": {
+            "type": "string",
+            "maxLength": 40,
+            "description": "Masked text after the value."
+          }
+        }
+      },
+      "ApproveMaskedRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "decrypted",
+          "masked_sha256"
+        ],
+        "properties": {
+          "decrypted": {
+            "$ref": "#/components/schemas/DecryptedQuarantineObject"
+          },
+          "step_up": {
+            "$ref": "#/components/schemas/StepUpProof",
+            "description": "Necessary in hardware-key mode. Send a fresh security key assertion for this action."
+          },
+          "key_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "Optional recipient key ID that decrypted a version 2 envelope. The value is the lowercase hex SHA-256 of the DER SubjectPublicKeyInfo of the key. In hardware-key mode, the router makes sure that the envelope has a wrap for this key. Then the router records the key ID in the audit trail. In other modes, the router does not use this field."
+          },
+          "masked_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "The masked_sha256 of the preview that the reviewer saw."
           }
         }
       },

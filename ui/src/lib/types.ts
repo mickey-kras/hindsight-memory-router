@@ -156,6 +156,25 @@ export interface ReevaluateResponse {
   scan_findings: QuarantineScanFinding[];
 }
 
+export interface MaskReplacement {
+  // JSON pointer of the text field in the retain body.
+  path: string;
+  label: string;
+  length: number;
+  // Masked text around the value.
+  before: string;
+  after: string;
+}
+
+export interface MaskPreviewResponse {
+  quarantine_id: string;
+  would_pass: boolean;
+  masked_sha256: string;
+  counts: Record<string, number>;
+  replacements: MaskReplacement[];
+  remaining_findings: QuarantineScanFinding[];
+}
+
 // One item of a bulk action, with the version the reviewer saw.
 export interface BulkItemSnapshot {
   quarantine_id: string;

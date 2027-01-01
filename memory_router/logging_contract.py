@@ -342,6 +342,8 @@ LIMIT_CHECKS = frozenset(get_args(LimitCheck.__value__))
 ADMIN_ACTIONS = frozenset(
     {
         "approve",
+        "approve_masked",
+        "mask_preview",
         "reject",
         "postpone",
         "reconcile",

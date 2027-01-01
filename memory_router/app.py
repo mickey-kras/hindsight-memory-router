@@ -43,6 +43,7 @@ from .human_auth import HumanAuth
 from .human_auth_config import generation_for, load_human_config
 from .human_auth_store import HumanAuthStore, refresh_policy
 from .intake import Intake, configured_intake, intake_admin, intake_response
+from .item_actions_http import ITEM_ACTIONS
 from .key_wrap import WrapProvider
 from .lifecycle import cleanup_result, finish_before_cancelling, stop_task
 from .limits import HindsightLimitConfig, HindsightLimits
@@ -765,68 +766,6 @@ async def _admin_body(request: Request, action: str) -> dict[str, Any]:
     return body
 
 
-async def _approve_item_response(
-    request: Request, admin: QuarantineAdminService, item_id: str, actor: AdminActor
-) -> Response:
-    body = await _admin_body(request, "approve")
-    return JSONResponse(await admin.approve(item_id, body, actor))
-
-
-async def _reevaluate_item_response(
-    request: Request, admin: QuarantineAdminService, item_id: str, actor: AdminActor
-) -> Response:
-    result = await admin.reevaluate(item_id, await _admin_body(request, "reevaluate"), actor)
-    return JSONResponse(result, headers={"Cache-Control": "no-store"})
-
-
-async def _optional_review_hash(request: Request, action: str) -> str | None:
-    body = await _admin_body(request, action)
-    if "expected_sha256" not in body:
-        return None
-    expected_sha256 = body["expected_sha256"]
-    if not isinstance(expected_sha256, str) or not expected_sha256:
-        raise HttpError(400, "invalid_request", "expected_sha256 must be a non-empty string")
-    return expected_sha256
-
-
-async def _reject_item_response(
-    request: Request, admin: QuarantineAdminService, item_id: str, actor: AdminActor
-) -> Response:
-    expected_sha256 = await _optional_review_hash(request, "reject")
-    return JSONResponse(await admin.reject(item_id, actor, expected_sha256=expected_sha256))
-
-
-async def _revoke_item_response(
-    request: Request, admin: QuarantineAdminService, item_id: str, actor: AdminActor
-) -> Response:
-    return JSONResponse(await admin.revoke(item_id, actor))
-
-
-async def _postpone_item_response(
-    request: Request, admin: QuarantineAdminService, item_id: str, actor: AdminActor
-) -> Response:
-    expected_sha256 = await _optional_review_hash(request, "postpone")
-    return JSONResponse(await admin.postpone(item_id, actor, expected_sha256=expected_sha256))
-
-
-async def _reconcile_item_response(
-    request: Request, admin: QuarantineAdminService, item_id: str, actor: AdminActor
-) -> Response:
-    body = await _admin_body(request, "reconcile")
-    return JSONResponse(await admin.reconcile(item_id, body, actor))
-
-
-type _ItemAction = Callable[[Request, QuarantineAdminService, str, AdminActor], Awaitable[Response]]
-_ADMIN_ITEM_ACTIONS: dict[str, _ItemAction] = {
-    "revoke": _revoke_item_response,
-    "approve": _approve_item_response,
-    "reject": _reject_item_response,
-    "postpone": _postpone_item_response,
-    "reconcile": _reconcile_item_response,
-    "reevaluate": _reevaluate_item_response,
-}
-
-
 async def _admin_item_response(
     request: Request,
     admin: QuarantineAdminService,
@@ -840,13 +779,15 @@ async def _admin_item_response(
         return JSONResponse(await admin.read_item(item_id))
     if method == "POST" and action in {
         "approve",
+        "approve_masked",
+        "mask_preview",
         "postpone",
         "reconcile",
         "reevaluate",
         "reject",
         "revoke",
     }:
-        return await _ADMIN_ITEM_ACTIONS[action](request, admin, item_id, actor)
+        return await ITEM_ACTIONS[action](request, admin, item_id, actor, _admin_body)
     return None
 
 
@@ -871,7 +812,7 @@ async def _authorized_admin_response(
         action = pathname.rsplit("/", 1)[1]
         return JSONResponse(await admin.bulk(action, await _admin_body(request, "bulk"), actor))
     match = re.fullmatch(
-        r"/admin/quarantine/items/([^/]+)(?:/(approve|reject|postpone|reconcile|revoke|reevaluate))?",
+        r"/admin/quarantine/items/([^/]+)(?:/(approve|approve_masked|mask_preview|reject|postpone|reconcile|revoke|reevaluate))?",
         pathname,
     )
     if match is not None:

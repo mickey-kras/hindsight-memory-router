@@ -26,37 +26,38 @@ import type {
   ConnectorList,
   ConnectorRevoked,
   ConnectorsRevoked,
+  DecryptedQuarantineObject,
   EnrolledPrincipalChanged,
   EnrolledPrincipalList,
   EnrolmentCode,
-  DecryptedQuarantineObject,
   IntakeActionName,
   IntakeActionResult,
   IntakeBulkAction,
   IntakeBulkItem,
   IntakeBulkResult,
-  IntakeEdit,
-  IntakePage,
   IntakeContributorAction,
   IntakeContributorList,
   IntakeContributorResult,
-  IntakeInvite,
-  IntakeUploadFields,
-  IntakeUploadResult,
   IntakeDocument,
   IntakeDocumentDetail,
   IntakeDocumentList,
+  IntakeEdit,
+  IntakeInvite,
+  IntakePage,
   IntakePullSourceList,
   IntakeStatus,
   IntakeSyncResult,
+  IntakeUploadFields,
+  IntakeUploadResult,
+  LivenessResponse,
+  MaskPreviewResponse,
   QuarantineItemResponse,
   QuarantineQueueResponse,
-  QuarantineStatus,
   QuarantineStats,
+  QuarantineStatus,
   ReconcileRequest,
   ReconcileResponse,
   ReevaluateResponse,
-  LivenessResponse,
 } from "./types";
 
 export { ApiError } from "./http";
@@ -159,6 +160,40 @@ export async function approveItem(
     tokens,
     { method: "POST", body: await withStepUp(tokens, confirm, body) },
   );
+}
+
+export function previewMask(
+  tokens: AdminSession,
+  quarantineId: string,
+  decrypted: DecryptedQuarantineObject,
+): Promise<MaskPreviewResponse> {
+  return request(`/admin/quarantine/items/${encodeURIComponent(quarantineId)}/mask_preview`, "review", tokens, {
+    method: "POST",
+    body: JSON.stringify({ decrypted }),
+  });
+}
+
+export async function approveMaskedItem(
+  tokens: AdminSession,
+  quarantineId: string,
+  decrypted: DecryptedQuarantineObject,
+  review: ApprovalReview & { readonly maskedSha256: string },
+): Promise<Record<string, unknown>> {
+  const confirm: StepUpRequest = {
+    action: "approve_masked",
+    quarantine_id: quarantineId,
+    expected_sha256: review.expectedSha256,
+    masked_sha256: review.maskedSha256,
+  };
+  const body = {
+    decrypted,
+    masked_sha256: review.maskedSha256,
+    ...(isHardwareSession(tokens) && review.keyId ? { key_id: review.keyId } : {}),
+  };
+  return request(`/admin/quarantine/items/${encodeURIComponent(quarantineId)}/approve_masked`, "review", tokens, {
+    method: "POST",
+    body: await withStepUp(tokens, confirm, body),
+  });
 }
 
 async function reviewItem(

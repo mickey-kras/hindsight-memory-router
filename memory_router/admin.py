@@ -13,6 +13,13 @@ from .errors import HttpError
 from .hindsight import HindsightGatewayError
 from .logging import log_event
 from .maintenance import cleanup, preview_breakdown, preview_cleanup
+from .mask_review import (
+    assert_maskable,
+    confirmed_mask,
+    mask_incomplete,
+    parse_masked_sha256,
+    preview_mask,
+)
 from .observability import current_request_id
 from .policy import prepare_retain_body
 from .principals import SCOPE_MEMORY_RETAIN, PrincipalResolver
@@ -248,6 +255,35 @@ class QuarantineAdminService:
         log_admin_action("approve", actor, quarantine_id)
         return result
 
+    async def mask_preview(
+        self, quarantine_id: str, body: dict[str, Any], actor: AdminActor
+    ) -> dict[str, Any]:
+        """Show what a masked approval would replace. Nothing is stored or forwarded."""
+        item = await self._require_item(quarantine_id)
+        if item["status"] not in REVIEWABLE_STATUSES:
+            raise not_pending_review()
+        self._assert_not_expired(item)
+        decrypted = self._verify_exact(item, body.get("decrypted"))
+        assert_maskable(item)
+        preview = await preview_mask(item, decrypted["payload"])
+        log_admin_action("mask_preview", actor, quarantine_id)
+        return {"quarantine_id": quarantine_id, **preview}
+
+    async def approve_masked(
+        self, quarantine_id: str, body: dict[str, Any], actor: AdminActor
+    ) -> dict[str, Any]:
+        """Store a held write with its secret values replaced, exactly as previewed."""
+        masked_sha256 = parse_masked_sha256(body)
+        item = await self._require_claim_candidate(quarantine_id)
+        assert_review_snapshot(item, actor.bound_sha256(None), actor.selected_updated_at)
+        decrypted = self._verify_exact(item, body.get("decrypted"))
+        assert_maskable(item)
+        result = await self._approve_retain(
+            quarantine_id, item, decrypted, actor.label, masked_sha256=masked_sha256
+        )
+        log_admin_action("approve_masked", actor, quarantine_id)
+        return result
+
     async def bulk(self, action: str, body: dict[str, Any], actor: AdminActor) -> dict[str, Any]:
         """Approve, reject or postpone a set of items; each item keeps its checks and audit event."""
         entries = parse_bulk_entries(body)
@@ -346,7 +382,13 @@ class QuarantineAdminService:
         return {"revoked": True, "exception_id": quarantine_id}
 
     async def _approve_retain(
-        self, quarantine_id: str, item: dict[str, Any], decrypted: dict[str, Any], actor: str
+        self,
+        quarantine_id: str,
+        item: dict[str, Any],
+        decrypted: dict[str, Any],
+        actor: str,
+        *,
+        masked_sha256: str | None = None,
     ) -> dict[str, Any]:
         payload = decrypted["payload"]
         if not isinstance(payload, dict) or payload.get("action") != "retain":
@@ -358,7 +400,12 @@ class QuarantineAdminService:
             raise HttpError(400, "invalid_request", "writer_id is required")
         target_bank = await self._retain_target(item, payload, writer_id)
         retain_body = parse_retain_body(payload.get("body"))
+        masked_values: dict[str, int] | None = None
+        if masked_sha256 is not None:
+            retain_body, masked_values = await confirmed_mask(retain_body, writer_id, masked_sha256)
         scan = await scan_request(retain_body, operation="retain", writer_id=writer_id)
+        if masked_values is not None and not scan.safe:
+            raise mask_incomplete()
         if not scan.safe and item.get("reason") not in {"suspicious_content", "scan_incomplete"}:
             raise HttpError(
                 409,
@@ -373,7 +420,13 @@ class QuarantineAdminService:
             target_bank,
             decision="approved",
         )
-        details = {"writer_id": writer_id, "target_bank": target_bank, "actor": actor}
+        details: dict[str, Any] = {
+            "writer_id": writer_id,
+            "target_bank": target_bank,
+            "actor": actor,
+        }
+        if masked_values is not None:
+            details["masked_values"] = masked_values
         if item["status"] == REVIEW_SIDE_EFFECT_COMPLETED:
             await finish_approve_retain(
                 self.repository,
