@@ -70,8 +70,9 @@ class OpenClawFacade:
         forwarded_query = [
             (key, value) for key, value in (query or []) if key in route.query_params
         ]
-        if route.max_limit is not None:
-            forwarded_query = _clamp_limit(forwarded_query, route.max_limit)
+        max_limit = _query_limit(route, forwarded_query)
+        if max_limit is not None:
+            forwarded_query = _clamp_limit(forwarded_query, max_limit, route.upstream_limit)
         _validate_required_query(route, forwarded_query)
         if route.template == "pages/search":
             _validate_page_scores(forwarded_query)
@@ -394,15 +395,27 @@ def _operation_context(route: FacadeRoute) -> dict[str, str]:
     }
 
 
-def _clamp_limit(query: list[tuple[str, str]], maximum: int) -> list[tuple[str, str]]:
-    """Cap every `limit` value, and add one when absent: the upstream default is larger."""
+def _query_limit(route: FacadeRoute, query: list[tuple[str, str]]) -> int | None:
+    if route.max_grouped_limit is not None and any(
+        key == "group" and value.lower() not in _FALSE_QUERY_VALUES for key, value in query
+    ):
+        return route.max_grouped_limit
+    return route.max_limit
+
+
+def _clamp_limit(
+    query: list[tuple[str, str]], maximum: int, upstream_default: int | None
+) -> list[tuple[str, str]]:
+    """Cap every `limit` value. Add one when absent, unless the upstream default is in the cap."""
     clamped = [
         (key, str(maximum))
         if key == "limit" and not _within_limit(value, maximum)
         else (key, value)
         for key, value in query
     ]
-    if all(key != "limit" for key, _ in clamped):
+    if all(key != "limit" for key, _ in clamped) and (
+        upstream_default is None or upstream_default > maximum
+    ):
         clamped.append(("limit", str(maximum)))
     return clamped
 
@@ -518,6 +531,8 @@ def bound_graph_edges(value: Any, maximum: int) -> Any:
     }
 
 
+# The spellings that Hindsight reads as false. Each other value gets the stricter cap.
+_FALSE_QUERY_VALUES = frozenset({"0", "f", "false", "n", "no", "off"})
 # Findings that report an exhausted scan budget, not content. They never quarantine.
 _BUDGET_FINDINGS = frozenset({"facade_field_limit", "split_base64_limit"})
 

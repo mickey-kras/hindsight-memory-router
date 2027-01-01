@@ -16,10 +16,17 @@ Invalid registries fail startup.
 
 The logger fingerprints other invalid writer IDs and logger names.
 `error_fingerprint` is an allowlisted exception class or opaque raise-site hash.
+
 Recall degradation events record the exception class name in `error_fingerprint`.
 When an exception causes an `unexpected` event, `exception_type` contains the bounded class name.
 Security audit failures use a fixed category in `reason` and can include an allowlisted `detector`.
 For a quarantine write failure, `error_kind` and `http_status` come from the error code.
+Two `error_kind` values of `blocked_content_capture_unavailable` show that the router did not try to store the blocked content:
+
+- `scan-limit`: the scan stopped at a limit. `detector` gives the limit.
+- `provider-credentials`: the content or its context can contain a credential.
+
+The content stays blocked in the two cases.
 
 For a `response-too-large` error, `limit_check` identifies the check that failed.
 `response_limit` is the limit.
@@ -59,7 +66,7 @@ The marker has a monotonic per-process count and no event fields.
 
 ## Values
 
-- `error_kind`: `capacity`, `conflict`, `http`, `invalid-credentials`, `invalid-response`, `network`, `payload-too-large`, `rate-limit`, `response-too-large`, `shutdown`, `storage`, `timeout`, `unexpected`, `worker-crash`
+- `error_kind`: `capacity`, `conflict`, `http`, `invalid-credentials`, `invalid-response`, `network`, `payload-too-large`, `provider-credentials`, `rate-limit`, `response-too-large`, `scan-limit`, `shutdown`, `storage`, `timeout`, `unexpected`, `worker-crash`
 - `outcome`: `failed`, `degraded`, `healthy`, `unhealthy`
 - `route_class`: `readiness`, `liveness`, `version`, `admin`, `metrics`, `memory`, `openclaw`, `unmatched`
 - `operation`: values in `memory_router/logging_contract.py`, plus `facade_scan` and `openclaw_<allowlist operation>`

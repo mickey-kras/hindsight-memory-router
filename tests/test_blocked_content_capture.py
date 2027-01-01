@@ -14,6 +14,7 @@ from memory_router.openclaw import OpenClawFacade
 from memory_router.quarantine_store import QuarantineLimits, QuarantineStore
 from memory_router.rate_limit import InMemoryRateLimiter
 from memory_router.repository import QuarantineRepository
+from memory_router.security import MAX_NON_ASCII_CODEPOINTS
 from tests.fakes import FakeHindsight
 from tests.key_material import rsa_keypair
 from tests.test_policy import policy
@@ -133,6 +134,62 @@ async def test_provider_credentials_are_never_captured(
     assert "secret-provider-key" not in output
     assert "different-secret" not in output
     assert "Bearer other" not in output
+
+
+def _capture_events(caplog: pytest.LogCaptureFixture) -> list[dict[str, object]]:
+    return [
+        vars(record)
+        for record in caplog.records
+        if record.msg == "blocked_content_capture_unavailable"
+    ]
+
+
+async def test_capture_log_names_the_scan_limit(caplog: pytest.LogCaptureFixture) -> None:
+    router, _, store, _ = policy(FakeHindsight())
+    # Text with more non-ASCII characters than one field can have.
+    response = {"text": "я" * (MAX_NON_ASCII_CODEPOINTS + 1)}
+    facade = OpenClawFacade(router)
+    with pytest.raises(HttpError) as error:
+        await facade.validate_safe_response("reflect", "main", "openclaw", response, "main")
+    assert (error.value.status, error.value.code) == (502, "hindsight_unsafe_response")
+    assert [item["kind"] for item in store.items] == ["security_event"]
+    (event,) = _capture_events(caplog)
+    assert (event["error_kind"], event["detector"], event["reason"], event["writer_id"]) == (
+        "scan-limit",
+        "unicode_size_limit",
+        "suspicious-provider-response",
+        "main",
+    )
+    assert "яяя" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("payload", "reason"),
+    [
+        # The whole payload has a credential field.
+        ({"response": {"api_key": "private-value"}}, "suspicious_provider_response"),
+        # The request context has a credential.
+        (
+            {"response": {"text": "x"}, "context": {"credential_bearing": True}},
+            "suspicious_provider_response",
+        ),
+        # Only the key of the supplemental entry shows the credential.
+        (
+            {"entry": "private-value", "entry_key": "api_key"},
+            "recalled_suspicious_supplemental",
+        ),
+    ],
+)
+async def test_capture_log_names_provider_credentials(
+    payload: dict[str, object], reason: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    router, _, store, _ = policy(FakeHindsight())
+    assert not await router.capture_blocked_content("main", "openclaw", reason, "main", payload)
+    assert store.items == []
+    (event,) = _capture_events(caplog)
+    assert (event["error_kind"], event["writer_id"]) == ("provider-credentials", "main")
+    assert event.get("detector") is None
+    assert "private-value" not in caplog.text
 
 
 async def test_capture_failure_keeps_openclaw_blocked_and_digest_audit(

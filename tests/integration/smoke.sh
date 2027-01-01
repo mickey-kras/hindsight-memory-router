@@ -555,7 +555,7 @@ unwrap_status="$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' -H "Author
 pass_check
 
 # The postgres peer principal router loads its registry from MEMORY_ROUTER_PRINCIPALS_JSON.
-# integration-behavior-sha256: ccbbce0870aedfb05b8d4c19db9b59ce7fc3989a2a6c16ca87a1b691e80ca920
+# integration-behavior-sha256: 70e0f19539ae34fd27e21fe8b7730a612ee05cfb867043f1f5eedee9c4f80965
 if [[ "$mode" == "fake" ]]; then
   begin_check "per-agent principal grants are enforced"
   principals_url="http://127.0.0.1:${principals_port}"
@@ -658,6 +658,15 @@ assert bank == "shared", bank
 assert item["metadata"]["router_writer_id"] == "agent-alpha"
 assert item["metadata"]["router_decision"] == "approved"
 PY
+  pass_check
+
+  begin_check "bulk deletes require the delete scope"
+  for resource in memories observations documents/ci-document pages/nodes/ci-node; do
+    events_before="$(wc -l < "$state_file")"
+    denied_status="$(curl --max-time 5 -sS -o /dev/null -w '%{http_code}' -X DELETE -H "$alpha_auth" "${principals_url}/v1/default/banks/shared/${resource}")"
+    [[ "$denied_status" == "403" ]] || fail_check "retain principal deleted ${resource}: ${denied_status}"
+    [[ "$(wc -l < "$state_file")" == "$events_before" ]] || fail_check "denied bulk delete reached Hindsight"
+  done
   pass_check
 
   begin_check "principal facade content requires memory recall"

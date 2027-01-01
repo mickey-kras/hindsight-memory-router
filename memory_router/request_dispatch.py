@@ -37,6 +37,7 @@ from .validation import parse_recall_body, parse_reflect_body, parse_retain_body
 EMPTY_BODY = object()
 _PRINCIPAL_RESOLVER_COMPONENT = "principal resolver"
 MEMORY_ROUTE = re.compile(r"/v1/default/banks/([^/]+)/memories(?:/(recall))?")
+MAX_BANK_LIST_LIMIT = 500
 
 
 class JsonBodyReader(Protocol):
@@ -424,9 +425,10 @@ def _bank_list_query(request: Request) -> tuple[str | None, int, int]:
         offset = int(request.query_params.get("offset", "0"), 10)
     except ValueError as exc:
         raise HttpError(400, "invalid_query", "invalid integer query parameter") from exc
-    if not 0 <= limit <= 500 or offset < 0:
+    if limit < 0 or offset < 0:
         raise HttpError(400, "invalid_query", "integer query parameter out of range")
-    return q, limit, offset
+    # The response gives the applied limit, so a client can continue from it.
+    return q, min(limit, MAX_BANK_LIST_LIMIT), offset
 
 
 def _require[T](value: T | None, component: str) -> T:

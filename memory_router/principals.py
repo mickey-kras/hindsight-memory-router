@@ -25,12 +25,13 @@ from .facade_routes import FacadeRoute
 
 # Authorization scope vocabulary. Every authenticated surface maps to exactly
 # one scope; grants are per (principal, bank) and evaluation is default deny.
-# The authorizer supports all nine scopes generically; quarantine.review is
+# The authorizer supports every scope generically; quarantine.review is
 # wired to metadata-only queue/stats listing, while quarantine.decide stays
 # grantable but unwired (review actions keep their separate admin tokens).
 SCOPE_BANK_LIST = "bank.list"
 SCOPE_MEMORY_RECALL = "memory.recall"
 SCOPE_MEMORY_RETAIN = "memory.retain"
+SCOPE_MEMORY_DELETE = "memory.delete"
 SCOPE_MEMORY_REFLECT = "memory.reflect"
 SCOPE_BANK_CONFIG_READ = "bank.config.read"
 SCOPE_BANK_CONFIG_WRITE = "bank.config.write"
@@ -42,6 +43,7 @@ SCOPE_VOCABULARY = frozenset(
         SCOPE_BANK_LIST,
         SCOPE_MEMORY_RECALL,
         SCOPE_MEMORY_RETAIN,
+        SCOPE_MEMORY_DELETE,
         SCOPE_MEMORY_REFLECT,
         SCOPE_BANK_CONFIG_READ,
         SCOPE_BANK_CONFIG_WRITE,
@@ -94,6 +96,17 @@ _BANK_LEVEL_READ_RESOURCES = frozenset(
     }
 )
 _BANK_MANAGE_RESOURCES = frozenset({"consolidate", "consolidation/recover"})
+# One request on these routes removes an unbounded number of memories: all memories or
+# observations of the bank, each memory of a document, or a folder with all its pages.
+# A principal that can only retain must not have them.
+_BULK_DELETE_ROUTES = frozenset(
+    {
+        ("DELETE", "memories"),
+        ("DELETE", "observations"),
+        ("DELETE", "documents/{document_id}"),
+        ("DELETE", "pages/nodes/{node_id}"),
+    }
+)
 _PAYLOAD_QUERY = TypeAdapter(list[bool])
 
 
@@ -628,7 +641,7 @@ class PrincipalResolver:
 def scope_limit_operation(scope: str) -> LimitOperation:
     if scope == SCOPE_MEMORY_RECALL:
         return "recall"
-    if scope == SCOPE_MEMORY_RETAIN:
+    if scope in {SCOPE_MEMORY_RETAIN, SCOPE_MEMORY_DELETE}:
         return "retain"
     if scope == SCOPE_MEMORY_REFLECT:
         return "reflect"
@@ -651,6 +664,8 @@ def facade_scope(route: FacadeRoute, *, query: Sequence[tuple[str, str]] = ()) -
     resource = route.resource
     if route.template == "reflect":
         return SCOPE_MEMORY_REFLECT
+    if (route.method, route.template) in _BULK_DELETE_ROUTES:
+        return SCOPE_MEMORY_DELETE
     if route.template == "memories/dry-run-extract":
         return SCOPE_MEMORY_RETAIN
     if not resource or resource in _BANK_MANAGE_RESOURCES:

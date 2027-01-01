@@ -385,9 +385,56 @@ describe("App", () => {
     expect(screen.getByText(/^502 shown \/ 502 in this list$/)).toBeTruthy();
   });
 
+  it("shows no token form before the router tells the sign-in mode", async () => {
+    const answer = deferred<Response>();
+    vi.stubGlobal("fetch", vi.fn(() => answer.promise));
+    try {
+      render(createElement(App));
+      expect(screen.getByTestId("mode-check").textContent).toContain("Checking how to sign in...");
+      expect(screen.queryByPlaceholderText("MEMORY_ROUTER_ADMIN_READ_TOKEN")).toBeNull();
+      answer.resolve(new Response(JSON.stringify({ hardware_key_mode: true, postpone_step_up: false }), { status: 200 }));
+      expect(await screen.findByTestId("hardware-login")).toBeTruthy();
+      expect(screen.queryByPlaceholderText("MEMORY_ROUTER_ADMIN_READ_TOKEN")).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("offers a retry and no token form when the mode check fails", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("offline"))));
+    try {
+      render(createElement(App));
+      const retry = await screen.findByTestId("mode-retry");
+      expect(screen.queryByPlaceholderText("MEMORY_ROUTER_ADMIN_READ_TOKEN")).toBeNull();
+      stubConsoleFetch(null);
+      fireEvent.click(retry);
+      expect(await screen.findByTestId("hardware-login")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a security key session when the mode check fails", async () => {
+    const session = { kind: "hardware", token: `mrhk_${"a".repeat(32)}.${"b".repeat(43)}`, expiresAt: new Date(Date.now() + 600_000).toISOString(), credential: "c".repeat(64), postponeStepUp: false };
+    sessionStorage.setItem("mr-console-session", JSON.stringify(session));
+    const offline = vi.fn(() => Promise.reject(new TypeError("offline")));
+    vi.stubGlobal("fetch", offline);
+    try {
+      render(createElement(App));
+      expect(await screen.findByTestId("row-q_1")).toBeTruthy();
+      await waitFor(() => expect(offline).toHaveBeenCalled());
+      await act(() => Promise.resolve());
+      expect(screen.getByTestId("session-countdown")).toBeTruthy();
+      expect(sessionStorage.getItem("mr-console-session")).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("connects with tokens, loads the queue, and disconnects", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify({ error: "not_found" }), { status: 404 }))));
     render(createElement(App));
-    fireEvent.change(screen.getByPlaceholderText("MEMORY_ROUTER_ADMIN_READ_TOKEN"), { target: { value: "r" } });
+    fireEvent.change(await screen.findByPlaceholderText("MEMORY_ROUTER_ADMIN_READ_TOKEN"), { target: { value: "r" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(await screen.findByTestId("row-q_1")).toBeTruthy();
     expect(screen.getByTestId("stats")).toBeTruthy();
@@ -396,6 +443,7 @@ describe("App", () => {
     fireEvent.click(screen.getByRole("button", { name: "Disconnect" }));
     expect(screen.getByRole("button", { name: "Connect" })).toBeTruthy();
     expect(sessionStorage).toHaveLength(0);
+    vi.unstubAllGlobals();
   });
 
   it("resumes a saved token session and explains a 401", async () => {

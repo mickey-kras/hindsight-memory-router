@@ -83,6 +83,8 @@ The router scope decides the classification. The HTTP method and the facade read
 
 - `POST /mental-models/{mental_model_id}/dry-run-refresh` needs `memory.recall`. It is a read.
 - `POST /memories/dry-run-extract` needs `memory.retain`. It is a write.
+- `DELETE /memories`, `DELETE /observations`, `DELETE /documents/{document_id}` and `DELETE /pages/nodes/{node_id}` need `memory.delete`.
+  They are writes. An ordinary agent does not have this scope.
 - `GET /operations/{operation_id}` needs `bank.config.read`. With `include_payload`, it needs `memory.recall`.
   The client sends the two requests. The router enforces the scope.
 

@@ -4,6 +4,7 @@ const ACCESS_BY_SCOPE = {
   "memory.reflect": "read",
   "bank.config.read": "read",
   "memory.retain": "write",
+  "memory.delete": "write",
   "bank.config.write": "write",
   "bank.admin": "write",
 };
