@@ -79,7 +79,10 @@ Do not edit the managed JSON, copy tokens into harness settings, or start a memo
 If configuration is missing or identity is ambiguous, the operator must repair the deployment.
 Unmapped projects and missing credentials stop access.
 
-Use only the integration's pinned release tarball to install or update the integration.
+The integration updates itself at session start from verified releases of its repository.
+To keep one version, the operator sets `"autoUpdate": false` in the managed router JSON.
+
+For a manual installation or update, use only the integration's pinned release tarball.
 Select the release and package version from the same published release.
 Check the artifact against that release's `PACKAGE_SHA256`.
 Run this command:

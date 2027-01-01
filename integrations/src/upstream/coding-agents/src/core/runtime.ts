@@ -19,7 +19,7 @@ import { stripVTControlCharacters } from "node:util";
  * No opencode/claude specifics live here — only the memory logic.
  */
 import type { Config } from "./config";
-import { maybeAutoUpdate } from "./auto-update";
+import { maybeSelfUpdate } from "./self-update";
 import { DAEMON_WAIT_RETAIN_MS, DAEMON_WAIT_SESSION_START_MS, ensureDaemon } from "./daemon";
 import { diag } from "./diag";
 import { log, setLogLevel } from "./log";
@@ -169,7 +169,7 @@ export class RuntimeCore {
     // Same session-start housekeeping the hook harnesses do in `runSessionStartHook`: a persistent
     // plugin host is a session start too, and leaving it out would mean opencode/Kilo/Cline users
     // never got an update — the parity gap `ensureDaemon` above already had to be fixed for.
-    void maybeAutoUpdate(this.cfg);
+    maybeSelfUpdate(this.cfg);
     try {
       const out = await buildSessionStartContext({
         cwd: repoPath || process.cwd(),

@@ -305,7 +305,7 @@ it.each([false, true])("reapplies read-only managed policy after path tuning wit
   const loaded = loadConfig({ harness: "reader", path: normalPath });
   const applied = applyBankConfig(loaded, "A", directory).cfg;
   expect(applied).toMatchObject({ routerHarness: "reader", apiUrl: "https://router.test", apiToken: undefined,
-    manageBankConfig: false, retainSessions: false, autoSeed: false, codebaseSurvey: false, gitIngest: "none", autoUpdate: false,
+    manageBankConfig: false, retainSessions: false, autoSeed: false, codebaseSurvey: false, gitIngest: "none", autoUpdate: true,
     reflectTimeoutMs: 345_000, toolGuideExtra: "project-specific guidance" });
   const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ roots: [] }));
   const startSeed = vi.fn();

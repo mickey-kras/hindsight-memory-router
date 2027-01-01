@@ -162,11 +162,19 @@ describe("managed harness identities", () => {
       expect(() => managedBank("codex", path)).toThrow(AccessDeniedError);
     expect(managedSettings("codex")).toMatchObject({
       harness: "codex",
-      autoUpdate: false,
+      autoUpdate: true,
       dynamicBankId: false,
       optInOnly: true,
       apiToken: undefined,
     });
+  });
+  it("lets only the managed config turn automatic updates off", () => {
+    const path = setup();
+    const config = JSON.parse(readFileSync(path, "utf8"));
+    writeFileSync(path, JSON.stringify({ ...config, autoUpdate: false }));
+    expect(managedSettings("codex").autoUpdate).toBe(false);
+    writeFileSync(path, JSON.stringify({ ...config, autoUpdate: "false" }));
+    expect(() => managedSettings("codex")).toThrow(AccessDeniedError);
   });
   it("disables writes and repository ingestion for read-only harnesses", () => {
     const path = setup();

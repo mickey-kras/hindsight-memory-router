@@ -16,6 +16,8 @@ export interface ManagedPrincipal extends BankAccess {
 export interface ManagedRouterConfig {
   routerUrl: string;
   toolPrefix?: string;
+  // Coding agents install newer releases at session start. Default: true.
+  autoUpdate?: boolean;
   // Legacy compatibility inputs: validated but unused by coding-agent runtime.
   // Configure retrieval through normal coding-agent config; OpenClaw has its own schema.
   recallTimeoutMs?: number;
@@ -99,6 +101,7 @@ export function loadValidatedManagedConfig(env: NodeJS.ProcessEnv): ManagedRoute
   const config = JSON.parse(readFileSync(path, "utf8")) as ManagedRouterConfig;
   const toolPrefix = validatedToolPrefix(config.toolPrefix);
   validateQueueOptions(config);
+  if (config.autoUpdate !== undefined && typeof config.autoUpdate !== "boolean") throw new AccessDeniedError();
   return { ...config, toolPrefix };
 }
 

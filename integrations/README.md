@@ -97,6 +97,12 @@ Coding agents support optional [browser login](integrations/coding-agents/README
 
 For Codex, export `HINDSIGHT_ROUTER_CONFIG` before you run the installer. The installer can then allowlist the required environment variables. Unmapped projects, unknown harnesses and missing secrets prevent access. Do not overwrite this installation with upstream's `npx` installer.
 
+### Automatic updates
+
+At session start, the coding-agents package looks for a newer release of this repository and installs it in the background. It installs the npm package only if its SHA-256 is equal to the value in the GitHub release. The next session uses the new version.
+
+This works only for an installation through `npm exec` or `npx`. To turn it off, set `"autoUpdate": false` in the file of `HINDSIGHT_ROUTER_CONFIG`. For the rules, see [Automatic updates](src/upstream/coding-agents/DEVIATIONS.md#automatic-updates).
+
 ## Documentation
 
 Use these guides.
