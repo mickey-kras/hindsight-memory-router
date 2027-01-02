@@ -1,5 +1,5 @@
 {
-  "DEVIATIONS.md": "e04813fa03f2edd445924fab8e40f1d96d8bde3f856c8025560b48550e48545e",
+  "DEVIATIONS.md": "422cf62cdf39d840cd72e83dfa749b60fc701f226fba195bbde6340f5a92a340",
   "LICENSE": "55dd88319dfa99291d635e32df6e70ca55ee1952b323b2d4433def3940ef1594",
   "README.md": "1f5bbdc4236c846ceeac76b2e84e50f6ff9a51162d2aba03884784f293cb47c0",
   "UPSTREAM.json": "c251c984bb16e00bbfca94cb95d6fe76322a160092d49c3c5a033e3d6534fb47",
@@ -58,8 +58,8 @@
   "src/core/runtime.ts": "e11e23a0af36f9fa8175ef15ff766b4a7319a01247ee36f40502cf3c2958dede",
   "src/core/seed.test.ts": "e0e550b1ecd728d2fead882177e90bb4395d290f8faf9ce8815f52449b8bd48b",
   "src/core/seed.ts": "22d17d0cdad2d83f3054642d8e9aa614ecb762caf8775afe88de278af3cc6c40",
-  "src/core/self-update.test.ts": "f279b7f01d1366aa4ab52234927cde5fd05ddd1ef252dc10ed39e7e766cc91aa",
-  "src/core/self-update.ts": "72bf4f505b7d64ecf1f5eb827f53a5ab1c31373a4e20ac8a27a730a350f08d65",
+  "src/core/self-update.test.ts": "db91be14d65a2441fc2460a6126891f5e92549f9147978391e00a417bf866989",
+  "src/core/self-update.ts": "dd543332ec4c2debc630b3acf7bd6dcbee805d4a97f2ac51cef6648aad8b6843",
   "src/core/session-cache.test.ts": "f9fad8ed768312fe75f5a797102dafef6721ada8d2b96653ef0d11651a111542",
   "src/core/session-cache.ts": "d3a0e67cd0fe2e54c57326b99158a1eee2fe5bd30260e09e914679153d85ce8f",
   "src/core/session-start.ts": "9581e1b6487cd7fee7b38923453566d8c3e7cd69886e8e37751ee19ff612ed19",

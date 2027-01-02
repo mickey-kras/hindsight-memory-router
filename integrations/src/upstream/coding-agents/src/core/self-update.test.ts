@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   maybeSelfUpdate,
@@ -20,6 +20,8 @@ import {
   runPackagedUpdate,
   runSelfUpdate,
   SELF_UPDATE_INTERVAL_MS,
+  trustedDirectories,
+  trustedNpx,
   updateEnvironment,
 } from "./self-update";
 
@@ -198,7 +200,7 @@ describe("maybeSelfUpdate", () => {
     expect(args).toEqual([join(runtime, "dist/self-update-worker.js")]);
     expect(options).toMatchObject({ detached: true, stdio: "ignore", cwd: runtime });
     expect(options.env).not.toHaveProperty("MEMORY_ROUTER_CLAUDE_TOKEN");
-    expect(options.env).toHaveProperty("PATH");
+    expect(options.env).toHaveProperty("PATH", trustedDirectories().join(delimiter));
   });
 
   it("does nothing when it is off, not due, not staged or not installed by npx", () => {
@@ -227,10 +229,10 @@ describe("runPackagedUpdate", () => {
   it("runs the packaged update with install scripts off", async () => {
     vi.stubEnv("NPM_TOKEN", "value");
     const stub = spawnStub();
-    await runPackagedUpdate("/private/dir", "a.tgz", asSpawn(stub));
+    await runPackagedUpdate("/private/dir", "a.tgz", asSpawn(stub), "/trusted/npx");
     const options = stub.mock.calls[0].at(-1) as { cwd: string; env: NodeJS.ProcessEnv };
     expect([stub.mock.calls[0]].flat(2).join(" ")).toContain(
-      "npx -y --package=./a.tgz -- hindsight-coding-agents update"
+      "/trusted/npx -y --package=./a.tgz -- hindsight-coding-agents update"
     );
     expect(options.cwd).toBe("/private/dir");
     expect(options.env.npm_config_ignore_scripts).toBe("true");
@@ -242,7 +244,11 @@ describe("runPackagedUpdate", () => {
     Object.defineProperty(process, "platform", { value: "win32" });
     try {
       const stub = spawnStub();
-      await runPackagedUpdate("C:\\dir with space", "a.tgz", asSpawn(stub));
+      const npx = "C:\\Program Files\\nodejs\\npx.cmd";
+      await runPackagedUpdate("C:\\dir with space", "a.tgz", asSpawn(stub), npx);
+      expect(stub.mock.calls[0][0]).toBe(
+        `"${npx}" -y --package=./a.tgz -- hindsight-coding-agents update`
+      );
       expect(stub.mock.calls[0]).toHaveLength(2);
       expect(stub.mock.calls[0][1]).toMatchObject({ shell: true, cwd: "C:\\dir with space" });
     } finally {
@@ -251,12 +257,35 @@ describe("runPackagedUpdate", () => {
   });
 
   it("fails when the packaged update fails", async () => {
-    await expect(runPackagedUpdate("/d", "a.tgz", asSpawn(spawnStub(1)))).rejects.toThrow();
+    await expect(runPackagedUpdate("/d", "a.tgz", asSpawn(spawnStub(1)), "/trusted/npx")).rejects.toThrow();
   });
 });
 
 it("keeps only system, proxy and certificate variables", () => {
   expect(
-    updateEnvironment({ PATH: "p", Path: "q", https_proxy: "x", NODE_OPTIONS: "--require=x", SECRET: "s" })
-  ).toEqual({ PATH: "p", Path: "q", https_proxy: "x" });
+    updateEnvironment({ Path: "q", https_proxy: "x", NODE_OPTIONS: "--require=x", SECRET: "s" })
+  ).toEqual({ PATH: trustedDirectories().join(delimiter), https_proxy: "x" });
+});
+
+describe("executable lookup", () => {
+  it("does not use the PATH of the session", async () => {
+    const bin = join(temp(), "node_modules", ".bin");
+    mkdirSync(bin, { recursive: true });
+    for (const name of ["npx", "npx.cmd"]) writeFileSync(join(bin, name), "", { mode: 0o755 });
+    vi.stubEnv("PATH", [bin, process.env.PATH].join(delimiter));
+    expect(trustedDirectories()).not.toContain(bin);
+    expect(updateEnvironment(process.env).PATH).not.toContain(bin);
+    const npx = join(temp(), "npx");
+    writeFileSync(npx, "");
+    expect(trustedNpx([bin.replace(".bin", "missing"), join(npx, "..")], "npx")).toBe(npx);
+  });
+
+  it("stops when no trusted directory has npx", () => {
+    expect(() => trustedNpx([temp()])).toThrow("npx not found");
+  });
+
+  it("uses the system directories of Windows", () => {
+    const directories = trustedDirectories("win32", "W");
+    expect(directories.slice(1)).toEqual([join("W", "System32"), "W"]);
+  });
 });

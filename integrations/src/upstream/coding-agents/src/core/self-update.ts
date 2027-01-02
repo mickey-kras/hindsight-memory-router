@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isNewer, selfUpdatable, stagedVersion, stateFile } from "./auto-update";
 import type { Config } from "./config";
@@ -33,7 +33,7 @@ const TARBALL_MAX_BYTES = 64 * 1024 * 1024;
 const STABLE_VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const ENV_ALLOWED =
-  /^(?:PATH|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TMPDIR|TEMP|TMP|SystemRoot|ComSpec|PATHEXT|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR)$/i;
+  /^(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TMPDIR|TEMP|TMP|SystemRoot|ComSpec|PATHEXT|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR)$/i;
 
 export type SelfUpdateResult = "busy" | "current" | "failed" | "not-due" | "updated";
 
@@ -55,9 +55,39 @@ const stagedRuntimeDir = (): string => join(homedir(), ".hindsight", "coding-age
 const ownPackageRoot = (): string => join(dirname(fileURLToPath(import.meta.url)), "..");
 const lockPath = (runtime: string): string => join(runtime, ".self-update.lock");
 
-/** Credentials of the session must not reach downloaded code. */
+/** The session's PATH can start with the `node_modules/.bin` of an untrusted checkout. */
+export function trustedDirectories(
+  platform: NodeJS.Platform = process.platform,
+  systemRoot = process.env.SystemRoot ?? String.raw`C:\Windows`
+): string[] {
+  const node = dirname(process.execPath);
+  return platform === "win32"
+    ? [node, join(systemRoot, "System32"), systemRoot]
+    : [
+        node,
+        "/opt/homebrew/bin",
+        "/home/linuxbrew/.linuxbrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+      ];
+}
+
+/** Credentials and the PATH of the session must not reach the update. */
 export function updateEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(Object.entries(env).filter(([key]) => ENV_ALLOWED.test(key)));
+  return {
+    ...Object.fromEntries(Object.entries(env).filter(([key]) => ENV_ALLOWED.test(key))),
+    PATH: trustedDirectories().join(delimiter),
+  };
+}
+
+export function trustedNpx(
+  directories: string[] = trustedDirectories(),
+  name = process.platform === "win32" ? "npx.cmd" : "npx"
+): string {
+  const npx = directories.map((directory) => join(directory, name)).find((path) => existsSync(path));
+  if (!npx) throw new Error("npx not found");
+  return npx;
 }
 
 function isDue(runtime: string, now: number): boolean {
@@ -164,7 +194,8 @@ export function packageRelease(manifest: unknown): PackageRelease {
 export function runPackagedUpdate(
   directory: string,
   file: string,
-  spawnImpl: typeof realSpawn = realSpawn
+  spawnImpl: typeof realSpawn = realSpawn,
+  npx: string = trustedNpx()
 ): Promise<void> {
   const args = ["-y", `--package=./${file}`, "--", "hindsight-coding-agents", "update"];
   const options: SpawnOptions = {
@@ -183,8 +214,8 @@ export function runPackagedUpdate(
   return new Promise((resolve, reject) => {
     const child =
       process.platform === "win32"
-        ? spawnImpl(["npx", ...args].join(" "), { ...options, shell: true })
-        : spawnImpl("npx", args, options);
+        ? spawnImpl([`"${npx}"`, ...args].join(" "), { ...options, shell: true })
+        : spawnImpl(npx, args, options);
     child.on("error", reject);
     child.on("close", (code) => (code === 0 ? resolve() : reject(new Error("update failed"))));
   });

@@ -40,6 +40,9 @@ At session start, the hook starts a separate worker and does not wait for it. Th
 3. It compares the SHA-256 of the download with the value in `release.json`. If they differ, it stops.
 4. It runs the packaged `update` command through `npx` with install scripts off.
 
+The worker finds `npx` only in the directory of the current Node and in fixed system directories. It does not use the session's `PATH`.
+That `PATH` can contain commands of an untrusted checkout. If the worker does not find `npx`, it keeps the installed version.
+
 The worker and the installer get only system, proxy and certificate variables. They do not get the session's credentials.
 A failure keeps the installed version. `plugin.log` records the result. The new version starts with the next hook or session.
 

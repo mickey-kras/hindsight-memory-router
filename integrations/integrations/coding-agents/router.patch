@@ -1,9 +1,9 @@
 diff --git a/DEVIATIONS.md b/DEVIATIONS.md
 new file mode 100644
-index 0000000..4f0353d
+index 0000000..eb7bf26
 --- /dev/null
 +++ b/DEVIATIONS.md
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,210 @@
 +# Router deviations
 +
 +- Managed harness identity, HTTPS endpoint, token environment references, and explicit path mappings replace upstream configuration for endpoints, tokens and dynamic banks.
@@ -45,6 +45,9 @@ index 0000000..4f0353d
 +2. If the coding-agents version is newer, it downloads that version from the npm registry.
 +3. It compares the SHA-256 of the download with the value in `release.json`. If they differ, it stops.
 +4. It runs the packaged `update` command through `npx` with install scripts off.
++
++The worker finds `npx` only in the directory of the current Node and in fixed system directories. It does not use the session's `PATH`.
++That `PATH` can contain commands of an untrusted checkout. If the worker does not find `npx`, it keeps the installed version.
 +
 +The worker and the installer get only system, proxy and certificate variables. They do not get the session's credentials.
 +A failure keeps the installed version. `plugin.log` records the result. The new version starts with the next hook or session.
@@ -16262,10 +16265,10 @@ index 96380ee..6c94559 100644
      };
 diff --git a/src/core/self-update.test.ts b/src/core/self-update.test.ts
 new file mode 100644
-index 0000000..4ca6230
+index 0000000..79cf7f7
 --- /dev/null
 +++ b/src/core/self-update.test.ts
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,291 @@
 +import type { spawn } from "node:child_process";
 +import { createHash } from "node:crypto";
 +import {
@@ -16280,7 +16283,7 @@ index 0000000..4ca6230
 +  writeFileSync,
 +} from "node:fs";
 +import { tmpdir } from "node:os";
-+import { join } from "node:path";
++import { delimiter, join } from "node:path";
 +import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 +import {
 +  maybeSelfUpdate,
@@ -16288,6 +16291,8 @@ index 0000000..4ca6230
 +  runPackagedUpdate,
 +  runSelfUpdate,
 +  SELF_UPDATE_INTERVAL_MS,
++  trustedDirectories,
++  trustedNpx,
 +  updateEnvironment,
 +} from "./self-update";
 +
@@ -16466,7 +16471,7 @@ index 0000000..4ca6230
 +    expect(args).toEqual([join(runtime, "dist/self-update-worker.js")]);
 +    expect(options).toMatchObject({ detached: true, stdio: "ignore", cwd: runtime });
 +    expect(options.env).not.toHaveProperty("MEMORY_ROUTER_CLAUDE_TOKEN");
-+    expect(options.env).toHaveProperty("PATH");
++    expect(options.env).toHaveProperty("PATH", trustedDirectories().join(delimiter));
 +  });
 +
 +  it("does nothing when it is off, not due, not staged or not installed by npx", () => {
@@ -16495,10 +16500,10 @@ index 0000000..4ca6230
 +  it("runs the packaged update with install scripts off", async () => {
 +    vi.stubEnv("NPM_TOKEN", "value");
 +    const stub = spawnStub();
-+    await runPackagedUpdate("/private/dir", "a.tgz", asSpawn(stub));
++    await runPackagedUpdate("/private/dir", "a.tgz", asSpawn(stub), "/trusted/npx");
 +    const options = stub.mock.calls[0].at(-1) as { cwd: string; env: NodeJS.ProcessEnv };
 +    expect([stub.mock.calls[0]].flat(2).join(" ")).toContain(
-+      "npx -y --package=./a.tgz -- hindsight-coding-agents update"
++      "/trusted/npx -y --package=./a.tgz -- hindsight-coding-agents update"
 +    );
 +    expect(options.cwd).toBe("/private/dir");
 +    expect(options.env.npm_config_ignore_scripts).toBe("true");
@@ -16510,7 +16515,11 @@ index 0000000..4ca6230
 +    Object.defineProperty(process, "platform", { value: "win32" });
 +    try {
 +      const stub = spawnStub();
-+      await runPackagedUpdate("C:\\dir with space", "a.tgz", asSpawn(stub));
++      const npx = "C:\\Program Files\\nodejs\\npx.cmd";
++      await runPackagedUpdate("C:\\dir with space", "a.tgz", asSpawn(stub), npx);
++      expect(stub.mock.calls[0][0]).toBe(
++        `"${npx}" -y --package=./a.tgz -- hindsight-coding-agents update`
++      );
 +      expect(stub.mock.calls[0]).toHaveLength(2);
 +      expect(stub.mock.calls[0][1]).toMatchObject({ shell: true, cwd: "C:\\dir with space" });
 +    } finally {
@@ -16519,21 +16528,44 @@ index 0000000..4ca6230
 +  });
 +
 +  it("fails when the packaged update fails", async () => {
-+    await expect(runPackagedUpdate("/d", "a.tgz", asSpawn(spawnStub(1)))).rejects.toThrow();
++    await expect(runPackagedUpdate("/d", "a.tgz", asSpawn(spawnStub(1)), "/trusted/npx")).rejects.toThrow();
 +  });
 +});
 +
 +it("keeps only system, proxy and certificate variables", () => {
 +  expect(
-+    updateEnvironment({ PATH: "p", Path: "q", https_proxy: "x", NODE_OPTIONS: "--require=x", SECRET: "s" })
-+  ).toEqual({ PATH: "p", Path: "q", https_proxy: "x" });
++    updateEnvironment({ Path: "q", https_proxy: "x", NODE_OPTIONS: "--require=x", SECRET: "s" })
++  ).toEqual({ PATH: trustedDirectories().join(delimiter), https_proxy: "x" });
++});
++
++describe("executable lookup", () => {
++  it("does not use the PATH of the session", async () => {
++    const bin = join(temp(), "node_modules", ".bin");
++    mkdirSync(bin, { recursive: true });
++    for (const name of ["npx", "npx.cmd"]) writeFileSync(join(bin, name), "", { mode: 0o755 });
++    vi.stubEnv("PATH", [bin, process.env.PATH].join(delimiter));
++    expect(trustedDirectories()).not.toContain(bin);
++    expect(updateEnvironment(process.env).PATH).not.toContain(bin);
++    const npx = join(temp(), "npx");
++    writeFileSync(npx, "");
++    expect(trustedNpx([bin.replace(".bin", "missing"), join(npx, "..")], "npx")).toBe(npx);
++  });
++
++  it("stops when no trusted directory has npx", () => {
++    expect(() => trustedNpx([temp()])).toThrow("npx not found");
++  });
++
++  it("uses the system directories of Windows", () => {
++    const directories = trustedDirectories("win32", "W");
++    expect(directories.slice(1)).toEqual([join("W", "System32"), "W"]);
++  });
 +});
 diff --git a/src/core/self-update.ts b/src/core/self-update.ts
 new file mode 100644
-index 0000000..a9d7017
+index 0000000..b83ebc2
 --- /dev/null
 +++ b/src/core/self-update.ts
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,273 @@
 +/** Verified self-update of the staged runtime. Policy: DEVIATIONS.md, "Automatic updates". */
 +import { spawn as realSpawn, type SpawnOptions } from "node:child_process";
 +import { createHash } from "node:crypto";
@@ -16547,7 +16579,7 @@ index 0000000..a9d7017
 +  writeFileSync,
 +} from "node:fs";
 +import { homedir, tmpdir } from "node:os";
-+import { dirname, join } from "node:path";
++import { delimiter, dirname, join } from "node:path";
 +import { fileURLToPath } from "node:url";
 +import { isNewer, selfUpdatable, stagedVersion, stateFile } from "./auto-update";
 +import type { Config } from "./config";
@@ -16569,7 +16601,7 @@ index 0000000..a9d7017
 +const STABLE_VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 +const SHA256 = /^[0-9a-f]{64}$/;
 +const ENV_ALLOWED =
-+  /^(?:PATH|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TMPDIR|TEMP|TMP|SystemRoot|ComSpec|PATHEXT|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR)$/i;
++  /^(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TMPDIR|TEMP|TMP|SystemRoot|ComSpec|PATHEXT|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR)$/i;
 +
 +export type SelfUpdateResult = "busy" | "current" | "failed" | "not-due" | "updated";
 +
@@ -16591,9 +16623,39 @@ index 0000000..a9d7017
 +const ownPackageRoot = (): string => join(dirname(fileURLToPath(import.meta.url)), "..");
 +const lockPath = (runtime: string): string => join(runtime, ".self-update.lock");
 +
-+/** Credentials of the session must not reach downloaded code. */
++/** The session's PATH can start with the `node_modules/.bin` of an untrusted checkout. */
++export function trustedDirectories(
++  platform: NodeJS.Platform = process.platform,
++  systemRoot = process.env.SystemRoot ?? String.raw`C:\Windows`
++): string[] {
++  const node = dirname(process.execPath);
++  return platform === "win32"
++    ? [node, join(systemRoot, "System32"), systemRoot]
++    : [
++        node,
++        "/opt/homebrew/bin",
++        "/home/linuxbrew/.linuxbrew/bin",
++        "/usr/local/bin",
++        "/usr/bin",
++        "/bin",
++      ];
++}
++
++/** Credentials and the PATH of the session must not reach the update. */
 +export function updateEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-+  return Object.fromEntries(Object.entries(env).filter(([key]) => ENV_ALLOWED.test(key)));
++  return {
++    ...Object.fromEntries(Object.entries(env).filter(([key]) => ENV_ALLOWED.test(key))),
++    PATH: trustedDirectories().join(delimiter),
++  };
++}
++
++export function trustedNpx(
++  directories: string[] = trustedDirectories(),
++  name = process.platform === "win32" ? "npx.cmd" : "npx"
++): string {
++  const npx = directories.map((directory) => join(directory, name)).find((path) => existsSync(path));
++  if (!npx) throw new Error("npx not found");
++  return npx;
 +}
 +
 +function isDue(runtime: string, now: number): boolean {
@@ -16700,7 +16762,8 @@ index 0000000..a9d7017
 +export function runPackagedUpdate(
 +  directory: string,
 +  file: string,
-+  spawnImpl: typeof realSpawn = realSpawn
++  spawnImpl: typeof realSpawn = realSpawn,
++  npx: string = trustedNpx()
 +): Promise<void> {
 +  const args = ["-y", `--package=./${file}`, "--", "hindsight-coding-agents", "update"];
 +  const options: SpawnOptions = {
@@ -16719,8 +16782,8 @@ index 0000000..a9d7017
 +  return new Promise((resolve, reject) => {
 +    const child =
 +      process.platform === "win32"
-+        ? spawnImpl(["npx", ...args].join(" "), { ...options, shell: true })
-+        : spawnImpl("npx", args, options);
++        ? spawnImpl([`"${npx}"`, ...args].join(" "), { ...options, shell: true })
++        : spawnImpl(npx, args, options);
 +    child.on("error", reject);
 +    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error("update failed"))));
 +  });
