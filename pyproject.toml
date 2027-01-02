@@ -47,7 +47,7 @@ dev = [
   "pytest-httpx==1.0.0",
   "pytest-xdist==3.9.0",
   "ruff==0.17.8",
-  "types-croniter==8.0.1.20261223",
+  "types-croniter==8.0.1.20261229",
 ]
 
 [project.scripts]
