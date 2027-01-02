@@ -1,9 +1,9 @@
 diff --git a/DEVIATIONS.md b/DEVIATIONS.md
 new file mode 100644
-index 0000000..0503c86
+index 0000000..eb7bf26
 --- /dev/null
 +++ b/DEVIATIONS.md
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,210 @@
 +# Router deviations
 +
 +- Managed harness identity, HTTPS endpoint, token environment references, and explicit path mappings replace upstream configuration for endpoints, tokens and dynamic banks.
@@ -23,6 +23,7 @@ index 0000000..0503c86
 +- The `agents` and `banks` commands call the owner API of the router with that human session and no other credential.
 +  They print a one-time enrolment code only to standard output.
 +- The client blocks redirects and raw server error bodies. The integration disables automatic upstream replacement and installer token migration.
++  [Automatic updates](#automatic-updates) install only releases of this repository.
 +- At every verbosity, diagnostic and ordinary log files contain only timing, counts, booleans and bounded classifications.
 +  They omit prompts, answers, failure text, identifiers, paths, URLs and arbitrary progress messages.
 +  There is no content-debug mode. An upgrade does not remove existing log files.
@@ -33,6 +34,32 @@ index 0000000..0503c86
 +- `src/core/inject.ts` changes the reflect rendering rules to "commit, PR and issue ids".
 +  The upstream token `commit/PR/issue` triggers the Memory Router encoded-payload request scan.
 +  That scan rejects the reflect query with 422 suspicious_content.
++
++## Automatic updates
++
++`src/core/self-update.ts` replaces the upstream update code. The upstream code installs the upstream package, and no entry point calls it.
++
++At session start, the hook starts a separate worker and does not wait for it. The worker does these steps:
++
++1. It reads `release.json` of the latest GitHub release of this repository, at most one time in 10 minutes.
++2. If the coding-agents version is newer, it downloads that version from the npm registry.
++3. It compares the SHA-256 of the download with the value in `release.json`. If they differ, it stops.
++4. It runs the packaged `update` command through `npx` with install scripts off.
++
++The worker finds `npx` only in the directory of the current Node and in fixed system directories. It does not use the session's `PATH`.
++That `PATH` can contain commands of an untrusted checkout. If the worker does not find `npx`, it keeps the installed version.
++
++The worker and the installer get only system, proxy and certificate variables. They do not get the session's credentials.
++A failure keeps the installed version. `plugin.log` records the result. The new version starts with the next hook or session.
++
++The worker changes only a runtime that `npx` installed. It does not change the configuration of a host.
++Thus, a release that adds a hook still needs a manual `install`.
++
++The checksum and the package come from two services. An attacker who controls only one of them cannot install code.
++A person who can publish a release of this repository can change the code on each machine with automatic updates.
++To turn them off, set `"autoUpdate": false` in the managed router JSON.
++
++## Source hashes and runtime rules
 +
 +The source hashes in `UPSTREAM.json` describe the original snapshot. `LOCAL_CHANGES.json` pins adapted files.
 +The regression suite covers unchanged code for transcripts and provenance. Root tests cover the changed security contracts.
@@ -1801,7 +1828,7 @@ diff --git a/package-lock.json b/npm-shrinkwrap.json
 similarity index 71%
 rename from package-lock.json
 rename to npm-shrinkwrap.json
-index db7c1f9..83edbdf 100644
+index db7c1f9..dfe4e0e 100644
 --- a/package-lock.json
 +++ b/npm-shrinkwrap.json
 @@ -1,4 +1,4 @@
@@ -1809,14 +1836,14 @@ index db7c1f9..83edbdf 100644
 -  "name": "@vectorize-io/hindsight-coding-agents",
 -  "version": "0.8.2",
 +  "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+  "version": "0.8.46",
++  "version": "0.8.47",
    "lockfileVersion": 3,
 @@ -7,4 +7,12 @@
      "": {
 -      "name": "@vectorize-io/hindsight-coding-agents",
 -      "version": "0.8.2",
 +      "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+      "version": "0.8.46",
++      "version": "0.8.47",
 +      "dependencies": {
 +        "@modelcontextprotocol/sdk": "^1.32.1",
 +        "@napi-rs/keyring": "2.1.3",
@@ -7082,7 +7109,7 @@ index db7c1f9..83edbdf 100644
 -      "dev": true,
        "license": "ISC",
 diff --git a/package.json b/package.json
-index 93436a9..993a7f0 100644
+index 93436a9..eea2147 100644
 --- a/package.json
 +++ b/package.json
 @@ -1,8 +1,8 @@
@@ -7090,7 +7117,7 @@ index 93436a9..993a7f0 100644
 -  "name": "@vectorize-io/hindsight-coding-agents",
 -  "version": "0.8.2",
 +  "name": "@mickey-kras/hindsight-memory-router-coding-agents",
-+  "version": "0.8.46",
++  "version": "0.8.47",
    "repository": {
      "type": "git",
 -    "url": "https://github.com/vectorize-io/hindsight.git",
@@ -7250,10 +7277,10 @@ index 4579d4b..9b23714 100644
    }
 diff --git a/skill-src/managed-router.md b/skill-src/managed-router.md
 new file mode 100644
-index 0000000..f8db337
+index 0000000..edd25ff
 --- /dev/null
 +++ b/skill-src/managed-router.md
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,75 @@
 +## Managed setup and updates
 +
 +Use the existing operator-provisioned `HINDSIGHT_ROUTER_CONFIG` absolute path and named credential environment variables.
@@ -7266,7 +7293,10 @@ index 0000000..f8db337
 +If configuration is missing or identity is ambiguous, the operator must repair the deployment.
 +Unmapped projects and missing credentials stop access.
 +
-+Use only the integration's pinned release tarball to install or update the integration.
++The integration updates itself at session start from verified releases of its repository.
++To keep one version, the operator sets `"autoUpdate": false` in the managed router JSON.
++
++For a manual installation or update, use only the integration's pinned release tarball.
 +Select the release and package version from the same published release.
 +Check the artifact against that release's `PACKAGE_SHA256`.
 +Run this command:
@@ -7450,7 +7480,7 @@ index 118cae5..8af7c6a 100644
 +With read-only access, report the verified correction to an authorized writer.
 +Do not try to write or change credentials.
 diff --git a/skill/SKILL.md b/skill/SKILL.md
-index 7bbe6ba..5a7cd0c 100644
+index 7bbe6ba..05597c7 100644
 --- a/skill/SKILL.md
 +++ b/skill/SKILL.md
 @@ -2,7 +2,7 @@
@@ -7464,7 +7494,7 @@ index 7bbe6ba..5a7cd0c 100644
 +<!-- GENERATED from skill-src/preamble.md + skill-src/managed-router.md.
 +     Edit those, then run: node scripts/build-skill.mjs -->
  
-@@ -10,725 +10,132 @@ description: How this machine's Hindsight coding-agent memory works — the plug
+@@ -10,725 +10,135 @@ description: How this machine's Hindsight coding-agent memory works — the plug
  
 -This machine runs the `hindsight-coding-agents` plugin: long-term project memory for coding
 -sessions, backed by a Hindsight server. You (the agent) are already wired into it — this skill
@@ -7841,7 +7871,12 @@ index 7bbe6ba..5a7cd0c 100644
 -  },
 -}
 -```
--
++This machine uses the managed Memory Router coding-agent integration.
++All memory requests use the operator-provisioned HTTPS router and its per-principal bank grants.
++The router applies scanning, quarantine and quotas. A client setting cannot grant access.
++
++## Automatic lifecycle
+ 
 -`source_query` is required. `tags` is optional and picks which facts feed the page — one of the tier
 -tags above, or any tag you stamp on your own writes with `retainTags`. Omit it and the page draws on
 -everything the bank holds: a refresh matches tags with `all`, so no tags means no tag constraint,
@@ -7922,13 +7957,29 @@ index 7bbe6ba..5a7cd0c 100644
 -  "banks": { "my-global-bank": { "manageBankConfig": false } }
 -}
 -```
--
++- The operator maps this project and harness to an explicit bank.
++  Worktrees use their configured project mapping. The integration does not create or select a bank from a repository name.
++- For writable principals, session-start hooks can seed and update memory from recent commits and a read-only codebase survey.
++  These hooks can also refresh coding knowledge pages. This background work does not need a manual ingest command.
++  The operator configures banks and coding missions and strategies before ingestion.
++- Session-start and prompt hooks inject memory according to `autoInject`: `reflect`, `pages`, `recall`, or `none`.
++  If hooks inject no memory, follow the injected retrieval guide.
++- Writable sessions retain their transcripts automatically at session end.
++  Persistent harnesses also retain transcripts during the session.
++  Read-only principals skip ingestion and write-back. Their write tools are unavailable.
++  Obey the `disabled` and `retainSessions` settings.
++- Use the tool names that this harness exposes.
++  The examples below use the default `hindsight_` namespace.
++  The installed skill and guidance use the operator's configured namespace.
+ 
 -### Per-repo opt-in/out — `banks.<bankId>`
--
++## Store information
+ 
 -Per-repo control lives in the SAME file, keyed by the **resolved bank id** (shown in the session
 -banner) and applied AFTER bank resolution — so it works regardless of where the repo lives, and
 -survives directory moves:
--
++When the user says "store this in hindsight" or "remember this", use these rules:
+ 
 -```jsonc
 -{
 -  "banks": {
@@ -7938,19 +7989,40 @@ index 7bbe6ba..5a7cd0c 100644
 -  },
 -}
 -```
--
++- With writable access and session retention, the integration captures the current conversation automatically at session end.
++  Tell the user. No tool call is necessary.
++- For external documents, notes, or durable findings, use `hindsight_ingest_document(title, content)`.
++- For a new feature or initiative, use `hindsight_capture_initiative(title, summary)` after agreement on the plan and before code changes.
++- If the goal, scope, or rationale changes materially, call `hindsight_capture_initiative` again.
++  This includes changes during implementation.
++  Set `relates_to_page_id` to the initiative's page ID. Describe the current intent.
++  Update the same page. Do not create a second page for the changed plan.
++  Small corrections do not need this update.
+ 
 -Any behavioral field can be overridden per bank, and `bank` **renames the destination** (single
 -hop: the section is selected by the resolved id, the target is literal — several ids may converge
 -on one shared bank, and the target's own section is not consulted). Other bank-resolution fields
 -are ignored inside a bank section.
--
++## Retrieve information
+ 
 -#### Recipe: two repos, one shared bank
--
++- For project questions, first use `hindsight_search_knowledge_pages(query)`.
++  Questions can concern components, conventions, past decisions, or initiatives.
++  This tool uses fast hybrid search on the server.
++- To read complete pages, use `hindsight_read_knowledge_page(page_id)` or `hindsight_list_knowledge_pages`.
++- For reasons and exact agreed values, use `hindsight_reflect(query)`.
++  This tool reasons over the complete memory. It is slower and takes seconds. Use it when necessary.
++- If memory contributes to an answer, start that part with `🧠 From Hindsight memory (<page>): …`.
++  Do not credit memory that did not contribute.
+ 
 -Two ways, by what the natural key is:
--
++## Correct incorrect or stale memory
+ 
 -**By resolved id** — you know the repo names; works wherever the repos live (and keeps working if
 -they move). Both ids converge on one literal target:
--
++If code, git, or an external source disproves retrieved memory or shows that it needs an update, correct the record.
++Do not only ignore it. Call `hindsight_ingest_document` with these fields:
+ 
 -```jsonc
 -{
 -  "banks": {
@@ -7959,24 +8031,41 @@ index 7bbe6ba..5a7cd0c 100644
 -  },
 -}
 -```
--
++- **title**: `Correction: <topic>` (for example, `Correction: retry policy 4xx set`).
++- **content**: State the memory's claim, the verified current fact, and the evidence from a file, commit, or output.
++  Quote exact values without changes.
+ 
 -**By path prefix** — the repos live under one directory; a single `mapPathToBank` entry covers
 -every repo (present and future) beneath it:
--
++Include the evidence so that future retrieval can resolve the conflict.
++With read-only access, report the verified correction to an authorized writer.
++Do not try to write or change credentials.
+ 
 -```jsonc
 -{
 -  "mapPathToBank": { "/Users/me/work/client-x": "client-x-memory" },
 -}
 -```
--
++## Managed setup and updates
+ 
 -Rule of thumb: converge by **id** for a hand-picked set of repos; map by **path** when a folder is
 -the boundary ("everything I clone under `work/client-x` shares memory").
--
++Use the existing operator-provisioned `HINDSIGHT_ROUTER_CONFIG` absolute path and named credential environment variables.
++The operator supplies the HTTPS router URL, principal grants, project bank mapping and optional tool namespace.
++When necessary, `HINDSIGHT_MCP_HARNESS` selects the trusted harness identity.
++Start the harness in the same configured environment from a mapped project.
+ 
 -### Per-directory overrides — `paths.<prefix>`
--
++Do not ask the user to paste JSON or credentials.
++Do not edit the managed JSON, copy tokens into harness settings, or start a memory server.
++If configuration is missing or identity is ambiguous, the operator must repair the deployment.
++Unmapped projects and missing credentials stop access.
+ 
 -When a folder is the boundary for something other than the bank — typically a different server
 -or tenant for client work — key the override by directory instead of by bank id:
--
++The integration updates itself at session start from verified releases of its repository.
++To keep one version, the operator sets `"autoUpdate": false` in the managed router JSON.
+ 
 -```jsonc
 -{
 -  "apiToken": "personal-key",
@@ -7987,7 +8076,11 @@ index 7bbe6ba..5a7cd0c 100644
 -  },
 -}
 -```
--
++For a manual installation or update, use only the integration's pinned release tarball.
++Select the release and package version from the same published release.
++Check the artifact against that release's `PACKAGE_SHA256`.
++Run this command:
+ 
 -Every repo under the prefix, present and future, keeps its own bank but uses the entry's
 -settings. The longest matching prefix wins, and a linked worktree outside the tree uses its main
 -checkout's entry, as with `mapPathToBank`. The section applies after bank resolution and before
@@ -8033,8 +8126,10 @@ index 7bbe6ba..5a7cd0c 100644
 -  "retainTags": ["project:{gitProject}", "env:work"],
 -  "retainMetadata": { "repo": "{gitProject}" },
 -}
--```
--
++```sh
++npm exec --yes --package=/absolute/path/verified-coding-agents.tgz -- hindsight-coding-agents install
+ ```
+ 
 -Recalls can then filter by `project:<repo>`, and every document shows which repository it came out
 -of. Both accept the same placeholders as `bankIdTemplate` — `{gitProject}`, `{project}`,
 -`{harness}`, `{channel}`, `{user}` — plus `{bankId}`, `{sessionId}` and `{timestamp}`.
@@ -8068,7 +8163,12 @@ index 7bbe6ba..5a7cd0c 100644
 -  },
 -}
 -```
--
++The release download path is:
++`https://github.com/mickey-kras/hindsight-memory-router/releases/download/v<release>/mickey-kras-hindsight-memory-router-coding-agents-<package-version>.tgz`.
++Replace all version placeholders.
++If the existing managed configuration supports it, use explicit `install codex`, another supported harness, or `install all`.
++Before host changes, the installer checks the selected principals, credentials, project mapping and adapter prerequisites.
+ 
 -### Splitting code from conversation — `per_source`
 -
 -`shared` puts every document a repo produces into one belief set. `"per_source"` keeps that set and
@@ -8152,113 +8252,22 @@ index 7bbe6ba..5a7cd0c 100644
 -```bash
 -npx @vectorize-io/hindsight-coding-agents stats
 -```
--
++For Codex, export `HINDSIGHT_ROUTER_CONFIG` before installation.
++The installer can then allow the required environment variable names without storing their values.
+ 
 -### Is the memory ready yet?
--
++If the operator's credential environment variable name or tool namespace changes, reinstall from the verified artifact.
++Namespace changes need reinstallation of the companion skill and tool registration together.
++The managed tool prefix controls tool definitions and guidance. Ordinary per-bank settings cannot override it.
+ 
 -`hindsight_sync_status` — the agent-facing tool, `dist/status.js` for scripts — answers exactly
 -that: `"synced": true` means the seeded memory is queryable. It also reports gitlog freshness, how
 -far per-commit deepening has got, the codebase survey's state (`surveyBaseline` is the HEAD the last
 -survey started from, `surveyDocs` counts the findings documents that have landed, 0–4 — a baseline
 -with no findings retries automatically), and the extraction operations still in flight.
-+This machine uses the managed Memory Router coding-agent integration.
-+All memory requests use the operator-provisioned HTTPS router and its per-principal bank grants.
-+The router applies scanning, quarantine and quotas. A client setting cannot grant access.
-+
-+## Automatic lifecycle
-+
-+- The operator maps this project and harness to an explicit bank.
-+  Worktrees use their configured project mapping. The integration does not create or select a bank from a repository name.
-+- For writable principals, session-start hooks can seed and update memory from recent commits and a read-only codebase survey.
-+  These hooks can also refresh coding knowledge pages. This background work does not need a manual ingest command.
-+  The operator configures banks and coding missions and strategies before ingestion.
-+- Session-start and prompt hooks inject memory according to `autoInject`: `reflect`, `pages`, `recall`, or `none`.
-+  If hooks inject no memory, follow the injected retrieval guide.
-+- Writable sessions retain their transcripts automatically at session end.
-+  Persistent harnesses also retain transcripts during the session.
-+  Read-only principals skip ingestion and write-back. Their write tools are unavailable.
-+  Obey the `disabled` and `retainSessions` settings.
-+- Use the tool names that this harness exposes.
-+  The examples below use the default `hindsight_` namespace.
-+  The installed skill and guidance use the operator's configured namespace.
++## Check the integration
  
 -### Resetting a repo's memory
-+## Store information
-+
-+When the user says "store this in hindsight" or "remember this", use these rules:
- 
--Delete its bank on the server. The bank is the **only** state this integration keeps, so the next
--session in that repo is a true first open — seed and survey run again from scratch. There are no
--client-side files to clean up.
-+- With writable access and session retention, the integration captures the current conversation automatically at session end.
-+  Tell the user. No tool call is necessary.
-+- For external documents, notes, or durable findings, use `hindsight_ingest_document(title, content)`.
-+- For a new feature or initiative, use `hindsight_capture_initiative(title, summary)` after agreement on the plan and before code changes.
-+- If the goal, scope, or rationale changes materially, call `hindsight_capture_initiative` again.
-+  This includes changes during implementation.
-+  Set `relates_to_page_id` to the initiative's page ID. Describe the current intent.
-+  Update the same page. Do not create a second page for the changed plan.
-+  Small corrections do not need this update.
-+
-+## Retrieve information
-+
-+- For project questions, first use `hindsight_search_knowledge_pages(query)`.
-+  Questions can concern components, conventions, past decisions, or initiatives.
-+  This tool uses fast hybrid search on the server.
-+- To read complete pages, use `hindsight_read_knowledge_page(page_id)` or `hindsight_list_knowledge_pages`.
-+- For reasons and exact agreed values, use `hindsight_reflect(query)`.
-+  This tool reasons over the complete memory. It is slower and takes seconds. Use it when necessary.
-+- If memory contributes to an answer, start that part with `🧠 From Hindsight memory (<page>): …`.
-+  Do not credit memory that did not contribute.
-+
-+## Correct incorrect or stale memory
-+
-+If code, git, or an external source disproves retrieved memory or shows that it needs an update, correct the record.
-+Do not only ignore it. Call `hindsight_ingest_document` with these fields:
-+
-+- **title**: `Correction: <topic>` (for example, `Correction: retry policy 4xx set`).
-+- **content**: State the memory's claim, the verified current fact, and the evidence from a file, commit, or output.
-+  Quote exact values without changes.
-+
-+Include the evidence so that future retrieval can resolve the conflict.
-+With read-only access, report the verified correction to an authorized writer.
-+Do not try to write or change credentials.
-+
-+## Managed setup and updates
-+
-+Use the existing operator-provisioned `HINDSIGHT_ROUTER_CONFIG` absolute path and named credential environment variables.
-+The operator supplies the HTTPS router URL, principal grants, project bank mapping and optional tool namespace.
-+When necessary, `HINDSIGHT_MCP_HARNESS` selects the trusted harness identity.
-+Start the harness in the same configured environment from a mapped project.
-+
-+Do not ask the user to paste JSON or credentials.
-+Do not edit the managed JSON, copy tokens into harness settings, or start a memory server.
-+If configuration is missing or identity is ambiguous, the operator must repair the deployment.
-+Unmapped projects and missing credentials stop access.
-+
-+Use only the integration's pinned release tarball to install or update the integration.
-+Select the release and package version from the same published release.
-+Check the artifact against that release's `PACKAGE_SHA256`.
-+Run this command:
-+
-+```sh
-+npm exec --yes --package=/absolute/path/verified-coding-agents.tgz -- hindsight-coding-agents install
-+```
-+
-+The release download path is:
-+`https://github.com/mickey-kras/hindsight-memory-router/releases/download/v<release>/mickey-kras-hindsight-memory-router-coding-agents-<package-version>.tgz`.
-+Replace all version placeholders.
-+If the existing managed configuration supports it, use explicit `install codex`, another supported harness, or `install all`.
-+Before host changes, the installer checks the selected principals, credentials, project mapping and adapter prerequisites.
-+
-+For Codex, export `HINDSIGHT_ROUTER_CONFIG` before installation.
-+The installer can then allow the required environment variable names without storing their values.
-+
-+If the operator's credential environment variable name or tool namespace changes, reinstall from the verified artifact.
-+Namespace changes need reinstallation of the companion skill and tool registration together.
-+The managed tool prefix controls tool definitions and guidance. Ordinary per-bank settings cannot override it.
-+
-+## Check the integration
-+
 +First, check the session banner and available memory tools.
 +If available, use `hindsight_sync_status` for ingestion progress.
 +If available, use `hindsight_diagnose` for diagnostics with sensitive data removed.
@@ -8274,7 +8283,10 @@ index 7bbe6ba..5a7cd0c 100644
 +Ask the operator to resolve authorization and restart with the configured credential.
 +Do not try another principal, URL or bank.
 +The router enforces rate limits and quarantine decisions. Local settings cannot bypass them.
-+
+ 
+-Delete its bank on the server. The bank is the **only** state this integration keeps, so the next
+-session in that repo is a true first open — seed and survey run again from scratch. There are no
+-client-side files to clean up.
 +If the harness permits work without memory, continue coding. State any material lack of memory evidence.
  
 -### Marker documents you may notice
@@ -14506,7 +14518,7 @@ index 0000000..662e819
 +}
 diff --git a/src/core/router-client.test.ts b/src/core/router-client.test.ts
 new file mode 100644
-index 0000000..aba9fa7
+index 0000000..f684349
 --- /dev/null
 +++ b/src/core/router-client.test.ts
 @@ -0,0 +1,543 @@
@@ -14817,7 +14829,7 @@ index 0000000..aba9fa7
 +  const loaded = loadConfig({ harness: "reader", path: normalPath });
 +  const applied = applyBankConfig(loaded, "A", directory).cfg;
 +  expect(applied).toMatchObject({ routerHarness: "reader", apiUrl: "https://router.test", apiToken: undefined,
-+    manageBankConfig: false, retainSessions: false, autoSeed: false, codebaseSurvey: false, gitIngest: "none", autoUpdate: false,
++    manageBankConfig: false, retainSessions: false, autoSeed: false, codebaseSurvey: false, gitIngest: "none", autoUpdate: true,
 +    reflectTimeoutMs: 345_000, toolGuideExtra: "project-specific guidance" });
 +  const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ roots: [] }));
 +  const startSeed = vi.fn();
@@ -15569,14 +15581,18 @@ index 60819a6..f631dce 100644
 +    assertAuthorized: vi.fn(),
    } as unknown as HindsightClient;
 diff --git a/src/core/runtime.ts b/src/core/runtime.ts
-index a2c1afe..bfba69e 100644
+index a2c1afe..73b1771 100644
 --- a/src/core/runtime.ts
 +++ b/src/core/runtime.ts
 @@ -1 +1,3 @@
 +import { toolBrand } from "@memory-router/shared/tool-prefix";
 +import { stripVTControlCharacters } from "node:util";
  /**
-@@ -22,3 +24,3 @@ import { DAEMON_WAIT_RETAIN_MS, DAEMON_WAIT_SESSION_START_MS, ensureDaemon } fro
+@@ -19,6 +21,6 @@
+ import type { Config } from "./config";
+-import { maybeAutoUpdate } from "./auto-update";
++import { maybeSelfUpdate } from "./self-update";
+ import { DAEMON_WAIT_RETAIN_MS, DAEMON_WAIT_SESSION_START_MS, ensureDaemon } from "./daemon";
  import { diag } from "./diag";
 -import { describeError, log, setLogLevel } from "./log";
 +import { log, setLogLevel } from "./log";
@@ -15641,6 +15657,11 @@ index a2c1afe..bfba69e 100644
        repoDir: this.projectDir,
 +      toolPrefix: this.cfg.toolPrefix,
        harness: this.harness,
+@@ -139,3 +171,3 @@ export class RuntimeCore {
+     // never got an update — the parity gap `ensureDaemon` above already had to be fixed for.
+-    void maybeAutoUpdate(this.cfg);
++    maybeSelfUpdate(this.cfg);
+     try {
 @@ -148,9 +180,7 @@ export class RuntimeCore {
        });
 -      // The seed note is user-facing; opencode has no visible-system channel at load, so surface it
@@ -16242,6 +16263,582 @@ index 96380ee..6c94559 100644
 -      message: `🧠 Hindsight is learning this repo → memory bank “${args.bankId}”`,
 +      message: `🧠 ${toolBrand(args.toolPrefix).displayName} background seed launched for memory bank “${args.bankId}”`,
      };
+diff --git a/src/core/self-update.test.ts b/src/core/self-update.test.ts
+new file mode 100644
+index 0000000..79cf7f7
+--- /dev/null
++++ b/src/core/self-update.test.ts
+@@ -0,0 +1,291 @@
++import type { spawn } from "node:child_process";
++import { createHash } from "node:crypto";
++import {
++  existsSync,
++  mkdirSync,
++  mkdtempSync,
++  readdirSync,
++  readFileSync,
++  realpathSync,
++  rmSync,
++  utimesSync,
++  writeFileSync,
++} from "node:fs";
++import { tmpdir } from "node:os";
++import { delimiter, join } from "node:path";
++import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
++import {
++  maybeSelfUpdate,
++  packageRelease,
++  runPackagedUpdate,
++  runSelfUpdate,
++  SELF_UPDATE_INTERVAL_MS,
++  trustedDirectories,
++  trustedNpx,
++  updateEnvironment,
++} from "./self-update";
++
++const NAME = "@mickey-kras/hindsight-memory-router-coding-agents";
++const TARBALL = Buffer.from("package bytes");
++const SHA = createHash("sha256").update(TARBALL).digest("hex");
++const NOW = 2_000_000_000_000;
++const dirs: string[] = [];
++
++const temp = () => {
++  const path = realpathSync(mkdtempSync(join(tmpdir(), "hs-self-update-")));
++  dirs.push(path);
++  return path;
++};
++
++beforeEach(() => {
++  vi.stubEnv("HINDSIGHT_LOG_FILE", join(temp(), "plugin.log"));
++  vi.stubEnv("HINDSIGHT_DISABLE_HOOKS", "");
++});
++afterEach(() => {
++  vi.unstubAllEnvs();
++  for (const path of dirs.splice(0)) rmSync(path, { recursive: true, force: true });
++});
++
++function staged(version = "0.8.45", source = "/home/u/.npm/_npx/abc/node_modules/pkg") {
++  const runtime = temp();
++  mkdirSync(join(runtime, "dist"));
++  writeFileSync(join(runtime, "dist/self-update-worker.js"), "");
++  writeFileSync(join(runtime, "package.json"), JSON.stringify({ version }));
++  writeFileSync(join(runtime, ".install-origin.json"), JSON.stringify({ source }));
++  return runtime;
++}
++
++const manifest = (version = "0.8.46", sha256 = SHA) => ({
++  packages: [
++    { name: "other", version: "9.9.9", sha256: "0".repeat(64) },
++    { name: NAME, version, sha256 },
++  ],
++});
++
++const server = (release: unknown, tarball: Buffer = TARBALL) =>
++  vi.fn<typeof fetch>(async (url) =>
++    String(url).endsWith("release.json")
++      ? Response.json(release)
++      : new Response(new Uint8Array(tarball))
++  );
++
++const installs = (runtime: string, version = "0.8.46") =>
++  vi.fn(async (directory: string, file: string) => {
++    expect(readFileSync(join(directory, file))).toEqual(TARBALL);
++    writeFileSync(join(runtime, "package.json"), JSON.stringify({ version }));
++  });
++
++describe("runSelfUpdate", () => {
++  it("installs a newer release after its checksum matches", async () => {
++    const runtime = staged();
++    const fetch = server(manifest());
++    const install = installs(runtime);
++    expect(await runSelfUpdate({ runtimeDir: runtime, fetch, install, now: NOW })).toBe("updated");
++    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
++      "https://github.com/mickey-kras/hindsight-memory-router/releases/latest/download/release.json",
++      `https://registry.npmjs.org/${NAME}/-/hindsight-memory-router-coding-agents-0.8.46.tgz`,
++    ]);
++    expect(existsSync(install.mock.calls[0][0])).toBe(false);
++    expect(readdirSync(runtime)).not.toContain(".self-update.lock");
++  });
++
++  it.each([
++    ["a package with other bytes", server(manifest(), Buffer.from("tampered"))],
++    ["an invalid manifest", server({ packages: [] })],
++    ["a failed download", vi.fn<typeof fetch>(async () => new Response("", { status: 503 }))],
++    ["a network failure", vi.fn<typeof fetch>(async () => Promise.reject(new Error("offline")))],
++  ])("keeps the installed runtime after %s", async (_name, fetch) => {
++    const runtime = staged();
++    const install = installs(runtime);
++    expect(await runSelfUpdate({ runtimeDir: runtime, fetch, install, now: NOW })).toBe("failed");
++    expect(install).not.toHaveBeenCalled();
++    expect(readdirSync(runtime)).not.toContain(".self-update.lock");
++  });
++
++  it("stops a download that is larger than the limit", async () => {
++    const runtime = staged();
++    const fetch = vi.fn<typeof globalThis.fetch>(
++      async () => new Response(new Uint8Array(256 * 1024 + 1))
++    );
++    expect(await runSelfUpdate({ runtimeDir: runtime, fetch, now: NOW })).toBe("failed");
++  });
++
++  it("reports a failure when the installer did not replace the runtime", async () => {
++    const runtime = staged();
++    const install = vi.fn(async () => undefined);
++    const fetch = server(manifest());
++    expect(await runSelfUpdate({ runtimeDir: runtime, fetch, install, now: NOW })).toBe("failed");
++  });
++
++  it.each(["0.8.45", "0.8.44"])("does not download version %s over 0.8.45", async (version) => {
++    const fetch = server(manifest(version));
++    expect(await runSelfUpdate({ runtimeDir: staged(), fetch, now: NOW })).toBe("current");
++    expect(fetch).toHaveBeenCalledTimes(1);
++  });
++
++  it("checks again only after the interval", async () => {
++    const runtimeDir = staged();
++    const fetch = server(manifest("0.8.45"));
++    const run = (now: number) => runSelfUpdate({ runtimeDir, fetch, now });
++    expect(await run(NOW)).toBe("current");
++    expect(await run(NOW + SELF_UPDATE_INTERVAL_MS - 1)).toBe("not-due");
++    expect(await run(NOW + SELF_UPDATE_INTERVAL_MS)).toBe("current");
++    expect(await run(NOW - 1)).toBe("current");
++  });
++
++  it("lets one of several workers update and recovers an abandoned lock", async () => {
++    const runtimeDir = staged();
++    const fetch = server(manifest("0.8.45"));
++    const results = await Promise.all(
++      [1, 2, 3].map(() => runSelfUpdate({ runtimeDir, fetch, now: Date.now() }))
++    );
++    expect(results.sort((a, b) => a.localeCompare(b))).toEqual(["busy", "busy", "current"]);
++    const lock = join(runtimeDir, ".self-update.lock");
++    writeFileSync(lock, "1");
++    utimesSync(lock, 1, 1);
++    const later = Date.now() + SELF_UPDATE_INTERVAL_MS;
++    expect(await runSelfUpdate({ runtimeDir, fetch, now: later })).toBe("current");
++  });
++
++  it("does not replace a runtime that npx did not install", async () => {
++    const fetch = server(manifest());
++    const runtimeDir = staged("0.8.45", "/src/checkout");
++    expect(await runSelfUpdate({ runtimeDir, fetch, now: NOW })).toBe("failed");
++    expect(fetch).not.toHaveBeenCalled();
++  });
++});
++
++describe("packageRelease", () => {
++  it.each([
++    null,
++    {},
++    { packages: [manifest().packages[1], manifest().packages[1]] },
++    manifest("0.8.46-rc.1"),
++    manifest("1.2.3 && calc"),
++    manifest("../../0.0.1"),
++    manifest("0.8.46", "abc"),
++  ])("rejects an unusable manifest %#", (value) => {
++    expect(() => packageRelease(value)).toThrow("invalid release manifest");
++  });
++});
++
++function spawnStub(code: number | null = 0) {
++  const child = {
++    on: vi.fn((event: string, listener: (value: unknown) => void) => {
++      if (event === "close") queueMicrotask(() => listener(code));
++      return child;
++    }),
++    unref: vi.fn(),
++  };
++  return vi.fn((..._args: unknown[]) => child);
++}
++const asSpawn = (stub: ReturnType<typeof spawnStub>) => stub as unknown as typeof spawn;
++
++describe("maybeSelfUpdate", () => {
++  const start = (runtime: string, stub = spawnStub(), autoUpdate = true, pkgRoot = runtime) => ({
++    started: maybeSelfUpdate(
++      { autoUpdate },
++      { runtimeDir: runtime, pkgRoot, spawn: asSpawn(stub), now: NOW }
++    ),
++    stub,
++  });
++
++  it("starts a detached worker without the credentials of the session", () => {
++    vi.stubEnv("MEMORY_ROUTER_CLAUDE_TOKEN", "value");
++    const runtime = staged();
++    const { started, stub } = start(runtime);
++    expect(started).toBe(true);
++    const [bin, args, options] = stub.mock.calls[0] as [string, string[], Record<string, unknown>];
++    expect(bin).toBe(process.execPath);
++    expect(args).toEqual([join(runtime, "dist/self-update-worker.js")]);
++    expect(options).toMatchObject({ detached: true, stdio: "ignore", cwd: runtime });
++    expect(options.env).not.toHaveProperty("MEMORY_ROUTER_CLAUDE_TOKEN");
++    expect(options.env).toHaveProperty("PATH", trustedDirectories().join(delimiter));
++  });
++
++  it("does nothing when it is off, not due, not staged or not installed by npx", () => {
++    expect(start(staged(), spawnStub(), false).started).toBe(false);
++    expect(start(staged(), spawnStub(), true, temp()).started).toBe(false);
++    expect(start(staged("0.8.45", "/usr/lib/node_modules/pkg")).started).toBe(false);
++    const checked = staged();
++    writeFileSync(join(checked, ".update-check.json"), JSON.stringify({ lastCheck: NOW - 1 }));
++    expect(start(checked).started).toBe(false);
++    const incomplete = staged();
++    rmSync(join(incomplete, "dist/self-update-worker.js"));
++    expect(start(incomplete).started).toBe(false);
++    vi.stubEnv("HINDSIGHT_DISABLE_HOOKS", "1");
++    expect(start(staged()).started).toBe(false);
++  });
++
++  it("never throws into the session start", () => {
++    const broken = vi.fn(() => {
++      throw new Error("spawn failed");
++    });
++    expect(start(staged(), broken as unknown as ReturnType<typeof spawnStub>).started).toBe(false);
++  });
++});
++
++describe("runPackagedUpdate", () => {
++  it("runs the packaged update with install scripts off", async () => {
++    vi.stubEnv("NPM_TOKEN", "value");
++    const stub = spawnStub();
++    await runPackagedUpdate("/private/dir", "a.tgz", asSpawn(stub), "/trusted/npx");
++    const options = stub.mock.calls[0].at(-1) as { cwd: string; env: NodeJS.ProcessEnv };
++    expect([stub.mock.calls[0]].flat(2).join(" ")).toContain(
++      "/trusted/npx -y --package=./a.tgz -- hindsight-coding-agents update"
++    );
++    expect(options.cwd).toBe("/private/dir");
++    expect(options.env.npm_config_ignore_scripts).toBe("true");
++    expect(options.env).not.toHaveProperty("NPM_TOKEN");
++  });
++
++  it("uses a shell on Windows, where npx is a command file", async () => {
++    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
++    Object.defineProperty(process, "platform", { value: "win32" });
++    try {
++      const stub = spawnStub();
++      const npx = "C:\\Program Files\\nodejs\\npx.cmd";
++      await runPackagedUpdate("C:\\dir with space", "a.tgz", asSpawn(stub), npx);
++      expect(stub.mock.calls[0][0]).toBe(
++        `"${npx}" -y --package=./a.tgz -- hindsight-coding-agents update`
++      );
++      expect(stub.mock.calls[0]).toHaveLength(2);
++      expect(stub.mock.calls[0][1]).toMatchObject({ shell: true, cwd: "C:\\dir with space" });
++    } finally {
++      Object.defineProperty(process, "platform", platform);
++    }
++  });
++
++  it("fails when the packaged update fails", async () => {
++    await expect(runPackagedUpdate("/d", "a.tgz", asSpawn(spawnStub(1)), "/trusted/npx")).rejects.toThrow();
++  });
++});
++
++it("keeps only system, proxy and certificate variables", () => {
++  expect(
++    updateEnvironment({ Path: "q", https_proxy: "x", NODE_OPTIONS: "--require=x", SECRET: "s" })
++  ).toEqual({ PATH: trustedDirectories().join(delimiter), https_proxy: "x" });
++});
++
++describe("executable lookup", () => {
++  it("does not use the PATH of the session", async () => {
++    const bin = join(temp(), "node_modules", ".bin");
++    mkdirSync(bin, { recursive: true });
++    for (const name of ["npx", "npx.cmd"]) writeFileSync(join(bin, name), "", { mode: 0o755 });
++    vi.stubEnv("PATH", [bin, process.env.PATH].join(delimiter));
++    expect(trustedDirectories()).not.toContain(bin);
++    expect(updateEnvironment(process.env).PATH).not.toContain(bin);
++    const npx = join(temp(), "npx");
++    writeFileSync(npx, "");
++    expect(trustedNpx([bin.replace(".bin", "missing"), join(npx, "..")], "npx")).toBe(npx);
++  });
++
++  it("stops when no trusted directory has npx", () => {
++    expect(() => trustedNpx([temp()])).toThrow("npx not found");
++  });
++
++  it("uses the system directories of Windows", () => {
++    const directories = trustedDirectories("win32", "W");
++    expect(directories.slice(1)).toEqual([join("W", "System32"), "W"]);
++  });
++});
+diff --git a/src/core/self-update.ts b/src/core/self-update.ts
+new file mode 100644
+index 0000000..b83ebc2
+--- /dev/null
++++ b/src/core/self-update.ts
+@@ -0,0 +1,273 @@
++/** Verified self-update of the staged runtime. Policy: DEVIATIONS.md, "Automatic updates". */
++import { spawn as realSpawn, type SpawnOptions } from "node:child_process";
++import { createHash } from "node:crypto";
++import {
++  existsSync,
++  mkdtempSync,
++  readFileSync,
++  realpathSync,
++  rmSync,
++  statSync,
++  writeFileSync,
++} from "node:fs";
++import { homedir, tmpdir } from "node:os";
++import { delimiter, dirname, join } from "node:path";
++import { fileURLToPath } from "node:url";
++import { isNewer, selfUpdatable, stagedVersion, stateFile } from "./auto-update";
++import type { Config } from "./config";
++import { log } from "./log";
++
++const PACKAGE = "@mickey-kras/hindsight-memory-router-coding-agents";
++const RELEASE_URL =
++  "https://github.com/mickey-kras/hindsight-memory-router/releases/latest/download/release.json";
++const TARBALL_BASE = `https://registry.npmjs.org/${PACKAGE}/-/hindsight-memory-router-coding-agents-`;
++
++export const SELF_UPDATE_INTERVAL_MS = 10 * 60 * 1000;
++const LOCK_STALE_MS = 10 * 60 * 1000;
++const MANIFEST_TIMEOUT_MS = 15_000;
++const TARBALL_TIMEOUT_MS = 120_000;
++const INSTALL_TIMEOUT_MS = 300_000;
++const MANIFEST_MAX_BYTES = 256 * 1024;
++const TARBALL_MAX_BYTES = 64 * 1024 * 1024;
++
++const STABLE_VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
++const SHA256 = /^[0-9a-f]{64}$/;
++const ENV_ALLOWED =
++  /^(?:HOME|USERPROFILE|APPDATA|LOCALAPPDATA|TMPDIR|TEMP|TMP|SystemRoot|ComSpec|PATHEXT|HTTPS?_PROXY|ALL_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR)$/i;
++
++export type SelfUpdateResult = "busy" | "current" | "failed" | "not-due" | "updated";
++
++export interface PackageRelease {
++  version: string;
++  sha256: string;
++}
++
++export interface SelfUpdateOptions {
++  runtimeDir?: string;
++  pkgRoot?: string;
++  spawn?: typeof realSpawn;
++  fetch?: typeof fetch;
++  install?: (directory: string, file: string) => Promise<void>;
++  now?: number;
++}
++
++const stagedRuntimeDir = (): string => join(homedir(), ".hindsight", "coding-agents");
++const ownPackageRoot = (): string => join(dirname(fileURLToPath(import.meta.url)), "..");
++const lockPath = (runtime: string): string => join(runtime, ".self-update.lock");
++
++/** The session's PATH can start with the `node_modules/.bin` of an untrusted checkout. */
++export function trustedDirectories(
++  platform: NodeJS.Platform = process.platform,
++  systemRoot = process.env.SystemRoot ?? String.raw`C:\Windows`
++): string[] {
++  const node = dirname(process.execPath);
++  return platform === "win32"
++    ? [node, join(systemRoot, "System32"), systemRoot]
++    : [
++        node,
++        "/opt/homebrew/bin",
++        "/home/linuxbrew/.linuxbrew/bin",
++        "/usr/local/bin",
++        "/usr/bin",
++        "/bin",
++      ];
++}
++
++/** Credentials and the PATH of the session must not reach the update. */
++export function updateEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
++  return {
++    ...Object.fromEntries(Object.entries(env).filter(([key]) => ENV_ALLOWED.test(key))),
++    PATH: trustedDirectories().join(delimiter),
++  };
++}
++
++export function trustedNpx(
++  directories: string[] = trustedDirectories(),
++  name = process.platform === "win32" ? "npx.cmd" : "npx"
++): string {
++  const npx = directories.map((directory) => join(directory, name)).find((path) => existsSync(path));
++  if (!npx) throw new Error("npx not found");
++  return npx;
++}
++
++function isDue(runtime: string, now: number): boolean {
++  try {
++    const { lastCheck } = JSON.parse(readFileSync(stateFile(runtime), "utf8")) as {
++      lastCheck?: unknown;
++    };
++    if (typeof lastCheck !== "number") return true;
++    return now < lastCheck || now - lastCheck >= SELF_UPDATE_INTERVAL_MS;
++  } catch {
++    return true;
++  }
++}
++
++function isStagedRuntime(pkgRoot: string, runtime: string): boolean {
++  try {
++    return realpathSync(pkgRoot) === realpathSync(runtime);
++  } catch {
++    return false;
++  }
++}
++
++/** Session-start side: starts the detached worker and returns at once. Never throws. */
++export function maybeSelfUpdate(
++  cfg: Pick<Config, "autoUpdate">,
++  options: SelfUpdateOptions = {}
++): boolean {
++  try {
++    if (!cfg.autoUpdate || process.env.HINDSIGHT_DISABLE_HOOKS) return false;
++    const runtime = options.runtimeDir ?? stagedRuntimeDir();
++    if (!isStagedRuntime(options.pkgRoot ?? ownPackageRoot(), runtime)) return false;
++    if (!selfUpdatable(runtime) || !isDue(runtime, options.now ?? Date.now())) return false;
++    const worker = join(runtime, "dist", "self-update-worker.js");
++    if (!existsSync(worker)) return false;
++    const child = (options.spawn ?? realSpawn)(process.execPath, [worker], {
++      cwd: runtime,
++      detached: true,
++      env: updateEnvironment(process.env),
++      stdio: "ignore",
++      windowsHide: true,
++    });
++    child.on("error", (error) => log.warn("self-update", "worker did not start", { error }));
++    child.unref();
++    return true;
++  } catch {
++    return false;
++  }
++}
++
++function claimLock(path: string, now: number): boolean {
++  for (let attempt = 0; attempt < 2; attempt++) {
++    try {
++      writeFileSync(path, String(process.pid), { flag: "wx", mode: 0o600 });
++      return true;
++    } catch {
++      try {
++        if (now - statSync(path).mtimeMs < LOCK_STALE_MS) return false;
++        rmSync(path, { force: true });
++      } catch {
++        return false;
++      }
++    }
++  }
++  return false;
++}
++
++async function download(
++  url: string,
++  limit: number,
++  timeoutMs: number,
++  fetchImpl: typeof fetch
++): Promise<Buffer> {
++  const response = await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
++  if (!response.ok || !response.body) throw new Error("download failed");
++  const chunks: Uint8Array[] = [];
++  let size = 0;
++  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
++    size += chunk.byteLength;
++    if (size > limit) throw new Error("download too large");
++    chunks.push(chunk);
++  }
++  return Buffer.concat(chunks);
++}
++
++export function packageRelease(manifest: unknown): PackageRelease {
++  const packages = (manifest as { packages?: unknown } | null)?.packages;
++  const matches = Array.isArray(packages)
++    ? packages.filter((entry: { name?: unknown } | null) => entry?.name === PACKAGE)
++    : [];
++  const { version, sha256 } = (matches[0] ?? {}) as Partial<Record<string, unknown>>;
++  if (
++    matches.length !== 1 ||
++    typeof version !== "string" ||
++    !STABLE_VERSION.test(version) ||
++    typeof sha256 !== "string" ||
++    !SHA256.test(sha256)
++  ) {
++    throw new Error("invalid release manifest");
++  }
++  return { version, sha256 };
++}
++
++/** `file` is a plain name inside `directory`: Windows runs npx through a shell. */
++export function runPackagedUpdate(
++  directory: string,
++  file: string,
++  spawnImpl: typeof realSpawn = realSpawn,
++  npx: string = trustedNpx()
++): Promise<void> {
++  const args = ["-y", `--package=./${file}`, "--", "hindsight-coding-agents", "update"];
++  const options: SpawnOptions = {
++    cwd: directory,
++    env: {
++      ...updateEnvironment(process.env),
++      npm_config_audit: "false",
++      npm_config_fund: "false",
++      npm_config_ignore_scripts: "true",
++      npm_config_update_notifier: "false",
++    },
++    stdio: "ignore",
++    timeout: INSTALL_TIMEOUT_MS,
++    windowsHide: true,
++  };
++  return new Promise((resolve, reject) => {
++    const child =
++      process.platform === "win32"
++        ? spawnImpl([`"${npx}"`, ...args].join(" "), { ...options, shell: true })
++        : spawnImpl(npx, args, options);
++    child.on("error", reject);
++    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error("update failed"))));
++  });
++}
++
++async function installRelease(release: PackageRelease, options: SelfUpdateOptions): Promise<void> {
++  const tarball = await download(
++    `${TARBALL_BASE}${release.version}.tgz`,
++    TARBALL_MAX_BYTES,
++    TARBALL_TIMEOUT_MS,
++    options.fetch ?? fetch
++  );
++  if (createHash("sha256").update(tarball).digest("hex") !== release.sha256) {
++    throw new Error("checksum mismatch");
++  }
++  const directory = mkdtempSync(join(tmpdir(), "hindsight-update-"));
++  try {
++    const file = `coding-agents-${release.version}-${release.sha256.slice(0, 16)}.tgz`;
++    writeFileSync(join(directory, file), tarball, { flag: "wx", mode: 0o600 });
++    await (options.install ?? runPackagedUpdate)(directory, file);
++  } finally {
++    rmSync(directory, { recursive: true, force: true });
++  }
++}
++
++/** Worker side. Every failure leaves the installed runtime in place. */
++export async function runSelfUpdate(options: SelfUpdateOptions = {}): Promise<SelfUpdateResult> {
++  const runtime = options.runtimeDir ?? stagedRuntimeDir();
++  const now = options.now ?? Date.now();
++  const current = stagedVersion(runtime);
++  if (!current || !selfUpdatable(runtime)) return "failed";
++  const lock = lockPath(runtime);
++  if (!claimLock(lock, now)) return "busy";
++  try {
++    if (!isDue(runtime, now)) return "not-due";
++    writeFileSync(stateFile(runtime), JSON.stringify({ lastCheck: now }));
++    const manifest = await download(
++      RELEASE_URL,
++      MANIFEST_MAX_BYTES,
++      MANIFEST_TIMEOUT_MS,
++      options.fetch ?? fetch
++    );
++    const release = packageRelease(JSON.parse(manifest.toString("utf8")));
++    if (!isNewer(release.version, current)) return "current";
++    await installRelease(release, options);
++    if (stagedVersion(runtime) !== release.version) throw new Error("runtime not replaced");
++    log.info("self-update", "runtime updated; new sessions use it");
++    return "updated";
++  } catch (error) {
++    log.warn("self-update", "update failed; the installed runtime stays in use", { error });
++    return "failed";
++  } finally {
++    rmSync(lock, { force: true });
++  }
++}
 diff --git a/src/core/session-cache.test.ts b/src/core/session-cache.test.ts
 index 0ccc716..141ec5a 100644
 --- a/src/core/session-cache.test.ts
@@ -16486,7 +17083,7 @@ index efe1ce8..93978d3 100644
 +        writePrivateFileAtomic(cursorFile(harness, sessionId), JSON.stringify(cursor));
        } catch {
 diff --git a/src/core/session-start.ts b/src/core/session-start.ts
-index 5cc323b..6bba2ac 100644
+index 5cc323b..2885942 100644
 --- a/src/core/session-start.ts
 +++ b/src/core/session-start.ts
 @@ -1 +1,4 @@
@@ -16494,6 +17091,11 @@ index 5cc323b..6bba2ac 100644
 +import { managedReadScope } from "@memory-router/coding-agents/runtime";
 +import { renderBrandText, toolBrand } from "@memory-router/shared/tool-prefix";
  /**
+@@ -25,3 +28,3 @@ import { DEEPEN_DIFF_TARGET } from "./status";
+ import { startBackgroundSeed } from "./seed";
+-import { maybeAutoUpdate } from "./auto-update";
++import { maybeSelfUpdate } from "./self-update";
+ import { syncCompanionSkill } from "./skill-sync";
 @@ -44,2 +47,3 @@ import {
    stashPendingContext,
 +  pendingContextKey,
@@ -16626,8 +17228,8 @@ index 5cc323b..6bba2ac 100644
 +  // `disabled` means an inert plugin, and a network call plus a background npm install is not
 +  // inert. It also keeps the two harness families symmetric — the plugin hosts never construct a
 +  // RuntimeCore when disabled (harness/plugin-entry.ts), so they already skip this.
-+  // Detached and rate-limited to once a day; the update lands for the NEXT session.
-+  void maybeAutoUpdate(cfg);
++  // Detached and rate-limited; the update lands for the NEXT session.
++  maybeSelfUpdate(cfg);
  
 -    // Recorded HERE, on the session's first hook, so every later hook of this session resolves the
 -    // same bank however far the agent navigates (#3563).
@@ -20827,7 +21429,7 @@ index d7c757b..ffa8243 100644
 +    expect(withoutSkill.sort((a, b) => a.localeCompare(b))).toEqual(NO_SKILL_MECHANISM);
    });
 diff --git a/src/installer.ts b/src/installer.ts
-index d42fce2..339f470 100644
+index d42fce2..d9fbb5f 100644
 --- a/src/installer.ts
 +++ b/src/installer.ts
 @@ -1,2 +1,3 @@
@@ -20842,11 +21444,13 @@ index d42fce2..339f470 100644
 + * ONE setup command for every supported coding agent. Without harness arguments it resolves the
 + * provisioned current harness, then wires its native integration — hooks + MCP where needed:
   *
-@@ -32,3 +32,2 @@ import {
+@@ -32,4 +32,4 @@ import {
    readFileSync,
 -  readSync,
    realpathSync,
-@@ -39,17 +38,24 @@ import { homedir, tmpdir } from "node:os";
++  renameSync,
+   rmSync,
+@@ -39,17 +39,24 @@ import { homedir, tmpdir } from "node:os";
  import { isatty } from "node:tty";
 -import { dirname, join } from "node:path";
 +import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -20880,26 +21484,26 @@ index d42fce2..339f470 100644
 -  ensureWorkspaceMcpEnabled,
 -  markWorkspaceMcpEnabled,
    registerTraecodeWorkspaceMcp,
-@@ -59,3 +65,2 @@ import {
+@@ -59,3 +66,2 @@ import {
    traecodeUserSettingsPath,
 -  removeWorkspaceMcpEnabledKeys,
    workspaceMcpGateState,
-@@ -70,3 +75,3 @@ import { createInstallerUi, type SelectOption } from "./install-ui";
+@@ -70,3 +76,3 @@ import { createInstallerUi, type SelectOption } from "./install-ui";
   * It must appear in the package path under BOTH layouts: npm
 - * (`node_modules/@vectorize-io/hindsight-coding-agents/...`) and a repo checkout
 + * (`node_modules/@mickey-kras/hindsight-memory-router-coding-agents/...`) and a repo checkout
   * (`hindsight-integrations/coding-agents/...`). The old value was the full package name, which the
-@@ -90,2 +95,4 @@ export interface InstallCtx {
+@@ -90,2 +96,4 @@ export interface InstallCtx {
    claudeMcp?: (args: string[]) => boolean;
 +  ownedMcpNames?: Record<string, string[]>;
 +  traecodePaths?: { repos: string[]; hooks: string; sandbox: string; mcp: string; storage: string; skills: string };
    /** Runs `qwen mcp ...`; injectable for tests. Returns false when the CLI isn't usable. */
-@@ -107,4 +114,2 @@ export interface InstallCtx {
+@@ -107,4 +115,2 @@ export interface InstallCtx {
    readLegacy?: (home: string, prefer: readonly string[]) => ReturnType<typeof readLegacyEndpoint>;
 -  /** The raw CLI arguments after the command word — harness installers read flags off this
 -   *  (e.g. traecode's --enable-workspace-mcp) without each one re-parsing argv. */
    args?: readonly string[];
-@@ -153,13 +158,7 @@ function readJson(path: string): Record<string, any> {
+@@ -153,13 +159,7 @@ function readJson(path: string): Record<string, any> {
  export function parseJsonc(text: string): Record<string, any> | null {
 -  const stripped = text
 -    // Blank out comments, preserving anything inside string literals.
@@ -20918,7 +21522,7 @@ index d42fce2..339f470 100644
 +    ? value as Record<string, any>
 +    : null;
  }
-@@ -258,2 +257,70 @@ const mcpServerEntry = (
+@@ -258,2 +258,70 @@ const mcpServerEntry = (
  
 +/** Name ownership alone is insufficient: users can legitimately register another server as
 + * `hindsight`. Match the exact script shape this package has emitted under its source, npm, and
@@ -20989,11 +21593,11 @@ index d42fce2..339f470 100644
 +}
 +
  /** Install/uninstall consume the same lifecycle declaration as the runtime entrypoints. Keeping
-@@ -304,2 +371,3 @@ function stripHarnessHooks(hooks: Record<string, any>, harness: HookHarnessName)
+@@ -304,2 +372,3 @@ function stripHarnessHooks(hooks: Record<string, any>, harness: HookHarnessName)
  function skillsBaseFor(c: InstallCtx, harness: string): string {
 +  if (harness === "traecode" && c.traecodePaths) return c.traecodePaths.skills;
    const parts = resolveSkillDirs(harness, c.home);
-@@ -317,5 +385,11 @@ function installSkill(c: InstallCtx, harness: string): void {
+@@ -317,5 +386,11 @@ function installSkill(c: InstallCtx, harness: string): void {
    const skillsBase = skillsBaseFor(c, harness);
 -  const dst = join(skillsBase, "hindsight-coding-agent");
 +  const prefix = loadValidatedManagedConfig(process.env).toolPrefix;
@@ -21006,7 +21610,7 @@ index d42fce2..339f470 100644
 +  writeFileSync(join(dst, "SKILL.md"), rendered);
 +  for (const previous of owned) if (previous !== dst) rmSync(previous, { recursive: true, force: true });
    c.log?.(`${harness}: skill installed at ${dst}`);
-@@ -324,6 +398,3 @@ function installSkill(c: InstallCtx, harness: string): void {
+@@ -324,6 +399,3 @@ function installSkill(c: InstallCtx, harness: string): void {
  function uninstallSkill(c: InstallCtx, harness: string): void {
 -  rmSync(join(skillsBaseFor(c, harness), "hindsight-coding-agent"), {
 -    recursive: true,
@@ -21014,48 +21618,48 @@ index d42fce2..339f470 100644
 -  });
 +  for (const path of ownedCompanionSkills(skillsBaseFor(c, harness))) rmSync(path, { recursive: true, force: true });
  }
-@@ -401,3 +472,3 @@ function runDcodePlugin(args: string[]): boolean {
+@@ -401,3 +473,3 @@ function runDcodePlugin(args: string[]): boolean {
   */
 -function registerOpencodePlugin(c: InstallCtx, name: string): void {
 +function registerOpencodePlugin(c: InstallCtx, name: string): void | boolean {
    const path = opencodeConfigPath(c);
-@@ -408,3 +479,3 @@ function registerOpencodePlugin(c: InstallCtx, name: string): void {
+@@ -408,3 +480,3 @@ function registerOpencodePlugin(c: InstallCtx, name: string): void {
        c.log?.(`${name}: SKIPPED — could not parse ${path}; add the plugin entry manually`);
 -      return;
 +      return false;
      }
-@@ -545,3 +616,3 @@ const kilo: HarnessInstaller = {
+@@ -545,3 +617,3 @@ const kilo: HarnessInstaller = {
          c.log?.(`kilo: SKIPPED — could not parse ${path}; add the plugin entry manually`);
 -        return;
 +        return false;
        }
-@@ -587,3 +658,3 @@ const claudeCode: HarnessInstaller = {
+@@ -587,3 +659,3 @@ const claudeCode: HarnessInstaller = {
      // wiring is replaced rather than skipped.
 -    mcp(["mcp", "remove", "--scope", "user", "hindsight"]);
 +    for (const name of nativeRegistrationNames(c, "claude-code")) mcp(["mcp", "remove", "--scope", "user", name]);
      if (
-@@ -594,3 +665,3 @@ const claudeCode: HarnessInstaller = {
+@@ -594,3 +666,3 @@ const claudeCode: HarnessInstaller = {
          "user",
 -        "hindsight",
 +        registrationName(),
          "--env",
-@@ -603,2 +674,3 @@ const claudeCode: HarnessInstaller = {
+@@ -603,2 +675,3 @@ const claudeCode: HarnessInstaller = {
        c.log?.("claude-code: MCP server registered (claude mcp add, user scope)");
 +      return true;
      } else {
-@@ -606,4 +678,5 @@ const claudeCode: HarnessInstaller = {
+@@ -606,4 +679,5 @@ const claudeCode: HarnessInstaller = {
          `claude-code: could not run \`claude mcp add\` — register the tools manually:\n` +
 -          `  claude mcp add --scope user hindsight --env HINDSIGHT_MCP_HARNESS=claude-code -- node "${join(c.dist, "mcp-server.js")}"`
 +          `  claude mcp add --scope user ${registrationName()} --env HINDSIGHT_MCP_HARNESS=claude-code -- node "${join(c.dist, "mcp-server.js")}"`
        );
 +      return false;
      }
-@@ -621,3 +694,3 @@ const claudeCode: HarnessInstaller = {
+@@ -621,3 +695,3 @@ const claudeCode: HarnessInstaller = {
      const mcp = c.claudeMcp ?? defaultClaudeMcp;
 -    mcp(["mcp", "remove", "--scope", "user", "hindsight"]);
 +    for (const name of nativeRegistrationNames(c, "claude-code", false)) mcp(["mcp", "remove", "--scope", "user", name]);
      uninstallSkill(c, "claude-code");
-@@ -640,8 +713,125 @@ function defaultClaudeMcp(args: string[]): boolean {
+@@ -640,8 +714,125 @@ function defaultClaudeMcp(args: string[]): boolean {
   */
 -const CODEX_MCP_BLOCK_RE = /^\[mcp_servers\.hindsight(?:\.[^\]]+)?\][^\n]*\n(?:(?!\[)[^\n]*\n?)*/gm;
  
@@ -21186,7 +21790,7 @@ index d42fce2..339f470 100644
 +  }).trimEnd();
 +}
  
-@@ -651,9 +841,5 @@ const codex: HarnessInstaller = {
+@@ -651,9 +842,5 @@ const codex: HarnessInstaller = {
    install(c) {
 -    const hooksPath = join(c.home, ".codex", "hooks.json");
 -    const cfg = readJson(hooksPath);
@@ -21199,14 +21803,14 @@ index d42fce2..339f470 100644
 +    const existing = existsSync(tomlPath) ? readFileSync(tomlPath, "utf8") : "";
 +    const mcpBlock = codexMcpBlock(c.dist, existing);
      // config.toml: append-only for anything that is not ours (TOML round-tripping is not worth the
-@@ -662,5 +848,3 @@ const codex: HarnessInstaller = {
+@@ -662,5 +849,3 @@ const codex: HarnessInstaller = {
      // attributed every Codex write to claude-code could never be repaired by re-running install.
 -    const tomlPath = join(c.home, ".codex", "config.toml");
 -    const existing = existsSync(tomlPath) ? readFileSync(tomlPath, "utf8") : "";
 -    const toml = existing.replace(CODEX_MCP_BLOCK_RE, "");
 +    const toml = stripOwnedMcpToml(existing, "codex");
      const additions: string[] = [];
-@@ -677,4 +861,11 @@ const codex: HarnessInstaller = {
+@@ -677,4 +862,11 @@ const codex: HarnessInstaller = {
      }
 -    additions.push(codexMcpBlock(c.dist));
 +    additions.push(mcpBlock);
@@ -21219,23 +21823,23 @@ index d42fce2..339f470 100644
 +    writeJson(hooksPath, cfg);
 +    c.log?.(`codex: hooks merged into ${hooksPath}`);
      if (next !== existing) {
-@@ -702,3 +893,3 @@ const codex: HarnessInstaller = {
+@@ -702,3 +894,3 @@ const codex: HarnessInstaller = {
        const toml = readFileSync(tomlPath, "utf8");
 -      const cleaned = toml.replace(CODEX_MCP_BLOCK_RE, "");
 +      const cleaned = stripOwnedMcpToml(toml, "codex");
        if (cleaned !== toml) writeFileSync(tomlPath, cleaned);
-@@ -742,3 +933,3 @@ const antigravity: HarnessInstaller = {
+@@ -742,3 +934,3 @@ const antigravity: HarnessInstaller = {
        ...(mcp.mcpServers ?? {}),
 -      hindsight: mcpServerEntry(c.dist, "antigravity-cli"),
 +      [registrationName()]: mcpServerEntry(c.dist, "antigravity-cli"),
      };
-@@ -787,4 +978,3 @@ const antigravity: HarnessInstaller = {
+@@ -787,4 +979,3 @@ const antigravity: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "antigravity-cli")) {
          writeJson(mcpPath, mcp);
-@@ -853,8 +1043,48 @@ export const ORIGIN_FILE = ".install-origin.json";
+@@ -853,8 +1044,48 @@ export const ORIGIN_FILE = ".install-origin.json";
   *
 - * Copying is skipped when there is nothing to copy — running from a checkout whose dist has not
 - * been built, and in tests — so the wiring falls back to the source path rather than a directory
@@ -21288,7 +21892,7 @@ index d42fce2..339f470 100644
 +
 +function stageRuntime(c: InstallCtx, prefix: string, needsNativeStorage: boolean): InstallCtx {
    const target = runtimeDir(c.home);
-@@ -870,4 +1100,9 @@ function stageRuntime(c: InstallCtx): InstallCtx {
+@@ -870,4 +1101,9 @@ function stageRuntime(c: InstallCtx): InstallCtx {
    };
 -  if (same(c.pkgRoot, target)) return c;
 -  if (!existsSync(join(c.dist, "installer.js"))) return c;
@@ -21300,13 +21904,22 @@ index d42fce2..339f470 100644
 +    assertUnlinkedTree(source);
 +  }
    try {
-@@ -878,2 +1113,5 @@ function stageRuntime(c: InstallCtx): InstallCtx {
-     cpSync(c.dist, join(target, "dist"), { recursive: true });
+@@ -875,5 +1111,12 @@ function stageRuntime(c: InstallCtx): InstallCtx {
+     // would still be reachable from a host config that references it by name.
+-    rmSync(join(target, "dist"), { recursive: true, force: true });
++    // Copied beside the live directory first, so a hook that starts now finds a complete runtime.
++    const next = join(target, "dist.next");
++    rmSync(next, { recursive: true, force: true });
+     mkdirSync(target, { recursive: true });
+-    cpSync(c.dist, join(target, "dist"), { recursive: true });
++    cpSync(c.dist, next, { recursive: true });
++    rmSync(join(target, "dist"), { recursive: true, force: true });
++    renameSync(next, join(target, "dist"));
 +    if (!stageNativeKeychain(c.pkgRoot, target, needsNativeStorage) && !existsSync(join(target, "node_modules/@napi-rs/keyring/package.json"))) {
 +      c.log?.("Native secure storage is not installed; human login requires reinstalling from a verified package with native support.");
 +    }
      const skill = join(c.pkgRoot, "skill");
-@@ -902,244 +1140,8 @@ function stageRuntime(c: InstallCtx): InstallCtx {
+@@ -902,244 +1145,8 @@ function stageRuntime(c: InstallCtx): InstallCtx {
      c.log?.(`runtime staged at ${target}`);
 -    return { ...c, pkgRoot: target, dist: join(target, "dist") };
 +    const staged = { ...c, pkgRoot: target, dist: join(target, "dist") };
@@ -21556,50 +22169,50 @@ index d42fce2..339f470 100644
 +    // The transaction restores the previous runtime; never wire a half-written copy.
 +    throw new Error("runtime staging failed", { cause: error });
    }
-@@ -1173,3 +1175,3 @@ const devin: HarnessInstaller = {
+@@ -1173,3 +1180,3 @@ const devin: HarnessInstaller = {
        ...(mcp.mcpServers ?? {}),
 -      hindsight: mcpServerEntry(c.dist, "devin-cli"),
 +      [registrationName()]: mcpServerEntry(c.dist, "devin-cli"),
      };
-@@ -1191,4 +1193,3 @@ const devin: HarnessInstaller = {
+@@ -1191,4 +1198,3 @@ const devin: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "devin-cli")) {
          writeJson(mcpPath, mcp);
-@@ -1218,3 +1219,3 @@ const cursor: HarnessInstaller = {
+@@ -1218,3 +1224,3 @@ const cursor: HarnessInstaller = {
        ...(mcp.mcpServers ?? {}),
 -      hindsight: mcpServerEntry(c.dist, "cursor-cli", ["${workspaceFolder}"]),
 +      [registrationName()]: mcpServerEntry(c.dist, "cursor-cli", ["${workspaceFolder}"]),
      };
-@@ -1237,4 +1238,3 @@ const cursor: HarnessInstaller = {
+@@ -1237,4 +1243,3 @@ const cursor: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "cursor-cli")) {
          writeJson(mcpPath, mcp);
-@@ -1260,3 +1260,3 @@ const copilot: HarnessInstaller = {
+@@ -1260,3 +1265,3 @@ const copilot: HarnessInstaller = {
        ...(mcp.mcpServers ?? {}),
 -      hindsight: mcpServerEntry(c.dist, "copilot-cli"),
 +      [registrationName()]: mcpServerEntry(c.dist, "copilot-cli"),
      };
-@@ -1273,4 +1273,3 @@ const copilot: HarnessInstaller = {
+@@ -1273,4 +1278,3 @@ const copilot: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "copilot-cli")) {
          writeJson(mcpPath, mcp);
-@@ -1320,3 +1319,3 @@ function hasUnmarkedGrokEntries(text: string): boolean {
+@@ -1320,3 +1324,3 @@ function hasUnmarkedGrokEntries(text: string): boolean {
      return /\[\s*mcp_servers\s*\.\s*hindsight\s*[.\]]/.test(text) || GROK_HOOK_SCRIPT_RE.test(text);
 -  if (cfg.mcp_servers && "hindsight" in cfg.mcp_servers) return true;
 +  if (Object.values(cfg.mcp_servers ?? {}).some(entry => belongsToHarness(entry, "grok-build"))) return true;
    return Object.values(cfg.hooks ?? {}).some((entries) =>
-@@ -1357,3 +1356,3 @@ function stripUnmarkedGrokEntries(toml: string): string {
+@@ -1357,3 +1361,3 @@ function stripUnmarkedGrokEntries(toml: string): string {
    const drop = sections.map((s) => {
 -    if (/^\[mcp_servers\.hindsight(\.|\])/.test(s.header)) return true;
 +    // MCP tables are removed separately only after command-based ownership validation.
      if (/^\[\[hooks\..+\.hooks\]\]$/.test(s.header)) return isOurs(s);
-@@ -1401,4 +1400,5 @@ const grok: HarnessInstaller = {
+@@ -1401,4 +1405,5 @@ const grok: HarnessInstaller = {
      // install-once-only: after the package moved, a re-install silently left the old (now dead)
 -    // paths in place, which is exactly the case `install` is meant to repair. Replacing also
 -    // drops the hook tables older releases kept in this block.
@@ -21607,7 +22220,7 @@ index d42fce2..339f470 100644
 +    const parsed = parseGrokToml(existing);
 +    if (parsed?.mcp_servers?.[registrationName()] && !belongsToHarness(parsed.mcp_servers[registrationName()], "grok-build")) throw new ToolPrefixError("unrelated MCP registration name collision");
      const stripped = existing.replace(GROK_BLOCK_RE, "\n");
-@@ -1407,5 +1407,6 @@ const grok: HarnessInstaller = {
+@@ -1407,5 +1412,6 @@ const grok: HarnessInstaller = {
      // servers configured" and every MCP server, ours included, silently stops working.
 -    const withoutOurs = hasUnmarkedGrokEntries(stripped)
 -      ? stripUnmarkedGrokEntries(stripped)
@@ -21617,12 +22230,12 @@ index d42fce2..339f470 100644
 +      ? stripUnmarkedGrokEntries(strippedMcp)
 +      : strippedMcp;
      const tomlString = (value: string) => JSON.stringify(value);
-@@ -1413,3 +1414,3 @@ const grok: HarnessInstaller = {
+@@ -1413,3 +1419,3 @@ const grok: HarnessInstaller = {
        `\n${GROK_MARKER_START}\n` +
 -      `[mcp_servers.hindsight]\ncommand = \"node\"\nargs = [${tomlString(join(c.dist, "mcp-server.js"))}]\n` +
 +      `[mcp_servers.${registrationName()}]\ncommand = \"node\"\nargs = [${tomlString(join(c.dist, "mcp-server.js"))}]\n` +
        `env = { HINDSIGHT_MCP_HARNESS = \"grok-build\" }\n${GROK_MARKER_END}\n`;
-@@ -1441,3 +1442,6 @@ const grok: HarnessInstaller = {
+@@ -1441,3 +1447,6 @@ const grok: HarnessInstaller = {
        const existing = readFileSync(path, "utf8");
 -      const stripped = existing.replace(GROK_BLOCK_RE, "\n");
 +      const withoutMarked = existing.replace(GROK_BLOCK_RE, "\n");
@@ -21630,74 +22243,74 @@ index d42fce2..339f470 100644
 +        ? withoutMarked
 +        : stripOwnedMcpToml(withoutMarked, "grok-build");
        const cleaned = hasUnmarkedGrokEntries(stripped)
-@@ -1512,3 +1516,3 @@ const kimi: HarnessInstaller = {
+@@ -1512,3 +1521,3 @@ const kimi: HarnessInstaller = {
      const mcp = readJson(mcpPath);
 -    mcp.mcpServers = { ...(mcp.mcpServers ?? {}), hindsight: mcpServerEntry(c.dist, "kimi-code") };
 +    mcp.mcpServers = { ...(mcp.mcpServers ?? {}), [registrationName()]: mcpServerEntry(c.dist, "kimi-code") };
      writeJson(mcpPath, mcp);
-@@ -1527,4 +1531,3 @@ const kimi: HarnessInstaller = {
+@@ -1527,4 +1536,3 @@ const kimi: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "kimi-code")) {
          writeJson(mcpPath, mcp);
-@@ -1539,3 +1542,3 @@ const CLINE_HOOK_MARKER = "HINDSIGHT_CODING_AGENTS_CLINE";
+@@ -1539,3 +1547,3 @@ const CLINE_HOOK_MARKER = "HINDSIGHT_CODING_AGENTS_CLINE";
  const CLINE_OLD_HOOK_EVENTS = ["TaskStart", "UserPromptSubmit", "TaskComplete"];
 -const CLINE_PLUGIN_NAME = "@vectorize-io/hindsight-coding-agents";
 +const CLINE_PLUGIN_NAME = "@mickey-kras/hindsight-memory-router-coding-agents";
  
-@@ -1568,3 +1571,3 @@ const cline: HarnessInstaller = {
+@@ -1568,3 +1576,3 @@ const cline: HarnessInstaller = {
        ...(mcp.mcpServers ?? {}),
 -      hindsight: mcpServerEntry(c.dist, "cline-cli"),
 +      [registrationName()]: mcpServerEntry(c.dist, "cline-cli"),
      };
-@@ -1577,2 +1580,3 @@ const cline: HarnessInstaller = {
+@@ -1577,2 +1585,3 @@ const cline: HarnessInstaller = {
      );
 +    return installed;
    },
-@@ -1586,4 +1590,3 @@ const cline: HarnessInstaller = {
+@@ -1586,4 +1595,3 @@ const cline: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (mcp.mcpServers?.hindsight) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "cline-cli")) {
          writeJson(mcpPath, mcp);
-@@ -1750,3 +1753,3 @@ function dshHome(c: InstallCtx): string {
+@@ -1750,3 +1758,3 @@ function dshHome(c: InstallCtx): string {
   *
 - * The alternative is `dsh plugin --profile <name> add @vectorize-io/hindsight-coding-agents`, which
 + * The alternative is `dsh plugin --profile <name> add @mickey-kras/hindsight-memory-router-coding-agents`, which
   * pnpm-installs the package into ONE profile and picks up the `dsh.bundle.patch` this package
-@@ -1773,3 +1776,3 @@ const dsh: HarnessInstaller = {
+@@ -1773,3 +1781,3 @@ const dsh: HarnessInstaller = {
        `- insert:\n` +
 -      `    - id: hindsight\n` +
 +      `    - id: ${registrationName()}\n` +
        `      name: ${JSON.stringify(entry)}\n` +
-@@ -1820,3 +1823,3 @@ const qwen: HarnessInstaller = {
+@@ -1820,3 +1828,3 @@ const qwen: HarnessInstaller = {
      // re-install could never repoint a stale server. Remove first (a no-op when absent).
 -    mcp(["mcp", "remove", "hindsight"]);
 +    for (const name of nativeRegistrationNames(c, "qwen-code")) mcp(["mcp", "remove", name]);
      if (
-@@ -1829,3 +1832,3 @@ const qwen: HarnessInstaller = {
+@@ -1829,3 +1837,3 @@ const qwen: HarnessInstaller = {
          "HINDSIGHT_MCP_HARNESS=qwen-code",
 -        "hindsight",
 +        registrationName(),
          "node",
-@@ -1835,2 +1838,3 @@ const qwen: HarnessInstaller = {
+@@ -1835,2 +1843,3 @@ const qwen: HarnessInstaller = {
        c.log?.("qwen-code: MCP server registered (qwen mcp add, user scope)");
 +      return true;
      } else {
-@@ -1838,4 +1842,5 @@ const qwen: HarnessInstaller = {
+@@ -1838,4 +1847,5 @@ const qwen: HarnessInstaller = {
          `qwen-code: could not run \`qwen mcp add\` — register the tools manually:\n` +
 -          `  qwen mcp add -s user -e HINDSIGHT_MCP_HARNESS=qwen-code hindsight node "${join(c.dist, "mcp-server.js")}"`
 +          `  qwen mcp add -s user -e HINDSIGHT_MCP_HARNESS=qwen-code ${registrationName()} node "${join(c.dist, "mcp-server.js")}"`
        );
 +      return false;
      }
-@@ -1853,3 +1858,3 @@ const qwen: HarnessInstaller = {
+@@ -1853,3 +1863,3 @@ const qwen: HarnessInstaller = {
      const mcp = c.qwenMcp ?? defaultQwenMcp;
 -    mcp(["mcp", "remove", "hindsight"]);
 +    for (const name of nativeRegistrationNames(c, "qwen-code", false)) mcp(["mcp", "remove", name]);
      uninstallSkill(c, "qwen-code");
-@@ -1886,6 +1891,6 @@ const factoryDroid: HarnessInstaller = {
+@@ -1886,6 +1896,6 @@ const factoryDroid: HarnessInstaller = {
      const mcpPath = join(c.home, ".factory", "mcp.json");
 -    const existing = readJson(mcpPath).mcpServers?.hindsight;
 +    const existing = readJson(mcpPath).mcpServers?.[registrationName()];
@@ -21706,23 +22319,23 @@ index d42fce2..339f470 100644
 -        `${mcpPath} already contains a user-managed MCP server named "hindsight". ` +
 +        `${mcpPath} already contains a user-managed MCP server named "${registrationName()}". ` +
          "Rename or remove that entry, then re-run install."
-@@ -1913,3 +1918,3 @@ const factoryDroid: HarnessInstaller = {
+@@ -1913,3 +1923,3 @@ const factoryDroid: HarnessInstaller = {
      mcp.mcpServers = mcp.mcpServers ?? {};
 -    mcp.mcpServers.hindsight = mcpServerEntry(c.dist, "factory-droid");
 +    mcp.mcpServers[registrationName()] = mcpServerEntry(c.dist, "factory-droid");
      writeJson(mcpPath, mcp);
-@@ -1928,4 +1933,3 @@ const factoryDroid: HarnessInstaller = {
+@@ -1928,4 +1938,3 @@ const factoryDroid: HarnessInstaller = {
        const mcp = readJson(mcpPath);
 -      if (isOurMcpEntry(mcp.mcpServers?.hindsight)) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, "factory-droid")) {
          if (Object.keys(mcp.mcpServers).length) writeJson(mcpPath, mcp);
-@@ -1955,3 +1959,3 @@ const factoryDroid: HarnessInstaller = {
+@@ -1955,3 +1964,3 @@ const factoryDroid: HarnessInstaller = {
   *
 - * - `mcp.servers.hindsight` runs the same stdio `dist/mcp-server.js` as every other host, tagged
 + * - `mcp.servers[registrationName()]` runs the same stdio `dist/mcp-server.js` as every other host, tagged
   *   `HINDSIGHT_MCP_HARNESS=zcode`. ZCode's schema is `{type, command, args?, cwd?, env?}` and its
-@@ -1970,6 +1974,6 @@ const zcode: HarnessInstaller = {
+@@ -1970,6 +1979,6 @@ const zcode: HarnessInstaller = {
      const configPath = zcodeConfigPath(c);
 -    const existing = readJson(configPath).mcp?.servers?.hindsight;
 +    const existing = readJson(configPath).mcp?.servers?.[registrationName()];
@@ -21731,18 +22344,18 @@ index d42fce2..339f470 100644
 -        `${configPath} already contains a user-managed MCP server named "hindsight". ` +
 +        `${configPath} already contains a user-managed MCP server named "${registrationName()}". ` +
          "Rename or remove that entry, then re-run install."
-@@ -1988,3 +1992,3 @@ const zcode: HarnessInstaller = {
+@@ -1988,3 +1997,3 @@ const zcode: HarnessInstaller = {
      config.mcp.servers = config.mcp.servers ?? {};
 -    config.mcp.servers.hindsight = mcpServerEntry(c.dist, "zcode");
 +    config.mcp.servers[registrationName()] = mcpServerEntry(c.dist, "zcode");
      writeJson(configPath, config);
-@@ -1997,4 +2001,3 @@ const zcode: HarnessInstaller = {
+@@ -1997,4 +2006,3 @@ const zcode: HarnessInstaller = {
        const config = readJson(configPath);
 -      if (isOurMcpEntry(config.mcp?.servers?.hindsight)) {
 -        delete config.mcp.servers.hindsight;
 +      if (removeOwnedMcpRegistrations(config.mcp?.servers, "zcode")) {
          if (!Object.keys(config.mcp.servers).length) delete config.mcp;
-@@ -2025,3 +2028,20 @@ const zcode: HarnessInstaller = {
+@@ -2025,3 +2033,20 @@ const zcode: HarnessInstaller = {
  const traecodeMcpPath = (c: InstallCtx): string =>
 -  join(traecodeUserDataDir(c.home), "User", "mcp.json");
 +  c.traecodePaths?.mcp ?? join(traecodeUserDataDir(c.home), "User", "mcp.json");
@@ -21764,7 +22377,7 @@ index d42fce2..339f470 100644
 +  return state.sandboxPath === sandboxPath ? state.added : [];
 +}
  
-@@ -2036,5 +2056,7 @@ function removeTraecodeUserMcpEntry(c: InstallCtx): boolean {
+@@ -2036,5 +2061,7 @@ function removeTraecodeUserMcpEntry(c: InstallCtx): boolean {
      const mcp = readJson(mcpPath);
 -    if (!isOurMcpEntry(mcp.mcpServers?.hindsight)) return false;
 -    delete mcp.mcpServers.hindsight;
@@ -21775,7 +22388,7 @@ index d42fce2..339f470 100644
 +    if (!Object.keys(mcp.mcpServers).length) delete mcp.mcpServers;
 +    if (Object.keys(mcp).length) writeJson(mcpPath, mcp);
      else rmSync(mcpPath);
-@@ -2046,45 +2068,6 @@ function removeTraecodeUserMcpEntry(c: InstallCtx): boolean {
+@@ -2046,45 +2073,6 @@ function removeTraecodeUserMcpEntry(c: InstallCtx): boolean {
  
 -/**
 - * Trae gates workspace-level MCP files behind `trae.mcp.enableWorkspaceMcp` (global, default
@@ -21824,101 +22437,101 @@ index d42fce2..339f470 100644
 +  if (workspaceMcpGateState(traecodeUserSettingsPath(c.home)) !== "on")
 +    c.log?.('traecode: enableWorkspaceMcp must be enabled in Trae settings before using workspace MCP.');
  }
-@@ -2120,3 +2103,3 @@ const traecode: HarnessInstaller = {
+@@ -2120,3 +2108,3 @@ const traecode: HarnessInstaller = {
    install(c) {
 -    const hooksPath = join(c.home, traecodeDotDirName(c.home), "hooks.json");
 +    const hooksPath = c.traecodePaths?.hooks ?? join(c.home, traecodeDotDirName(c.home), "hooks.json");
      const doc = readJson(hooksPath);
-@@ -2145,3 +2128,3 @@ const traecode: HarnessInstaller = {
+@@ -2145,3 +2133,3 @@ const traecode: HarnessInstaller = {
      // workspace's MCP enable switch there (core/traecode-mcp.ts).
 -    const sandboxPath = join(c.home, traecodeDotDirName(c.home), "sandbox.json");
 +    const sandboxPath = c.traecodePaths?.sandbox ?? join(c.home, traecodeDotDirName(c.home), "sandbox.json");
      const sandbox = readJson(sandboxPath);
-@@ -2149,3 +2132,4 @@ const traecode: HarnessInstaller = {
+@@ -2149,3 +2137,4 @@ const traecode: HarnessInstaller = {
      const readWrite = (fsRules.readWrite = fsRules.readWrite ?? []);
 -    const needed = [join(c.home, ".hindsight"), traecodeWorkspaceStorageDir(c.home)];
 +    const needed = [join(c.home, ".hindsight"), c.traecodePaths?.storage ?? traecodeWorkspaceStorageDir(c.home)];
 +    const added = traecodeSandboxGrants(c, sandboxPath);
      let sandboxChanged = false;
-@@ -2154,2 +2138,3 @@ const traecode: HarnessInstaller = {
+@@ -2154,2 +2143,3 @@ const traecode: HarnessInstaller = {
          readWrite.push(dir);
 +        if (!added.includes(dir)) added.push(dir);
          sandboxChanged = true;
-@@ -2159,2 +2144,3 @@ const traecode: HarnessInstaller = {
+@@ -2159,2 +2149,3 @@ const traecode: HarnessInstaller = {
        writeJson(sandboxPath, sandbox);
 +      writePrivateFileAtomic(traecodeSandboxOwnershipPath(c), JSON.stringify({ sandboxPath, added }) + "\n");
        c.log?.(`traecode: sandbox readWrite rules added (${needed.join(", ")})`);
-@@ -2168,4 +2154,3 @@ const traecode: HarnessInstaller = {
+@@ -2168,4 +2159,3 @@ const traecode: HarnessInstaller = {
      // writing, a pre-seeded repo turns every later session into a read-only no-op.
 -    const config = readJson(hindsightConfigPath(c));
 -    const repos = Object.keys(config.mapPathToBank ?? {}).sort();
 +    const repos = c.traecodePaths?.repos ?? traecodeRepos(true);
      if (repos.length) {
-@@ -2174,3 +2159,2 @@ const traecode: HarnessInstaller = {
+@@ -2174,3 +2164,2 @@ const traecode: HarnessInstaller = {
        const skipped: string[] = [];
 -      let seeded = 0;
        for (const repo of repos) {
-@@ -2185,3 +2169,3 @@ const traecode: HarnessInstaller = {
+@@ -2185,3 +2174,3 @@ const traecode: HarnessInstaller = {
          else skipped.push(repo);
 -        if (ensureWorkspaceMcpEnabled(repo, { home: c.home }) !== "failed") seeded++;
 +        // Workspace enable switches remain user-managed.
        }
-@@ -2189,4 +2173,3 @@ const traecode: HarnessInstaller = {
+@@ -2189,4 +2178,3 @@ const traecode: HarnessInstaller = {
          `traecode: per-repo MCP registration — ${written.length} written, ${current.length} ` +
 -          `already current, ${skipped.length} skipped across ${repos.length} opted-in repo(s); ` +
 -          `enable switch on for ${seeded}`
 +          `already current, ${skipped.length} skipped across ${repos.length} managed repo(s)`
        );
-@@ -2212,3 +2195,3 @@ const traecode: HarnessInstaller = {
+@@ -2212,3 +2200,3 @@ const traecode: HarnessInstaller = {
    uninstall(c) {
 -    const hooksPath = join(c.home, traecodeDotDirName(c.home), "hooks.json");
 +    const hooksPath = c.traecodePaths?.hooks ?? join(c.home, traecodeDotDirName(c.home), "hooks.json");
      if (existsSync(hooksPath)) {
-@@ -2231,4 +2214,3 @@ const traecode: HarnessInstaller = {
+@@ -2231,4 +2219,3 @@ const traecode: HarnessInstaller = {
      // hook's. Missing repos skip silently; the storage sweep below still catches their switches.
 -    const config = readJson(hindsightConfigPath(c));
 -    const repoEntries = Object.keys(config.mapPathToBank ?? {}).sort();
 +    const repoEntries = c.traecodePaths?.repos ?? traecodeRepos(false);
      const cleaned = repoEntries.filter((repo) =>
-@@ -2239,3 +2221,3 @@ const traecode: HarnessInstaller = {
+@@ -2239,3 +2226,3 @@ const traecode: HarnessInstaller = {
      }
 -    const sandboxPath = join(c.home, traecodeDotDirName(c.home), "sandbox.json");
 +    const sandboxPath = c.traecodePaths?.sandbox ?? join(c.home, traecodeDotDirName(c.home), "sandbox.json");
      if (existsSync(sandboxPath)) {
-@@ -2244,3 +2226,3 @@ const traecode: HarnessInstaller = {
+@@ -2244,3 +2231,3 @@ const traecode: HarnessInstaller = {
        if (Array.isArray(readWrite)) {
 -        const ours = [join(c.home, ".hindsight"), traecodeWorkspaceStorageDir(c.home)];
 +        const ours = traecodeSandboxGrants(c, sandboxPath);
          const filtered = readWrite.filter((p: string) => !ours.includes(p));
-@@ -2252,4 +2234,5 @@ const traecode: HarnessInstaller = {
+@@ -2252,4 +2239,5 @@ const traecode: HarnessInstaller = {
      }
 +    rmSync(traecodeSandboxOwnershipPath(c), { force: true });
      // The per-workspace enable switches the installer/hook seeded — an uninstall leaves no storage behind.
 -    removeWorkspaceMcpEnabledKeys(c.home);
 +    // Workspace enable switches remain user-managed.
      uninstallSkill(c, "traecode");
-@@ -2289,3 +2272,3 @@ const genieInstaller = (
+@@ -2289,3 +2277,3 @@ const genieInstaller = (
      mcp.mcpServers = mcp.mcpServers ?? {};
 -    mcp.mcpServers.hindsight = mcpServerEntry(c.dist, name);
 +    mcp.mcpServers[registrationName()] = mcpServerEntry(c.dist, name);
      writeJson(mcpPath, mcp);
-@@ -2308,4 +2291,3 @@ const genieInstaller = (
+@@ -2308,4 +2296,3 @@ const genieInstaller = (
        const mcp = readJson(mcpPath);
 -      if (isOurMcpEntry(mcp.mcpServers?.hindsight)) {
 -        delete mcp.mcpServers.hindsight;
 +      if (removeOwnedMcpRegistrations(mcp.mcpServers, name)) {
          if (!Object.keys(mcp.mcpServers).length) delete mcp.mcpServers;
-@@ -2377,3 +2359,3 @@ function importConversations(harness: string, ctx: InstallCtx): void {
+@@ -2377,3 +2364,3 @@ function importConversations(harness: string, ctx: InstallCtx): void {
    const repo = process.cwd();
 -  const found = importLocalHistory(harness, repo);
 +  const found = importLocalHistory(harness, repo, ctx.home);
    if (!found.supported) {
-@@ -2401,3 +2383,3 @@ function importConversations(harness: string, ctx: InstallCtx): void {
+@@ -2401,3 +2388,3 @@ function importConversations(harness: string, ctx: InstallCtx): void {
    try {
 -    execFileSync("node", [join(ctx.dist, "deepen.js"), "--repo", repo, "--conversations", file], {
 +    execFileSync("node", [join(ctx.dist, "deepen.js"), "--harness", harness, "--repo", repo, "--conversations", file], {
        stdio: "inherit",
-@@ -2407,3 +2389,77 @@ function importConversations(harness: string, ctx: InstallCtx): void {
+@@ -2407,3 +2394,77 @@ function importConversations(harness: string, ctx: InstallCtx): void {
      ctx.log?.(`${harness}: conversation import did not finish — re-run it any time with:`);
 -    ctx.log?.(`  node "${join(ctx.dist, "deepen.js")}" --repo "${repo}" --conversations "${file}"`);
 +    ctx.log?.(`  node "${join(ctx.dist, "deepen.js")}" --harness "${harness}" --repo "${repo}" --conversations "${file}"`);
@@ -21997,7 +22610,7 @@ index d42fce2..339f470 100644
 +    }
 +    managedBank(target.name, process.cwd());
    }
-@@ -2412,127 +2468,128 @@ function importConversations(harness: string, ctx: InstallCtx): void {
+@@ -2412,127 +2473,128 @@ function importConversations(harness: string, ctx: InstallCtx): void {
  export function run(argv: string[], ctxIn: InstallCtx): number {
 -  let ctx = ctxIn;
 -  const [command, ...rawArgs] = argv;
@@ -22240,7 +22853,7 @@ index d42fce2..339f470 100644
 -  // No completion message here: the CLI entry's InstallerUi outro reports success (and where the
 -  // settings live), so run() stays a silent-on-success engine for programmatic use.
    return 0;
-@@ -2568,2 +2625,7 @@ if (isMain || mainPath?.endsWith("installer.js")) {
+@@ -2568,2 +2630,7 @@ if (isMain || mainPath?.endsWith("installer.js")) {
      harnessNames: INSTALLERS.map((i) => i.name),
 +    toolPrefix: (() => {
 +      if (process.argv[2] === "update" && process.argv.length === 3) return undefined;
@@ -22248,7 +22861,7 @@ index d42fce2..339f470 100644
 +      catch { return undefined; }
 +    })(),
      // configureServer's messages render as their own "server" group, but don't count as an agent.
-@@ -2572,4 +2634,13 @@ if (isMain || mainPath?.endsWith("installer.js")) {
+@@ -2572,4 +2639,13 @@ if (isMain || mainPath?.endsWith("installer.js")) {
    });
 -  ui.intro();
 -  const code = run(process.argv.slice(2), {
@@ -22264,12 +22877,12 @@ index d42fce2..339f470 100644
 +    ? await runHumanAuth(process.argv.slice(2), (message) => messages.push(message), Boolean(isatty(0) && isatty(1)))
 +    : run(process.argv.slice(2), {
      home: homedir(),
-@@ -2581,3 +2652,3 @@ if (isMain || mainPath?.endsWith("installer.js")) {
+@@ -2581,3 +2657,3 @@ if (isMain || mainPath?.endsWith("installer.js")) {
      interactive: Boolean(isatty(0) && isatty(1)),
 -    log: ui.log,
 +    log: (message) => messages.push(message),
      promptStyle: ui.prompt,
-@@ -2585,3 +2656,9 @@ if (isMain || mainPath?.endsWith("installer.js")) {
+@@ -2585,3 +2661,9 @@ if (isMain || mainPath?.endsWith("installer.js")) {
    });
 -  ui.outro(code);
 +  if (code === 0) {
@@ -22401,6 +23014,16 @@ index 0000000..4df7198
 +  }
 +  return true;
 +}
+diff --git a/src/self-update-worker.ts b/src/self-update-worker.ts
+new file mode 100644
+index 0000000..7e8b2d8
+--- /dev/null
++++ b/src/self-update-worker.ts
+@@ -0,0 +1,4 @@
++#!/usr/bin/env node
++import { runSelfUpdate } from "./core/self-update";
++
++await runSelfUpdate();
 diff --git a/src/status.ts b/src/status.ts
 index 60d6ba0..da6ef37 100644
 --- a/src/status.ts
@@ -22442,11 +23065,20 @@ index 9b72278..d218307 100644
 +    "../../shared/fs-native-extensions.d.ts"
 +  ]
  }
+diff --git a/tsup.config.ts b/tsup.config.ts
+index 80c5800..86e5517 100644
+--- a/tsup.config.ts
++++ b/tsup.config.ts
+@@ -73,2 +73,4 @@ export default defineConfig({
+     "survey-supervisor": "src/survey-supervisor.ts",
++    // Spawned DETACHED at session start to install a newer verified release.
++    "self-update-worker": "src/self-update-worker.ts",
+     "mcp-server": "src/mcp-server.ts",
 diff --git a/vitest.config.ts b/vitest.config.ts
-index 68a1104..066e593 100644
+index 68a1104..27ebd5c 100644
 --- a/vitest.config.ts
 +++ b/vitest.config.ts
-@@ -1,20 +1,35 @@
+@@ -1,20 +1,36 @@
  import { defineConfig } from "vitest/config";
 -import { tmpdir } from "node:os";
 -import { join } from "node:path";
@@ -22472,6 +23104,7 @@ index 68a1104..066e593 100644
 +      "src/core/runtime-lifecycle.test.ts",
 +      "src/core/status.test.ts",
 +      "src/core/seed.test.ts",
++      "src/core/self-update.test.ts",
 +      "src/core/git.gitlog.test.ts",
 +      "src/core/runtime.test.ts",
 +      "src/core/hook.test.ts",

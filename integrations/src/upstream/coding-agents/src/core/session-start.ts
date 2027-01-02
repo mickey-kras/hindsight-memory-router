@@ -26,7 +26,7 @@ import { renderBrandText, toolBrand } from "@memory-router/shared/tool-prefix";
 import { gitHeadSha, gitLogIsCurrent, hasGitHistory, commitsSince } from "./git";
 import { DEEPEN_DIFF_TARGET } from "./status";
 import { startBackgroundSeed } from "./seed";
-import { maybeAutoUpdate } from "./auto-update";
+import { maybeSelfUpdate } from "./self-update";
 import { syncCompanionSkill } from "./skill-sync";
 import { SURVEY_DOC_IDS, startCodebaseSurvey, type SurveyHarness } from "./survey";
 import { applyBankConfig, loadConfig } from "./config";
@@ -423,8 +423,8 @@ export async function runSessionStartHook(
   // `disabled` means an inert plugin, and a network call plus a background npm install is not
   // inert. It also keeps the two harness families symmetric — the plugin hosts never construct a
   // RuntimeCore when disabled (harness/plugin-entry.ts), so they already skip this.
-  // Detached and rate-limited to once a day; the update lands for the NEXT session.
-  void maybeAutoUpdate(cfg);
+  // Detached and rate-limited; the update lands for the NEXT session.
+  maybeSelfUpdate(cfg);
 
   // Recorded HERE, on the session's first hook, so every later hook of this session resolves the
   // same bank however far the agent navigates (#3563).

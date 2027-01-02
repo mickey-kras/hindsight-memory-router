@@ -108,7 +108,7 @@ it("upstream config cannot override harness, credentials, endpoint or bank assig
     apiUrl: "https://router.test",
     apiToken: undefined,
     dynamicBankId: false,
-    autoUpdate: false,
+    autoUpdate: true,
   });
   expect(deriveBankId(cfg, dir, "codex")).toBe("A");
   expect(applyBankConfig(cfg, "A", dir)).toMatchObject({

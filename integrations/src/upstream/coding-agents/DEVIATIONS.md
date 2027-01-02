@@ -17,6 +17,7 @@
 - The `agents` and `banks` commands call the owner API of the router with that human session and no other credential.
   They print a one-time enrolment code only to standard output.
 - The client blocks redirects and raw server error bodies. The integration disables automatic upstream replacement and installer token migration.
+  [Automatic updates](#automatic-updates) install only releases of this repository.
 - At every verbosity, diagnostic and ordinary log files contain only timing, counts, booleans and bounded classifications.
   They omit prompts, answers, failure text, identifiers, paths, URLs and arbitrary progress messages.
   There is no content-debug mode. An upgrade does not remove existing log files.
@@ -27,6 +28,32 @@
 - `src/core/inject.ts` changes the reflect rendering rules to "commit, PR and issue ids".
   The upstream token `commit/PR/issue` triggers the Memory Router encoded-payload request scan.
   That scan rejects the reflect query with 422 suspicious_content.
+
+## Automatic updates
+
+`src/core/self-update.ts` replaces the upstream update code. The upstream code installs the upstream package, and no entry point calls it.
+
+At session start, the hook starts a separate worker and does not wait for it. The worker does these steps:
+
+1. It reads `release.json` of the latest GitHub release of this repository, at most one time in 10 minutes.
+2. If the coding-agents version is newer, it downloads that version from the npm registry.
+3. It compares the SHA-256 of the download with the value in `release.json`. If they differ, it stops.
+4. It runs the packaged `update` command through `npx` with install scripts off.
+
+The worker finds `npx` only in the directory of the current Node and in fixed system directories. It does not use the session's `PATH`.
+That `PATH` can contain commands of an untrusted checkout. If the worker does not find `npx`, it keeps the installed version.
+
+The worker and the installer get only system, proxy and certificate variables. They do not get the session's credentials.
+A failure keeps the installed version. `plugin.log` records the result. The new version starts with the next hook or session.
+
+The worker changes only a runtime that `npx` installed. It does not change the configuration of a host.
+Thus, a release that adds a hook still needs a manual `install`.
+
+The checksum and the package come from two services. An attacker who controls only one of them cannot install code.
+A person who can publish a release of this repository can change the code on each machine with automatic updates.
+To turn them off, set `"autoUpdate": false` in the managed router JSON.
+
+## Source hashes and runtime rules
 
 The source hashes in `UPSTREAM.json` describe the original snapshot. `LOCAL_CHANGES.json` pins adapted files.
 The regression suite covers unchanged code for transcripts and provenance. Root tests cover the changed security contracts.

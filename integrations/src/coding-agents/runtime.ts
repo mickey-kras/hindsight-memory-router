@@ -100,7 +100,7 @@ export function managedSettings(harness: string | undefined) {
     apiToken: undefined,
     serverMode: "self-hosted" as const,
     dynamicBankId: false,
-    autoUpdate: false,
+    autoUpdate: config.autoUpdate ?? true,
     optInOnly: true,
     manageBankConfig: false,
     ...readOnlySettings,

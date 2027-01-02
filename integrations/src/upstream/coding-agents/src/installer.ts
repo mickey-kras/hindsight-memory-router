@@ -31,6 +31,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -1108,9 +1109,13 @@ function stageRuntime(c: InstallCtx, prefix: string, needsNativeStorage: boolean
   try {
     // Replaced wholesale rather than merged: a stale entry point left behind by an older version
     // would still be reachable from a host config that references it by name.
-    rmSync(join(target, "dist"), { recursive: true, force: true });
+    // Copied beside the live directory first, so a hook that starts now finds a complete runtime.
+    const next = join(target, "dist.next");
+    rmSync(next, { recursive: true, force: true });
     mkdirSync(target, { recursive: true });
-    cpSync(c.dist, join(target, "dist"), { recursive: true });
+    cpSync(c.dist, next, { recursive: true });
+    rmSync(join(target, "dist"), { recursive: true, force: true });
+    renameSync(next, join(target, "dist"));
     if (!stageNativeKeychain(c.pkgRoot, target, needsNativeStorage) && !existsSync(join(target, "node_modules/@napi-rs/keyring/package.json"))) {
       c.log?.("Native secure storage is not installed; human login requires reinstalling from a verified package with native support.");
     }

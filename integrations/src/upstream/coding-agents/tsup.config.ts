@@ -71,6 +71,8 @@ export default defineConfig({
     "daemon-start": "src/daemon-start.ts",
     // Spawned DETACHED to hold the codebase-survey lease for the survey agent's lifetime.
     "survey-supervisor": "src/survey-supervisor.ts",
+    // Spawned DETACHED at session start to install a newer verified release.
+    "self-update-worker": "src/self-update-worker.ts",
     "mcp-server": "src/mcp-server.ts",
     "hindsight-seed": "src/hindsight-seed.ts",
   },
